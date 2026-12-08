@@ -1,0 +1,626 @@
+package com.huangguo.drama.ui.models
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import com.huangguo.drama.ui.components.HuangguoIcons
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.local.WatchHistoryEntity
+import com.huangguo.drama.data.remote.ConnectionTestResult
+import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.TaskLogEntry
+import com.huangguo.drama.domain.model.TheaterDramaItem
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.ui.components.MangoGradientButton
+import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ModelHubAndProfileScreen(
+    videoConfigs: List<VideoModelConfig>,
+    activeDefaultProviderId: String,
+    llmConfig: LlmModelConfig,
+    taskLogs: List<TaskLogEntry>,
+    followedDramas: List<TheaterDramaItem>,
+    allDramas: List<TheaterDramaItem>,
+    watchHistory: List<WatchHistoryEntity>,
+    onSaveVideoConfig: (VideoModelConfig) -> Unit,
+    onSetDefaultProvider: (String) -> Unit,
+    onTestProvider: suspend (VideoModelConfig) -> ConnectionTestResult,
+    onSaveLlmConfig: (LlmModelConfig) -> Unit,
+    onClearLogs: () -> Unit,
+    onPlayDrama: (TheaterDramaItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("第三方视频模型", "编剧LLM & 日志", "追剧与历史")
+
+    var editingProvider by remember { mutableStateOf<VideoModelConfig?>(null) }
+    var testNotice by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(HuangguoColors.ObsidianBg)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = "模型中心 & 我的空间",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = "密钥使用 Android Keystore AES-256-GCM 本地加密保存",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp
+            )
+        }
+
+        if (!testNotice.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF201A07))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(testNotice.orEmpty(), color = HuangguoColors.MangoGold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text("关闭", color = HuangguoColors.TextMuted, fontSize = 11.sp, modifier = Modifier.clickable { testNotice = null })
+            }
+        }
+
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = HuangguoColors.SurfaceDark,
+            contentColor = HuangguoColors.MangoGold,
+            indicator = { positions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
+                    color = HuangguoColors.MangoGold
+                )
+            }
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selectedTab == idx) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
+                        )
+                    }
+                )
+            }
+        }
+
+        when (selectedTab) {
+            0 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(videoConfigs, key = { it.providerType.id }) { cfg ->
+                    val isDefault = cfg.providerType.id == activeDefaultProviderId
+                    val isReady = cfg.isReadyForRemote()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(
+                                1.dp,
+                                if (isDefault) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                RoundedCornerShape(16.dp)
+                            )
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isReady) HuangguoColors.EmeraldDone else HuangguoColors.MangoAmber)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = cfg.providerType.displayName,
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (isDefault) {
+                                Text(
+                                    text = "当前默认",
+                                    color = Color(0xFF1A1000),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(HuangguoColors.MangoGold)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Text(cfg.providerType.description, color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.SurfaceDark)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("模型：${cfg.modelName}", color = HuangguoColors.TextPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("端点：${cfg.baseUrl}", color = HuangguoColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (cfg.providerType.requiresApiKey) {
+                                Text(
+                                    text = "Key: ${cfg.maskedKey()}",
+                                    color = if (isReady) HuangguoColors.EmeraldDone else HuangguoColors.MangoGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!isDefault) {
+                                Text(
+                                    text = "设为默认",
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(HuangguoColors.SurfaceElevated)
+                                        .clickable { onSetDefaultProvider(cfg.providerType.id) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF281E06))
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                    .clickable { editingProvider = cfg }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(HuangguoIcons.Key, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("配置 Key / 模型", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "测试连通",
+                                color = HuangguoColors.SkyProcessing,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0C2B42))
+                                    .clickable {
+                                        scope.launch {
+                                            testNotice = "正在测试 ${cfg.providerType.shortBadge}..."
+                                            val res = onTestProvider(cfg)
+                                            testNotice = "${cfg.providerType.shortBadge}：${res.message}"
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            1 -> LlmAndLogsTab(
+                llmConfig = llmConfig,
+                taskLogs = taskLogs,
+                onSaveLlm = {
+                    onSaveLlmConfig(it)
+                    testNotice = "AI 编剧模型配置已加密保存"
+                },
+                onClearLogs = onClearLogs
+            )
+
+            2 -> FollowedAndHistoryTab(
+                followedDramas = followedDramas,
+                allDramas = allDramas,
+                watchHistory = watchHistory,
+                onPlayDrama = onPlayDrama
+            )
+        }
+    }
+
+    editingProvider?.let { target ->
+        ProviderEditDialog(
+            config = target,
+            onDismiss = { editingProvider = null },
+            onSave = { updated ->
+                onSaveVideoConfig(updated)
+                editingProvider = null
+                testNotice = "${updated.providerType.displayName} 配置已保存"
+            }
+        )
+    }
+}
+
+@Composable
+private fun LlmAndLogsTab(
+    llmConfig: LlmModelConfig,
+    taskLogs: List<TaskLogEntry>,
+    onSaveLlm: (LlmModelConfig) -> Unit,
+    onClearLogs: () -> Unit
+) {
+    var baseUrl by remember(llmConfig) { mutableStateOf(llmConfig.baseUrl) }
+    var modelName by remember(llmConfig) { mutableStateOf(llmConfig.modelName) }
+    var apiKey by remember(llmConfig) { mutableStateOf(llmConfig.apiKey) }
+    val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(HuangguoIcons.CloudQueue, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("剧本与分镜编剧模型 (OpenAI 兼容接口)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = modelName, onValueChange = { modelName = it }, label = { Text("Model ID (如 deepseek-chat / qwen-plus)") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key (未填则自动用本地爽剧节拍引擎)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                MangoGradientButton(
+                    text = "保存编剧大模型配置",
+                    onClick = { onSaveLlm(llmConfig.copy(baseUrl = baseUrl.trim(), modelName = modelName.trim(), apiKey = apiKey.trim())) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(HuangguoIcons.Terminal, contentDescription = null, tint = HuangguoColors.SkyProcessing, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("第三方视频接口调用监控 (${taskLogs.size})", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+                if (taskLogs.isNotEmpty()) {
+                    Text("清空", color = HuangguoColors.TextMuted, fontSize = 12.sp, modifier = Modifier.clickable { onClearLogs() })
+                }
+            }
+        }
+
+        items(taskLogs, key = { it.id }) { log ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        text = "[${log.action}] ${log.providerName}",
+                        color = if (log.success) HuangguoColors.EmeraldDone else HuangguoColors.CrimsonHot,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${fmt.format(Date(log.timestamp))} · HTTP ${log.httpCode}",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
+                Text(log.message, color = HuangguoColors.TextPrimary, fontSize = 12.sp)
+                if (log.rawSnippet.isNotBlank()) {
+                    Text(log.rawSnippet, color = HuangguoColors.TextMuted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowedAndHistoryTab(
+    followedDramas: List<TheaterDramaItem>,
+    allDramas: List<TheaterDramaItem>,
+    watchHistory: List<WatchHistoryEntity>,
+    onPlayDrama: (TheaterDramaItem) -> Unit
+) {
+    val dramaMap = remember(allDramas) { allDramas.associateBy { it.id } }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(HuangguoIcons.Bookmark, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("我的追剧 (${followedDramas.size})", color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        if (followedDramas.isEmpty()) {
+            item {
+                Text("还没有追剧收藏，去「剧场」点亮小心心吧！", color = HuangguoColors.TextMuted, fontSize = 12.sp)
+            }
+        } else {
+            items(followedDramas, key = { "fav_${it.id}" }) { drama ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .clickable { onPlayDrama(drama) }
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("${drama.modelBadge} · 更新至${drama.updatedEpisodes}集", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "续播", tint = HuangguoColors.MangoGold)
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(HuangguoIcons.History, contentDescription = null, tint = HuangguoColors.SkyProcessing, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("最近观看记录 (${watchHistory.size})", color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        items(watchHistory, key = { "hist_${it.dramaId}" }) { hist ->
+            val drama = dramaMap[hist.dramaId]
+            if (drama != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .clickable { onPlayDrama(drama) }
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("看到第 ${hist.lastEpisodeNumber} 集", color = HuangguoColors.MangoGold, fontSize = 11.sp)
+                    }
+                    Text("继续播放 >", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderEditDialog(
+    config: VideoModelConfig,
+    onDismiss: () -> Unit,
+    onSave: (VideoModelConfig) -> Unit
+) {
+    var baseUrl by remember { mutableStateOf(config.baseUrl) }
+    var modelName by remember { mutableStateOf(config.modelName) }
+    var apiKey by remember { mutableStateOf(config.apiKey) }
+    var secondaryKey by remember { mutableStateOf(config.secondaryKey) }
+    var resolution by remember { mutableStateOf(config.defaultResolution) }
+    var showSecret by remember { mutableStateOf(false) }
+
+    var submitPath by remember { mutableStateOf(config.customTemplate.submitPath) }
+    var pollPath by remember { mutableStateOf(config.customTemplate.pollPathTemplate) }
+    var bodyTemplate by remember { mutableStateOf(config.customTemplate.requestBodyTemplate) }
+    var taskIdPath by remember { mutableStateOf(config.customTemplate.taskIdPath) }
+    var statusPath by remember { mutableStateOf(config.customTemplate.statusPath) }
+    var videoUrlPath by remember { mutableStateOf(config.customTemplate.videoUrlPath) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HuangguoColors.SurfaceDark,
+        title = {
+            Text(config.providerType.displayName, color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("API Base URL") }, singleLine = true, colors = hubFieldColors())
+                OutlinedTextField(value = modelName, onValueChange = { modelName = it }, label = { Text("模型名称 / 接入点 ID") }, singleLine = true, colors = hubFieldColors())
+                if (config.providerType.requiresApiKey) {
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = {
+                            Text(
+                                if (config.providerType == VideoProviderType.KLING) "API Token 或 AccessKey" else "API Key (Bearer)"
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showSecret = !showSecret }) {
+                                Icon(
+                                    imageVector = if (showSecret) HuangguoIcons.VisibilityOff else HuangguoIcons.Visibility,
+                                    contentDescription = null,
+                                    tint = HuangguoColors.TextMuted
+                                )
+                            }
+                        },
+                        colors = hubFieldColors()
+                    )
+                }
+                if (config.providerType == VideoProviderType.KLING) {
+                    OutlinedTextField(
+                        value = secondaryKey,
+                        onValueChange = { secondaryKey = it },
+                        label = { Text("SecretKey (可选，填写后自动JWT签名)") },
+                        singleLine = true,
+                        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        colors = hubFieldColors()
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("720p", "1080p").forEach { res ->
+                        val active = resolution == res
+                        Text(
+                            text = res,
+                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                .clickable { resolution = res }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                if (config.providerType == VideoProviderType.CUSTOM_REST) {
+                    Text("自定义 REST 模板映射", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(value = submitPath, onValueChange = { submitPath = it }, label = { Text("提交路径 (如 /v1/videos)") }, singleLine = true, colors = hubFieldColors())
+                    OutlinedTextField(value = pollPath, onValueChange = { pollPath = it }, label = { Text("轮询路径 ({{task_id}})") }, singleLine = true, colors = hubFieldColors())
+                    OutlinedTextField(value = bodyTemplate, onValueChange = { bodyTemplate = it }, label = { Text("请求 JSON 模板") }, minLines = 3, colors = hubFieldColors())
+                    OutlinedTextField(value = taskIdPath, onValueChange = { taskIdPath = it }, label = { Text("TaskId JSON路径") }, singleLine = true, colors = hubFieldColors())
+                    OutlinedTextField(value = statusPath, onValueChange = { statusPath = it }, label = { Text("Status JSON路径") }, singleLine = true, colors = hubFieldColors())
+                    OutlinedTextField(value = videoUrlPath, onValueChange = { videoUrlPath = it }, label = { Text("VideoUrl JSON路径") }, singleLine = true, colors = hubFieldColors())
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(
+                    config.copy(
+                        baseUrl = baseUrl.trim(),
+                        modelName = modelName.trim(),
+                        apiKey = apiKey.trim(),
+                        secondaryKey = secondaryKey.trim(),
+                        defaultResolution = resolution,
+                        customTemplate = config.customTemplate.copy(
+                            submitPath = submitPath.trim(),
+                            pollPathTemplate = pollPath.trim(),
+                            requestBodyTemplate = bodyTemplate,
+                            taskIdPath = taskIdPath.trim(),
+                            statusPath = statusPath.trim(),
+                            videoUrlPath = videoUrlPath.trim()
+                        )
+                    )
+                )
+            }) {
+                Text("保存配置", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+        }
+    )
+}
+
+@Composable
+private fun hubFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = HuangguoColors.MangoGold,
+    unfocusedBorderColor = HuangguoColors.BorderSubtle,
+    focusedLabelColor = HuangguoColors.MangoGold,
+    unfocusedLabelColor = HuangguoColors.TextSecondary,
+    focusedTextColor = HuangguoColors.TextPrimary,
+    unfocusedTextColor = HuangguoColors.TextPrimary,
+    cursorColor = HuangguoColors.MangoGold
+)

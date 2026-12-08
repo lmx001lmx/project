@@ -1,0 +1,139 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.VideoGenerationRequest
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskStatusResult
+import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+class VolcengineSeedanceAdapter(
+    private val support: HttpAdapterSupport
+) : VideoModelAdapter {
+
+    override val providerType = VideoProviderType.SEEDANCE
+
+    private fun apiRoot(baseUrl: String): String {
+        val clean = support.normalizeBaseUrl(baseUrl)
+        return if (clean.endsWith("/api/v3")) clean else "$clean/api/v3"
+    }
+
+    private fun authHeaders(config: VideoModelConfig): Map<String, String> = mapOf(
+        "Authorization" to "Bearer ${config.apiKey.trim()}"
+    )
+
+    override suspend fun submitTask(
+        config: VideoModelConfig,
+        request: VideoGenerationRequest
+    ): VideoTaskSubmission {
+        val endpoint = "${apiRoot(config.baseUrl)}/contents/generations/tasks"
+        val contentArray = buildJsonArray {
+            add(buildJsonObject {
+                put("type", "text")
+                put("text", request.prompt)
+            })
+            if (request.firstFrameUrl.isNotBlank()) {
+                add(buildJsonObject {
+                    put("type", "image_url")
+                    put("image_url", buildJsonObject {
+                        put("url", request.firstFrameUrl)
+                    })
+                    put("role", "first_frame")
+                })
+            }
+            if (request.lastFrameUrl.isNotBlank()) {
+                add(buildJsonObject {
+                    put("type", "image_url")
+                    put("image_url", buildJsonObject {
+                        put("url", request.lastFrameUrl)
+                    })
+                    put("role", "last_frame")
+                })
+            }
+        }
+        val body = buildJsonObject {
+            put("model", config.modelName.ifBlank { providerType.defaultModel })
+            put("content", contentArray)
+            put("ratio", request.aspectRatio.ifBlank { "9:16" })
+            put("duration", request.durationSeconds.coerceIn(4, 10))
+            put("resolution", request.resolution.ifBlank { config.defaultResolution })
+        }.toString()
+
+        val resp = support.postJson(endpoint, body, authHeaders(config))
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "id", "data.id")
+        if (taskId.isBlank()) {
+            throw AdapterException(resp.code, "Seedance 返回缺少任务 id", resp.body)
+        }
+        return VideoTaskSubmission(
+            taskId = taskId,
+            pollEndpointHint = "$endpoint/$taskId",
+            rawResponse = resp.body
+        )
+    }
+
+    override suspend fun pollStatus(
+        config: VideoModelConfig,
+        submission: VideoTaskSubmission
+    ): VideoTaskStatusResult {
+        val url = submission.pollEndpointHint.ifBlank {
+            "${apiRoot(config.baseUrl)}/contents/generations/tasks/${submission.taskId}"
+        }
+        val resp = support.get(url, authHeaders(config))
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").lowercase()
+        val videoUrl = JsonPathExtractor.firstNonBlank(
+            resp.parsedJson,
+            "content.video_url",
+            "content[0].video_url",
+            "video_url"
+        )
+        return when (status) {
+            "succeeded", "completed", "success" -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
+                progressPercent = 100,
+                videoUrl = videoUrl,
+                rawResponse = resp.body
+            )
+
+            "failed", "cancelled", "error" -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.FAILED,
+                errorMessage = JsonPathExtractor.firstNonBlank(
+                    resp.parsedJson,
+                    "error.message",
+                    "error.code",
+                    "message"
+                ).ifBlank { "Seedance 生成失败" },
+                rawResponse = resp.body
+            )
+
+            "queued", "pending" -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.PENDING,
+                progressPercent = 15,
+                rawResponse = resp.body
+            )
+
+            else -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.PROCESSING,
+                progressPercent = 55,
+                rawResponse = resp.body
+            )
+        }
+    }
+
+    override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
+        val url = "${apiRoot(config.baseUrl)}/contents/generations/tasks/probe_test_id"
+        return support.probeEndpoint(url, authHeaders(config))
+    }
+}

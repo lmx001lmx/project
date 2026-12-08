@@ -1,0 +1,137 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.VideoGenerationRequest
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskStatusResult
+import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+
+class CustomRestVideoAdapter(
+    private val support: HttpAdapterSupport
+) : VideoModelAdapter {
+
+    override val providerType = VideoProviderType.CUSTOM_REST
+
+    private fun buildHeaders(config: VideoModelConfig): Map<String, String> {
+        val tpl = config.customTemplate
+        val headers = linkedMapOf<String, String>()
+        if (config.apiKey.isNotBlank() && tpl.authHeaderName.isNotBlank()) {
+            headers[tpl.authHeaderName.trim()] = "${tpl.authValuePrefix}${config.apiKey.trim()}"
+        }
+        val extra = JsonPathExtractor.parseOrNull(tpl.extraHeadersJson) as? JsonObject
+        extra?.forEach { (k, v) ->
+            v.jsonPrimitive.contentOrNull?.let { headers[k] = it }
+        }
+        return headers
+    }
+
+    private fun joinUrl(baseUrl: String, path: String): String {
+        val cleanBase = support.normalizeBaseUrl(baseUrl)
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        return "$cleanBase$cleanPath"
+    }
+
+    override suspend fun submitTask(
+        config: VideoModelConfig,
+        request: VideoGenerationRequest
+    ): VideoTaskSubmission {
+        val tpl = config.customTemplate
+        val url = joinUrl(config.baseUrl, tpl.submitPath)
+        val body = JsonPathExtractor.renderTemplate(
+            tpl.requestBodyTemplate,
+            mapOf(
+                "model" to config.modelName.ifBlank { providerType.defaultModel },
+                "prompt" to request.prompt,
+                "negative_prompt" to request.negativePrompt,
+                "aspect_ratio" to request.aspectRatio,
+                "duration" to request.durationSeconds.toString(),
+                "resolution" to request.resolution,
+                "image_url" to request.firstFrameUrl,
+                "last_frame_url" to request.lastFrameUrl
+            )
+        )
+        val resp = support.postJson(url, body, buildHeaders(config))
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+
+        val immediateVideo = JsonPathExtractor.extractString(resp.parsedJson, tpl.videoUrlPath)
+        val taskId = JsonPathExtractor.extractString(resp.parsedJson, tpl.taskIdPath)
+            .ifBlank { "sync_${System.currentTimeMillis()}" }
+
+        if (immediateVideo.isBlank() && JsonPathExtractor.extractString(resp.parsedJson, tpl.taskIdPath).isBlank()) {
+            throw AdapterException(resp.code, "自定义接口返回未匹配到 taskId(${tpl.taskIdPath}) 或 videoUrl(${tpl.videoUrlPath})", resp.body)
+        }
+
+        val pollPath = tpl.pollPathTemplate.replace("{{task_id}}", taskId)
+        return VideoTaskSubmission(
+            taskId = taskId,
+            pollEndpointHint = joinUrl(config.baseUrl, pollPath),
+            rawResponse = resp.body,
+            immediateVideoUrl = immediateVideo
+        )
+    }
+
+    override suspend fun pollStatus(
+        config: VideoModelConfig,
+        submission: VideoTaskSubmission
+    ): VideoTaskStatusResult {
+        if (submission.immediateVideoUrl.isNotBlank()) {
+            return VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
+                progressPercent = 100,
+                videoUrl = submission.immediateVideoUrl,
+                rawResponse = submission.rawResponse
+            )
+        }
+
+        val tpl = config.customTemplate
+        val url = submission.pollEndpointHint.ifBlank {
+            joinUrl(config.baseUrl, tpl.pollPathTemplate.replace("{{task_id}}", submission.taskId))
+        }
+        val resp = support.get(url, buildHeaders(config))
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+
+        val status = JsonPathExtractor.extractString(resp.parsedJson, tpl.statusPath).trim()
+        val videoUrl = JsonPathExtractor.extractString(resp.parsedJson, tpl.videoUrlPath).trim()
+        val successSet = tpl.successValues.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val failureSet = tpl.failureValues.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+
+        return when {
+            status.lowercase() in successSet || videoUrl.isNotBlank() -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
+                progressPercent = 100,
+                videoUrl = videoUrl,
+                rawResponse = resp.body
+            )
+
+            status.lowercase() in failureSet -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.FAILED,
+                errorMessage = JsonPathExtractor.extractString(resp.parsedJson, tpl.errorPath)
+                    .ifBlank { "自定义模型任务失败 (status=$status)" },
+                rawResponse = resp.body
+            )
+
+            else -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.PROCESSING,
+                progressPercent = 50,
+                rawResponse = resp.body
+            )
+        }
+    }
+
+    override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
+        val url = joinUrl(config.baseUrl, config.customTemplate.pollPathTemplate.replace("{{task_id}}", "probe_test"))
+        return support.probeEndpoint(url, buildHeaders(config))
+    }
+}

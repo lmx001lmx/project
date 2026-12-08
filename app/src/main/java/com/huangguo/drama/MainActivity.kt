@@ -1,0 +1,348 @@
+package com.huangguo.drama
+
+import android.graphics.Color as AndroidColor
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import com.huangguo.drama.ui.components.HuangguoIcons
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
+import com.huangguo.drama.ui.theater.TheaterScreen
+import com.huangguo.drama.ui.theater.VerticalPlayerScreen
+import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.ui.theme.HuangguoTheme
+import com.huangguo.drama.ui.workbench.ProjectStudioScreen
+import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        val app = application as HuangguoApp
+        setContent {
+            HuangguoTheme {
+                HuangguoRootApp(
+                    repository = app.repository,
+                    onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) }
+                )
+            }
+        }
+    }
+}
+
+private enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
+    THEATER("theater", "剧场", Icons.Rounded.Home),
+    FEED("feed", "刷剧", HuangguoIcons.PlayCircle),
+    WORKBENCH("workbench", "工作台", HuangguoIcons.MovieCreation),
+    MODELS("models", "模型与我", HuangguoIcons.Tune)
+}
+
+@Composable
+fun HuangguoRootApp(
+    repository: DramaRepository,
+    onSpeakDialogue: (String) -> Unit
+) {
+    val navController = rememberNavController()
+    val scope = rememberCoroutineScope()
+
+    val projects by repository.projectsFlow.collectAsState(initial = emptyList())
+    val dramas by repository.theaterDramasFlow.collectAsState(initial = emptyList())
+    val allEpisodes by repository.allTheaterEpisodesFlow.collectAsState(initial = emptyList())
+    val followedDramas by repository.followedDramasFlow.collectAsState(initial = emptyList())
+    val watchHistory by repository.watchHistoryFlow.collectAsState(initial = emptyList())
+    val videoConfigs by repository.videoConfigsFlow.collectAsState(initial = emptyList())
+    val llmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
+    val activeProviderId by repository.activeProviderIdFlow.collectAsState(initial = VideoProviderType.LOCAL_DEMO.id)
+    val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
+    val readyVideoUris by repository.readyVideoUris.collectAsState()
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val showBottomBar = currentRoute in TopTab.entries.map { it.route }
+
+    fun navigateTopTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    Scaffold(
+        containerColor = HuangguoColors.ObsidianBg,
+        bottomBar = {
+            if (showBottomBar) {
+                HuangguoBottomBar(
+                    currentRoute = currentRoute,
+                    onSelectTab = { navigateTopTab(it.route) }
+                )
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = TopTab.THEATER.route,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
+        ) {
+            composable(TopTab.THEATER.route) {
+                TheaterScreen(
+                    dramas = dramas,
+                    onPlayDrama = { drama -> navController.navigate("player/${drama.id}") },
+                    onToggleFollow = { drama ->
+                        scope.launch { repository.toggleFollowDrama(drama.id, drama.isFollowed) }
+                    },
+                    onRemixToWorkbench = { drama ->
+                        scope.launch {
+                            val eps = allEpisodes.filter { it.dramaId == drama.id }
+                            val created = repository.forkDramaIntoWorkbench(drama, eps)
+                            navController.navigate("studio/${created.id}")
+                        }
+                    },
+                    onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) }
+                )
+            }
+
+            composable(TopTab.FEED.route) {
+                VerticalPlayerScreen(
+                    dramas = dramas,
+                    allEpisodes = allEpisodes,
+                    readyVideoUris = readyVideoUris,
+                    initialDramaId = null,
+                    showBackButton = false,
+                    onBack = {},
+                    onToggleFollow = { drama ->
+                        scope.launch { repository.toggleFollowDrama(drama.id, drama.isFollowed) }
+                    },
+                    onToggleLikeEpisode = { ep ->
+                        scope.launch { repository.toggleLikeEpisode(ep) }
+                    },
+                    onSendDanmaku = { ep, text ->
+                        scope.launch { repository.appendDanmaku(ep, text) }
+                    },
+                    onRecordWatch = { dramaId, epNum ->
+                        scope.launch { repository.recordWatchHistory(dramaId, epNum) }
+                    },
+                    onRemixToWorkbench = { drama ->
+                        scope.launch {
+                            val eps = allEpisodes.filter { it.dramaId == drama.id }
+                            val created = repository.forkDramaIntoWorkbench(drama, eps)
+                            navController.navigate("studio/${created.id}")
+                        }
+                    }
+                )
+            }
+
+            composable(
+                route = "player/{dramaId}",
+                arguments = listOf(navArgument("dramaId") { type = NavType.StringType })
+            ) { entry ->
+                val dramaId = entry.arguments?.getString("dramaId")
+                VerticalPlayerScreen(
+                    dramas = dramas,
+                    allEpisodes = allEpisodes,
+                    readyVideoUris = readyVideoUris,
+                    initialDramaId = dramaId,
+                    showBackButton = true,
+                    onBack = { navController.popBackStack() },
+                    onToggleFollow = { drama ->
+                        scope.launch { repository.toggleFollowDrama(drama.id, drama.isFollowed) }
+                    },
+                    onToggleLikeEpisode = { ep ->
+                        scope.launch { repository.toggleLikeEpisode(ep) }
+                    },
+                    onSendDanmaku = { ep, text ->
+                        scope.launch { repository.appendDanmaku(ep, text) }
+                    },
+                    onRecordWatch = { dId, epNum ->
+                        scope.launch { repository.recordWatchHistory(dId, epNum) }
+                    },
+                    onRemixToWorkbench = { drama ->
+                        scope.launch {
+                            val eps = allEpisodes.filter { it.dramaId == drama.id }
+                            val created = repository.forkDramaIntoWorkbench(drama, eps)
+                            navController.navigate("studio/${created.id}")
+                        }
+                    }
+                )
+            }
+
+            composable(TopTab.WORKBENCH.route) {
+                WorkbenchProjectsScreen(
+                    projects = projects,
+                    videoConfigs = videoConfigs,
+                    activeDefaultProviderId = activeProviderId,
+                    onOpenProject = { projectId -> navController.navigate("studio/$projectId") },
+                    onCreateProject = { title, genre, logline, style, providerId ->
+                        scope.launch {
+                            val created = repository.createProject(title, genre, logline, style, providerId)
+                            repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
+                            navController.navigate("studio/${created.id}")
+                        }
+                    },
+                    onDeleteProject = { id ->
+                        scope.launch { repository.deleteProject(id) }
+                    },
+                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) }
+                )
+            }
+
+            composable(
+                route = "studio/{projectId}",
+                arguments = listOf(navArgument("projectId") { type = NavType.StringType })
+            ) { entry ->
+                val projectId = entry.arguments?.getString("projectId").orEmpty()
+                val project by repository.observeProject(projectId).collectAsState(initial = null)
+                val chars by repository.observeCharacters(projectId).collectAsState(initial = emptyList())
+                val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
+                val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
+
+                val activeProj = project
+                if (activeProj != null) {
+                    ProjectStudioScreen(
+                        project = activeProj,
+                        characters = chars,
+                        episodes = eps,
+                        allShots = shots,
+                        videoConfigs = videoConfigs,
+                        onBack = { navController.popBackStack() },
+                        onGenerateScript = { premise, epCount, shotsPerEp ->
+                            repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
+                        },
+                        onSaveCharacter = { ch -> scope.launch { repository.saveCharacter(ch) } },
+                        onDeleteCharacter = { chId -> scope.launch { repository.deleteCharacter(chId) } },
+                        onSaveShot = { shot -> scope.launch { repository.saveShot(shot) } },
+                        onDeleteShot = { shotId -> scope.launch { repository.deleteShot(shotId) } },
+                        onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
+                        onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
+                        onAssembleEpisode = { epId, onProgress ->
+                            repository.assembleEpisodeVideo(epId, exportToGallery = true, onProgress = onProgress)
+                        },
+                        onPublishToTheater = { epId ->
+                            repository.publishEpisodeToTheater(projectId, epId).map { }
+                        },
+                        onSpeakDialogue = onSpeakDialogue,
+                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                        onOpenTheater = { navigateTopTab(TopTab.THEATER.route) }
+                    )
+                }
+            }
+
+            composable(TopTab.MODELS.route) {
+                ModelHubAndProfileScreen(
+                    videoConfigs = videoConfigs,
+                    activeDefaultProviderId = activeProviderId,
+                    llmConfig = llmConfig,
+                    taskLogs = taskLogs,
+                    followedDramas = followedDramas,
+                    allDramas = dramas,
+                    watchHistory = watchHistory,
+                    onSaveVideoConfig = { cfg -> scope.launch { repository.saveVideoModelConfig(cfg) } },
+                    onSetDefaultProvider = { id -> scope.launch { repository.setActiveDefaultProvider(id) } },
+                    onTestProvider = { cfg -> repository.testProviderConnection(cfg) },
+                    onSaveLlmConfig = { cfg -> scope.launch { repository.saveLlmConfig(cfg) } },
+                    onClearLogs = { scope.launch { repository.clearTaskLogs() } },
+                    onPlayDrama = { drama -> navController.navigate("player/${drama.id}") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HuangguoBottomBar(
+    currentRoute: String?,
+    onSelectTab: (TopTab) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xF00A0B0F))
+            .border(width = 0.5.dp, color = HuangguoColors.BorderSubtle)
+            .navigationBarsPadding()
+            .padding(vertical = 6.dp, horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceAround,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TopTab.entries.forEach { tab ->
+            val selected = currentRoute == tab.route
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelectTab(tab) }
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = if (selected) {
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x28FFB800))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    } else {
+                        Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    }
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Text(
+                    text = tab.label,
+                    color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,428 @@
+package com.huangguo.drama.media
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteBuffer
+import kotlin.math.cos
+import kotlin.math.sin
+
+class LocalDramaVideoSynthesizer {
+
+    suspend fun synthesizeVerticalClip(
+        outputFile: File,
+        titleLabel: String,
+        scenePrompt: String,
+        dialogue: String,
+        durationSeconds: Int = 5,
+        accentColor: Long = 0xFFFFB800,
+        secondaryColor: Long = 0xFFEA580C,
+        width: Int = 544,
+        height: Int = 960,
+        fps: Int = 24
+    ): File = withContext(Dispatchers.Default) {
+        outputFile.parentFile?.mkdirs()
+        if (outputFile.exists()) outputFile.delete()
+
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val caps = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val supportedColors = caps.colorFormats.toSet()
+
+        val useSemiPlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar in supportedColors
+        val usePlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar in supportedColors
+        val chosenColorFormat = when {
+            useSemiPlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+            usePlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+            else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+        }
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, chosenColorFormat)
+            setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var trackIndex = -1
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val argbPixels = IntArray(width * height)
+        val yuvBuffer = ByteArray(width * height * 3 / 2)
+
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val bufferInfo = MediaCodec.BufferInfo()
+            val totalFrames = (durationSeconds.coerceIn(2, 10)) * fps
+            val frameDurationUs = 1_000_000L / fps
+
+            val painter = DramaticFramePainter(
+                width = width,
+                height = height,
+                titleLabel = titleLabel,
+                scenePrompt = scenePrompt,
+                dialogue = dialogue,
+                accentInt = accentColor.toInt(),
+                secondaryInt = secondaryColor.toInt()
+            )
+
+            for (frameIdx in 0 until totalFrames) {
+                val progress = frameIdx.toFloat() / totalFrames.coerceAtLeast(1)
+                painter.drawFrame(canvas, progress, frameIdx)
+                bitmap.getPixels(argbPixels, 0, width, 0, 0, width, height)
+
+                val inputIdx = codec.dequeueInputBuffer(10_000L)
+                if (inputIdx >= 0) {
+                    val ptsUs = frameIdx * frameDurationUs
+                    if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                        val image = codec.getInputImage(inputIdx)
+                        val inputBuf = codec.getInputBuffer(inputIdx)
+                        if (image != null && inputBuf != null) {
+                            fillImageFromArgb(argbPixels, width, height, image)
+                            codec.queueInputBuffer(inputIdx, 0, inputBuf.capacity(), ptsUs, 0)
+                            runCatching { image.close() }
+                        }
+                    } else {
+                        encodeArgbToYuv420(argbPixels, width, height, yuvBuffer, semiPlanar = useSemiPlanar)
+                        val inputBuf: ByteBuffer? = codec.getInputBuffer(inputIdx)
+                        inputBuf?.clear()
+                        inputBuf?.put(yuvBuffer)
+                        codec.queueInputBuffer(inputIdx, 0, yuvBuffer.size, ptsUs, 0)
+                    }
+                }
+
+                drainEncoder(codec, muxer, bufferInfo, endOfStream = false, trackIndexState = { idx, started ->
+                    trackIndex = idx
+                    muxerStarted = started
+                }, currentTrackIndex = trackIndex, isMuxerStarted = muxerStarted)
+            }
+
+            // Signal EOS cleanly via input buffer
+            var eosSent = false
+            while (!eosSent) {
+                val inputIdx = codec.dequeueInputBuffer(10_000L)
+                if (inputIdx >= 0) {
+                    codec.queueInputBuffer(
+                        inputIdx,
+                        0,
+                        0,
+                        totalFrames * frameDurationUs,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                    )
+                    eosSent = true
+                }
+            }
+
+            drainEncoder(codec, muxer, bufferInfo, endOfStream = true, trackIndexState = { idx, started ->
+                trackIndex = idx
+                muxerStarted = started
+            }, currentTrackIndex = trackIndex, isMuxerStarted = muxerStarted)
+        } finally {
+            bitmap.recycle()
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            if (muxerStarted) {
+                runCatching { muxer?.stop() }
+            }
+            runCatching { muxer?.release() }
+        }
+        outputFile
+    }
+
+    private fun encodeArgbToYuv420(
+        argb: IntArray,
+        width: Int,
+        height: Int,
+        out: ByteArray,
+        semiPlanar: Boolean
+    ) {
+        val frameSize = width * height
+        var yIndex = 0
+        var uvIndex = frameSize
+        val uPlaneSize = frameSize / 4
+
+        for (j in 0 until height) {
+            for (i in 0 until width) {
+                val px = argb[j * width + i]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+
+                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
+                out[yIndex++] = y.toByte()
+
+                if ((j and 1) == 0 && (i and 1) == 0) {
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    if (semiPlanar) {
+                        out[uvIndex++] = u.toByte()
+                        out[uvIndex++] = v.toByte()
+                    } else {
+                        val chromaIdx = (j / 2) * (width / 2) + (i / 2)
+                        out[frameSize + chromaIdx] = u.toByte()
+                        out[frameSize + uPlaneSize + chromaIdx] = v.toByte()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fillImageFromArgb(
+        argb: IntArray,
+        width: Int,
+        height: Int,
+        image: android.media.Image
+    ) {
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+
+        val yBuf = yPlane.buffer
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+
+        val yRowStride = yPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+        val uRowStride = uPlane.rowStride
+        val uPixelStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixelStride = vPlane.pixelStride
+
+        for (j in 0 until height) {
+            for (i in 0 until width) {
+                val px = argb[j * width + i]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
+                yBuf.put(j * yRowStride + i * yPixelStride, y.toByte())
+
+                if ((j and 1) == 0 && (i and 1) == 0) {
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    val cj = j / 2
+                    val ci = i / 2
+                    uBuf.put(cj * uRowStride + ci * uPixelStride, u.toByte())
+                    vBuf.put(cj * vRowStride + ci * vPixelStride, v.toByte())
+                }
+            }
+        }
+    }
+
+    private fun drainEncoder(
+        codec: MediaCodec,
+        muxer: MediaMuxer,
+        bufferInfo: MediaCodec.BufferInfo,
+        endOfStream: Boolean,
+        trackIndexState: (Int, Boolean) -> Unit,
+        currentTrackIndex: Int,
+        isMuxerStarted: Boolean
+    ) {
+        var trackIdx = currentTrackIndex
+        var started = isMuxerStarted
+        val timeoutUs = if (endOfStream) 10_000L else 0L
+        while (true) {
+            val outputIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
+            when {
+                outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (!endOfStream) break
+                }
+
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    if (!started) {
+                        trackIdx = muxer.addTrack(codec.outputFormat)
+                        muxer.start()
+                        started = true
+                        trackIndexState(trackIdx, true)
+                    }
+                }
+
+                outputIndex >= 0 -> {
+                    val encodedData = codec.getOutputBuffer(outputIndex)
+                    if (encodedData != null && bufferInfo.size > 0 && started &&
+                        (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                    ) {
+                        encodedData.position(bufferInfo.offset)
+                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                        muxer.writeSampleData(trackIdx, encodedData, bufferInfo)
+                    }
+                    codec.releaseOutputBuffer(outputIndex, false)
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private class DramaticFramePainter(
+        private val width: Int,
+        private val height: Int,
+        private val titleLabel: String,
+        private val scenePrompt: String,
+        private val dialogue: String,
+        private val accentInt: Int,
+        private val secondaryInt: Int
+    ) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(35, 255, 210, 120)
+            strokeWidth = 1.5f
+        }
+        private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(175, 14, 16, 24)
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = Color.argb(140, 255, 184, 0)
+        }
+        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(230, 255, 184, 0)
+        }
+        private val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(18, 16, 12)
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        private val promptTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 235, 240, 250)
+            textSize = 24f
+        }
+        private val subtitleStrokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 34f
+            typeface = Typeface.DEFAULT_BOLD
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+        }
+        private val subtitleFillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 224, 110)
+            textSize = 34f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        private val timecodePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(190, 255, 255, 255)
+            textSize = 20f
+            typeface = Typeface.MONOSPACE
+        }
+
+        fun drawFrame(canvas: Canvas, progress: Float, frameIdx: Int) {
+            val zoom = 1.0f + 0.08f * progress
+            val panX = sin(progress * Math.PI * 2).toFloat() * 18f
+
+            bgPaint.shader = LinearGradient(
+                0f, 0f, width.toFloat(), height.toFloat(),
+                intArrayOf(Color.rgb(10, 12, 20), blendDark(secondaryInt), Color.rgb(8, 9, 14)),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+            canvas.save()
+            canvas.translate(width / 2f + panX, height * 0.42f)
+            canvas.scale(zoom, zoom)
+
+            val cx = cos(progress * 3.14f).toFloat() * 60f
+            val cy = sin(progress * 3.14f).toFloat() * 40f
+            glowPaint.shader = RadialGradient(
+                cx, cy, width * 0.65f,
+                intArrayOf(
+                    Color.argb(130, Color.red(accentInt), Color.green(accentInt), Color.blue(accentInt)),
+                    Color.TRANSPARENT
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, width * 0.65f, glowPaint)
+
+            for (i in -6..6) {
+                val x = i * 48f
+                canvas.drawLine(x * 0.4f, -height * 0.25f, x * 2.1f, height * 0.45f, gridPaint)
+            }
+            for (j in 0..8) {
+                val y = -120f + j * 55f
+                canvas.drawLine(-width.toFloat(), y, width.toFloat(), y, gridPaint)
+            }
+
+            particlePaint.color = Color.argb(190, 22, 24, 34)
+            canvas.drawCircle(0f, -55f, 52f, particlePaint)
+            canvas.drawRoundRect(-85f, 6f, 85f, 210f, 44f, 44f, particlePaint)
+            strokePaint.color = Color.argb(170, Color.red(accentInt), Color.green(accentInt), Color.blue(accentInt))
+            canvas.drawCircle(0f, -55f, 52f, strokePaint)
+
+            for (p in 0 until 14) {
+                val angle = p * 0.75f + progress * 4.2f
+                val px = cos(angle) * (90f + p * 14f)
+                val py = -180f + ((p * 47f + frameIdx * 4f) % 440f)
+                val alpha = (110 + (sin(progress * 6f + p) * 90)).toInt().coerceIn(40, 220)
+                particlePaint.color = Color.argb(alpha, 255, 200, 90)
+                canvas.drawCircle(px, py, (3 + (p % 4)).toFloat(), particlePaint)
+            }
+            canvas.restore()
+
+            canvas.drawRoundRect(28f, 54f, width - 28f, 122f, 18f, 18f, cardPaint)
+            canvas.drawRoundRect(28f, 54f, width - 28f, 122f, 18f, 18f, strokePaint)
+            canvas.drawRoundRect(42f, 68f, 194f, 108f, 10f, 10f, badgePaint)
+            canvas.drawText("黄果AI剧场", 56f, 96f, badgeTextPaint)
+            canvas.drawText(titleLabel.take(18), 210f, 96f, timecodePaint)
+
+            canvas.drawRoundRect(28f, height * 0.59f, width - 28f, height * 0.73f, 20f, 20f, cardPaint)
+            val snippet = scenePrompt.take(72)
+            val promptLayout = StaticLayout.Builder.obtain(
+                snippet, 0, snippet.length, promptTextPaint, width - 96
+            ).setAlignment(Layout.Alignment.ALIGN_NORMAL).setMaxLines(3).build()
+            canvas.save()
+            canvas.translate(48f, height * 0.61f)
+            promptLayout.draw(canvas)
+            canvas.restore()
+
+            if (dialogue.isNotBlank()) {
+                val cleanSub = dialogue.take(40)
+                val subStroke = StaticLayout.Builder.obtain(
+                    cleanSub, 0, cleanSub.length, subtitleStrokePaint, width - 64
+                ).setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).build()
+                val subFill = StaticLayout.Builder.obtain(
+                    cleanSub, 0, cleanSub.length, subtitleFillPaint, width - 64
+                ).setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).build()
+                canvas.save()
+                canvas.translate(32f, height * 0.78f)
+                subStroke.draw(canvas)
+                subFill.draw(canvas)
+                canvas.restore()
+            }
+
+            val barWidth = (width - 56f) * progress
+            badgePaint.alpha = 200
+            canvas.drawRoundRect(28f, height - 38f, 28f + barWidth.coerceAtLeast(12f), height - 30f, 4f, 4f, badgePaint)
+        }
+
+        private fun blendDark(c: Int): Int {
+            val r = (Color.red(c) * 0.25f).toInt().coerceIn(0, 255)
+            val g = (Color.green(c) * 0.22f).toInt().coerceIn(0, 255)
+            val b = (Color.blue(c) * 0.28f).toInt().coerceIn(0, 255)
+            return Color.rgb(r, g, b)
+        }
+    }
+}

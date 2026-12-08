@@ -1,0 +1,134 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.VideoGenerationRequest
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskStatusResult
+import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+class DashScopeWanxAdapter(
+    private val support: HttpAdapterSupport
+) : VideoModelAdapter {
+
+    override val providerType = VideoProviderType.WANX
+
+    private fun rootUrl(baseUrl: String): String =
+        support.normalizeBaseUrl(baseUrl).removeSuffix("/api/v1")
+
+    private fun authHeaders(config: VideoModelConfig, asyncSubmit: Boolean = false): Map<String, String> =
+        buildMap {
+            put("Authorization", "Bearer ${config.apiKey.trim()}")
+            if (asyncSubmit) {
+                put("X-DashScope-Async", "enable")
+            }
+        }
+
+    override suspend fun submitTask(
+        config: VideoModelConfig,
+        request: VideoGenerationRequest
+    ): VideoTaskSubmission {
+        val root = rootUrl(config.baseUrl)
+        val endpoint = "$root/api/v1/services/aigc/video-generation/video-synthesis"
+        val size = when (request.aspectRatio) {
+            "16:9" -> "1280*720"
+            "1:1" -> "960*960"
+            else -> "720*1280"
+        }
+
+        val inputObj = buildJsonObject {
+            put("prompt", request.prompt)
+            if (request.firstFrameUrl.isNotBlank()) {
+                put("img_url", request.firstFrameUrl)
+            }
+        }
+        val paramsObj = buildJsonObject {
+            put("size", size)
+            put("duration", request.durationSeconds.coerceIn(4, 10))
+            put("prompt_extend", true)
+        }
+        val body = buildJsonObject {
+            put("model", config.modelName.ifBlank { providerType.defaultModel })
+            put("input", inputObj)
+            put("parameters", paramsObj)
+        }.toString()
+
+        val resp = support.postJson(endpoint, body, authHeaders(config, asyncSubmit = true))
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "output.task_id", "task_id")
+        if (taskId.isBlank()) {
+            throw AdapterException(resp.code, "通义万相返回缺少 output.task_id", resp.body)
+        }
+        return VideoTaskSubmission(
+            taskId = taskId,
+            pollEndpointHint = "$root/api/v1/tasks/$taskId",
+            rawResponse = resp.body
+        )
+    }
+
+    override suspend fun pollStatus(
+        config: VideoModelConfig,
+        submission: VideoTaskSubmission
+    ): VideoTaskStatusResult {
+        val url = submission.pollEndpointHint.ifBlank {
+            "${rootUrl(config.baseUrl)}/api/v1/tasks/${submission.taskId}"
+        }
+        val resp = support.get(url, authHeaders(config))
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+        val status = JsonPathExtractor.firstNonBlank(
+            resp.parsedJson,
+            "output.task_status",
+            "task_status"
+        ).uppercase()
+        val videoUrl = JsonPathExtractor.firstNonBlank(
+            resp.parsedJson,
+            "output.video_url",
+            "output.results[0].url"
+        )
+        return when (status) {
+            "SUCCEEDED" -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
+                progressPercent = 100,
+                videoUrl = videoUrl,
+                rawResponse = resp.body
+            )
+
+            "FAILED", "CANCELED", "UNKNOWN" -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.FAILED,
+                errorMessage = JsonPathExtractor.firstNonBlank(
+                    resp.parsedJson,
+                    "output.message",
+                    "message"
+                ).ifBlank { "通义万相生成失败" },
+                rawResponse = resp.body
+            )
+
+            "PENDING" -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.PENDING,
+                progressPercent = 15,
+                rawResponse = resp.body
+            )
+
+            else -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.PROCESSING,
+                progressPercent = 55,
+                rawResponse = resp.body
+            )
+        }
+    }
+
+    override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
+        val url = "${rootUrl(config.baseUrl)}/api/v1/tasks/probe_test_id"
+        return support.probeEndpoint(url, authHeaders(config))
+    }
+}

@@ -1,0 +1,1158 @@
+package com.huangguo.drama.ui.workbench
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import com.huangguo.drama.ui.components.HuangguoIcons
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.huangguo.drama.data.remote.ScriptGenerationOutput
+import com.huangguo.drama.domain.model.CameraMovement
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.ui.components.MangoGradientButton
+import com.huangguo.drama.ui.components.ShotStatusBadge
+import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+@Composable
+fun ProjectStudioScreen(
+    project: DramaProject,
+    characters: List<CharacterAsset>,
+    episodes: List<Episode>,
+    allShots: List<StoryboardShot>,
+    videoConfigs: List<VideoModelConfig>,
+    onBack: () -> Unit,
+    onGenerateScript: suspend (premise: String, epCount: Int, shotsPerEp: Int) -> ScriptGenerationOutput,
+    onSaveCharacter: (CharacterAsset) -> Unit,
+    onDeleteCharacter: (String) -> Unit,
+    onSaveShot: (StoryboardShot) -> Unit,
+    onDeleteShot: (String) -> Unit,
+    onGenerateShotVideo: suspend (String) -> Result<StoryboardShot>,
+    onBatchGenerateEpisode: suspend (String) -> Pair<Int, Int>,
+    onAssembleEpisode: suspend (episodeId: String, onProgress: (Int) -> Unit) -> Result<String>,
+    onPublishToTheater: suspend (episodeId: String) -> Result<Unit>,
+    onSpeakDialogue: (String) -> Unit,
+    onGoToModelHub: () -> Unit,
+    onOpenTheater: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
+    val tabs = listOf("剧本拆解", "角色资产", "分镜出片", "合成发布")
+
+    var selectedEpisodeId by remember(episodes) {
+        mutableStateOf(episodes.firstOrNull()?.id.orEmpty())
+    }
+    LaunchedEffect(episodes) {
+        if (selectedEpisodeId.isBlank() || episodes.none { it.id == selectedEpisodeId }) {
+            selectedEpisodeId = episodes.firstOrNull()?.id.orEmpty()
+        }
+    }
+
+    var previewClipFiles by remember { mutableStateOf<List<String>?>(null) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(HuangguoColors.ObsidianBg)
+    ) {
+        // Top Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    tint = HuangguoColors.TextPrimary
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = project.title,
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val defaultBadge = VideoProviderType.entries
+                    .firstOrNull { it.id == project.defaultProviderId }?.displayName ?: project.defaultProviderId
+                Text(
+                    text = "${project.genre.label} · ${project.aspectRatio} · $defaultBadge",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = "模型设置",
+                color = HuangguoColors.MangoGold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF281E06))
+                    .clickable { onGoToModelHub() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+
+        if (!statusBanner.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF201A07))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = statusBanner.orEmpty(),
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "关闭",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { statusBanner = null }
+                )
+            }
+        }
+
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = HuangguoColors.SurfaceDark,
+            contentColor = HuangguoColors.MangoGold,
+            indicator = { positions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
+                    color = HuangguoColors.MangoGold
+                )
+            }
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = {
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selectedTab == idx) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
+                        )
+                    }
+                )
+            }
+        }
+
+        when (selectedTab) {
+            0 -> ScriptAndAiSplitTab(
+                project = project,
+                episodes = episodes,
+                onGenerate = { premise, epCount, shotsPerEp ->
+                    scope.launch {
+                        val out = onGenerateScript(premise, epCount, shotsPerEp)
+                        statusBanner = out.note
+                        out.episodes.firstOrNull()?.let { selectedEpisodeId = it.id }
+                    }
+                },
+                onJumpToStoryboard = { epId ->
+                    selectedEpisodeId = epId
+                    selectedTab = 2
+                }
+            )
+
+            1 -> CharacterAssetsTab(
+                projectId = project.id,
+                characters = characters,
+                onSaveCharacter = onSaveCharacter,
+                onDeleteCharacter = onDeleteCharacter
+            )
+
+            2 -> StoryboardPipelineTab(
+                project = project,
+                episodes = episodes,
+                selectedEpisodeId = selectedEpisodeId,
+                onSelectEpisode = { selectedEpisodeId = it },
+                shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
+                characters = characters,
+                videoConfigs = videoConfigs,
+                onSaveShot = onSaveShot,
+                onDeleteShot = onDeleteShot,
+                onGenerateShot = { shotId ->
+                    scope.launch {
+                        val res = onGenerateShotVideo(shotId)
+                        statusBanner = res.fold(
+                            onSuccess = { "镜 #${it.shotIndex} 视频生成成功！" },
+                            onFailure = { "生成失败：${it.message}" }
+                        )
+                    }
+                },
+                onBatchGenerate = { epId ->
+                    scope.launch {
+                        statusBanner = "正在批量调度本集分镜视频任务..."
+                        val (ok, fail) = onBatchGenerateEpisode(epId)
+                        statusBanner = "批量生成结束：成功 $ok 镜，失败 $fail 镜"
+                    }
+                },
+                onPreviewShot = { path -> previewClipFiles = listOf(path) },
+                onSpeakDialogue = onSpeakDialogue
+            )
+
+            3 -> AssembleAndPublishTab(
+                episodes = episodes,
+                selectedEpisodeId = selectedEpisodeId,
+                onSelectEpisode = { selectedEpisodeId = it },
+                shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
+                onPreviewSequence = { paths -> previewClipFiles = paths },
+                onAssemble = { epId, setProgress ->
+                    scope.launch {
+                        val res = onAssembleEpisode(epId, setProgress)
+                        statusBanner = res.fold(
+                            onSuccess = { "单集 MP4 已合成并保存到系统 Movies/HuangguoDrama！" },
+                            onFailure = { "合成失败：${it.message}" }
+                        )
+                    }
+                },
+                onPublish = { epId ->
+                    scope.launch {
+                        val res = onPublishToTheater(epId)
+                        statusBanner = res.fold(
+                            onSuccess = { "已发布到「黄果剧场」，现在即可全屏刷剧观看！" },
+                            onFailure = { "发布失败：${it.message}" }
+                        )
+                    }
+                },
+                onOpenTheater = onOpenTheater
+            )
+        }
+    }
+
+    previewClipFiles?.let { files ->
+        VideoSequencePreviewDialog(
+            videoPaths = files,
+            onDismiss = { previewClipFiles = null }
+        )
+    }
+}
+
+@Composable
+private fun ScriptAndAiSplitTab(
+    project: DramaProject,
+    episodes: List<Episode>,
+    onGenerate: (String, Int, Int) -> Unit,
+    onJumpToStoryboard: (String) -> Unit
+) {
+    var premise by remember(project.id) { mutableStateOf(project.logline) }
+    var epCount by remember { mutableIntStateOf(2) }
+    var shotsPerEp by remember { mutableIntStateOf(4) }
+    var isGenerating by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "AI 剧本大纲与自动分镜拆解",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                OutlinedTextField(
+                    value = premise,
+                    onValueChange = { premise = it },
+                    label = { Text("输入故事核心爽点 / 反转设定") },
+                    minLines = 3,
+                    colors = studioFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("生成集数：$epCount 集", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1, 2, 3, 4).forEach { n ->
+                            ChipButton(label = "${n}集", selected = epCount == n) { epCount = n }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("每集分镜：$shotsPerEp 镜", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(3, 4, 5, 6).forEach { n ->
+                            ChipButton(label = "${n}镜", selected = shotsPerEp == n) { shotsPerEp = n }
+                        }
+                    }
+                }
+                MangoGradientButton(
+                    text = if (isGenerating) "正在生成分镜..." else "AI 一键拆解剧本与分镜",
+                    enabled = !isGenerating,
+                    onClick = {
+                        isGenerating = true
+                        onGenerate(premise, epCount, shotsPerEp)
+                        isGenerating = false
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = HuangguoIcons.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFF1A1000),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Text(
+                text = "已生成剧集 (${episodes.size})",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        items(episodes, key = { it.id }) { ep ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                    .clickable { onJumpToStoryboard(ep.id) }
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = ep.title,
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "去生成分镜 >",
+                        color = HuangguoColors.SkyProcessing,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(text = ep.synopsis, color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                if (ep.hookEnding.isNotBlank()) {
+                    Text(
+                        text = "卡点悬念：${ep.hookEnding}",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterAssetsTab(
+    projectId: String,
+    characters: List<CharacterAsset>,
+    onSaveCharacter: (CharacterAsset) -> Unit,
+    onDeleteCharacter: (String) -> Unit
+) {
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "角色一致性锁定库",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "绑定外貌锚点与参考图，调用可灵/Seedance/海螺时自动注入防止串脸",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                MangoGradientButton(
+                    text = "添加角色",
+                    onClick = { showAddDialog = true },
+                    icon = {
+                        Icon(
+                            imageVector = HuangguoIcons.PersonAdd,
+                            contentDescription = null,
+                            tint = Color(0xFF1A1000),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+            }
+        }
+
+        items(characters, key = { it.id }) { char ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color(char.accentColor)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = char.name.take(1),
+                        color = Color(0xFF1A1000),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(char.name, color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = char.roleTag,
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF281E06))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text("外貌锚点：${char.appearancePrompt}", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    Text("服饰造型：${char.wardrobePrompt}", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                    if (char.referenceImageUrl.isNotBlank()) {
+                        Text("参考图：${char.referenceImageUrl}", color = HuangguoColors.SkyProcessing, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                IconButton(onClick = { onDeleteCharacter(char.id) }) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = HuangguoColors.TextMuted)
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        var name by remember { mutableStateOf("") }
+        var roleTag by remember { mutableStateOf("主角") }
+        var appearance by remember { mutableStateOf("") }
+        var wardrobe by remember { mutableStateOf("") }
+        var refUrl by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            containerColor = HuangguoColors.SurfaceDark,
+            title = { Text("新建角色一致性卡片", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("角色名") }, singleLine = true, colors = studioFieldColors())
+                    OutlinedTextField(value = roleTag, onValueChange = { roleTag = it }, label = { Text("角色定位 (如：男主/反派)") }, singleLine = true, colors = studioFieldColors())
+                    OutlinedTextField(value = appearance, onValueChange = { appearance = it }, label = { Text("外貌特征锚点 (脸型/发型/气质)") }, minLines = 2, colors = studioFieldColors())
+                    OutlinedTextField(value = wardrobe, onValueChange = { wardrobe = it }, label = { Text("固定服饰描述") }, singleLine = true, colors = studioFieldColors())
+                    OutlinedTextField(value = refUrl, onValueChange = { refUrl = it }, label = { Text("角色参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (name.isNotBlank()) {
+                        onSaveCharacter(
+                            CharacterAsset(
+                                id = "char_${UUID.randomUUID().toString().take(8)}",
+                                projectId = projectId,
+                                name = name.trim(),
+                                roleTag = roleTag.trim(),
+                                appearancePrompt = appearance.ifBlank { "高颜值东亚角色，轮廓清晰" },
+                                wardrobePrompt = wardrobe.ifBlank { "精致现代服装" },
+                                referenceImageUrl = refUrl.trim()
+                            )
+                        )
+                    }
+                    showAddDialog = false
+                }) {
+                    Text("保存角色", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("取消", color = HuangguoColors.TextSecondary) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun StoryboardPipelineTab(
+    project: DramaProject,
+    episodes: List<Episode>,
+    selectedEpisodeId: String,
+    onSelectEpisode: (String) -> Unit,
+    shots: List<StoryboardShot>,
+    characters: List<CharacterAsset>,
+    videoConfigs: List<VideoModelConfig>,
+    onSaveShot: (StoryboardShot) -> Unit,
+    onDeleteShot: (String) -> Unit,
+    onGenerateShot: (String) -> Unit,
+    onBatchGenerate: (String) -> Unit,
+    onPreviewShot: (String) -> Unit,
+    onSpeakDialogue: (String) -> Unit
+) {
+    var editingShot by remember { mutableStateOf<StoryboardShot?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Episode Picker Strip
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(episodes, key = { it.id }) { ep ->
+                    ChipButton(
+                        label = "第${ep.episodeNumber}集",
+                        selected = ep.id == selectedEpisodeId
+                    ) { onSelectEpisode(ep.id) }
+                }
+            }
+        }
+
+        // Batch Actions
+        if (selectedEpisodeId.isNotBlank()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MangoGradientButton(
+                        text = "一键生成本集 (${shots.size}镜)",
+                        onClick = { onBatchGenerate(selectedEpisodeId) },
+                        icon = {
+                            Icon(
+                                imageVector = HuangguoIcons.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color(0xFF1A1000),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                            .clickable {
+                                val nextIndex = (shots.maxOfOrNull { it.shotIndex } ?: 0) + 1
+                                editingShot = StoryboardShot(
+                                    id = "shot_${UUID.randomUUID().toString().take(8)}",
+                                    episodeId = selectedEpisodeId,
+                                    projectId = project.id,
+                                    shotIndex = nextIndex,
+                                    visualPrompt = "",
+                                    dialogue = "",
+                                    providerId = project.defaultProviderId
+                                )
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("加镜头", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        items(shots, key = { it.id }) { shot ->
+            val providerCfg = videoConfigs.firstOrNull { it.providerType.id == shot.providerId }
+            val providerBadge = providerCfg?.providerType?.shortBadge ?: shot.providerId
+            val isBusy = shot.status in listOf(ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "镜 #${shot.shotIndex}",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "${shot.scale.label} · ${shot.cameraMovement.label} · ${shot.durationSeconds}s",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    ShotStatusBadge(status = shot.status, progressPercent = shot.progressPercent)
+                }
+
+                if (isBusy) {
+                    LinearProgressIndicator(
+                        progress = { (shot.progressPercent / 100f).coerceIn(0.05f, 1f) },
+                        color = HuangguoColors.MangoGold,
+                        trackColor = HuangguoColors.SurfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                }
+
+                Text(
+                    text = shot.visualPrompt,
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+                if (shot.dialogue.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(HuangguoColors.SurfaceDark)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = shot.dialogue,
+                            color = Color(0xFFFDE68A),
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { onSpeakDialogue(shot.dialogue) },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = HuangguoIcons.RecordVoiceOver,
+                                contentDescription = "试听台词",
+                                tint = HuangguoColors.MangoGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Inline provider selector row
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(VideoProviderType.entries) { p ->
+                        val active = shot.providerId == p.id
+                        val cfg = videoConfigs.firstOrNull { it.providerType == p }
+                        val ready = cfg?.isReadyForRemote() == true
+                        Text(
+                            text = if (ready) p.shortBadge else "${p.shortBadge}(未配Key)",
+                            color = when {
+                                active -> Color(0xFF1A1000)
+                                ready -> HuangguoColors.TextSecondary
+                                else -> HuangguoColors.TextMuted
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable { onSaveShot(shot.copy(providerId = p.id)) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (shot.errorMessage.isNotBlank()) {
+                    Text(
+                        text = "提示：${shot.errorMessage}",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 11.sp
+                    )
+                }
+
+                // Action Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val hasVideo = shot.localVideoPath.isNotBlank() && File(shot.localVideoPath).exists()
+                    if (hasVideo) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF064E3B))
+                                .clickable { onPreviewShot(shot.localVideoPath) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = HuangguoColors.EmeraldDone, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("预览", color = HuangguoColors.EmeraldDone, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isBusy) HuangguoColors.SurfaceElevated else Color(0xFF281E06))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isBusy) { onGenerateShot(shot.id) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(color = HuangguoColors.MangoGold, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("生成中...", color = HuangguoColors.MangoGold, fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (hasVideo) "用 $providerBadge 重绘" else "用 $providerBadge 生成",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "编辑",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .clickable { editingShot = shot }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                    IconButton(onClick = { onDeleteShot(shot.id) }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "删除分镜", tint = HuangguoColors.TextMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    editingShot?.let { target ->
+        EditShotDialog(
+            shot = target,
+            characters = characters,
+            onDismiss = { editingShot = null },
+            onSave = { updated ->
+                onSaveShot(updated)
+                editingShot = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun AssembleAndPublishTab(
+    episodes: List<Episode>,
+    selectedEpisodeId: String,
+    onSelectEpisode: (String) -> Unit,
+    shots: List<StoryboardShot>,
+    onPreviewSequence: (List<String>) -> Unit,
+    onAssemble: (episodeId: String, onProgress: (Int) -> Unit) -> Unit,
+    onPublish: (episodeId: String) -> Unit,
+    onOpenTheater: () -> Unit
+) {
+    val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
+    val readyClips = shots.filter { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() && File(it.localVideoPath).exists() }
+    var mergeProgress by remember { mutableIntStateOf(0) }
+    var isMerging by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(episodes, key = { it.id }) { ep ->
+                    ChipButton("第${ep.episodeNumber}集", ep.id == selectedEpisodeId) { onSelectEpisode(ep.id) }
+                }
+            }
+        }
+
+        if (currentEp != null) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(currentEp.title, color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "已就绪分镜：${readyClips.size} / ${shots.size} 镜（支持跨模型混剪，如可灵+Seedance）",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+
+                    if (isMerging || mergeProgress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { (mergeProgress / 100f).coerceIn(0f, 1f) },
+                            color = HuangguoColors.MangoGold,
+                            trackColor = HuangguoColors.SurfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(HuangguoColors.SurfaceElevated)
+                                .clickable(enabled = readyClips.isNotEmpty()) {
+                                    onPreviewSequence(readyClips.map { it.localVideoPath })
+                                }
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(HuangguoIcons.VideoLibrary, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("时间轴连播预演", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF281E06))
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                .clickable(enabled = readyClips.isNotEmpty() && !isMerging) {
+                                    isMerging = true
+                                    onAssemble(currentEp.id) { pct ->
+                                        mergeProgress = pct
+                                        if (pct >= 100) isMerging = false
+                                    }
+                                }
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("合成导出 MP4", color = HuangguoColors.MangoGold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (currentEp.exportedVideoPath.isNotBlank() && File(currentEp.exportedVideoPath).exists()) {
+                        Text(
+                            text = "已导出成片：${File(currentEp.exportedVideoPath).name}",
+                            color = HuangguoColors.EmeraldDone,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    MangoGradientButton(
+                        text = "发布到黄果剧场（立即刷剧观看）",
+                        enabled = readyClips.isNotEmpty(),
+                        onClick = { onPublish(currentEp.id) },
+                        icon = {
+                            Icon(HuangguoIcons.Publish, contentDescription = null, tint = Color(0xFF1A1000), modifier = Modifier.size(18.dp))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    TextButton(onClick = onOpenTheater, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text("前往黄果剧场查看作品 >", color = HuangguoColors.MangoGold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditShotDialog(
+    shot: StoryboardShot,
+    characters: List<CharacterAsset>,
+    onDismiss: () -> Unit,
+    onSave: (StoryboardShot) -> Unit
+) {
+    var visualPrompt by remember { mutableStateOf(shot.visualPrompt) }
+    var dialogue by remember { mutableStateOf(shot.dialogue) }
+    var firstFrameUrl by remember { mutableStateOf(shot.firstFrameUrl) }
+    var camera by remember { mutableStateOf(shot.cameraMovement) }
+    var scale by remember { mutableStateOf(shot.scale) }
+    var duration by remember { mutableIntStateOf(shot.durationSeconds) }
+    var selectedCharIds by remember { mutableStateOf(shot.characterIds.toSet()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HuangguoColors.SurfaceDark,
+        title = { Text("编辑镜 #${shot.shotIndex}", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors())
+                OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("字幕台词") }, singleLine = true, colors = studioFieldColors())
+                OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors())
+                Text("景别与运镜", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ShotScale.entries) { s ->
+                        ChipButton(s.label, scale == s) { scale = s }
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(CameraMovement.entries) { c ->
+                        ChipButton(c.label, camera == c) { camera = c }
+                    }
+                }
+                if (characters.isNotEmpty()) {
+                    Text("出场角色一致性绑定", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(characters) { ch ->
+                            val picked = ch.id in selectedCharIds
+                            ChipButton(ch.name, picked) {
+                                selectedCharIds = if (picked) selectedCharIds - ch.id else selectedCharIds + ch.id
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("时长：", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    listOf(5, 6, 8, 10).forEach { sec ->
+                        ChipButton("${sec}s", duration == sec) { duration = sec }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(
+                    shot.copy(
+                        visualPrompt = visualPrompt,
+                        dialogue = dialogue,
+                        firstFrameUrl = firstFrameUrl,
+                        cameraMovement = camera,
+                        scale = scale,
+                        durationSeconds = duration,
+                        characterIds = selectedCharIds.toList()
+                    )
+                )
+            }) {
+                Text("保存", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+        }
+    )
+}
+
+@Composable
+private fun VideoSequencePreviewDialog(
+    videoPaths: List<String>,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val player = remember(videoPaths) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItems(videoPaths.map { MediaItem.fromUri(Uri.fromFile(File(it))) })
+            repeatMode = Player.REPEAT_MODE_ALL
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(HuangguoColors.SurfaceDark)
+                .padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "分镜预演 (${videoPaths.size} 段连播)",
+                color = HuangguoColors.MangoGold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = true
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(9f / 16f)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(onClick = onDismiss) {
+                Text("关闭预演", color = HuangguoColors.TextPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChipButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun studioFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = HuangguoColors.MangoGold,
+    unfocusedBorderColor = HuangguoColors.BorderSubtle,
+    focusedLabelColor = HuangguoColors.MangoGold,
+    unfocusedLabelColor = HuangguoColors.TextSecondary,
+    focusedTextColor = HuangguoColors.TextPrimary,
+    unfocusedTextColor = HuangguoColors.TextPrimary,
+    cursorColor = HuangguoColors.MangoGold
+)

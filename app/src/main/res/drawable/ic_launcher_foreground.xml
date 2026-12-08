@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Film slate / vertical screen outline -->
+    <path
+        android:fillColor="#1A0A0B0F"
+        android:pathData="M34,26 C30.69,26 28,28.69 28,32 L28,76 C28,79.31 30.69,82 34,82 L74,82 C77.31,82 80,79.31 80,76 L80,32 C80,28.69 77.31,26 74,26 Z" />
+    <!-- Crisp Play + Sparkle emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45,39 L45,69 L69,54 Z" />
+    <path
+        android:fillColor="#FFF3C4"
+        android:pathData="M73,28 L75,33 L80,35 L75,37 L73,42 L71,37 L66,35 L71,33 Z" />
+</vector>

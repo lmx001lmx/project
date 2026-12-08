@@ -1,0 +1,252 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.data.local.DramaDao
+import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.TaskLogEntry
+import com.huangguo.drama.domain.model.VideoGenerationRequest
+import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+class VideoGenerationCoordinator(
+    private val dao: DramaDao,
+    private val configStore: SecureConfigStore,
+    private val adapterRegistry: VideoModelAdapterRegistry,
+    private val httpClient: OkHttpClient,
+    private val shotsDir: File
+) {
+
+    fun composeConsistencyPrompt(
+        project: DramaProject,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>
+    ): String {
+        val shotChars = characters.filter { it.id in shot.characterIds }
+        val charAnchor = if (shotChars.isNotEmpty()) {
+            "【角色一致性锁定】" + shotChars.joinToString("；") {
+                "${it.name}(${it.appearancePrompt}，服饰：${it.wardrobePrompt})"
+            }
+        } else {
+            ""
+        }
+        return buildString {
+            append(shot.visualPrompt.trim())
+            if (charAnchor.isNotBlank()) {
+                append("。")
+                append(charAnchor)
+            }
+            append("。运镜：${shot.cameraMovement.label}(${shot.cameraMovement.promptHint})")
+            append("，景别：${shot.scale.label}，氛围：${shot.emotionMood}")
+            if (project.visualStyle.isNotBlank()) {
+                append("，画风：${project.visualStyle}")
+            }
+        }
+    }
+
+    suspend fun generateShot(shotId: String): Result<StoryboardShot> {
+        val shotEntity = dao.getShot(shotId)
+            ?: return Result.failure(IllegalArgumentException("未找到分镜 $shotId"))
+        val shot = shotEntity.toDomain()
+        val project = dao.getProject(shot.projectId)?.toDomain()
+            ?: return Result.failure(IllegalArgumentException("未找到所属短剧项目"))
+        val characters = dao.getCharacters(project.id).map { it.toDomain() }
+
+        val config = configStore.getProviderConfig(shot.providerId)
+        if (!config.isReadyForRemote()) {
+            val errMsg = "${config.providerType.displayName} 未配置 API Key，请前往「模型与我」填写或切换为本地演练引擎"
+            val failed = shot.copy(status = ShotStatus.FAILED, errorMessage = errMsg, updatedAt = System.currentTimeMillis())
+            dao.upsertShot(failed.toEntity())
+            logEvent(config.providerType.displayName, shotId, "VALIDATE", 0, false, errMsg)
+            return Result.failure(IllegalStateException(errMsg))
+        }
+
+        val adapter = adapterRegistry.get(config.providerType)
+        val firstFrame = shot.firstFrameUrl.ifBlank {
+            characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl.orEmpty()
+        }
+        val request = VideoGenerationRequest(
+            shotId = shot.id,
+            prompt = composeConsistencyPrompt(project, shot, characters),
+            aspectRatio = project.aspectRatio,
+            durationSeconds = shot.durationSeconds,
+            resolution = config.defaultResolution,
+            firstFrameUrl = firstFrame,
+            lastFrameUrl = shot.lastFrameUrl,
+            dialogueOverlay = shot.dialogue,
+            shotLabel = "镜${shot.shotIndex} · ${shot.scale.label} · ${shot.cameraMovement.label}",
+            accentColor = project.coverColorStart,
+            secondaryColor = project.coverColorEnd
+        )
+
+        var current = shot.copy(
+            status = ShotStatus.SUBMITTING,
+            progressPercent = 10,
+            errorMessage = "",
+            modelName = config.modelName,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(current.toEntity())
+
+        return try {
+            val submission = adapter.submitTask(config, request)
+            logEvent(
+                providerName = config.providerType.displayName,
+                shotId = shotId,
+                action = "SUBMIT",
+                httpCode = 200,
+                success = true,
+                message = "任务已提交 taskId=${submission.taskId}",
+                rawSnippet = submission.rawResponse
+            )
+
+            current = current.copy(
+                status = ShotStatus.POLLING,
+                progressPercent = 25,
+                remoteTaskId = submission.taskId,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertShot(current.toEntity())
+
+            var finalVideoUrl = submission.immediateVideoUrl
+            if (finalVideoUrl.isBlank()) {
+                var attempt = 0
+                while (attempt < config.maxPollAttempts) {
+                    attempt++
+                    val pollResult = adapter.pollStatus(config, submission)
+                    when (pollResult.phase) {
+                        RemoteTaskPhase.SUCCEEDED -> {
+                            finalVideoUrl = pollResult.videoUrl
+                            logEvent(
+                                providerName = config.providerType.displayName,
+                                shotId = shotId,
+                                action = "POLL",
+                                httpCode = 200,
+                                success = true,
+                                message = "云端渲染完成(第${attempt}次轮询)",
+                                rawSnippet = pollResult.rawResponse
+                            )
+                            break
+                        }
+
+                        RemoteTaskPhase.FAILED -> {
+                            throw AdapterException(500, pollResult.errorMessage, pollResult.rawResponse)
+                        }
+
+                        RemoteTaskPhase.PENDING, RemoteTaskPhase.PROCESSING -> {
+                            current = current.copy(
+                                progressPercent = pollResult.progressPercent.coerceIn(25, 90),
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            dao.upsertShot(current.toEntity())
+                            delay(config.pollIntervalMs.coerceAtLeast(800L))
+                        }
+                    }
+                }
+            }
+
+            if (finalVideoUrl.isBlank()) {
+                throw IllegalStateException("轮询超时或未返回视频地址")
+            }
+
+            val localFile = if (config.providerType == VideoProviderType.LOCAL_DEMO || finalVideoUrl.startsWith("/")) {
+                File(finalVideoUrl.removePrefix("file://"))
+            } else {
+                current = current.copy(
+                    status = ShotStatus.DOWNLOADING,
+                    progressPercent = 92,
+                    remoteVideoUrl = finalVideoUrl,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertShot(current.toEntity())
+                downloadMp4ToLocal(finalVideoUrl, shot.id)
+            }
+
+            val done = current.copy(
+                status = ShotStatus.COMPLETED,
+                progressPercent = 100,
+                remoteVideoUrl = finalVideoUrl,
+                localVideoPath = localFile.absolutePath,
+                errorMessage = "",
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertShot(done.toEntity())
+            logEvent(
+                providerName = config.providerType.displayName,
+                shotId = shotId,
+                action = "COMPLETE",
+                httpCode = 200,
+                success = true,
+                message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB)"
+            )
+            Result.success(done)
+        } catch (e: Exception) {
+            val httpCode = (e as? AdapterException)?.httpCode ?: 0
+            val raw = (e as? AdapterException)?.rawBody.orEmpty()
+            val msg = e.message ?: "视频生成异常"
+            val failed = current.copy(
+                status = ShotStatus.FAILED,
+                progressPercent = 0,
+                errorMessage = msg,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertShot(failed.toEntity())
+            logEvent(config.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun downloadMp4ToLocal(url: String, shotId: String): File = withContext(Dispatchers.IO) {
+        if (!shotsDir.exists()) shotsDir.mkdirs()
+        val dest = File(shotsDir, "shot_${shotId}_${System.currentTimeMillis()}.mp4")
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw AdapterException(resp.code, "下载视频失败 HTTP ${resp.code}")
+            }
+            val body = resp.body ?: throw IllegalStateException("视频响应体为空")
+            FileOutputStream(dest).use { out ->
+                body.byteStream().use { input ->
+                    input.copyTo(out)
+                }
+            }
+        }
+        dest
+    }
+
+    private suspend fun logEvent(
+        providerName: String,
+        shotId: String,
+        action: String,
+        httpCode: Int,
+        success: Boolean,
+        message: String,
+        rawSnippet: String = ""
+    ) {
+        dao.insertTaskLog(
+            TaskLogEntry(
+                id = UUID.randomUUID().toString(),
+                timestamp = System.currentTimeMillis(),
+                providerName = providerName,
+                shotId = shotId,
+                action = action,
+                httpCode = httpCode,
+                success = success,
+                message = message,
+                rawSnippet = rawSnippet.take(500)
+            ).toEntity()
+        )
+    }
+}

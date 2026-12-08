@@ -1,0 +1,195 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.CustomApiTemplate
+import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.VideoGenerationRequest
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class VideoModelAdaptersTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var support: HttpAdapterSupport
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        support = HttpAdapterSupport(OkHttpClient())
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    @Test
+    fun `volcengine seedance submits first frame and polls video url`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"cgt-seed-101"}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"cgt-seed-101","status":"succeeded","content":{"video_url":"https://tos.example.com/a.mp4"}}"""
+            )
+        )
+
+        val adapter = VolcengineSeedanceAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.SEEDANCE,
+            baseUrl = server.url("/api/v3").toString(),
+            modelName = "doubao-seedance-1-0-pro-250528",
+            apiKey = "volc_key_123"
+        )
+        val req = VideoGenerationRequest(
+            shotId = "s1",
+            prompt = "暴雨霓虹夜",
+            aspectRatio = "9:16",
+            durationSeconds = 5,
+            firstFrameUrl = "https://img.example.com/first.jpg"
+        )
+
+        val sub = adapter.submitTask(cfg, req)
+        assertEquals("cgt-seed-101", sub.taskId)
+
+        val recordedSubmit = server.takeRequest()
+        assertEquals("/api/v3/contents/generations/tasks", recordedSubmit.path)
+        assertEquals("Bearer volc_key_123", recordedSubmit.getHeader("Authorization"))
+        val submitBody = recordedSubmit.body.readUtf8()
+        assertTrue(submitBody.contains("first_frame"))
+        assertTrue(submitBody.contains("9:16"))
+
+        val status = adapter.pollStatus(cfg, sub)
+        assertEquals(RemoteTaskPhase.SUCCEEDED, status.phase)
+        assertEquals("https://tos.example.com/a.mp4", status.videoUrl)
+    }
+
+    @Test
+    fun `kling signs JWT when access and secret keys provided and parses video url`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"code":0,"message":"success","data":{"task_id":"kling_88","task_status":"submitted"}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"code":0,"data":{"task_id":"kling_88","task_status":"succeed","task_result":{"videos":[{"url":"https://kling.example.com/v.mp4"}]}}}"""
+            )
+        )
+
+        val adapter = KlingVideoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.KLING,
+            baseUrl = server.url("").toString(),
+            apiKey = "ak_test",
+            secondaryKey = "sk_secret_test"
+        )
+        val sub = adapter.submitTask(
+            cfg,
+            VideoGenerationRequest(shotId = "s2", prompt = "剑气冲霄", aspectRatio = "9:16", durationSeconds = 5)
+        )
+        assertEquals("kling_88", sub.taskId)
+
+        val req1 = server.takeRequest()
+        assertEquals("/v1/videos/text2video", req1.path)
+        val authHeader = req1.getHeader("Authorization").orEmpty()
+        assertTrue(authHeader.startsWith("Bearer "))
+        // JWT has 3 dot-separated parts
+        assertEquals(3, authHeader.removePrefix("Bearer ").split(".").size)
+
+        val status = adapter.pollStatus(cfg, sub)
+        assertEquals(RemoteTaskPhase.SUCCEEDED, status.phase)
+        assertEquals("https://kling.example.com/v.mp4", status.videoUrl)
+    }
+
+    @Test
+    fun `minimax hailuo retrieves download url via file_id fallback`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"task_id":"mm_55","base_resp":{"status_code":0}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"task_id":"mm_55","status":"Success","file_id":"f_900"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"file":{"download_url":"https://mm.example.com/dl.mp4"}}"""))
+
+        val adapter = MiniMaxHailuoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.HAILUO,
+            baseUrl = server.url("").toString(),
+            apiKey = "mm_key"
+        )
+        val sub = adapter.submitTask(cfg, VideoGenerationRequest(shotId = "s3", prompt = "反转打脸"))
+        val res = adapter.pollStatus(cfg, sub)
+
+        assertEquals(RemoteTaskPhase.SUCCEEDED, res.phase)
+        assertEquals("https://mm.example.com/dl.mp4", res.videoUrl)
+    }
+
+    @Test
+    fun `dashscope wanx sends async header and vertical 720x1280 size`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"output":{"task_id":"wan_1","task_status":"PENDING"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"output":{"task_id":"wan_1","task_status":"SUCCEEDED","video_url":"https://oss.example.com/wan.mp4"}}"""))
+
+        val adapter = DashScopeWanxAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.WANX,
+            baseUrl = server.url("").toString(),
+            apiKey = "sk-dash"
+        )
+        val sub = adapter.submitTask(cfg, VideoGenerationRequest(shotId = "s4", prompt = "长安夜灯", aspectRatio = "9:16"))
+        val submitReq = server.takeRequest()
+        assertEquals("enable", submitReq.getHeader("X-DashScope-Async"))
+        assertTrue(submitReq.body.readUtf8().contains("720*1280"))
+
+        val res = adapter.pollStatus(cfg, sub)
+        assertEquals(RemoteTaskPhase.SUCCEEDED, res.phase)
+        assertEquals("https://oss.example.com/wan.mp4", res.videoUrl)
+    }
+
+    @Test
+    fun `runway and custom rest adapters parse custom paths accurately`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"rw_7"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"rw_7","status":"SUCCEEDED","output":["https://rw.example.com/7.mp4"]}"""))
+
+        val runway = RunwayVideoAdapter(support)
+        val rwCfg = VideoModelConfig(
+            providerType = VideoProviderType.RUNWAY,
+            baseUrl = server.url("").toString(),
+            apiKey = "rw_token"
+        )
+        val rwSub = runway.submitTask(rwCfg, VideoGenerationRequest(shotId = "s5", prompt = "末世方舟"))
+        val rwReq = server.takeRequest()
+        assertEquals("2024-11-06", rwReq.getHeader("X-Runway-Version"))
+        assertEquals("https://rw.example.com/7.mp4", runway.pollStatus(rwCfg, rwSub).videoUrl)
+
+        // Custom REST
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"job":{"uid":"relay_9"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"job":{"state":"done","result":{"mp4":"https://relay.example.com/9.mp4"}}}"""))
+
+        val custom = CustomRestVideoAdapter(support)
+        val cCfg = VideoModelConfig(
+            providerType = VideoProviderType.CUSTOM_REST,
+            baseUrl = server.url("").toString(),
+            apiKey = "relay_key",
+            customTemplate = CustomApiTemplate(
+                submitPath = "/api/gen",
+                pollPathTemplate = "/api/status/{{task_id}}",
+                taskIdPath = "job.uid",
+                statusPath = "job.state",
+                successValues = "done,succeeded",
+                videoUrlPath = "job.result.mp4"
+            )
+        )
+        val cSub = custom.submitTask(cCfg, VideoGenerationRequest(shotId = "s6", prompt = "Sora测试"))
+        assertEquals("relay_9", cSub.taskId)
+        val cPoll = custom.pollStatus(cCfg, cSub)
+        assertEquals(RemoteTaskPhase.SUCCEEDED, cPoll.phase)
+        assertEquals("https://relay.example.com/9.mp4", cPoll.videoUrl)
+    }
+}
