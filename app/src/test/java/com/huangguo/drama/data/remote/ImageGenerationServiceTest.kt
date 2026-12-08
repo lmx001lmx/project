@@ -100,6 +100,56 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun `openai compat includes image and image_urls when referenceImageUrls provided`() = runTest {
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x05, 0x06, 0x07, 0x08
+        )
+        val imageDownloadUrl = server.url("/cdn/keyframe_ref.png").toString()
+        val ref1 = "https://img.cdn.example.com/char_lead_01.png"
+        val ref2 = "https://img.cdn.example.com/scene_rooftop_02.png"
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"data":[{"url":"$imageDownloadUrl"}]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            modelName = "doubao-seedream-3-0-t2i-250415",
+            apiKey = "sk-openai-ref-test",
+            size = "720x1280"
+        )
+
+        val result = service.generateKeyframe(
+            config = config,
+            prompt = "女主雨中回头，保持角色一致性",
+            shotLabel = "第1集 镜2",
+            outputName = "ep1_shot2_ref",
+            referenceImageUrls = listOf(ref1, ref2)
+        )
+
+        assertTrue(result.usedRemote)
+        assertEquals(imageDownloadUrl, result.remoteUrl)
+        assertArrayEquals(fakePngBytes, result.localFile.readBytes())
+
+        val genReq = server.takeRequest()
+        assertEquals("/api/v3/images/generations", genReq.path)
+        val genBody = genReq.body.readUtf8()
+        assertTrue(genBody.contains("\"image\":\"$ref1\""))
+        assertTrue(genBody.contains("\"image_urls\":[\"$ref1\",\"$ref2\"]"))
+    }
+
+    @Test
     fun `dashscope wanx submits async task polls until succeeded and downloads png`() = runTest {
         val fakePngBytes = byteArrayOf(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -175,6 +225,58 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun `dashscope wanx includes ref_img in input when referenceImageUrls provided`() = runTest {
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x11, 0x22, 0x33, 0x44
+        )
+        val ossImageUrl = server.url("/oss/wanx_ref_result.png").toString()
+        val refUrl = "https://img.cdn.example.com/wanx_ref_char.png"
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"output":{"task_id":"wanx_ref_task_01","task_status":"PENDING"}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"output":{"task_id":"wanx_ref_task_01","task_status":"SUCCEEDED","results":[{"url":"$ossImageUrl"}]}}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.DASHSCOPE_WANX_IMG,
+            baseUrl = server.url("").toString(),
+            modelName = "wanx2.1-t2i-turbo",
+            apiKey = "sk-dashscope-ref-key",
+            size = "720x1280"
+        )
+
+        val result = service.generateKeyframe(
+            config = config,
+            prompt = "古装女侠竹林持剑",
+            shotLabel = "第2集 镜4",
+            outputName = "ep2_shot4_ref.png",
+            referenceImageUrls = listOf(refUrl)
+        )
+
+        assertTrue(result.usedRemote)
+        assertEquals(ossImageUrl, result.remoteUrl)
+        val submitReq = server.takeRequest()
+        val submitBody = submitReq.body.readUtf8()
+        assertTrue(submitBody.contains("\"ref_img\":\"$refUrl\""))
+    }
+
+    @Test
     fun `image host uploader uploads multipart form and extracts public url via json path`() = runTest {
         val sampleFile = File(tempDir, "frame_upload.png").apply {
             writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x7F))
@@ -207,6 +309,40 @@ class ImageGenerationServiceTest {
         val multipartRaw = uploadReq.body.readUtf8()
         assertTrue(multipartRaw.contains("name=\"image_file\""))
         assertTrue(multipartRaw.contains("filename=\"frame_upload.png\""))
+    }
+
+    @Test
+    fun `image host uploader uploadFile uploads audio file and extracts public url`() = runTest {
+        val sampleAudio = File(tempDir, "dialogue_ep1_s1.wav").apply {
+            writeBytes("RIFF____WAVEfmt ".toByteArray(Charsets.US_ASCII))
+        }
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"data":{"url":"https://media.cdn.example.com/audio/dialogue_ep1_s1.wav"}}""")
+        )
+
+        val uploader = ImageHostUploader(httpClient)
+        val hostConfig = ImageHostConfig(
+            uploadUrl = server.url("/api/v1/files").toString(),
+            apiKey = "audio_host_token",
+            authHeaderName = "Authorization",
+            authValuePrefix = "Bearer ",
+            formFieldName = "file",
+            responseUrlJsonPath = "data.url"
+        )
+
+        val publicUrl = uploader.uploadFile(hostConfig, sampleAudio, "audio/wav")
+        assertEquals("https://media.cdn.example.com/audio/dialogue_ep1_s1.wav", publicUrl)
+
+        val uploadReq = server.takeRequest()
+        assertEquals("POST", uploadReq.method)
+        assertEquals("/api/v1/files", uploadReq.path)
+        assertEquals("Bearer audio_host_token", uploadReq.getHeader("Authorization"))
+        val multipartRaw = uploadReq.body.readUtf8()
+        assertTrue(multipartRaw.contains("name=\"file\""))
+        assertTrue(multipartRaw.contains("filename=\"dialogue_ep1_s1.wav\""))
+        assertTrue(multipartRaw.contains("Content-Type: audio/wav"))
     }
 
     @Test

@@ -6,6 +6,9 @@ import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.AutoEpisodeDirector
+import com.huangguo.drama.data.remote.AutoProductionProgress
+import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.CloudTtsService
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.ImageGenerationService
@@ -320,13 +323,19 @@ class DramaRepository(
         val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
         val imgCfg = configStore.getImageConfig()
         val prompt = PromptCompiler.compileKeyframePrompt(project, shot, chars, scene)
+        val refUrls = buildList {
+            chars.filter { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }
+                .forEach { add(it.referenceImageUrl) }
+            scene?.referenceImageUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.distinct()
         val generated = svc.generateKeyframe(
             config = imgCfg,
             prompt = prompt,
             shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
             outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
             accentColor = project.coverColorStart,
-            secondaryColor = project.coverColorEnd
+            secondaryColor = project.coverColorEnd,
+            referenceImageUrls = refUrls
         )
         var publicUrl = generated.remoteUrl
         if (publicUrl.isBlank()) {
@@ -393,15 +402,34 @@ class DramaRepository(
         updated
     }
 
-    suspend fun applyLipSyncToShot(shotId: String, audioPublicUrl: String): Result<StoryboardShot> = runCatching {
+    suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runCatching {
+        val uploader = imageHostUploader ?: error("图床上传服务未初始化")
+        val hostCfg = configStore.getImageHostConfig()
+        require(hostCfg.uploadUrl.isNotBlank()) { "请先在「模型与我」中配置图床上传 URL" }
+        uploader.uploadImage(hostCfg, imageFile)
+    }
+
+    suspend fun applyLipSyncToShot(shotId: String, audioPublicUrl: String = ""): Result<StoryboardShot> = runCatching {
         val svc = lipSyncService ?: error("对口型服务未初始化")
         val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
         require(shot.remoteVideoUrl.isNotBlank()) { "请先使用云端视频模型生成带公网地址的视频" }
+        var resolvedAudioUrl = audioPublicUrl.trim()
+        if (resolvedAudioUrl.isBlank() && shot.localAudioPath.isNotBlank() && File(shot.localAudioPath).exists()) {
+            val hostCfg = configStore.getImageHostConfig()
+            if (hostCfg.uploadUrl.isNotBlank() && imageHostUploader != null) {
+                resolvedAudioUrl = imageHostUploader.uploadFile(
+                    config = hostCfg,
+                    file = File(shot.localAudioPath),
+                    mimeType = if (shot.localAudioPath.endsWith(".wav", true)) "audio/wav" else "audio/mpeg"
+                )
+            }
+        }
+        require(resolvedAudioUrl.isNotBlank()) { "请先配置图床/文件上传网关，将本地配音上传为公网音频 URL" }
         val cfg = configStore.getLipSyncConfig()
         val syncedFile = svc.applyLipSync(
             config = cfg,
             videoUrl = shot.remoteVideoUrl,
-            audioUrl = audioPublicUrl,
+            audioUrl = resolvedAudioUrl,
             shotId = shot.id
         )
         val updated = shot.copy(
@@ -411,6 +439,32 @@ class DramaRepository(
         )
         dao.upsertShot(updated.toEntity())
         updated
+    }
+
+    suspend fun produceEpisodeAuto(
+        episodeId: String,
+        burnSubtitles: Boolean = true,
+        bgmFile: File? = null,
+        onProgress: (AutoProductionProgress) -> Unit = {}
+    ): Result<AutoProductionSummary> = runCatching {
+        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+        require(shots.isNotEmpty()) { "当前剧集暂无分镜，请先拆解剧本" }
+        AutoEpisodeDirector().produceEpisodeEndToEnd(
+            shots = shots,
+            generateAudio = { id -> generateShotAudio(id) },
+            generateKeyframe = { id -> generateShotKeyframe(id) },
+            extractPrevTailFrame = { id -> extractPreviousTailFrameToShot(id) },
+            generateVideo = { id, force -> generateShotVideo(id, forceNewSubmit = force) },
+            assembleEpisode = {
+                assembleEpisodeVideo(
+                    episodeId = episodeId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile
+                )
+            },
+            onProgress = onProgress
+        )
     }
 
     suspend fun generateShotVideo(shotId: String, forceNewSubmit: Boolean = false): Result<StoryboardShot> =
@@ -435,6 +489,7 @@ class DramaRepository(
         episodeId: String,
         exportToGallery: Boolean = true,
         burnSubtitles: Boolean = true,
+        bgmFile: File? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = runCatching {
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
@@ -465,6 +520,7 @@ class DramaRepository(
                 segments = segments,
                 outputFile = outFile,
                 burnSubtitles = burnSubtitles,
+                bgmFile = bgmFile,
                 onProgress = onProgress
             )
         } else {

@@ -1,10 +1,16 @@
 package com.huangguo.drama.data.remote
 
+import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,6 +21,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
+import kotlin.coroutines.resume
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -27,7 +35,8 @@ data class TtsSynthesisResult(
 
 class CloudTtsService(
     private val httpClient: OkHttpClient,
-    private val audioDir: File
+    private val audioDir: File,
+    private val context: Context? = null
 ) {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -55,8 +64,111 @@ class CloudTtsService(
             }
 
             else -> {
-                synthesizeLocalWav(cleanedText, outputBaseName)
+                if (canUseAndroidDeviceTts()) {
+                    synthesizeWithAndroidTts(cleanedText, outputBaseName, config.speed)
+                        ?: synthesizeLocalWav(cleanedText, outputBaseName)
+                } else {
+                    synthesizeLocalWav(cleanedText, outputBaseName)
+                }
             }
+        }
+    }
+
+    private fun canUseAndroidDeviceTts(): Boolean {
+        if (context == null) return false
+        val fingerprint = Build.FINGERPRINT.orEmpty()
+        return fingerprint.isNotBlank() && !fingerprint.equals("robolectric", ignoreCase = true)
+    }
+
+    private suspend fun synthesizeWithAndroidTts(
+        cleanedText: String,
+        outputBaseName: String,
+        speed: Float
+    ): TtsSynthesisResult? = withContext(Dispatchers.IO) {
+        val appContext = context?.applicationContext ?: context ?: return@withContext null
+        if (!audioDir.exists()) {
+            audioDir.mkdirs()
+        }
+        val wavFile = File(audioDir, "$outputBaseName.wav")
+        if (wavFile.exists()) {
+            wavFile.delete()
+        }
+
+        val utteranceId = "huangguo_tts_${System.currentTimeMillis()}_${outputBaseName.hashCode()}"
+        val synthesized = withTimeoutOrNull(ANDROID_TTS_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                var tts: TextToSpeech? = null
+                fun finish(success: Boolean) {
+                    runCatching { tts?.stop() }
+                    runCatching { tts?.shutdown() }
+                    if (cont.isActive) {
+                        cont.resume(success)
+                    }
+                }
+
+                cont.invokeOnCancellation {
+                    runCatching { tts?.stop() }
+                    runCatching { tts?.shutdown() }
+                }
+
+                runCatching {
+                    tts = TextToSpeech(appContext) { status ->
+                        val engine = tts
+                        if (status != TextToSpeech.SUCCESS || engine == null) {
+                            finish(false)
+                            return@TextToSpeech
+                        }
+                        val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                            langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                        ) {
+                            engine.setLanguage(Locale.CHINESE)
+                        }
+                        engine.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(id: String?) = Unit
+
+                            override fun onDone(id: String?) {
+                                if (id == utteranceId) {
+                                    finish(true)
+                                }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) {
+                                if (id == utteranceId) {
+                                    finish(false)
+                                }
+                            }
+
+                            override fun onError(id: String?, errorCode: Int) {
+                                if (id == utteranceId) {
+                                    finish(false)
+                                }
+                            }
+                        })
+                        val synthCode = engine.synthesizeToFile(cleanedText, null, wavFile, utteranceId)
+                        if (synthCode != TextToSpeech.SUCCESS) {
+                            finish(false)
+                        }
+                    }
+                }.onFailure {
+                    finish(false)
+                }
+            }
+        }
+
+        if (synthesized == true && wavFile.exists() && wavFile.length() > WAV_HEADER_SIZE_BYTES) {
+            TtsSynthesisResult(
+                audioFile = wavFile,
+                durationMs = resolveAudioDurationMs(wavFile, cleanedText),
+                usedRemote = false
+            )
+        } else {
+            runCatching {
+                if (wavFile.exists()) wavFile.delete()
+            }
+            null
         }
     }
 
@@ -246,4 +358,9 @@ class CloudTtsService(
 
     private fun estimateDurationMs(cleanedText: String): Long =
         (cleanedText.length * 260L).coerceIn(1800L, 9000L)
+
+    companion object {
+        private const val ANDROID_TTS_TIMEOUT_MS = 8000L
+        private const val WAV_HEADER_SIZE_BYTES = 44L
+    }
 }

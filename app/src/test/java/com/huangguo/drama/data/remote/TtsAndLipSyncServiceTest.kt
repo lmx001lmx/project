@@ -18,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -162,6 +163,31 @@ class TtsAndLipSyncServiceTest {
         assertEquals(16.toShort(), buf.getShort(34)) // BitsPerSample
         assertEquals("data", String(bytes, 36, 4, Charsets.US_ASCII))
         assertEquals(bytes.size - 44, buf.getInt(40))
+    }
+
+    @Test
+    fun `local synth tts with android context in robolectric safely falls back to local wav`() = runTest {
+        val appContext = RuntimeEnvironment.getApplication()
+        val service = CloudTtsService(httpClient, tempDir, context = appContext)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.OPENAI_COMPAT_TTS,
+            apiKey = ""
+        )
+
+        val result = service.synthesizeDialogue(
+            config = config,
+            text = "「真机优先人声，测试环境自动回退。」",
+            voiceId = "local",
+            outputBaseName = "shot_04_ctx_fallback"
+        )
+
+        assertFalse(result.usedRemote)
+        assertTrue(result.audioFile.exists())
+        assertEquals("shot_04_ctx_fallback.wav", result.audioFile.name)
+        val bytes = result.audioFile.readBytes()
+        assertTrue(bytes.size > 44)
+        assertEquals("RIFF", String(bytes, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(bytes, 8, 4, Charsets.US_ASCII))
     }
 
     @Test

@@ -18,6 +18,8 @@ import com.huangguo.drama.domain.model.ImageProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -46,12 +48,14 @@ class ImageGenerationService(
         shotLabel: String,
         outputName: String,
         accentColor: Long = 0xFFFFB800,
-        secondaryColor: Long = 0xFFEA580C
+        secondaryColor: Long = 0xFFEA580C,
+        referenceImageUrls: List<String> = emptyList()
     ): GeneratedKeyframeResult {
         keyframesDir.mkdirs()
         val safeName = outputName.trim().ifBlank { "keyframe_${System.currentTimeMillis()}" }
         val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
         val outputFile = File(keyframesDir, fileName)
+        val validRefUrls = referenceImageUrls.map { it.trim() }.filter { it.isNotBlank() }
 
         if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) {
             renderLocalKeyframe(
@@ -69,8 +73,18 @@ class ImageGenerationService(
         }
 
         return when (config.providerType) {
-            ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(config, prompt, outputFile)
-            ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(config, prompt, outputFile)
+            ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
+                config = config,
+                prompt = prompt,
+                outputFile = outputFile,
+                referenceImageUrls = validRefUrls
+            )
+            ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
+                config = config,
+                prompt = prompt,
+                outputFile = outputFile,
+                referenceImageUrls = validRefUrls
+            )
             ImageProviderType.LOCAL_KEYFRAME -> {
                 renderLocalKeyframe(outputFile, prompt, shotLabel, accentColor, secondaryColor)
                 GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
@@ -81,7 +95,8 @@ class ImageGenerationService(
     private suspend fun generateViaOpenAiCompat(
         config: ImageModelConfig,
         prompt: String,
-        outputFile: File
+        outputFile: File,
+        referenceImageUrls: List<String> = emptyList()
     ): GeneratedKeyframeResult {
         val normalizedBase = support.normalizeBaseUrl(
             config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
@@ -99,6 +114,10 @@ class ImageGenerationService(
             put("prompt", prompt)
             put("size", size)
             put("n", 1)
+            if (referenceImageUrls.isNotEmpty()) {
+                put("image", referenceImageUrls.first())
+                put("image_urls", buildJsonArray { referenceImageUrls.forEach { add(it) } })
+            }
         }.toString()
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
@@ -148,7 +167,8 @@ class ImageGenerationService(
     private suspend fun generateViaDashScopeWanx(
         config: ImageModelConfig,
         prompt: String,
-        outputFile: File
+        outputFile: File,
+        referenceImageUrls: List<String> = emptyList()
     ): GeneratedKeyframeResult {
         val root = support.normalizeBaseUrl(
             config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl }
@@ -162,6 +182,9 @@ class ImageGenerationService(
             put("model", model)
             put("input", buildJsonObject {
                 put("prompt", prompt)
+                if (referenceImageUrls.isNotEmpty()) {
+                    put("ref_img", referenceImageUrls.first())
+                }
             })
             put("parameters", buildJsonObject {
                 put("size", normalizedSize)
@@ -433,28 +456,37 @@ class ImageHostUploader(
     private val httpClient: OkHttpClient
 ) {
 
-    suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String = withContext(Dispatchers.IO) {
+    suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
+        val resolvedMime = when (imageFile.extension.lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            else -> "image/png"
+        }
+        return uploadFile(config, imageFile, resolvedMime)
+    }
+
+    suspend fun uploadFile(
+        config: ImageHostConfig,
+        file: File,
+        mimeType: String = "application/octet-stream"
+    ): String = withContext(Dispatchers.IO) {
         val uploadUrl = config.uploadUrl.trim()
         if (uploadUrl.isBlank()) {
             throw AdapterException(0, "图床上传地址未配置")
         }
-        if (!imageFile.exists() || !imageFile.isFile) {
-            throw AdapterException(0, "待上传图片文件不存在: ${imageFile.absolutePath}")
+        if (!file.exists() || !file.isFile) {
+            throw AdapterException(0, "待上传文件不存在: ${file.absolutePath}")
         }
 
-        val mediaType = when (imageFile.extension.lowercase()) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "webp" -> "image/webp"
-            else -> "image/png"
-        }.toMediaType()
+        val mediaType = mimeType.trim().ifBlank { "application/octet-stream" }.toMediaType()
 
         val fieldName = config.formFieldName.trim().ifBlank { "file" }
         val multipartBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart(
                 fieldName,
-                imageFile.name,
-                imageFile.asRequestBody(mediaType)
+                file.name,
+                file.asRequestBody(mediaType)
             )
             .build()
 

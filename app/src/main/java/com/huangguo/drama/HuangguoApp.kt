@@ -70,7 +70,7 @@ class HuangguoApp : Application() {
 
         val imageService = ImageGenerationService(httpSupport, keyframesDir)
         val imageHostUploader = ImageHostUploader(okHttpClient)
-        val cloudTtsService = CloudTtsService(okHttpClient, audioDir)
+        val cloudTtsService = CloudTtsService(okHttpClient, audioDir, context = this)
         val lipSyncService = LipSyncService(httpSupport, lipSyncDir)
 
         val adapters = listOf(

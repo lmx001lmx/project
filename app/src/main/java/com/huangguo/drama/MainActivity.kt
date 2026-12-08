@@ -288,11 +288,12 @@ fun HuangguoRootApp(
                         onDeleteShot = { shotId -> scope.launch { repository.deleteShot(shotId) } },
                         onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
                         onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
-                        onAssembleEpisode = { epId, burnSubtitles, onProgress ->
+                        onAssembleEpisode = { epId, burnSubtitles, bgmFile, onProgress ->
                             repository.assembleEpisodeVideo(
                                 episodeId = epId,
                                 exportToGallery = true,
                                 burnSubtitles = burnSubtitles,
+                                bgmFile = bgmFile,
                                 onProgress = onProgress
                             )
                         },
@@ -309,6 +310,11 @@ fun HuangguoRootApp(
                         onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
                         onExtractPrevTailFrame = { shotId -> repository.extractPreviousTailFrameToShot(shotId) },
                         onGenerateShotAudio = { shotId -> repository.generateShotAudio(shotId) },
+                        onApplyLipSync = { shotId -> repository.applyLipSyncToShot(shotId) },
+                        onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
+                        onAutoProduceEpisode = { epId, onProg ->
+                            repository.produceEpisodeAuto(episodeId = epId, onProgress = onProg)
+                        },
                         onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
                         onEnqueueBackgroundBatch = { epId -> BatchGenerationScheduler.enqueueEpisode(context, epId) },
                         onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) }
