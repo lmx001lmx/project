@@ -2,6 +2,8 @@ package com.huangguo.drama.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -75,7 +77,7 @@ class HuangguoUiSmokeTest {
 
         composeRule.onNodeWithText("黄果短剧").assertIsDisplayed()
         composeRule.onNodeWithText("热播飙升榜").assertIsDisplayed()
-        composeRule.onNodeWithText("AI漫剧").performClick()
+        composeRule.onAllNodesWithText("AI漫剧").onFirst().performClick()
         composeRule.onNodeWithText("灵气复苏：手搓神兽").assertIsDisplayed()
     }
 

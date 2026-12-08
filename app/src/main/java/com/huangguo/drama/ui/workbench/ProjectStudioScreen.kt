@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,8 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -1000,6 +1004,7 @@ private fun AssembleAndPublishTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditShotDialog(
     shot: StoryboardShot,
@@ -1020,25 +1025,40 @@ private fun EditShotDialog(
         containerColor = HuangguoColors.SurfaceDark,
         title = { Text("编辑镜 #${shot.shotIndex}", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors())
-                OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("字幕台词") }, singleLine = true, colors = studioFieldColors())
-                OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors())
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("字幕台词") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 Text("景别与运镜", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ShotScale.entries) { s ->
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ShotScale.entries.forEach { s ->
                         ChipButton(s.label, scale == s) { scale = s }
                     }
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(CameraMovement.entries) { c ->
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CameraMovement.entries.forEach { c ->
                         ChipButton(c.label, camera == c) { camera = c }
                     }
                 }
                 if (characters.isNotEmpty()) {
                     Text("出场角色一致性绑定", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(characters) { ch ->
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        characters.forEach { ch ->
                             val picked = ch.id in selectedCharIds
                             ChipButton(ch.name, picked) {
                                 selectedCharIds = if (picked) selectedCharIds - ch.id else selectedCharIds + ch.id

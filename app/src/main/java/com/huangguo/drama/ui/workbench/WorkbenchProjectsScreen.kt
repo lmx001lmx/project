@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +89,7 @@ private val QUICK_TROPES = listOf(
     )
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkbenchProjectsScreen(
     projects: List<DramaProject>,
@@ -441,9 +444,13 @@ fun WorkbenchProjectsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text("题材分类", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         val selectable = DramaGenre.entries.filter { it != DramaGenre.ALL && it != DramaGenre.MY_WORKS }
-                        items(selectable) { g ->
+                        selectable.forEach { g ->
                             val selected = g == draftGenre
                             Text(
                                 text = g.label,
@@ -468,8 +475,12 @@ fun WorkbenchProjectsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text("默认第三方视频模型", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(VideoProviderType.entries) { p ->
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VideoProviderType.entries.forEach { p ->
                             val selected = p.id == draftProviderId
                             Text(
                                 text = p.shortBadge,

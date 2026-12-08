@@ -33,3 +33,5 @@
 ## 云端 CI 编译与 APK 获取
 
 仓库已配置 GitHub Actions 工作流 [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml)。每次推送到 `main` 分支后，云端自动执行单元测试 (`testDebugUnitTest`) 并打包 `app-debug.apk` 上传至 Actions Artifact (`huangguo-drama-debug-apk`)。
+
+> 详细架构设计、第三方接口字段规范、测试说明与接手指南请参阅 [项目交接文档 (`HANDOFF.md`)](HANDOFF.md)。
