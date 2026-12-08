@@ -7,11 +7,14 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -39,37 +42,27 @@ class VideoGenerationCoordinator(
     fun composeConsistencyPrompt(
         project: DramaProject,
         shot: StoryboardShot,
-        characters: List<CharacterAsset>
+        characters: List<CharacterAsset>,
+        scene: SceneAsset? = null,
+        providerType: VideoProviderType = VideoProviderType.SEEDANCE
     ): String {
-        val shotChars = characters.filter { it.id in shot.characterIds }
-        val charAnchor = if (shotChars.isNotEmpty()) {
-            "【角色一致性锁定】" + shotChars.joinToString("；") {
-                "${it.name}(${it.appearancePrompt}，服饰：${it.wardrobePrompt})"
-            }
-        } else {
-            ""
-        }
-        return buildString {
-            append(shot.visualPrompt.trim())
-            if (charAnchor.isNotBlank()) {
-                append("。")
-                append(charAnchor)
-            }
-            append("。运镜：${shot.cameraMovement.label}(${shot.cameraMovement.promptHint})")
-            append("，景别：${shot.scale.label}，氛围：${shot.emotionMood}")
-            if (project.visualStyle.isNotBlank()) {
-                append("，画风：${project.visualStyle}")
-            }
-        }
+        return PromptCompiler.compileVideoPrompt(
+            providerType = providerType,
+            project = project,
+            shot = shot,
+            characters = characters,
+            scene = scene
+        )
     }
 
-    suspend fun generateShot(shotId: String): Result<StoryboardShot> {
+    suspend fun generateShot(shotId: String, forceNewSubmit: Boolean = false): Result<StoryboardShot> {
         val shotEntity = dao.getShot(shotId)
             ?: return Result.failure(IllegalArgumentException("未找到分镜 $shotId"))
         val shot = shotEntity.toDomain()
         val project = dao.getProject(shot.projectId)?.toDomain()
             ?: return Result.failure(IllegalArgumentException("未找到所属短剧项目"))
         val characters = dao.getCharacters(project.id).map { it.toDomain() }
+        val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
 
         val config = configStore.getProviderConfig(shot.providerId)
         if (!config.isReadyForRemote()) {
@@ -82,11 +75,19 @@ class VideoGenerationCoordinator(
 
         val adapter = adapterRegistry.get(config.providerType)
         val firstFrame = shot.firstFrameUrl.ifBlank {
-            characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl.orEmpty()
+            characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl
+                ?: scene?.referenceImageUrl.orEmpty()
         }
+        val compiledPrompt = composeConsistencyPrompt(
+            project = project,
+            shot = shot,
+            characters = characters,
+            scene = scene,
+            providerType = config.providerType
+        )
         val request = VideoGenerationRequest(
             shotId = shot.id,
-            prompt = composeConsistencyPrompt(project, shot, characters),
+            prompt = compiledPrompt,
             aspectRatio = project.aspectRatio,
             durationSeconds = shot.durationSeconds,
             resolution = config.defaultResolution,
@@ -95,12 +96,18 @@ class VideoGenerationCoordinator(
             dialogueOverlay = shot.dialogue,
             shotLabel = "镜${shot.shotIndex} · ${shot.scale.label} · ${shot.cameraMovement.label}",
             accentColor = project.coverColorStart,
-            secondaryColor = project.coverColorEnd
+            secondaryColor = project.coverColorEnd,
+            generateAudio = config.providerType == VideoProviderType.SEEDANCE && shot.localAudioPath.isBlank()
         )
 
+        val canResumePolling = !forceNewSubmit &&
+            shot.status == ShotStatus.POLLING &&
+            shot.remoteTaskId.isNotBlank() &&
+            config.providerType != VideoProviderType.LOCAL_DEMO
+
         var current = shot.copy(
-            status = ShotStatus.SUBMITTING,
-            progressPercent = 10,
+            status = if (canResumePolling) ShotStatus.POLLING else ShotStatus.SUBMITTING,
+            progressPercent = if (canResumePolling) shot.progressPercent.coerceAtLeast(25) else 10,
             errorMessage = "",
             modelName = config.modelName,
             updatedAt = System.currentTimeMillis()
@@ -108,24 +115,40 @@ class VideoGenerationCoordinator(
         dao.upsertShot(current.toEntity())
 
         return try {
-            val submission = adapter.submitTask(config, request)
-            logEvent(
-                providerName = config.providerType.displayName,
-                shotId = shotId,
-                action = "SUBMIT",
-                httpCode = 200,
-                success = true,
-                message = "任务已提交 taskId=${submission.taskId}",
-                rawSnippet = submission.rawResponse
-            )
-
-            current = current.copy(
-                status = ShotStatus.POLLING,
-                progressPercent = 25,
-                remoteTaskId = submission.taskId,
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.upsertShot(current.toEntity())
+            val submission = if (canResumePolling) {
+                logEvent(
+                    providerName = config.providerType.displayName,
+                    shotId = shotId,
+                    action = "RESUME",
+                    httpCode = 200,
+                    success = true,
+                    message = "断点续接轮询 taskId=${shot.remoteTaskId}"
+                )
+                VideoTaskSubmission(
+                    taskId = shot.remoteTaskId,
+                    pollEndpointHint = shot.remotePollEndpoint
+                )
+            } else {
+                val sub = adapter.submitTask(config, request)
+                logEvent(
+                    providerName = config.providerType.displayName,
+                    shotId = shotId,
+                    action = "SUBMIT",
+                    httpCode = 200,
+                    success = true,
+                    message = "任务已提交 taskId=${sub.taskId}",
+                    rawSnippet = sub.rawResponse
+                )
+                current = current.copy(
+                    status = ShotStatus.POLLING,
+                    progressPercent = 25,
+                    remoteTaskId = sub.taskId,
+                    remotePollEndpoint = sub.pollEndpointHint,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertShot(current.toEntity())
+                sub
+            }
 
             var finalVideoUrl = submission.immediateVideoUrl
             if (finalVideoUrl.isBlank()) {
@@ -190,6 +213,24 @@ class VideoGenerationCoordinator(
                 updatedAt = System.currentTimeMillis()
             )
             dao.upsertShot(done.toEntity())
+
+            // Record into multi-version gacha takes pool
+            dao.clearSelectedTakes(shot.id)
+            dao.upsertShotTake(
+                ShotTake(
+                    id = "take_${UUID.randomUUID().toString().take(8)}",
+                    shotId = shot.id,
+                    projectId = project.id,
+                    providerId = config.providerType.id,
+                    modelName = config.modelName,
+                    remoteVideoUrl = finalVideoUrl,
+                    localVideoPath = localFile.absolutePath,
+                    isSelected = true,
+                    createdAt = System.currentTimeMillis(),
+                    note = "${config.providerType.shortBadge} · ${shot.scale.label}"
+                ).toEntity()
+            )
+
             logEvent(
                 providerName = config.providerType.displayName,
                 shotId = shotId,

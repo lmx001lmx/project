@@ -66,7 +66,8 @@ class LlmScriptGenerator(
         episodeCount: Int,
         shotsPerEpisode: Int,
         defaultProviderId: String,
-        llmConfig: LlmModelConfig
+        llmConfig: LlmModelConfig,
+        storyMemorySummary: String = ""
     ): ScriptGenerationOutput {
         if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
             return buildStructuredOfflineScript(
@@ -123,6 +124,8 @@ class LlmScriptGenerator(
                 题材：${genre.label}
                 核心创意/梗概：$premise
                 主要角色：$charSummary
+                ${if (storyMemorySummary.isNotBlank()) "前情提要与伏笔记忆（请严格承接，不要吃书）：
+$storyMemorySummary" else ""}
                 请生成 $episodeCount 集，每集 $shotsPerEpisode 个连续镜头分镜。
             """.trimIndent()
 

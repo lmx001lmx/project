@@ -55,7 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.remote.ConnectionTestResult
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
+import com.huangguo.drama.domain.model.LipSyncModelConfig
+import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.TtsModelConfig
+import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.VideoModelConfig
@@ -83,6 +90,14 @@ fun ModelHubAndProfileScreen(
     onClearLogs: () -> Unit,
     onPlayDrama: (TheaterDramaItem) -> Unit,
     onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null,
+    imageConfig: ImageModelConfig = ImageModelConfig(),
+    ttsConfig: TtsModelConfig = TtsModelConfig(),
+    lipSyncConfig: LipSyncModelConfig = LipSyncModelConfig(),
+    imageHostConfig: ImageHostConfig = ImageHostConfig(),
+    onSaveImageConfig: (ImageModelConfig) -> Unit = {},
+    onSaveTtsConfig: (TtsModelConfig) -> Unit = {},
+    onSaveLipSyncConfig: (LipSyncModelConfig) -> Unit = {},
+    onSaveImageHostConfig: (ImageHostConfig) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -293,10 +308,30 @@ fun ModelHubAndProfileScreen(
 
             1 -> LlmAndLogsTab(
                 llmConfig = llmConfig,
+                imageConfig = imageConfig,
+                ttsConfig = ttsConfig,
+                lipSyncConfig = lipSyncConfig,
+                imageHostConfig = imageHostConfig,
                 taskLogs = taskLogs,
                 onSaveLlm = {
                     onSaveLlmConfig(it)
                     testNotice = "AI 编剧模型配置已加密保存"
+                },
+                onSaveImage = {
+                    onSaveImageConfig(it)
+                    testNotice = "文生图关键帧配置已保存"
+                },
+                onSaveTts = {
+                    onSaveTtsConfig(it)
+                    testNotice = "分角色配音 TTS 配置已保存"
+                },
+                onSaveLipSync = {
+                    onSaveLipSyncConfig(it)
+                    testNotice = "对口型服务配置已保存"
+                },
+                onSaveImageHost = {
+                    onSaveImageHostConfig(it)
+                    testNotice = "图床上传网关配置已保存"
                 },
                 onClearLogs = onClearLogs
             )
@@ -329,13 +364,40 @@ fun ModelHubAndProfileScreen(
 @Composable
 private fun LlmAndLogsTab(
     llmConfig: LlmModelConfig,
+    imageConfig: ImageModelConfig,
+    ttsConfig: TtsModelConfig,
+    lipSyncConfig: LipSyncModelConfig,
+    imageHostConfig: ImageHostConfig,
     taskLogs: List<TaskLogEntry>,
     onSaveLlm: (LlmModelConfig) -> Unit,
+    onSaveImage: (ImageModelConfig) -> Unit,
+    onSaveTts: (TtsModelConfig) -> Unit,
+    onSaveLipSync: (LipSyncModelConfig) -> Unit,
+    onSaveImageHost: (ImageHostConfig) -> Unit,
     onClearLogs: () -> Unit
 ) {
     var baseUrl by remember(llmConfig) { mutableStateOf(llmConfig.baseUrl) }
     var modelName by remember(llmConfig) { mutableStateOf(llmConfig.modelName) }
     var apiKey by remember(llmConfig) { mutableStateOf(llmConfig.apiKey) }
+
+    var imgProvider by remember(imageConfig) { mutableStateOf(imageConfig.providerType) }
+    var imgBaseUrl by remember(imageConfig) { mutableStateOf(imageConfig.baseUrl) }
+    var imgModel by remember(imageConfig) { mutableStateOf(imageConfig.modelName) }
+    var imgKey by remember(imageConfig) { mutableStateOf(imageConfig.apiKey) }
+
+    var ttsProvider by remember(ttsConfig) { mutableStateOf(ttsConfig.providerType) }
+    var ttsBaseUrl by remember(ttsConfig) { mutableStateOf(ttsConfig.baseUrl) }
+    var ttsModel by remember(ttsConfig) { mutableStateOf(ttsConfig.modelName) }
+    var ttsKey by remember(ttsConfig) { mutableStateOf(ttsConfig.apiKey) }
+    var ttsVoice by remember(ttsConfig) { mutableStateOf(ttsConfig.defaultVoiceId) }
+
+    var hostUploadUrl by remember(imageHostConfig) { mutableStateOf(imageHostConfig.uploadUrl) }
+    var hostKey by remember(imageHostConfig) { mutableStateOf(imageHostConfig.apiKey) }
+
+    var lipProvider by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.providerType) }
+    var lipBaseUrl by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.baseUrl) }
+    var lipKey by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.apiKey) }
+
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     LazyColumn(
@@ -364,6 +426,154 @@ private fun LlmAndLogsTab(
                 MangoGradientButton(
                     text = "保存编剧大模型配置",
                     onClick = { onSaveLlm(llmConfig.copy(baseUrl = baseUrl.trim(), modelName = modelName.trim(), apiKey = apiKey.trim())) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("分镜文生图关键帧模型 (T2I → I2V)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ImageProviderType.entries.forEach { p ->
+                        val active = p == imgProvider
+                        Text(
+                            text = when (p) {
+                                ImageProviderType.OPENAI_COMPAT -> "Seedream/Flux"
+                                ImageProviderType.DASHSCOPE_WANX_IMG -> "通义生图"
+                                ImageProviderType.LOCAL_KEYFRAME -> "本地关键帧"
+                            },
+                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable {
+                                    imgProvider = p
+                                    imgBaseUrl = p.defaultBaseUrl
+                                    imgModel = p.defaultModel
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (imgProvider != ImageProviderType.LOCAL_KEYFRAME) {
+                    OutlinedTextField(value = imgBaseUrl, onValueChange = { imgBaseUrl = it }, label = { Text("文生图 Base URL") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = imgModel, onValueChange = { imgModel = it }, label = { Text("文生图 Model ID") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = imgKey, onValueChange = { imgKey = it }, label = { Text("文生图 API Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                }
+                MangoGradientButton(
+                    text = "保存文生图配置",
+                    onClick = { onSaveImage(imageConfig.copy(providerType = imgProvider, baseUrl = imgBaseUrl.trim(), modelName = imgModel.trim(), apiKey = imgKey.trim())) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("分角色情感配音 TTS (CosyVoice / Fish Speech / OpenAI)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TtsProviderType.entries.forEach { p ->
+                        val active = p == ttsProvider
+                        Text(
+                            text = when (p) {
+                                TtsProviderType.OPENAI_COMPAT_TTS -> "OpenAI/CosyVoice"
+                                TtsProviderType.FISH_SPEECH -> "Fish Speech"
+                                TtsProviderType.LOCAL_SYNTH_TTS -> "本地WAV兜底"
+                            },
+                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable {
+                                    ttsProvider = p
+                                    ttsBaseUrl = p.defaultBaseUrl
+                                    ttsModel = p.defaultModel
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (ttsProvider != TtsProviderType.LOCAL_SYNTH_TTS) {
+                    OutlinedTextField(value = ttsBaseUrl, onValueChange = { ttsBaseUrl = it }, label = { Text("TTS Base URL") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = ttsModel, onValueChange = { ttsModel = it }, label = { Text("TTS Model") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = ttsKey, onValueChange = { ttsKey = it }, label = { Text("TTS API Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = ttsVoice, onValueChange = { ttsVoice = it }, label = { Text("默认音色 ID") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                }
+                MangoGradientButton(
+                    text = "保存配音 TTS 配置",
+                    onClick = { onSaveTts(ttsConfig.copy(providerType = ttsProvider, baseUrl = ttsBaseUrl.trim(), modelName = ttsModel.trim(), apiKey = ttsKey.trim(), defaultVoiceId = ttsVoice.trim())) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("对口型 (Lip-Sync) & 图床上传网关", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LipSyncProviderType.entries.forEach { p ->
+                        val active = p == lipProvider
+                        Text(
+                            text = when (p) {
+                                LipSyncProviderType.KLING_LIPSYNC -> "可灵口型"
+                                LipSyncProviderType.MUSETALK_COMPAT -> "MuseTalk 1.5"
+                                LipSyncProviderType.DISABLED -> "关闭"
+                            },
+                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable {
+                                    lipProvider = p
+                                    lipBaseUrl = p.defaultBaseUrl
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (lipProvider != LipSyncProviderType.DISABLED) {
+                    OutlinedTextField(value = lipBaseUrl, onValueChange = { lipBaseUrl = it }, label = { Text("对口型 Base URL") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = lipKey, onValueChange = { lipKey = it }, label = { Text("对口型 API Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                }
+                OutlinedTextField(value = hostUploadUrl, onValueChange = { hostUploadUrl = it }, label = { Text("图床上传 URL (用于本地首尾帧转公网URL)") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = hostKey, onValueChange = { hostKey = it }, label = { Text("图床 API Key (选填)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                MangoGradientButton(
+                    text = "保存对口型与图床配置",
+                    onClick = {
+                        onSaveLipSync(lipSyncConfig.copy(providerType = lipProvider, baseUrl = lipBaseUrl.trim(), apiKey = lipKey.trim()))
+                        onSaveImageHost(imageHostConfig.copy(uploadUrl = hostUploadUrl.trim(), apiKey = hostKey.trim()))
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

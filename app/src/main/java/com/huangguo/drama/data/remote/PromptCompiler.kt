@@ -1,0 +1,233 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoProviderType
+
+object PromptCompiler {
+
+    private const val MAX_MEMORY_EPISODES = 5
+
+    fun compileVideoPrompt(
+        providerType: VideoProviderType,
+        project: DramaProject,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset? = null
+    ): String {
+        val activeCharacters = resolveActiveCharacters(shot, characters)
+        return when (providerType) {
+            VideoProviderType.RUNWAY -> compileRunwayPrompt(project, shot, activeCharacters, scene)
+            else -> compileChineseDirectorPrompt(providerType, project, shot, activeCharacters, scene)
+        }
+    }
+
+    fun compileKeyframePrompt(
+        project: DramaProject,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset? = null
+    ): String {
+        val activeCharacters = resolveActiveCharacters(shot, characters)
+        val parts = mutableListOf<String>()
+
+        parts += "静态电影剧照，${project.aspectRatio}竖屏微短剧首帧构图，${shot.scale.label}人物构图，画面定格清晰"
+
+        val subject = buildString {
+            append("主体画面：")
+            append(shot.visualPrompt.trim())
+            if (shot.emotionMood.isNotBlank()) {
+                append("，情绪氛围：")
+                append(shot.emotionMood.trim())
+            }
+        }
+        parts += subject
+
+        if (activeCharacters.isNotEmpty()) {
+            val charDesc = activeCharacters.joinToString("；") { char ->
+                buildCharacterChineseAnchor(char)
+            }
+            parts += "角色外貌与服饰：$charDesc"
+        }
+
+        if (scene != null) {
+            parts += "场景与光线：${scene.name}，${scene.environmentPrompt}，布光风格：${scene.lightingStyle}"
+        }
+
+        if (project.visualStyle.isNotBlank()) {
+            parts += "视觉画风：${project.visualStyle.trim()}"
+        }
+
+        parts += "画质与约束：8K电影级细节，真实肌肤质感与景深层次，无文字，无字幕，无水印，无Logo，无多余肢体畸变"
+        return parts.joinToString("。")
+    }
+
+    fun buildStoryMemorySummary(previousEpisodes: List<Episode>): String {
+        if (previousEpisodes.isEmpty()) return ""
+
+        val recentEpisodes = previousEpisodes
+            .sortedBy { it.episodeNumber }
+            .takeLast(MAX_MEMORY_EPISODES)
+
+        val lines = mutableListOf<String>()
+        lines += "【前情提要与跨集剧情记忆（最近${recentEpisodes.size}集）】"
+        recentEpisodes.forEach { ep ->
+            val line = buildString {
+                append("第${ep.episodeNumber}集《${ep.title.trim()}》：")
+                append(ep.synopsis.trim())
+                if (ep.hookEnding.isNotBlank()) {
+                    append(" | 伏笔与悬念：")
+                    append(ep.hookEnding.trim())
+                }
+            }
+            lines += line
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun compileRunwayPrompt(
+        project: DramaProject,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset?
+    ): String {
+        val segments = mutableListOf<String>()
+
+        segments += "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio ${project.aspectRatio}"
+
+        val subject = buildString {
+            append("Subject & Action: ")
+            append(shot.visualPrompt.trim())
+            if (shot.emotionMood.isNotBlank()) {
+                append(" (mood: ")
+                append(shot.emotionMood.trim())
+                append(")")
+            }
+        }
+        segments += subject
+
+        if (characters.isNotEmpty()) {
+            val charDesc = characters.joinToString("; ") { char ->
+                buildString {
+                    append(char.name)
+                    if (char.roleTag.isNotBlank()) {
+                        append(" [")
+                        append(char.roleTag)
+                        append("]")
+                    }
+                    if (char.appearancePrompt.isNotBlank()) {
+                        append(", appearance: ")
+                        append(char.appearancePrompt.trim())
+                    }
+                    if (char.wardrobePrompt.isNotBlank()) {
+                        append(", wardrobe: ")
+                        append(char.wardrobePrompt.trim())
+                    }
+                }
+            }
+            segments += "Characters: $charDesc"
+        }
+
+        val lightingSegment = if (scene != null) {
+            "Environment & Lighting: ${scene.name}, ${scene.environmentPrompt}, lighting: ${scene.lightingStyle}"
+        } else {
+            "Lighting: high-contrast cinematic dramatic lighting"
+        }
+        segments += lightingSegment
+
+        if (project.visualStyle.isNotBlank()) {
+            segments += "Visual Style: ${project.visualStyle.trim()}"
+        }
+
+        if (shot.firstFrameUrl.isNotBlank()) {
+            segments += "Continuity: strictly preserve character facial features and wardrobe from the first reference frame"
+        }
+
+        return segments.joinToString(". ")
+    }
+
+    private fun compileChineseDirectorPrompt(
+        providerType: VideoProviderType,
+        project: DramaProject,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset?
+    ): String {
+        val sections = mutableListOf<String>()
+
+        val subjectContent = buildString {
+            append(shot.visualPrompt.trim())
+            if (shot.emotionMood.isNotBlank()) {
+                append("，情绪氛围：")
+                append(shot.emotionMood.trim())
+            }
+        }
+        sections += "【主体画面】$subjectContent"
+
+        val characterContent = if (characters.isNotEmpty()) {
+            characters.joinToString("；") { buildCharacterChineseAnchor(it) }
+        } else {
+            "保持画面主体形象与前后镜头连贯一致"
+        }
+        sections += "【角色一致性锁定】$characterContent"
+
+        val sceneContent = if (scene != null) {
+            "${scene.name}，${scene.environmentPrompt}，布光：${scene.lightingStyle}"
+        } else {
+            "契合剧情张力的电影级实景与戏剧布光"
+        }
+        sections += "【场景与布光】$sceneContent"
+
+        sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${project.aspectRatio}，时长${shot.durationSeconds}秒"
+
+        val styleContent = project.visualStyle.trim().ifBlank { "电影级写实竖屏微短剧质感" }
+        sections += "【风格】$styleContent"
+
+        val supportsStrictFirstFrame =
+            providerType == VideoProviderType.SEEDANCE || providerType == VideoProviderType.KLING
+        if (shot.firstFrameUrl.isNotBlank() && supportsStrictFirstFrame) {
+            sections += "严格保持首帧人物五官与服装连贯"
+        }
+
+        return sections.joinToString("\n")
+    }
+
+    private fun resolveActiveCharacters(
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>
+    ): List<CharacterAsset> {
+        if (characters.isEmpty()) return emptyList()
+        if (shot.characterIds.isEmpty()) return characters
+        val matched = characters.filter { it.id in shot.characterIds }
+        return matched.ifEmpty { characters }
+    }
+
+    private fun buildCharacterChineseAnchor(char: CharacterAsset): String = buildString {
+        append(char.name)
+        if (char.roleTag.isNotBlank()) {
+            append("（")
+            append(char.roleTag)
+            append("）")
+        }
+        if (char.appearancePrompt.isNotBlank()) {
+            append("，外貌：")
+            append(char.appearancePrompt.trim())
+        }
+        if (char.wardrobePrompt.isNotBlank()) {
+            append("，服饰：")
+            append(char.wardrobePrompt.trim())
+        }
+    }
+
+    private fun shotScaleToEnglish(scale: ShotScale): String = when (scale) {
+        ShotScale.ECU -> "extreme close-up shot"
+        ShotScale.CU -> "close-up shot"
+        ShotScale.MS -> "medium shot"
+        ShotScale.WS -> "wide shot"
+        ShotScale.OTS -> "over-the-shoulder shot"
+    }
+}

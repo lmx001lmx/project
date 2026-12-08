@@ -88,6 +88,123 @@ enum class VideoProviderType(
 }
 
 @Serializable
+enum class ImageProviderType(
+    val id: String,
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String
+) {
+    OPENAI_COMPAT(
+        id = "openai_compat_img",
+        displayName = "OpenAI 兼容文生图 (Flux / 即梦 / Seedream)",
+        defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+        defaultModel = "doubao-seedream-3-0-t2i-250415"
+    ),
+    DASHSCOPE_WANX_IMG(
+        id = "dashscope_wanx_img",
+        displayName = "通义万相文生图 (DashScope)",
+        defaultBaseUrl = "https://dashscope.aliyuncs.com",
+        defaultModel = "wanx2.1-t2i-turbo"
+    ),
+    LOCAL_KEYFRAME(
+        id = "local_keyframe",
+        displayName = "本地演练分镜关键帧 (免Key)",
+        defaultBaseUrl = "local://canvas-keyframe",
+        defaultModel = "huangguo-keyframe-v1"
+    )
+}
+
+@Serializable
+data class ImageModelConfig(
+    val providerType: ImageProviderType = ImageProviderType.LOCAL_KEYFRAME,
+    val baseUrl: String = providerType.defaultBaseUrl,
+    val modelName: String = providerType.defaultModel,
+    val apiKey: String = "",
+    val size: String = "720x1280"
+) {
+    fun isReadyForRemote(): Boolean =
+        providerType == ImageProviderType.LOCAL_KEYFRAME || (apiKey.isNotBlank() && baseUrl.isNotBlank())
+}
+
+@Serializable
+enum class TtsProviderType(
+    val id: String,
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String
+) {
+    OPENAI_COMPAT_TTS(
+        id = "openai_compat_tts",
+        displayName = "OpenAI 兼容 TTS (CosyVoice / Edge / 豆包网关)",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "tts-1"
+    ),
+    FISH_SPEECH(
+        id = "fish_speech",
+        displayName = "Fish Speech / OpenAudio 情感配音",
+        defaultBaseUrl = "https://api.fish.audio",
+        defaultModel = "speech-1.6"
+    ),
+    LOCAL_SYNTH_TTS(
+        id = "local_synth_tts",
+        displayName = "本地 Android TTS 录音导出 (免Key)",
+        defaultBaseUrl = "local://android-tts",
+        defaultModel = "android-tts-wav"
+    )
+}
+
+@Serializable
+data class TtsModelConfig(
+    val providerType: TtsProviderType = TtsProviderType.LOCAL_SYNTH_TTS,
+    val baseUrl: String = providerType.defaultBaseUrl,
+    val modelName: String = providerType.defaultModel,
+    val apiKey: String = "",
+    val defaultVoiceId: String = "alloy",
+    val speed: Float = 1.08f
+)
+
+@Serializable
+enum class LipSyncProviderType(
+    val id: String,
+    val displayName: String,
+    val defaultBaseUrl: String
+) {
+    KLING_LIPSYNC(
+        id = "kling_lipsync",
+        displayName = "可灵 AI 对口型 (Lip-Sync)",
+        defaultBaseUrl = "https://api.klingai.com"
+    ),
+    MUSETALK_COMPAT(
+        id = "musetalk_compat",
+        displayName = "MuseTalk 1.5 自建网关",
+        defaultBaseUrl = "http://127.0.0.1:8000"
+    ),
+    DISABLED(
+        id = "disabled",
+        displayName = "关闭自动对口型",
+        defaultBaseUrl = ""
+    )
+}
+
+@Serializable
+data class LipSyncModelConfig(
+    val providerType: LipSyncProviderType = LipSyncProviderType.DISABLED,
+    val baseUrl: String = providerType.defaultBaseUrl,
+    val apiKey: String = "",
+    val secondaryKey: String = ""
+)
+
+@Serializable
+data class ImageHostConfig(
+    val uploadUrl: String = "",
+    val apiKey: String = "",
+    val authHeaderName: String = "Authorization",
+    val authValuePrefix: String = "Bearer ",
+    val formFieldName: String = "file",
+    val responseUrlJsonPath: String = "data.url"
+)
+
+@Serializable
 data class CustomApiTemplate(
     val submitPath: String = "/v1/videos/generations",
     val pollPathTemplate: String = "/v1/videos/generations/{{task_id}}",
@@ -157,7 +274,8 @@ data class VideoGenerationRequest(
     val dialogueOverlay: String = "",
     val shotLabel: String = "",
     val accentColor: Long = 0xFFFFB800,
-    val secondaryColor: Long = 0xFFEA580C
+    val secondaryColor: Long = 0xFFEA580C,
+    val generateAudio: Boolean = false
 )
 
 @Serializable

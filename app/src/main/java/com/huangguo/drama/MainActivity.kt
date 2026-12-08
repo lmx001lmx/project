@@ -45,7 +45,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.huangguo.drama.data.DramaRepository
+import androidx.compose.ui.platform.LocalContext
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.TtsModelConfig
+import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.theater.TheaterScreen
@@ -96,7 +102,12 @@ fun HuangguoRootApp(
     val followedDramas by repository.followedDramasFlow.collectAsState(initial = emptyList())
     val watchHistory by repository.watchHistoryFlow.collectAsState(initial = emptyList())
     val videoConfigs by repository.videoConfigsFlow.collectAsState(initial = emptyList())
+    val context = LocalContext.current
     val llmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
+    val imageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
+    val ttsConfig by repository.ttsConfigFlow.collectAsState(initial = TtsModelConfig())
+    val lipSyncConfig by repository.lipSyncConfigFlow.collectAsState(initial = LipSyncModelConfig())
+    val imageHostConfig by repository.imageHostConfigFlow.collectAsState(initial = ImageHostConfig())
     val activeProviderId by repository.activeProviderIdFlow.collectAsState(initial = VideoProviderType.LOCAL_DEMO.id)
     val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
     val readyVideoUris by repository.readyVideoUris.collectAsState()
@@ -254,6 +265,8 @@ fun HuangguoRootApp(
                 val projectId = entry.arguments?.getString("projectId").orEmpty()
                 val project by repository.observeProject(projectId).collectAsState(initial = null)
                 val chars by repository.observeCharacters(projectId).collectAsState(initial = emptyList())
+                val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
+                val takes by repository.observeProjectTakes(projectId).collectAsState(initial = emptyList())
                 val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
                 val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
 
@@ -275,15 +288,30 @@ fun HuangguoRootApp(
                         onDeleteShot = { shotId -> scope.launch { repository.deleteShot(shotId) } },
                         onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
                         onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
-                        onAssembleEpisode = { epId, onProgress ->
-                            repository.assembleEpisodeVideo(epId, exportToGallery = true, onProgress = onProgress)
+                        onAssembleEpisode = { epId, burnSubtitles, onProgress ->
+                            repository.assembleEpisodeVideo(
+                                episodeId = epId,
+                                exportToGallery = true,
+                                burnSubtitles = burnSubtitles,
+                                onProgress = onProgress
+                            )
                         },
                         onPublishToTheater = { epId ->
                             repository.publishEpisodeToTheater(projectId, epId).map { }
                         },
                         onSpeakDialogue = onSpeakDialogue,
                         onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
-                        onOpenTheater = { navigateTopTab(TopTab.THEATER.route) }
+                        onOpenTheater = { navigateTopTab(TopTab.THEATER.route) },
+                        scenes = scenes,
+                        takes = takes,
+                        onSaveScene = { sc -> scope.launch { repository.saveScene(sc) } },
+                        onDeleteScene = { scId -> scope.launch { repository.deleteScene(scId) } },
+                        onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
+                        onExtractPrevTailFrame = { shotId -> repository.extractPreviousTailFrameToShot(shotId) },
+                        onGenerateShotAudio = { shotId -> repository.generateShotAudio(shotId) },
+                        onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
+                        onEnqueueBackgroundBatch = { epId -> BatchGenerationScheduler.enqueueEpisode(context, epId) },
+                        onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) }
                     )
                 }
             }
@@ -303,7 +331,15 @@ fun HuangguoRootApp(
                     onSaveLlmConfig = { cfg -> scope.launch { repository.saveLlmConfig(cfg) } },
                     onClearLogs = { scope.launch { repository.clearTaskLogs() } },
                     onPlayDrama = { drama -> navController.navigate("player/${drama.id}") },
-                    onResumeDrama = { drama, epNum -> navController.navigate("player/${drama.id}?episode=$epNum") }
+                    onResumeDrama = { drama, epNum -> navController.navigate("player/${drama.id}?episode=$epNum") },
+                    imageConfig = imageConfig,
+                    ttsConfig = ttsConfig,
+                    lipSyncConfig = lipSyncConfig,
+                    imageHostConfig = imageHostConfig,
+                    onSaveImageConfig = { cfg -> scope.launch { repository.saveImageConfig(cfg) } },
+                    onSaveTtsConfig = { cfg -> scope.launch { repository.saveTtsConfig(cfg) } },
+                    onSaveLipSyncConfig = { cfg -> scope.launch { repository.saveLipSyncConfig(cfg) } },
+                    onSaveImageHostConfig = { cfg -> scope.launch { repository.saveImageHostConfig(cfg) } }
                 )
             }
         }

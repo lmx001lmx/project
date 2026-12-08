@@ -4,10 +4,14 @@ import android.app.Application
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.remote.CloudTtsService
 import com.huangguo.drama.data.remote.CustomRestVideoAdapter
 import com.huangguo.drama.data.remote.DashScopeWanxAdapter
 import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.ImageGenerationService
+import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.KlingVideoAdapter
+import com.huangguo.drama.data.remote.LipSyncService
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.LocalDemoVideoAdapter
 import com.huangguo.drama.data.remote.MiniMaxHailuoAdapter
@@ -16,7 +20,9 @@ import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.data.remote.VolcengineSeedanceAdapter
 import com.huangguo.drama.media.DramaTtsHelper
+import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
+import com.huangguo.drama.media.JianyingDraftExporter
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,9 +59,19 @@ class HuangguoApp : Application() {
         val shotsDir = File(filesDir, "shots")
         val theaterCacheDir = File(filesDir, "theater_cache")
         val exportsDir = File(filesDir, "exports")
+        val keyframesDir = File(filesDir, "keyframes")
+        val audioDir = File(filesDir, "audio")
+        val lipSyncDir = File(filesDir, "lipsync")
 
         val synthesizer = LocalDramaVideoSynthesizer()
         val assembler = EpisodeVideoAssembler(this)
+        val mediaComposer = EpisodeMediaComposer(this)
+        val jianyingExporter = JianyingDraftExporter()
+
+        val imageService = ImageGenerationService(httpSupport, keyframesDir)
+        val imageHostUploader = ImageHostUploader(okHttpClient)
+        val cloudTtsService = CloudTtsService(okHttpClient, audioDir)
+        val lipSyncService = LipSyncService(httpSupport, lipSyncDir)
 
         val adapters = listOf(
             VolcengineSeedanceAdapter(httpSupport),
@@ -85,7 +101,14 @@ class HuangguoApp : Application() {
             synthesizer = synthesizer,
             episodeAssembler = assembler,
             theaterCacheDir = theaterCacheDir,
-            exportsDir = exportsDir
+            exportsDir = exportsDir,
+            imageService = imageService,
+            imageHostUploader = imageHostUploader,
+            cloudTtsService = cloudTtsService,
+            lipSyncService = lipSyncService,
+            mediaComposer = mediaComposer,
+            jianyingExporter = jianyingExporter,
+            keyframesDir = keyframesDir
         )
         ttsHelper = DramaTtsHelper(this)
 

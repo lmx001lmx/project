@@ -60,6 +60,9 @@ class VolcengineSeedanceAdapter(
             put("ratio", request.aspectRatio.ifBlank { "9:16" })
             put("duration", request.durationSeconds.coerceIn(4, 10))
             put("resolution", request.resolution.ifBlank { config.defaultResolution })
+            if (request.generateAudio) {
+                put("generate_audio", true)
+            }
         }.toString()
 
         val resp = support.postJson(endpoint, body, authHeaders(config))

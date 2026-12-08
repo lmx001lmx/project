@@ -1,0 +1,234 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+import java.nio.file.Files
+
+@RunWith(RobolectricTestRunner::class)
+class ImageGenerationServiceTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var httpClient: OkHttpClient
+    private lateinit var support: HttpAdapterSupport
+    private lateinit var tempDir: File
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        httpClient = OkHttpClient()
+        support = HttpAdapterSupport(httpClient)
+        tempDir = Files.createTempDirectory("huangguo_keyframes_test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun `openai compat generates image url and downloads png to local file`() = runTest {
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x01, 0x02, 0x03, 0x04
+        )
+        val imageDownloadUrl = server.url("/cdn/keyframe_01.png").toString()
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"data":[{"url":"$imageDownloadUrl"}]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            modelName = "doubao-seedream-3-0-t2i-250415",
+            apiKey = "sk-openai-img-test",
+            size = "720x1280"
+        )
+
+        val result = service.generateKeyframe(
+            config = config,
+            prompt = "暴雨霓虹天台，男女主对峙特写",
+            shotLabel = "第1集 镜1",
+            outputName = "ep1_shot1"
+        )
+
+        assertTrue(result.usedRemote)
+        assertEquals(imageDownloadUrl, result.remoteUrl)
+        assertTrue(result.localFile.exists())
+        assertEquals("ep1_shot1.png", result.localFile.name)
+        assertArrayEquals(fakePngBytes, result.localFile.readBytes())
+
+        val genReq = server.takeRequest()
+        assertEquals("POST", genReq.method)
+        assertEquals("/api/v3/images/generations", genReq.path)
+        assertEquals("Bearer sk-openai-img-test", genReq.getHeader("Authorization"))
+        val genBody = genReq.body.readUtf8()
+        assertTrue(genBody.contains("doubao-seedream-3-0-t2i-250415"))
+        assertTrue(genBody.contains("720x1280"))
+        assertTrue(genBody.contains("\"n\":1"))
+
+        val downloadReq = server.takeRequest()
+        assertEquals("GET", downloadReq.method)
+        assertEquals("/cdn/keyframe_01.png", downloadReq.path)
+    }
+
+    @Test
+    fun `dashscope wanx submits async task polls until succeeded and downloads png`() = runTest {
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x10, 0x20, 0x30, 0x40
+        )
+        val ossImageUrl = server.url("/oss/wanx_result.png").toString()
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"output":{"task_id":"wanx_img_task_99","task_status":"PENDING"}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"output":{"task_id":"wanx_img_task_99","task_status":"RUNNING"}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"output":{"task_id":"wanx_img_task_99","task_status":"SUCCEEDED","results":[{"url":"$ossImageUrl"}]}}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.DASHSCOPE_WANX_IMG,
+            baseUrl = server.url("").toString(),
+            modelName = "wanx2.1-t2i-turbo",
+            apiKey = "sk-dashscope-img-key",
+            size = "720x1280"
+        )
+
+        val result = service.generateKeyframe(
+            config = config,
+            prompt = "长安古街红灯笼细雨，古装女侠回眸",
+            shotLabel = "第2集 镜3",
+            outputName = "ep2_shot3.png"
+        )
+
+        assertTrue(result.usedRemote)
+        assertEquals(ossImageUrl, result.remoteUrl)
+        assertTrue(result.localFile.exists())
+        assertArrayEquals(fakePngBytes, result.localFile.readBytes())
+
+        val submitReq = server.takeRequest()
+        assertEquals("POST", submitReq.method)
+        assertEquals("/api/v1/services/aigc/text2image/image-synthesis", submitReq.path)
+        assertEquals("enable", submitReq.getHeader("X-DashScope-Async"))
+        assertEquals("Bearer sk-dashscope-img-key", submitReq.getHeader("Authorization"))
+        val submitBody = submitReq.body.readUtf8()
+        assertTrue(submitBody.contains("wanx2.1-t2i-turbo"))
+        assertTrue(submitBody.contains("720*1280"))
+
+        val pollReq1 = server.takeRequest()
+        assertEquals("GET", pollReq1.method)
+        assertEquals("/api/v1/tasks/wanx_img_task_99", pollReq1.path)
+
+        val pollReq2 = server.takeRequest()
+        assertEquals("GET", pollReq2.method)
+        assertEquals("/api/v1/tasks/wanx_img_task_99", pollReq2.path)
+
+        val dlReq = server.takeRequest()
+        assertEquals("GET", dlReq.method)
+        assertEquals("/oss/wanx_result.png", dlReq.path)
+    }
+
+    @Test
+    fun `image host uploader uploads multipart form and extracts public url via json path`() = runTest {
+        val sampleFile = File(tempDir, "frame_upload.png").apply {
+            writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x7F))
+        }
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"status":true,"data":{"links":{"url":"https://img.cdn.example.com/public/frame_upload.png"}}}""")
+        )
+
+        val uploader = ImageHostUploader(httpClient)
+        val hostConfig = ImageHostConfig(
+            uploadUrl = server.url("/api/v1/upload").toString(),
+            apiKey = "host_token_abc",
+            authHeaderName = "X-Api-Token",
+            authValuePrefix = "Token ",
+            formFieldName = "image_file",
+            responseUrlJsonPath = "data.links.url"
+        )
+
+        val publicUrl = uploader.uploadImage(hostConfig, sampleFile)
+        assertEquals("https://img.cdn.example.com/public/frame_upload.png", publicUrl)
+
+        val uploadReq = server.takeRequest()
+        assertEquals("POST", uploadReq.method)
+        assertEquals("/api/v1/upload", uploadReq.path)
+        assertEquals("Token host_token_abc", uploadReq.getHeader("X-Api-Token"))
+        val contentType = uploadReq.getHeader("Content-Type").orEmpty()
+        assertTrue(contentType.startsWith("multipart/form-data"))
+        val multipartRaw = uploadReq.body.readUtf8()
+        assertTrue(multipartRaw.contains("name=\"image_file\""))
+        assertTrue(multipartRaw.contains("filename=\"frame_upload.png\""))
+    }
+
+    @Test
+    fun `local keyframe fallback renders png file when api key is missing`() = runTest {
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            apiKey = ""
+        )
+
+        val result = service.generateKeyframe(
+            config = config,
+            prompt = "霓虹雨夜追逐镜头",
+            shotLabel = "第1集 镜0",
+            outputName = "local_fallback"
+        )
+
+        assertFalse(result.usedRemote)
+        assertEquals("", result.remoteUrl)
+        assertTrue(result.localFile.exists())
+        assertTrue(result.localFile.length() > 0L)
+        assertEquals(0, server.requestCount)
+    }
+}

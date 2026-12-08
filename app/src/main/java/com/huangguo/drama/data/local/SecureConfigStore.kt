@@ -6,7 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +34,10 @@ class SecureConfigStore(
     private val videoConfigsKey = stringPreferencesKey("video_model_configs_encrypted")
     private val llmConfigKey = stringPreferencesKey("llm_model_config_encrypted")
     private val activeProviderIdKey = stringPreferencesKey("active_default_provider_id")
+    private val imageConfigKey = stringPreferencesKey("image_model_config_encrypted")
+    private val ttsConfigKey = stringPreferencesKey("tts_model_config_encrypted")
+    private val lipSyncConfigKey = stringPreferencesKey("lipsync_model_config_encrypted")
+    private val imageHostConfigKey = stringPreferencesKey("image_host_config_encrypted")
 
     val videoConfigsFlow: Flow<List<VideoModelConfig>> = context.modelConfigDataStore.data.map { prefs ->
         val raw = prefs[videoConfigsKey]
@@ -45,14 +53,23 @@ class SecureConfigStore(
     }
 
     val llmConfigFlow: Flow<LlmModelConfig> = context.modelConfigDataStore.data.map { prefs ->
-        val raw = prefs[llmConfigKey]
-        if (raw.isNullOrBlank()) {
-            LlmModelConfig()
-        } else {
-            runCatching {
-                json.decodeFromString<LlmModelConfig>(cipher.decrypt(raw))
-            }.getOrDefault(LlmModelConfig())
-        }
+        decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
+    }
+
+    val imageConfigFlow: Flow<ImageModelConfig> = context.modelConfigDataStore.data.map { prefs ->
+        decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
+    }
+
+    val ttsConfigFlow: Flow<TtsModelConfig> = context.modelConfigDataStore.data.map { prefs ->
+        decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
+    }
+
+    val lipSyncConfigFlow: Flow<LipSyncModelConfig> = context.modelConfigDataStore.data.map { prefs ->
+        decodeOrDefault(prefs[lipSyncConfigKey], LipSyncModelConfig())
+    }
+
+    val imageHostConfigFlow: Flow<ImageHostConfig> = context.modelConfigDataStore.data.map { prefs ->
+        decodeOrDefault(prefs[imageHostConfigKey], ImageHostConfig())
     }
 
     val activeProviderIdFlow: Flow<String> = context.modelConfigDataStore.data.map { prefs ->
@@ -94,6 +111,49 @@ class SecureConfigStore(
         context.modelConfigDataStore.edit { prefs ->
             prefs[llmConfigKey] = payload
         }
+    }
+
+    suspend fun getImageConfig(): ImageModelConfig = imageConfigFlow.first()
+
+    suspend fun saveImageConfig(config: ImageModelConfig) {
+        val payload = cipher.encrypt(json.encodeToString(config))
+        context.modelConfigDataStore.edit { prefs ->
+            prefs[imageConfigKey] = payload
+        }
+    }
+
+    suspend fun getTtsConfig(): TtsModelConfig = ttsConfigFlow.first()
+
+    suspend fun saveTtsConfig(config: TtsModelConfig) {
+        val payload = cipher.encrypt(json.encodeToString(config))
+        context.modelConfigDataStore.edit { prefs ->
+            prefs[ttsConfigKey] = payload
+        }
+    }
+
+    suspend fun getLipSyncConfig(): LipSyncModelConfig = lipSyncConfigFlow.first()
+
+    suspend fun saveLipSyncConfig(config: LipSyncModelConfig) {
+        val payload = cipher.encrypt(json.encodeToString(config))
+        context.modelConfigDataStore.edit { prefs ->
+            prefs[lipSyncConfigKey] = payload
+        }
+    }
+
+    suspend fun getImageHostConfig(): ImageHostConfig = imageHostConfigFlow.first()
+
+    suspend fun saveImageHostConfig(config: ImageHostConfig) {
+        val payload = cipher.encrypt(json.encodeToString(config))
+        context.modelConfigDataStore.edit { prefs ->
+            prefs[imageHostConfigKey] = payload
+        }
+    }
+
+    private inline fun <reified T> decodeOrDefault(raw: String?, default: T): T {
+        if (raw.isNullOrBlank()) return default
+        return runCatching {
+            json.decodeFromString<T>(cipher.decrypt(raw))
+        }.getOrDefault(default)
     }
 
     private fun mergeWithDefaults(stored: List<VideoModelConfig>): List<VideoModelConfig> {

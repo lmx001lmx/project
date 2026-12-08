@@ -16,8 +16,10 @@ import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
@@ -53,7 +55,33 @@ data class CharacterAssetEntity(
     val wardrobePrompt: String,
     val referenceImageUrl: String,
     val voiceStyle: String,
-    val accentColor: Long
+    val accentColor: Long,
+    val voiceId: String = "zh_male_calm"
+)
+
+@Entity(tableName = "scene_assets")
+data class SceneAssetEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val name: String,
+    val environmentPrompt: String,
+    val lightingStyle: String,
+    val referenceImageUrl: String,
+    val localImagePath: String
+)
+
+@Entity(tableName = "shot_takes")
+data class ShotTakeEntity(
+    @PrimaryKey val id: String,
+    val shotId: String,
+    val projectId: String,
+    val providerId: String,
+    val modelName: String,
+    val remoteVideoUrl: String,
+    val localVideoPath: String,
+    val isSelected: Boolean,
+    val createdAt: Long,
+    val note: String
 )
 
 @Entity(tableName = "episodes")
@@ -65,7 +93,10 @@ data class EpisodeEntity(
     val synopsis: String,
     val hookEnding: String,
     val exportedVideoPath: String,
-    val exportedAt: Long
+    val exportedAt: Long,
+    val bgmStyle: String = "悬疑燃向",
+    val burnSubtitles: Boolean = true,
+    val storyMemorySummary: String = ""
 )
 
 @Entity(tableName = "storyboard_shots")
@@ -91,7 +122,13 @@ data class StoryboardShotEntity(
     val remoteVideoUrl: String,
     val localVideoPath: String,
     val errorMessage: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val sceneId: String = "",
+    val keyframeLocalPath: String = "",
+    val localAudioPath: String = "",
+    val audioDurationMs: Long = 0L,
+    val lipSyncedVideoPath: String = "",
+    val remotePollEndpoint: String = ""
 )
 
 @Entity(tableName = "theater_dramas")
@@ -183,6 +220,53 @@ interface DramaDao {
     @Query("DELETE FROM character_assets WHERE projectId = :projectId")
     suspend fun deleteCharactersByProject(projectId: String)
 
+    // Scenes
+    @Query("SELECT * FROM scene_assets WHERE projectId = :projectId")
+    fun observeScenes(projectId: String): Flow<List<SceneAssetEntity>>
+
+    @Query("SELECT * FROM scene_assets WHERE projectId = :projectId")
+    suspend fun getScenes(projectId: String): List<SceneAssetEntity>
+
+    @Query("SELECT * FROM scene_assets WHERE id = :sceneId")
+    suspend fun getScene(sceneId: String): SceneAssetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertScene(scene: SceneAssetEntity)
+
+    @Query("DELETE FROM scene_assets WHERE id = :sceneId")
+    suspend fun deleteScene(sceneId: String)
+
+    @Query("DELETE FROM scene_assets WHERE projectId = :projectId")
+    suspend fun deleteScenesByProject(projectId: String)
+
+    // Shot Takes (Multi-version Gacha Pool)
+    @Query("SELECT * FROM shot_takes WHERE shotId = :shotId ORDER BY createdAt DESC")
+    fun observeShotTakes(shotId: String): Flow<List<ShotTakeEntity>>
+
+    @Query("SELECT * FROM shot_takes WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun observeProjectTakes(projectId: String): Flow<List<ShotTakeEntity>>
+
+    @Query("SELECT * FROM shot_takes WHERE shotId = :shotId ORDER BY createdAt DESC")
+    suspend fun getShotTakes(shotId: String): List<ShotTakeEntity>
+
+    @Query("SELECT * FROM shot_takes WHERE projectId = :projectId")
+    suspend fun getProjectTakes(projectId: String): List<ShotTakeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertShotTake(take: ShotTakeEntity)
+
+    @Query("UPDATE shot_takes SET isSelected = 0 WHERE shotId = :shotId")
+    suspend fun clearSelectedTakes(shotId: String)
+
+    @Query("UPDATE shot_takes SET isSelected = 1 WHERE id = :takeId")
+    suspend fun markTakeSelected(takeId: String)
+
+    @Query("DELETE FROM shot_takes WHERE shotId = :shotId")
+    suspend fun deleteTakesByShot(shotId: String)
+
+    @Query("DELETE FROM shot_takes WHERE projectId = :projectId")
+    suspend fun deleteTakesByProject(projectId: String)
+
     // Episodes
     @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
     fun observeEpisodes(projectId: String): Flow<List<EpisodeEntity>>
@@ -193,14 +277,14 @@ interface DramaDao {
     @Query("SELECT * FROM episodes WHERE id = :episodeId")
     suspend fun getEpisode(episodeId: String): EpisodeEntity?
 
-    @Query("DELETE FROM episodes WHERE projectId = :projectId")
-    suspend fun deleteEpisodesByProject(projectId: String)
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisode(episode: EpisodeEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisodes(episodes: List<EpisodeEntity>)
+
+    @Query("DELETE FROM episodes WHERE projectId = :projectId")
+    suspend fun deleteEpisodesByProject(projectId: String)
 
     // Shots
     @Query("SELECT * FROM storyboard_shots WHERE projectId = :projectId ORDER BY shotIndex ASC")
@@ -212,6 +296,9 @@ interface DramaDao {
     @Query("SELECT * FROM storyboard_shots WHERE episodeId = :episodeId ORDER BY shotIndex ASC")
     suspend fun getEpisodeShots(episodeId: String): List<StoryboardShotEntity>
 
+    @Query("SELECT * FROM storyboard_shots WHERE projectId = :projectId")
+    suspend fun getProjectShots(projectId: String): List<StoryboardShotEntity>
+
     @Query("SELECT * FROM storyboard_shots WHERE id = :shotId")
     suspend fun getShot(shotId: String): StoryboardShotEntity?
 
@@ -220,9 +307,6 @@ interface DramaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertShots(shots: List<StoryboardShotEntity>)
-
-    @Query("SELECT * FROM storyboard_shots WHERE projectId = :projectId")
-    suspend fun getProjectShots(projectId: String): List<StoryboardShotEntity>
 
     @Query("DELETE FROM storyboard_shots WHERE id = :shotId")
     suspend fun deleteShot(shotId: String)
@@ -295,6 +379,8 @@ interface DramaDao {
     entities = [
         DramaProjectEntity::class,
         CharacterAssetEntity::class,
+        SceneAssetEntity::class,
+        ShotTakeEntity::class,
         EpisodeEntity::class,
         StoryboardShotEntity::class,
         TheaterDramaEntity::class,
@@ -302,7 +388,7 @@ interface DramaDao {
         TaskLogEntity::class,
         WatchHistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -356,7 +442,8 @@ fun CharacterAssetEntity.toDomain() = CharacterAsset(
     wardrobePrompt = wardrobePrompt,
     referenceImageUrl = referenceImageUrl,
     voiceStyle = voiceStyle,
-    accentColor = accentColor
+    accentColor = accentColor,
+    voiceId = voiceId
 )
 
 fun CharacterAsset.toEntity() = CharacterAssetEntity(
@@ -368,7 +455,54 @@ fun CharacterAsset.toEntity() = CharacterAssetEntity(
     wardrobePrompt = wardrobePrompt,
     referenceImageUrl = referenceImageUrl,
     voiceStyle = voiceStyle,
-    accentColor = accentColor
+    accentColor = accentColor,
+    voiceId = voiceId
+)
+
+fun SceneAssetEntity.toDomain() = SceneAsset(
+    id = id,
+    projectId = projectId,
+    name = name,
+    environmentPrompt = environmentPrompt,
+    lightingStyle = lightingStyle,
+    referenceImageUrl = referenceImageUrl,
+    localImagePath = localImagePath
+)
+
+fun SceneAsset.toEntity() = SceneAssetEntity(
+    id = id,
+    projectId = projectId,
+    name = name,
+    environmentPrompt = environmentPrompt,
+    lightingStyle = lightingStyle,
+    referenceImageUrl = referenceImageUrl,
+    localImagePath = localImagePath
+)
+
+fun ShotTakeEntity.toDomain() = ShotTake(
+    id = id,
+    shotId = shotId,
+    projectId = projectId,
+    providerId = providerId,
+    modelName = modelName,
+    remoteVideoUrl = remoteVideoUrl,
+    localVideoPath = localVideoPath,
+    isSelected = isSelected,
+    createdAt = createdAt,
+    note = note
+)
+
+fun ShotTake.toEntity() = ShotTakeEntity(
+    id = id,
+    shotId = shotId,
+    projectId = projectId,
+    providerId = providerId,
+    modelName = modelName,
+    remoteVideoUrl = remoteVideoUrl,
+    localVideoPath = localVideoPath,
+    isSelected = isSelected,
+    createdAt = createdAt,
+    note = note
 )
 
 fun EpisodeEntity.toDomain() = Episode(
@@ -379,7 +513,10 @@ fun EpisodeEntity.toDomain() = Episode(
     synopsis = synopsis,
     hookEnding = hookEnding,
     exportedVideoPath = exportedVideoPath,
-    exportedAt = exportedAt
+    exportedAt = exportedAt,
+    bgmStyle = bgmStyle,
+    burnSubtitles = burnSubtitles,
+    storyMemorySummary = storyMemorySummary
 )
 
 fun Episode.toEntity() = EpisodeEntity(
@@ -390,7 +527,10 @@ fun Episode.toEntity() = EpisodeEntity(
     synopsis = synopsis,
     hookEnding = hookEnding,
     exportedVideoPath = exportedVideoPath,
-    exportedAt = exportedAt
+    exportedAt = exportedAt,
+    bgmStyle = bgmStyle,
+    burnSubtitles = burnSubtitles,
+    storyMemorySummary = storyMemorySummary
 )
 
 fun StoryboardShotEntity.toDomain() = StoryboardShot(
@@ -415,7 +555,13 @@ fun StoryboardShotEntity.toDomain() = StoryboardShot(
     remoteVideoUrl = remoteVideoUrl,
     localVideoPath = localVideoPath,
     errorMessage = errorMessage,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    sceneId = sceneId,
+    keyframeLocalPath = keyframeLocalPath,
+    localAudioPath = localAudioPath,
+    audioDurationMs = audioDurationMs,
+    lipSyncedVideoPath = lipSyncedVideoPath,
+    remotePollEndpoint = remotePollEndpoint
 )
 
 fun StoryboardShot.toEntity() = StoryboardShotEntity(
@@ -440,7 +586,13 @@ fun StoryboardShot.toEntity() = StoryboardShotEntity(
     remoteVideoUrl = remoteVideoUrl,
     localVideoPath = localVideoPath,
     errorMessage = errorMessage,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    sceneId = sceneId,
+    keyframeLocalPath = keyframeLocalPath,
+    localAudioPath = localAudioPath,
+    audioDurationMs = audioDurationMs,
+    lipSyncedVideoPath = lipSyncedVideoPath,
+    remotePollEndpoint = remotePollEndpoint
 )
 
 fun TheaterDramaEntity.toDomain() = TheaterDramaItem(

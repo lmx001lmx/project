@@ -1,0 +1,494 @@
+package com.huangguo.drama.data.remote
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Base64
+
+data class GeneratedKeyframeResult(
+    val localFile: File,
+    val remoteUrl: String = "",
+    val usedRemote: Boolean = false
+)
+
+class ImageGenerationService(
+    private val support: HttpAdapterSupport,
+    private val keyframesDir: File
+) {
+
+    suspend fun generateKeyframe(
+        config: ImageModelConfig,
+        prompt: String,
+        shotLabel: String,
+        outputName: String,
+        accentColor: Long = 0xFFFFB800,
+        secondaryColor: Long = 0xFFEA580C
+    ): GeneratedKeyframeResult {
+        keyframesDir.mkdirs()
+        val safeName = outputName.trim().ifBlank { "keyframe_${System.currentTimeMillis()}" }
+        val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
+        val outputFile = File(keyframesDir, fileName)
+
+        if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) {
+            renderLocalKeyframe(
+                outputFile = outputFile,
+                prompt = prompt,
+                shotLabel = shotLabel,
+                accentColor = accentColor,
+                secondaryColor = secondaryColor
+            )
+            return GeneratedKeyframeResult(
+                localFile = outputFile,
+                remoteUrl = "",
+                usedRemote = false
+            )
+        }
+
+        return when (config.providerType) {
+            ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(config, prompt, outputFile)
+            ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(config, prompt, outputFile)
+            ImageProviderType.LOCAL_KEYFRAME -> {
+                renderLocalKeyframe(outputFile, prompt, shotLabel, accentColor, secondaryColor)
+                GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
+            }
+        }
+    }
+
+    private suspend fun generateViaOpenAiCompat(
+        config: ImageModelConfig,
+        prompt: String,
+        outputFile: File
+    ): GeneratedKeyframeResult {
+        val normalizedBase = support.normalizeBaseUrl(
+            config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
+        )
+        val endpoint = if (normalizedBase.endsWith("/images/generations", ignoreCase = true)) {
+            normalizedBase
+        } else {
+            "$normalizedBase/images/generations"
+        }
+
+        val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
+        val size = config.size.ifBlank { "720x1280" }
+        val body = buildJsonObject {
+            put("model", model)
+            put("prompt", prompt)
+            put("size", size)
+            put("n", 1)
+        }.toString()
+
+        val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+        val resp = support.postJson(endpoint, body, headers)
+        if (!resp.isSuccessful) {
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        }
+
+        val imageUrl = JsonPathExtractor.extractString(resp.parsedJson, "data[0].url")
+        if (imageUrl.isNotBlank()) {
+            downloadImageToFile(imageUrl, outputFile)
+            return GeneratedKeyframeResult(
+                localFile = outputFile,
+                remoteUrl = imageUrl,
+                usedRemote = true
+            )
+        }
+
+        val b64Json = JsonPathExtractor.extractString(resp.parsedJson, "data[0].b64_json")
+        if (b64Json.isNotBlank()) {
+            val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
+            val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
+                .getOrElse { e ->
+                    throw AdapterException(resp.code, "Base64 图片解码失败: ${e.message}", resp.body)
+                }
+            if (decodedBytes.isEmpty()) {
+                throw AdapterException(resp.code, "Base64 图片解码结果为空", resp.body)
+            }
+            withContext(Dispatchers.IO) {
+                outputFile.parentFile?.mkdirs()
+                outputFile.writeBytes(decodedBytes)
+            }
+            return GeneratedKeyframeResult(
+                localFile = outputFile,
+                remoteUrl = "",
+                usedRemote = true
+            )
+        }
+
+        throw AdapterException(
+            resp.code,
+            "OpenAI 兼容文生图响应缺少 data[0].url 或 data[0].b64_json",
+            resp.body
+        )
+    }
+
+    private suspend fun generateViaDashScopeWanx(
+        config: ImageModelConfig,
+        prompt: String,
+        outputFile: File
+    ): GeneratedKeyframeResult {
+        val root = support.normalizeBaseUrl(
+            config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl }
+        ).removeSuffix("/api/v1")
+        val submitEndpoint = "$root/api/v1/services/aigc/text2image/image-synthesis"
+
+        val model = config.modelName.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultModel }
+        val normalizedSize = config.size.ifBlank { "720*1280" }.replace('x', '*', ignoreCase = true)
+
+        val body = buildJsonObject {
+            put("model", model)
+            put("input", buildJsonObject {
+                put("prompt", prompt)
+            })
+            put("parameters", buildJsonObject {
+                put("size", normalizedSize)
+                put("n", 1)
+            })
+        }.toString()
+
+        val authHeader = "Bearer ${config.apiKey.trim()}"
+        val submitHeaders = mapOf(
+            "Authorization" to authHeader,
+            "X-DashScope-Async" to "enable"
+        )
+        val submitResp = support.postJson(submitEndpoint, body, submitHeaders)
+        if (!submitResp.isSuccessful) {
+            throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
+        }
+
+        val taskId = JsonPathExtractor.firstNonBlank(submitResp.parsedJson, "output.task_id", "task_id")
+        if (taskId.isBlank()) {
+            throw AdapterException(submitResp.code, "通义万相文生图返回缺少 output.task_id", submitResp.body)
+        }
+
+        val pollUrl = "$root/api/v1/tasks/$taskId"
+        val pollHeaders = mapOf("Authorization" to authHeader)
+        repeat(MAX_DASH_POLL_ATTEMPTS) { attempt ->
+            val pollResp = support.get(pollUrl, pollHeaders)
+            if (!pollResp.isSuccessful) {
+                throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
+            }
+            val status = JsonPathExtractor.firstNonBlank(
+                pollResp.parsedJson,
+                "output.task_status",
+                "task_status"
+            ).uppercase()
+
+            when (status) {
+                "SUCCEEDED" -> {
+                    val imageUrl = JsonPathExtractor.firstNonBlank(
+                        pollResp.parsedJson,
+                        "output.results[0].url",
+                        "output.url"
+                    )
+                    if (imageUrl.isBlank()) {
+                        throw AdapterException(
+                            pollResp.code,
+                            "通义万相任务已完成但缺少 output.results[0].url",
+                            pollResp.body
+                        )
+                    }
+                    downloadImageToFile(imageUrl, outputFile)
+                    return GeneratedKeyframeResult(
+                        localFile = outputFile,
+                        remoteUrl = imageUrl,
+                        usedRemote = true
+                    )
+                }
+
+                "FAILED", "CANCELED", "UNKNOWN" -> {
+                    val errMsg = JsonPathExtractor.firstNonBlank(
+                        pollResp.parsedJson,
+                        "output.message",
+                        "message"
+                    ).ifBlank { "通义万相文生图任务失败 ($status)" }
+                    throw AdapterException(pollResp.code, errMsg, pollResp.body)
+                }
+
+                else -> {
+                    if (attempt < MAX_DASH_POLL_ATTEMPTS - 1) {
+                        delay(DASH_POLL_INTERVAL_MS)
+                    }
+                }
+            }
+        }
+
+        throw AdapterException(408, "通义万相文生图轮询超时 (taskId=$taskId)")
+    }
+
+    private suspend fun downloadImageToFile(url: String, outputFile: File) = withContext(Dispatchers.IO) {
+        outputFile.parentFile?.mkdirs()
+        val request = Request.Builder().url(url).get().build()
+        support.httpClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                throw AdapterException(resp.code, "下载关键帧图片失败 HTTP ${resp.code}", errBody)
+            }
+            val bytes = resp.body?.bytes()
+                ?: throw AdapterException(resp.code, "下载关键帧图片返回空响应体")
+            if (bytes.isEmpty()) {
+                throw AdapterException(resp.code, "下载关键帧图片字节流为空")
+            }
+            outputFile.writeBytes(bytes)
+        }
+    }
+
+    private suspend fun renderLocalKeyframe(
+        outputFile: File,
+        prompt: String,
+        shotLabel: String,
+        accentColor: Long,
+        secondaryColor: Long
+    ) = withContext(Dispatchers.Default) {
+        val width = LOCAL_WIDTH
+        val height = LOCAL_HEIGHT
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            val accentInt = accentColor.toInt()
+            val secondaryInt = secondaryColor.toInt()
+
+            // Deep cinematic vertical gradient backdrop
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Color.rgb(12, 14, 22),
+                        blendColors(Color.rgb(18, 22, 34), secondaryInt, 0.28f),
+                        blendColors(Color.rgb(10, 12, 18), accentInt, 0.22f)
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+            // Key light radial glow
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    width * 0.72f,
+                    height * 0.26f,
+                    width * 0.75f,
+                    intArrayOf(withAlpha(accentInt, 130), withAlpha(secondaryInt, 55), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glowPaint)
+
+            // Rim light at lower-left
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    width * 0.2f,
+                    height * 0.78f,
+                    width * 0.65f,
+                    intArrayOf(withAlpha(secondaryInt, 110), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), rimPaint)
+
+            // Cinematic letterbox / rule-of-thirds framing lines
+            val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(42, 255, 255, 255)
+                strokeWidth = 1.5f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawRect(28f, 36f, width - 28f, height - 36f, guidePaint)
+            canvas.drawLine(28f, height / 3f, width - 28f, height / 3f, guidePaint)
+            canvas.drawLine(28f, height * 2f / 3f, width - 28f, height * 2f / 3f, guidePaint)
+
+            // Top studio badge
+            val badgeRect = RectF(44f, 64f, 248f, 108f)
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(accentInt, 225)
+            }
+            canvas.drawRoundRect(badgeRect, 14f, 14f, badgePaint)
+
+            val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(16, 16, 20)
+                textSize = 20f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("STORYBOARD KEYFRAME", 60f, 93f, badgeTextPaint)
+
+            // Episode / shot title
+            val titleText = shotLabel.trim().ifBlank { "未命名分镜" }
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 36f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val titleLayout = StaticLayout.Builder
+                .obtain(titleText, 0, titleText.length, titlePaint, width - 96)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(3)
+                .build()
+            canvas.save()
+            canvas.translate(48f, 152f)
+            titleLayout.draw(canvas)
+            canvas.restore()
+
+            // Accent divider bar
+            val accentBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    48f, 0f, 260f, 0f,
+                    accentInt, secondaryInt,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val dividerTop = 152f + titleLayout.height + 24f
+            canvas.drawRoundRect(RectF(48f, dividerTop, 220f, dividerTop + 6f), 3f, 3f, accentBarPaint)
+
+            // Prompt summary card at lower half
+            val cardRect = RectF(40f, height * 0.56f, width - 40f, height - 84f)
+            val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(175, 14, 16, 24)
+            }
+            canvas.drawRoundRect(cardRect, 20f, 20f, cardPaint)
+            val cardStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(accentInt, 120)
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            canvas.drawRoundRect(cardRect, 20f, 20f, cardStrokePaint)
+
+            val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accentInt
+                textSize = 18f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("画面提示词摘要", 64f, cardRect.top + 42f, labelPaint)
+
+            val summary = prompt.trim().ifBlank { "竖屏 9:16 电影感分镜关键帧" }.take(180)
+            val promptPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(232, 236, 244)
+                textSize = 23f
+            }
+            val promptLayout = StaticLayout.Builder
+                .obtain(summary, 0, summary.length, promptPaint, (cardRect.width() - 48f).toInt())
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(6f, 1.1f)
+                .setMaxLines(9)
+                .build()
+            canvas.save()
+            canvas.translate(64f, cardRect.top + 64f)
+            promptLayout.draw(canvas)
+            canvas.restore()
+
+            outputFile.parentFile?.mkdirs()
+            FileOutputStream(outputFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                fos.flush()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun blendColors(base: Int, overlay: Int, ratio: Float): Int {
+        val t = ratio.coerceIn(0f, 1f)
+        val r = (Color.red(base) * (1f - t) + Color.red(overlay) * t).toInt()
+        val g = (Color.green(base) * (1f - t) + Color.green(overlay) * t).toInt()
+        val b = (Color.blue(base) * (1f - t) + Color.blue(overlay) * t).toInt()
+        return Color.rgb(r, g, b)
+    }
+
+    companion object {
+        private const val LOCAL_WIDTH = 544
+        private const val LOCAL_HEIGHT = 960
+        private const val DASH_POLL_INTERVAL_MS = 1500L
+        private const val MAX_DASH_POLL_ATTEMPTS = 45
+    }
+}
+
+class ImageHostUploader(
+    private val httpClient: OkHttpClient
+) {
+
+    suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String = withContext(Dispatchers.IO) {
+        val uploadUrl = config.uploadUrl.trim()
+        if (uploadUrl.isBlank()) {
+            throw AdapterException(0, "图床上传地址未配置")
+        }
+        if (!imageFile.exists() || !imageFile.isFile) {
+            throw AdapterException(0, "待上传图片文件不存在: ${imageFile.absolutePath}")
+        }
+
+        val mediaType = when (imageFile.extension.lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            else -> "image/png"
+        }.toMediaType()
+
+        val fieldName = config.formFieldName.trim().ifBlank { "file" }
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                fieldName,
+                imageFile.name,
+                imageFile.asRequestBody(mediaType)
+            )
+            .build()
+
+        val requestBuilder = Request.Builder()
+            .url(uploadUrl)
+            .post(multipartBody)
+
+        if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
+            requestBuilder.header(
+                config.authHeaderName.trim(),
+                "${config.authValuePrefix}${config.apiKey.trim()}"
+            )
+        }
+
+        httpClient.newCall(requestBuilder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw AdapterException(
+                    resp.code,
+                    "图床上传失败 HTTP ${resp.code}: ${raw.take(240)}",
+                    raw
+                )
+            }
+            val parsed = JsonPathExtractor.parseOrNull(raw)
+            val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
+            val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath)
+            if (publicUrl.isBlank()) {
+                throw AdapterException(
+                    resp.code,
+                    "图床响应未能按路径 '$jsonPath' 提取公网 URL",
+                    raw
+                )
+            }
+            publicUrl
+        }
+    }
+}

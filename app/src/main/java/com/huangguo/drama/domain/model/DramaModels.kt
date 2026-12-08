@@ -68,7 +68,33 @@ data class CharacterAsset(
     val wardrobePrompt: String,
     val referenceImageUrl: String = "",
     val voiceStyle: String = "磁性低沉青年音",
-    val accentColor: Long = 0xFFFFB800
+    val accentColor: Long = 0xFFFFB800,
+    val voiceId: String = "zh_male_calm"
+)
+
+@Serializable
+data class SceneAsset(
+    val id: String,
+    val projectId: String,
+    val name: String, // e.g., "暴雨天穹大厦门口"
+    val environmentPrompt: String,
+    val lightingStyle: String = "霓虹冷青与暖金强对比",
+    val referenceImageUrl: String = "",
+    val localImagePath: String = ""
+)
+
+@Serializable
+data class ShotTake(
+    val id: String,
+    val shotId: String,
+    val projectId: String,
+    val providerId: String,
+    val modelName: String = "",
+    val remoteVideoUrl: String = "",
+    val localVideoPath: String,
+    val isSelected: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val note: String = ""
 )
 
 @Serializable
@@ -80,7 +106,10 @@ data class Episode(
     val synopsis: String,
     val hookEnding: String = "",
     val exportedVideoPath: String = "",
-    val exportedAt: Long = 0L
+    val exportedAt: Long = 0L,
+    val bgmStyle: String = "悬疑燃向",
+    val burnSubtitles: Boolean = true,
+    val storyMemorySummary: String = ""
 )
 
 @Serializable
@@ -106,7 +135,13 @@ data class StoryboardShot(
     val remoteVideoUrl: String = "",
     val localVideoPath: String = "",
     val errorMessage: String = "",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val sceneId: String = "",
+    val keyframeLocalPath: String = "",
+    val localAudioPath: String = "",
+    val audioDurationMs: Long = 0L,
+    val lipSyncedVideoPath: String = "",
+    val remotePollEndpoint: String = ""
 )
 
 @Serializable
