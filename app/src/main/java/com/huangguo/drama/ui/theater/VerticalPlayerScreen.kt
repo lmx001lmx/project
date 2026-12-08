@@ -98,6 +98,7 @@ fun VerticalPlayerScreen(
     allEpisodes: List<TheaterEpisodeItem>,
     readyVideoUris: Set<String>,
     initialDramaId: String?,
+    initialEpisodeNumber: Int? = null,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onToggleFollow: (TheaterDramaItem) -> Unit,
@@ -105,12 +106,13 @@ fun VerticalPlayerScreen(
     onSendDanmaku: (TheaterEpisodeItem, String) -> Unit,
     onRecordWatch: (String, Int) -> Unit,
     onRemixToWorkbench: (TheaterDramaItem) -> Unit,
+    onEnsureEpisodeReady: ((TheaterEpisodeItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val dramaMap = remember(dramas) { dramas.associateBy { it.id } }
-    val feedItems = remember(allEpisodes, dramas) {
+    val feedItems = remember(allEpisodes, dramas, initialDramaId) {
         if (initialDramaId != null) {
-            val targetEps = allEpisodes.filter { it.dramaId == initialDramaId }
+            val targetEps = allEpisodes.filter { it.dramaId == initialDramaId }.sortedBy { it.episodeNumber }
             val otherEps = allEpisodes.filter { it.dramaId != initialDramaId }
             targetEps + otherEps
         } else {
@@ -133,7 +135,15 @@ fun VerticalPlayerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(pageCount = { feedItems.size })
+    val initialPageIndex = remember(feedItems, initialDramaId, initialEpisodeNumber) {
+        if (initialDramaId != null && initialEpisodeNumber != null && initialEpisodeNumber > 0) {
+            feedItems.indexOfFirst { it.dramaId == initialDramaId && it.episodeNumber == initialEpisodeNumber }
+                .takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+    }
+    val pagerState = rememberPagerState(initialPage = initialPageIndex, pageCount = { feedItems.size })
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -171,7 +181,19 @@ fun VerticalPlayerScreen(
     val currentDrama = dramaMap[currentEpisode.dramaId]
     val currentFileReady = remember(currentEpisode.videoUri, readyVideoUris) {
         val path = currentEpisode.videoUri
-        !path.startsWith("/") || (File(path).exists() && File(path).length() > 0L)
+        !path.startsWith("/") || path in readyVideoUris
+    }
+
+    // Trigger on-demand synthesis for current episode and pre-warm next episode
+    LaunchedEffect(pagerState.settledPage, feedItems.size) {
+        if (!currentFileReady) {
+            onEnsureEpisodeReady?.invoke(currentEpisode)
+        }
+        feedItems.getOrNull(pagerState.settledPage + 1)?.let { nextEp ->
+            if (nextEp.videoUri.startsWith("/") && nextEp.videoUri !in readyVideoUris) {
+                onEnsureEpisodeReady?.invoke(nextEp)
+            }
+        }
     }
 
     LaunchedEffect(currentEpisode.id, currentFileReady) {
@@ -219,7 +241,7 @@ fun VerticalPlayerScreen(
             val ep = feedItems[pageIdx]
             val drama = dramaMap[ep.dramaId]
             val isSettled = pagerState.settledPage == pageIdx
-            val fileExists = !ep.videoUri.startsWith("/") || File(ep.videoUri).exists()
+            val fileExists = !ep.videoUri.startsWith("/") || ep.videoUri in readyVideoUris
 
             Box(
                 modifier = Modifier

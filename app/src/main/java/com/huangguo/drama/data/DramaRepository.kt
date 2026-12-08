@@ -26,11 +26,17 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -51,6 +57,7 @@ class DramaRepository(
 
     private val _readyVideoUris = MutableStateFlow<Set<String>>(emptySet())
     val readyVideoUris: StateFlow<Set<String>> = _readyVideoUris
+    private val synthesisLocks = ConcurrentHashMap<String, Mutex>()
 
     val projectsFlow: Flow<List<DramaProject>> =
         dao.observeProjects().map { list -> list.map { it.toDomain() } }
@@ -93,41 +100,54 @@ class DramaRepository(
         SeedDataFactory.seedIfEmpty(dao, theaterCacheDir.absolutePath)
 
         val episodes = dao.getAllTheaterEpisodes().map { it.toDomain() }
-        val dramasById = theaterDramasFlow.first().associateBy { it.id }.toMutableMap()
-        // Prioritize first episode so Vertical Player opens fast
-        val sorted = episodes.sortedBy { it.episodeNumber }
-        for (ep in sorted) {
-            val file = File(ep.videoUri)
-            if (ep.videoUri.startsWith("/") && (!file.exists() || file.length() < 1024L)) {
-                val drama = dramasById.getOrPut(ep.dramaId) {
-                    TheaterDramaItem(
-                        id = ep.dramaId,
-                        title = ep.title,
-                        subtitle = ep.synopsis,
-                        genre = DramaGenre.AI_COMIC,
-                        totalEpisodes = 10,
-                        updatedEpisodes = 1,
-                        rating = 9.5f,
-                        hotScoreLabel = "热播中",
-                        modelBadge = ep.modelLabel,
-                        coverPaletteStart = 0xFFFFB800,
-                        coverPaletteEnd = 0xFFEA580C
-                    )
-                }
-                runCatching {
-                    synthesizer.synthesizeVerticalClip(
-                        outputFile = file,
-                        titleLabel = ep.title,
-                        scenePrompt = ep.synopsis,
-                        dialogue = ep.danmakuList.firstOrNull()?.text ?: ep.synopsis.take(28),
-                        durationSeconds = 5,
-                        accentColor = drama.coverPaletteStart,
-                        secondaryColor = drama.coverPaletteEnd
-                    )
-                }
+        // Register already-cached local clips immediately
+        val existingReady = episodes
+            .map { it.videoUri }
+            .filter { uri ->
+                !uri.startsWith("/") || File(uri).let { it.exists() && it.length() >= 1024L }
+            }
+            .toSet()
+        if (existingReady.isNotEmpty()) {
+            _readyVideoUris.update { it + existingReady }
+        }
+
+        // Only pre-warm the very first episode on launch; remaining episodes synthesize lazily on demand
+        episodes.minByOrNull { it.episodeNumber }?.let { firstEp ->
+            ensureTheaterEpisodeReady(firstEp)
+        }
+    }
+
+    suspend fun ensureTheaterEpisodeReady(ep: TheaterEpisodeItem) {
+        val uri = ep.videoUri
+        if (!uri.startsWith("/")) {
+            _readyVideoUris.update { it + uri }
+            return
+        }
+        val file = File(uri)
+        if (file.exists() && file.length() >= 1024L) {
+            _readyVideoUris.update { it + uri }
+            return
+        }
+        val mutex = synthesisLocks.computeIfAbsent(uri) { Mutex() }
+        mutex.withLock {
+            if (file.exists() && file.length() >= 1024L) {
+                _readyVideoUris.update { it + uri }
+                return
+            }
+            val drama = dao.getTheaterDrama(ep.dramaId)?.toDomain()
+            runCatching {
+                synthesizer.synthesizeVerticalClip(
+                    outputFile = file,
+                    titleLabel = ep.title,
+                    scenePrompt = ep.synopsis,
+                    dialogue = ep.danmakuList.firstOrNull()?.text ?: ep.synopsis.take(28),
+                    durationSeconds = 5,
+                    accentColor = drama?.coverPaletteStart ?: 0xFFFFB800,
+                    secondaryColor = drama?.coverPaletteEnd ?: 0xFFEA580C
+                )
             }
             if (file.exists() && file.length() > 0L) {
-                _readyVideoUris.value = _readyVideoUris.value + ep.videoUri
+                _readyVideoUris.update { it + uri }
             }
         }
     }
@@ -165,6 +185,23 @@ class DramaRepository(
     }
 
     suspend fun deleteProject(projectId: String) {
+        val projectEpisodes = dao.getProjectEpisodes(projectId)
+        val projectShots = dao.getProjectShots(projectId)
+        withContext(Dispatchers.IO) {
+            projectShots.forEach { shot ->
+                if (shot.localVideoPath.isNotBlank()) {
+                    runCatching { File(shot.localVideoPath).delete() }
+                }
+            }
+            projectEpisodes.forEach { ep ->
+                if (ep.exportedVideoPath.isNotBlank()) {
+                    runCatching { File(ep.exportedVideoPath).delete() }
+                }
+            }
+        }
+        dao.deleteShotsByProject(projectId)
+        dao.deleteEpisodesByProject(projectId)
+        dao.deleteCharactersByProject(projectId)
         dao.deleteProject(projectId)
     }
 
@@ -251,7 +288,7 @@ class DramaRepository(
             exportedAt = System.currentTimeMillis()
         )
         dao.upsertEpisode(updatedEp.toEntity())
-        _readyVideoUris.value = _readyVideoUris.value + outFile.absolutePath
+        _readyVideoUris.update { it + outFile.absolutePath }
 
         if (exportToGallery) {
             episodeAssembler.saveToPublicMovies(outFile, "Huangguo_${episode.id}")
@@ -277,18 +314,22 @@ class DramaRepository(
             val providerBadge = VideoProviderType.entries
                 .firstOrNull { it.id == project.defaultProviderId }?.shortBadge ?: "AI工作台"
             val dramaId = "user_drama_${project.id}"
+            val existingDrama = dao.getTheaterDrama(dramaId)?.toDomain()
+            val allProjectEpisodes = dao.getProjectEpisodes(projectId)
+            val updatedEpCount = maxOf(existingDrama?.updatedEpisodes ?: 0, episode.episodeNumber)
+            val totalEpCount = maxOf(existingDrama?.totalEpisodes ?: 0, allProjectEpisodes.size, updatedEpCount)
             val drama = TheaterDramaItem(
                 id = dramaId,
                 title = project.title,
                 subtitle = project.logline,
                 genre = project.genre,
-                totalEpisodes = 12,
-                updatedEpisodes = episode.episodeNumber,
-                rating = 9.9f,
-                hotScoreLabel = "工作台新作",
+                totalEpisodes = totalEpCount,
+                updatedEpisodes = updatedEpCount,
+                rating = existingDrama?.rating ?: 9.9f,
+                hotScoreLabel = existingDrama?.hotScoreLabel ?: "工作台新作",
                 modelBadge = providerBadge,
-                rankNumber = null,
-                isFollowed = true,
+                rankNumber = existingDrama?.rankNumber,
+                isFollowed = existingDrama?.isFollowed ?: true,
                 isUserCreated = true,
                 sourceProjectId = project.id,
                 coverPaletteStart = project.coverColorStart,
@@ -298,25 +339,27 @@ class DramaRepository(
             dao.upsertTheaterDrama(drama.toEntity())
             dao.upsertProject(project.copy(isPublishedToTheater = true, updatedAt = System.currentTimeMillis()).toEntity())
 
+            val theaterEpId = "te_user_${episode.id}"
+            val existingEp = dao.getTheaterEpisode(theaterEpId)?.toDomain()
             val totalSec = shots.sumOf { it.durationSeconds }.coerceAtLeast(5)
             val theaterEp = TheaterEpisodeItem(
-                id = "te_user_${episode.id}",
+                id = theaterEpId,
                 dramaId = dramaId,
                 episodeNumber = episode.episodeNumber,
                 title = episode.title,
                 synopsis = episode.synopsis,
                 videoUri = videoPath,
                 durationMs = totalSec * 1000L,
-                likesCount = 1024,
-                isLiked = false,
+                likesCount = existingEp?.likesCount ?: 1024,
+                isLiked = existingEp?.isLiked ?: false,
                 modelLabel = "$providerBadge · 9:16",
-                danmakuList = listOf(
+                danmakuList = existingEp?.danmakuList ?: listOf(
                     DanmakuComment("ud1", "导演亲自下场拍的短剧太有排面了！", 400L, 0xFFFFB800, true),
                     DanmakuComment("ud2", "前排围观工作台自制大片", 1800L, 0xFFFFFFFF)
                 )
             )
             dao.upsertTheaterEpisode(theaterEp.toEntity())
-            _readyVideoUris.value = _readyVideoUris.value + videoPath
+            _readyVideoUris.update { it + videoPath }
             drama
         }
 

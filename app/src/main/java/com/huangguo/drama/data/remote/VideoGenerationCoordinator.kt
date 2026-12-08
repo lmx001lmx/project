@@ -12,6 +12,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -20,6 +21,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class VideoGenerationCoordinator(
     private val dao: DramaDao,
@@ -28,6 +30,11 @@ class VideoGenerationCoordinator(
     private val httpClient: OkHttpClient,
     private val shotsDir: File
 ) {
+    private val downloadClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(180, TimeUnit.SECONDS)
+            .build()
+    }
 
     fun composeConsistencyPrompt(
         project: DramaProject,
@@ -192,6 +199,8 @@ class VideoGenerationCoordinator(
                 message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB)"
             )
             Result.success(done)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val httpCode = (e as? AdapterException)?.httpCode ?: 0
             val raw = (e as? AdapterException)?.rawBody.orEmpty()
@@ -211,19 +220,27 @@ class VideoGenerationCoordinator(
     private suspend fun downloadMp4ToLocal(url: String, shotId: String): File = withContext(Dispatchers.IO) {
         if (!shotsDir.exists()) shotsDir.mkdirs()
         val dest = File(shotsDir, "shot_${shotId}_${System.currentTimeMillis()}.mp4")
-        val req = Request.Builder().url(url).get().build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw AdapterException(resp.code, "下载视频失败 HTTP ${resp.code}")
-            }
-            val body = resp.body ?: throw IllegalStateException("视频响应体为空")
-            FileOutputStream(dest).use { out ->
-                body.byteStream().use { input ->
-                    input.copyTo(out)
+        try {
+            val req = Request.Builder().url(url).get().build()
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw AdapterException(resp.code, "下载视频失败 HTTP ${resp.code}")
+                }
+                val body = resp.body ?: throw IllegalStateException("视频响应体为空")
+                FileOutputStream(dest).use { out ->
+                    body.byteStream().use { input ->
+                        input.copyTo(out)
+                    }
                 }
             }
+            if (!dest.exists() || dest.length() == 0L) {
+                throw IllegalStateException("下载的视频文件为空")
+            }
+            dest
+        } catch (t: Throwable) {
+            runCatching { if (dest.exists()) dest.delete() }
+            throw t
         }
-        dest
     }
 
     private suspend fun logEvent(

@@ -192,4 +192,41 @@ class VideoModelAdaptersTest {
         assertEquals(RemoteTaskPhase.SUCCEEDED, cPoll.phase)
         assertEquals("https://relay.example.com/9.mp4", cPoll.videoUrl)
     }
+
+    @Test
+    fun `dashscope wanx switches t2v model to i2v when firstFrameUrl is provided`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"output":{"task_id":"wan_i2v_1","task_status":"PENDING"}}"""))
+        val adapter = DashScopeWanxAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.WANX,
+            baseUrl = server.url("").toString(),
+            modelName = "wan2.1-t2v-turbo",
+            apiKey = "sk-dash"
+        )
+        adapter.submitTask(
+            cfg,
+            VideoGenerationRequest(
+                shotId = "s7",
+                prompt = "图生视频测试",
+                firstFrameUrl = "https://img.example.com/frame.png"
+            )
+        )
+        val req = server.takeRequest()
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("wan2.1-i2v-turbo"))
+        assertTrue(body.contains("img_url"))
+    }
+
+    @Test
+    fun `custom rest adapter does not mark processing task succeeded even if placeholder video url exists`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"processing","video_url":"https://placeholder.example.com/tmp.mp4"}"""))
+        val custom = CustomRestVideoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.CUSTOM_REST,
+            baseUrl = server.url("").toString(),
+            apiKey = "relay_key"
+        )
+        val res = custom.pollStatus(cfg, com.huangguo.drama.domain.model.VideoTaskSubmission(taskId = "job_1"))
+        assertEquals(RemoteTaskPhase.PROCESSING, res.phase)
+    }
 }

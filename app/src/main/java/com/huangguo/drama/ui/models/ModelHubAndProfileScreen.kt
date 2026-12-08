@@ -82,6 +82,7 @@ fun ModelHubAndProfileScreen(
     onSaveLlmConfig: (LlmModelConfig) -> Unit,
     onClearLogs: () -> Unit,
     onPlayDrama: (TheaterDramaItem) -> Unit,
+    onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -304,7 +305,10 @@ fun ModelHubAndProfileScreen(
                 followedDramas = followedDramas,
                 allDramas = allDramas,
                 watchHistory = watchHistory,
-                onPlayDrama = onPlayDrama
+                onPlayDrama = onPlayDrama,
+                onResumeDrama = { drama, epNum ->
+                    onResumeDrama?.invoke(drama, epNum) ?: onPlayDrama(drama)
+                }
             )
         }
     }
@@ -418,7 +422,8 @@ private fun FollowedAndHistoryTab(
     followedDramas: List<TheaterDramaItem>,
     allDramas: List<TheaterDramaItem>,
     watchHistory: List<WatchHistoryEntity>,
-    onPlayDrama: (TheaterDramaItem) -> Unit
+    onPlayDrama: (TheaterDramaItem) -> Unit,
+    onResumeDrama: (TheaterDramaItem, Int) -> Unit
 ) {
     val dramaMap = remember(allDramas) { allDramas.associateBy { it.id } }
     LazyColumn(
@@ -475,7 +480,7 @@ private fun FollowedAndHistoryTab(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(HuangguoColors.SurfaceCard)
-                        .clickable { onPlayDrama(drama) }
+                        .clickable { onResumeDrama(drama, hist.lastEpisodeNumber) }
                         .padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically

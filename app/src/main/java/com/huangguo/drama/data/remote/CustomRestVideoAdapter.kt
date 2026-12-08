@@ -60,10 +60,10 @@ class CustomRestVideoAdapter(
         }
 
         val immediateVideo = JsonPathExtractor.extractString(resp.parsedJson, tpl.videoUrlPath)
-        val taskId = JsonPathExtractor.extractString(resp.parsedJson, tpl.taskIdPath)
-            .ifBlank { "sync_${System.currentTimeMillis()}" }
+        val extractedTaskId = JsonPathExtractor.extractString(resp.parsedJson, tpl.taskIdPath)
+        val taskId = extractedTaskId.ifBlank { "sync_${System.currentTimeMillis()}" }
 
-        if (immediateVideo.isBlank() && JsonPathExtractor.extractString(resp.parsedJson, tpl.taskIdPath).isBlank()) {
+        if (immediateVideo.isBlank() && extractedTaskId.isBlank()) {
             throw AdapterException(resp.code, "自定义接口返回未匹配到 taskId(${tpl.taskIdPath}) 或 videoUrl(${tpl.videoUrlPath})", resp.body)
         }
 
@@ -100,24 +100,26 @@ class CustomRestVideoAdapter(
         }
 
         val status = JsonPathExtractor.extractString(resp.parsedJson, tpl.statusPath).trim()
+        val statusLower = status.lowercase()
         val videoUrl = JsonPathExtractor.extractString(resp.parsedJson, tpl.videoUrlPath).trim()
         val successSet = tpl.successValues.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         val failureSet = tpl.failureValues.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val inProgressSet = setOf("pending", "queued", "queueing", "submitted", "processing", "running", "in_progress", "preparing")
 
         return when {
-            status.lowercase() in successSet || videoUrl.isNotBlank() -> VideoTaskStatusResult(
-                taskId = submission.taskId,
-                phase = RemoteTaskPhase.SUCCEEDED,
-                progressPercent = 100,
-                videoUrl = videoUrl,
-                rawResponse = resp.body
-            )
-
-            status.lowercase() in failureSet -> VideoTaskStatusResult(
+            statusLower in failureSet -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
                 errorMessage = JsonPathExtractor.extractString(resp.parsedJson, tpl.errorPath)
                     .ifBlank { "自定义模型任务失败 (status=$status)" },
+                rawResponse = resp.body
+            )
+
+            statusLower in successSet || (videoUrl.isNotBlank() && statusLower !in inProgressSet) -> VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
+                progressPercent = 100,
+                videoUrl = videoUrl,
                 rawResponse = resp.body
             )
 

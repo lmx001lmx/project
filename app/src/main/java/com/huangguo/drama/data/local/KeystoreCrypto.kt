@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.local
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -15,7 +16,8 @@ interface SecretCipher {
 }
 
 class AndroidKeystoreCipher(
-    private val keyAlias: String = "huangguo_drama_api_keys_v1"
+    private val keyAlias: String = "huangguo_drama_api_keys_v1",
+    private val allowPlaintextFallback: Boolean = isRobolectricTestEnv()
 ) : SecretCipher {
 
     override fun encrypt(plainText: String): String {
@@ -30,9 +32,13 @@ class AndroidKeystoreCipher(
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
             PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse {
-            // Fallback for headless JVM unit test environments without AndroidKeyStore
-            PREFIX_PLAIN + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        }.getOrElse { err ->
+            if (allowPlaintextFallback) {
+                // Fallback strictly for headless JVM/Robolectric unit test environments without AndroidKeyStore
+                PREFIX_PLAIN + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            } else {
+                throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝明文落盘", err)
+            }
         }
     }
 
@@ -82,5 +88,10 @@ class AndroidKeystoreCipher(
         private const val TAG_BITS = 128
         private const val PREFIX_ENC = "enc_v1:"
         private const val PREFIX_PLAIN = "b64_v1:"
+
+        private fun isRobolectricTestEnv(): Boolean {
+            val fp = runCatching { Build.FINGERPRINT }.getOrNull().orEmpty()
+            return fp.isBlank() || fp.equals("robolectric", ignoreCase = true)
+        }
     }
 }

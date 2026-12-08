@@ -125,6 +125,10 @@ fun ProjectStudioScreen(
 
     var previewClipFiles by remember { mutableStateOf<List<String>?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var isGeneratingScript by remember { mutableStateOf(false) }
+    var isBatchGenerating by remember { mutableStateOf(false) }
+    var isAssembling by remember { mutableStateOf(false) }
+    var mergeProgress by remember { mutableIntStateOf(0) }
 
     Column(
         modifier = modifier
@@ -232,11 +236,21 @@ fun ProjectStudioScreen(
             0 -> ScriptAndAiSplitTab(
                 project = project,
                 episodes = episodes,
+                isGenerating = isGeneratingScript,
                 onGenerate = { premise, epCount, shotsPerEp ->
-                    scope.launch {
-                        val out = onGenerateScript(premise, epCount, shotsPerEp)
-                        statusBanner = out.note
-                        out.episodes.firstOrNull()?.let { selectedEpisodeId = it.id }
+                    if (!isGeneratingScript) {
+                        scope.launch {
+                            isGeneratingScript = true
+                            try {
+                                val out = onGenerateScript(premise, epCount, shotsPerEp)
+                                statusBanner = out.note
+                                out.episodes.firstOrNull()?.let { selectedEpisodeId = it.id }
+                            } catch (e: Exception) {
+                                statusBanner = "剧本生成失败：${e.message}"
+                            } finally {
+                                isGeneratingScript = false
+                            }
+                        }
                     }
                 },
                 onJumpToStoryboard = { epId ->
@@ -271,11 +285,19 @@ fun ProjectStudioScreen(
                         )
                     }
                 },
+                isBatchGenerating = isBatchGenerating,
                 onBatchGenerate = { epId ->
-                    scope.launch {
-                        statusBanner = "正在批量调度本集分镜视频任务..."
-                        val (ok, fail) = onBatchGenerateEpisode(epId)
-                        statusBanner = "批量生成结束：成功 $ok 镜，失败 $fail 镜"
+                    if (!isBatchGenerating) {
+                        scope.launch {
+                            isBatchGenerating = true
+                            statusBanner = "正在批量调度本集分镜视频任务..."
+                            try {
+                                val (ok, fail) = onBatchGenerateEpisode(epId)
+                                statusBanner = "批量生成结束：成功 $ok 镜，失败 $fail 镜"
+                            } finally {
+                                isBatchGenerating = false
+                            }
+                        }
                     }
                 },
                 onPreviewShot = { path -> previewClipFiles = listOf(path) },
@@ -287,14 +309,24 @@ fun ProjectStudioScreen(
                 selectedEpisodeId = selectedEpisodeId,
                 onSelectEpisode = { selectedEpisodeId = it },
                 shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
+                isMerging = isAssembling,
+                mergeProgress = mergeProgress,
                 onPreviewSequence = { paths -> previewClipFiles = paths },
-                onAssemble = { epId, setProgress ->
-                    scope.launch {
-                        val res = onAssembleEpisode(epId, setProgress)
-                        statusBanner = res.fold(
-                            onSuccess = { "单集 MP4 已合成并保存到系统 Movies/HuangguoDrama！" },
-                            onFailure = { "合成失败：${it.message}" }
-                        )
+                onAssemble = { epId ->
+                    if (!isAssembling) {
+                        scope.launch {
+                            isAssembling = true
+                            mergeProgress = 0
+                            try {
+                                val res = onAssembleEpisode(epId) { pct -> mergeProgress = pct }
+                                statusBanner = res.fold(
+                                    onSuccess = { "单集 MP4 已合成并保存到系统 Movies/HuangguoDrama！" },
+                                    onFailure = { "合成失败：${it.message}" }
+                                )
+                            } finally {
+                                isAssembling = false
+                            }
+                        }
                     }
                 },
                 onPublish = { epId ->
@@ -323,13 +355,13 @@ fun ProjectStudioScreen(
 private fun ScriptAndAiSplitTab(
     project: DramaProject,
     episodes: List<Episode>,
+    isGenerating: Boolean,
     onGenerate: (String, Int, Int) -> Unit,
     onJumpToStoryboard: (String) -> Unit
 ) {
     var premise by remember(project.id) { mutableStateOf(project.logline) }
     var epCount by remember { mutableIntStateOf(2) }
     var shotsPerEp by remember { mutableIntStateOf(4) }
-    var isGenerating by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -388,9 +420,7 @@ private fun ScriptAndAiSplitTab(
                     text = if (isGenerating) "正在生成分镜..." else "AI 一键拆解剧本与分镜",
                     enabled = !isGenerating,
                     onClick = {
-                        isGenerating = true
                         onGenerate(premise, epCount, shotsPerEp)
-                        isGenerating = false
                     },
                     icon = {
                         Icon(
@@ -615,6 +645,7 @@ private fun StoryboardPipelineTab(
     onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
     onGenerateShot: (String) -> Unit,
+    isBatchGenerating: Boolean,
     onBatchGenerate: (String) -> Unit,
     onPreviewShot: (String) -> Unit,
     onSpeakDialogue: (String) -> Unit
@@ -646,7 +677,8 @@ private fun StoryboardPipelineTab(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MangoGradientButton(
-                        text = "一键生成本集 (${shots.size}镜)",
+                        text = if (isBatchGenerating) "批量生成中..." else "一键生成本集 (${shots.size}镜)",
+                        enabled = !isBatchGenerating && shots.isNotEmpty(),
                         onClick = { onBatchGenerate(selectedEpisodeId) },
                         icon = {
                             Icon(
@@ -886,15 +918,15 @@ private fun AssembleAndPublishTab(
     selectedEpisodeId: String,
     onSelectEpisode: (String) -> Unit,
     shots: List<StoryboardShot>,
+    isMerging: Boolean,
+    mergeProgress: Int,
     onPreviewSequence: (List<String>) -> Unit,
-    onAssemble: (episodeId: String, onProgress: (Int) -> Unit) -> Unit,
+    onAssemble: (episodeId: String) -> Unit,
     onPublish: (episodeId: String) -> Unit,
     onOpenTheater: () -> Unit
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     val readyClips = shots.filter { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() && File(it.localVideoPath).exists() }
-    var mergeProgress by remember { mutableIntStateOf(0) }
-    var isMerging by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -961,11 +993,7 @@ private fun AssembleAndPublishTab(
                                 .background(Color(0xFF281E06))
                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                                 .clickable(enabled = readyClips.isNotEmpty() && !isMerging) {
-                                    isMerging = true
-                                    onAssemble(currentEp.id) { pct ->
-                                        mergeProgress = pct
-                                        if (pct >= 100) isMerging = false
-                                    }
+                                    onAssemble(currentEp.id)
                                 }
                                 .padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.Center,

@@ -175,20 +175,31 @@ fun HuangguoRootApp(
                             val created = repository.forkDramaIntoWorkbench(drama, eps)
                             navController.navigate("studio/${created.id}")
                         }
+                    },
+                    onEnsureEpisodeReady = { ep ->
+                        scope.launch { repository.ensureTheaterEpisodeReady(ep) }
                     }
                 )
             }
 
             composable(
-                route = "player/{dramaId}",
-                arguments = listOf(navArgument("dramaId") { type = NavType.StringType })
+                route = "player/{dramaId}?episode={episode}",
+                arguments = listOf(
+                    navArgument("dramaId") { type = NavType.StringType },
+                    navArgument("episode") {
+                        type = NavType.IntType
+                        defaultValue = -1
+                    }
+                )
             ) { entry ->
                 val dramaId = entry.arguments?.getString("dramaId")
+                val episodeNum = entry.arguments?.getInt("episode")?.takeIf { it > 0 }
                 VerticalPlayerScreen(
                     dramas = dramas,
                     allEpisodes = allEpisodes,
                     readyVideoUris = readyVideoUris,
                     initialDramaId = dramaId,
+                    initialEpisodeNumber = episodeNum,
                     showBackButton = true,
                     onBack = { navController.popBackStack() },
                     onToggleFollow = { drama ->
@@ -209,6 +220,9 @@ fun HuangguoRootApp(
                             val created = repository.forkDramaIntoWorkbench(drama, eps)
                             navController.navigate("studio/${created.id}")
                         }
+                    },
+                    onEnsureEpisodeReady = { ep ->
+                        scope.launch { repository.ensureTheaterEpisodeReady(ep) }
                     }
                 )
             }
@@ -288,7 +302,8 @@ fun HuangguoRootApp(
                     onTestProvider = { cfg -> repository.testProviderConnection(cfg) },
                     onSaveLlmConfig = { cfg -> scope.launch { repository.saveLlmConfig(cfg) } },
                     onClearLogs = { scope.launch { repository.clearTaskLogs() } },
-                    onPlayDrama = { drama -> navController.navigate("player/${drama.id}") }
+                    onPlayDrama = { drama -> navController.navigate("player/${drama.id}") },
+                    onResumeDrama = { drama, epNum -> navController.navigate("player/${drama.id}?episode=$epNum") }
                 )
             }
         }

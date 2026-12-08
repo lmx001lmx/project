@@ -180,12 +180,21 @@ interface DramaDao {
     @Query("DELETE FROM character_assets WHERE id = :characterId")
     suspend fun deleteCharacter(characterId: String)
 
+    @Query("DELETE FROM character_assets WHERE projectId = :projectId")
+    suspend fun deleteCharactersByProject(projectId: String)
+
     // Episodes
     @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
     fun observeEpisodes(projectId: String): Flow<List<EpisodeEntity>>
 
+    @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
+    suspend fun getProjectEpisodes(projectId: String): List<EpisodeEntity>
+
     @Query("SELECT * FROM episodes WHERE id = :episodeId")
     suspend fun getEpisode(episodeId: String): EpisodeEntity?
+
+    @Query("DELETE FROM episodes WHERE projectId = :projectId")
+    suspend fun deleteEpisodesByProject(projectId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisode(episode: EpisodeEntity)
@@ -212,8 +221,14 @@ interface DramaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertShots(shots: List<StoryboardShotEntity>)
 
+    @Query("SELECT * FROM storyboard_shots WHERE projectId = :projectId")
+    suspend fun getProjectShots(projectId: String): List<StoryboardShotEntity>
+
     @Query("DELETE FROM storyboard_shots WHERE id = :shotId")
     suspend fun deleteShot(shotId: String)
+
+    @Query("DELETE FROM storyboard_shots WHERE projectId = :projectId")
+    suspend fun deleteShotsByProject(projectId: String)
 
     // Theater
     @Query("SELECT * FROM theater_dramas ORDER BY isUserCreated DESC, COALESCE(rankNumber, 999) ASC")
@@ -224,6 +239,12 @@ interface DramaDao {
 
     @Query("SELECT COUNT(*) FROM theater_dramas")
     suspend fun countTheaterDramas(): Int
+
+    @Query("SELECT * FROM theater_dramas WHERE id = :dramaId")
+    suspend fun getTheaterDrama(dramaId: String): TheaterDramaEntity?
+
+    @Query("SELECT * FROM theater_episodes WHERE id = :episodeId")
+    suspend fun getTheaterEpisode(episodeId: String): TheaterEpisodeEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTheaterDrama(drama: TheaterDramaEntity)

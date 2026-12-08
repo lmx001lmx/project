@@ -38,9 +38,18 @@ class DashScopeWanxAdapter(
             else -> "720*1280"
         }
 
+        val hasFirstFrame = request.firstFrameUrl.isNotBlank()
+        val configuredModel = config.modelName.ifBlank { providerType.defaultModel }
+        // Automatically switch t2v model variant to i2v when a first-frame reference image is provided
+        val resolvedModel = if (hasFirstFrame && configuredModel.contains("-t2v-", ignoreCase = true)) {
+            configuredModel.replace("-t2v-", "-i2v-", ignoreCase = true)
+        } else {
+            configuredModel
+        }
+
         val inputObj = buildJsonObject {
             put("prompt", request.prompt)
-            if (request.firstFrameUrl.isNotBlank()) {
+            if (hasFirstFrame) {
                 put("img_url", request.firstFrameUrl)
             }
         }
@@ -50,7 +59,7 @@ class DashScopeWanxAdapter(
             put("prompt_extend", true)
         }
         val body = buildJsonObject {
-            put("model", config.modelName.ifBlank { providerType.defaultModel })
+            put("model", resolvedModel)
             put("input", inputObj)
             put("parameters", paramsObj)
         }.toString()
