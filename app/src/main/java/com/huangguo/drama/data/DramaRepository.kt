@@ -332,7 +332,7 @@ class DramaRepository(
         if (publicUrl.isBlank()) {
             val hostCfg = configStore.getImageHostConfig()
             if (hostCfg.uploadUrl.isNotBlank() && imageHostUploader != null) {
-                publicUrl = runCatching { imageHostUploader.uploadImage(hostCfg, generated.localFile) }.getOrDefault("")
+                publicUrl = runCatching { imageHostUploader?.uploadImage(hostCfg, generated.localFile).orEmpty() }.getOrDefault("")
             }
         }
         val updated = shot.copy(
@@ -359,7 +359,7 @@ class DramaRepository(
         var publicUrl = ""
         val hostCfg = configStore.getImageHostConfig()
         if (hostCfg.uploadUrl.isNotBlank() && imageHostUploader != null) {
-            publicUrl = runCatching { imageHostUploader.uploadImage(hostCfg, extracted) }.getOrDefault("")
+            publicUrl = runCatching { imageHostUploader?.uploadImage(hostCfg, extracted).orEmpty() }.getOrDefault("")
         }
         val updated = shot.copy(
             keyframeLocalPath = extracted.absolutePath,

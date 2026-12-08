@@ -129,7 +129,7 @@ class LlmScriptGenerator(
                 题材：${genre.label}
                 核心创意/梗概：$premise
                 主要角色：$charSummary
-                $memoryBlock请生成 $episodeCount 集，每集 $shotsPerEpisode 个连续镜头分镜。
+                ${memoryBlock}请生成 $episodeCount 集，每集 $shotsPerEpisode 个连续镜头分镜。
             """.trimIndent()
 
             val body = buildJsonObject {
