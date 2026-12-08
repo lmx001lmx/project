@@ -1,8 +1,10 @@
 package com.huangguo.drama.ui.workbench
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,17 +24,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import com.huangguo.drama.ui.components.HuangguoIcons
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,10 +117,10 @@ fun WorkbenchProjectsScreen(
         videoConfigs.count { it.providerType != VideoProviderType.LOCAL_DEMO && it.isReadyForRemote() }
     }
 
+    Box(modifier = modifier.fillMaxSize().background(HuangguoColors.ObsidianBg)) {
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(HuangguoColors.ObsidianBg),
+        modifier = Modifier
+            .fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
         // Header
@@ -427,14 +432,38 @@ fun WorkbenchProjectsScreen(
     }
 
     if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            containerColor = HuangguoColors.SurfaceDark,
-            title = {
-                Text("立项新短剧", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BackHandler { showCreateDialog = false }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xB8000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { showCreateDialog = false }
+                .padding(horizontal = 18.dp, vertical = 24.dp)
+                .imePadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = HuangguoColors.SurfaceDark,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("立项新短剧", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = draftTitle,
                         onValueChange = { draftTitle = it },
@@ -495,24 +524,26 @@ fun WorkbenchProjectsScreen(
                             )
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onCreateProject(draftTitle, draftGenre, draftLogline, draftStyle, draftProviderId)
-                        showCreateDialog = false
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showCreateDialog = false }) {
+                            Text("取消", color = HuangguoColors.TextSecondary)
+                        }
+                        TextButton(
+                            onClick = {
+                                onCreateProject(draftTitle, draftGenre, draftLogline, draftStyle, draftProviderId)
+                                showCreateDialog = false
+                            }
+                        ) {
+                            Text("创建并进入工作台", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                        }
                     }
-                ) {
-                    Text("创建并进入工作台", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("取消", color = HuangguoColors.TextSecondary)
                 }
             }
-        )
+        }
+    }
     }
 }
 
