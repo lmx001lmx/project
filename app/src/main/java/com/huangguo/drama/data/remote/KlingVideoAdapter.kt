@@ -6,6 +6,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Base64
@@ -44,9 +45,34 @@ class KlingVideoAdapter(
         config: VideoModelConfig,
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
-        val isI2v = request.firstFrameUrl.isNotBlank()
-        val modePath = if (isI2v) "image2video" else "text2video"
+        val validRefUrls = request.referenceImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val isMultiImage = validRefUrls.size >= 2
+        val isI2v = !isMultiImage && request.firstFrameUrl.isNotBlank()
+        val modePath = when {
+            isMultiImage -> "multi-image2video"
+            isI2v -> "image2video"
+            else -> "text2video"
+        }
         val endpoint = "${rootUrl(config.baseUrl)}/v1/videos/$modePath"
+
+        val multiImageList = if (isMultiImage) {
+            buildList {
+                validRefUrls.forEach { url ->
+                    if (size < MAX_MULTI_REFERENCE_IMAGES) {
+                        add(url)
+                    }
+                }
+                val firstFrame = request.firstFrameUrl.trim()
+                if (firstFrame.isNotBlank() && firstFrame !in this && size < MAX_MULTI_REFERENCE_IMAGES) {
+                    add(firstFrame)
+                }
+            }
+        } else {
+            emptyList()
+        }
 
         val body = buildJsonObject {
             put("model_name", config.modelName.ifBlank { providerType.defaultModel })
@@ -57,7 +83,15 @@ class KlingVideoAdapter(
             put("duration", if (request.durationSeconds >= 8) "10" else "5")
             put("aspect_ratio", request.aspectRatio.ifBlank { "9:16" })
             put("mode", if (config.defaultResolution.contains("1080", ignoreCase = true)) "pro" else "std")
-            if (isI2v) {
+            if (isMultiImage) {
+                put("image_list", buildJsonArray {
+                    multiImageList.forEach { imageUrl ->
+                        add(buildJsonObject {
+                            put("image", imageUrl)
+                        })
+                    }
+                })
+            } else if (isI2v) {
                 put("image", request.firstFrameUrl)
                 if (request.lastFrameUrl.isNotBlank()) {
                     put("image_tail", request.lastFrameUrl)
@@ -156,6 +190,8 @@ class KlingVideoAdapter(
     }
 
     companion object {
+        private const val MAX_MULTI_REFERENCE_IMAGES = 4
+
         fun signJwtHs256(accessKey: String, secretKey: String, nowSeconds: Long = System.currentTimeMillis() / 1000L): String {
             val headerJson = """{"alg":"HS256","typ":"JWT"}"""
             val payloadJson = """{"iss":"${JsonPathExtractor.escapeJsonStringContent(accessKey)}","exp":${nowSeconds + 1800},"nbf":${nowSeconds - 5}}"""

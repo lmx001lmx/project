@@ -55,6 +55,10 @@ object PromptCompiler {
             parts += "角色外貌与服饰：$charDesc"
         }
 
+        if (activeCharacters.size >= 2) {
+            parts += buildMultiCharacterIdentityLockChinese(activeCharacters)
+        }
+
         if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -145,6 +149,10 @@ object PromptCompiler {
             segments += "Characters: $charDesc"
         }
 
+        if (characters.size >= 2) {
+            segments += buildMultiCharacterIdentityLockEnglish(characters)
+        }
+
         val lightingSegment = if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -198,6 +206,10 @@ object PromptCompiler {
         }
         sections += "【角色一致性锁定】$characterContent"
 
+        if (characters.size >= 2) {
+            sections += buildMultiCharacterIdentityLockChinese(characters)
+        }
+
         val sceneContent = if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -230,7 +242,8 @@ object PromptCompiler {
     ): List<CharacterAsset> {
         if (characters.isEmpty()) return emptyList()
         if (shot.characterIds.isEmpty()) return characters
-        val matched = characters.filter { it.id in shot.characterIds }
+        val byId = characters.associateBy { it.id }
+        val matched = shot.characterIds.distinct().mapNotNull { byId[it] }
         return matched.ifEmpty { characters }
     }
 
@@ -253,6 +266,52 @@ object PromptCompiler {
             append("，当前着装/连续性状态：")
             append(char.outfitState.trim())
         }
+    }
+
+    private fun buildMultiCharacterIdentityLockChinese(characters: List<CharacterAsset>): String {
+        val numbered = characters.mapIndexed { index, char ->
+            buildString {
+                append("${index + 1}. ${char.name.trim()}")
+                if (char.roleTag.isNotBlank()) {
+                    append("（${char.roleTag.trim()}）")
+                }
+                if (char.appearancePrompt.isNotBlank()) {
+                    append("：外貌锚点=${char.appearancePrompt.trim()}")
+                }
+                val outfitParts = buildList {
+                    if (char.outfitState.isNotBlank()) add("当前服装/造型状态=${char.outfitState.trim()}")
+                    if (char.wardrobePrompt.isNotBlank()) add("基础着装=${char.wardrobePrompt.trim()}")
+                }
+                if (outfitParts.isNotEmpty()) {
+                    append("；")
+                    append(outfitParts.joinToString("，"))
+                }
+            }
+        }.joinToString("；")
+        return "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，务必严格区分各自面部特征与着装，禁止串脸或特征融合：$numbered"
+    }
+
+    private fun buildMultiCharacterIdentityLockEnglish(characters: List<CharacterAsset>): String {
+        val numbered = characters.mapIndexed { index, char ->
+            buildString {
+                append("${index + 1}. ${char.name.trim()}")
+                if (char.roleTag.isNotBlank()) {
+                    append(" [${char.roleTag.trim()}]")
+                }
+                if (char.appearancePrompt.isNotBlank()) {
+                    append(": appearance=${char.appearancePrompt.trim()}")
+                }
+                val outfitParts = buildList {
+                    if (char.outfitState.isNotBlank()) add("outfit_state=${char.outfitState.trim()}")
+                    if (char.wardrobePrompt.isNotBlank()) add("wardrobe=${char.wardrobePrompt.trim()}")
+                }
+                if (outfitParts.isNotEmpty()) {
+                    append(", ")
+                    append(outfitParts.joinToString(", "))
+                }
+            }
+        }.joinToString("; ")
+        return "Multi-Character Identity Lock (${characters.size} characters in frame): strictly preserve distinct facial features and wardrobe for each character, no face swapping or feature blending: $numbered"
     }
 
     private fun shotScaleToEnglish(scale: ShotScale): String = when (scale) {

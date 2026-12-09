@@ -850,4 +850,77 @@ class HuangguoUiSmokeTest {
             tempZip.delete()
         }
     }
+
+    @Test
+    fun projectStudioTimelineSubtitlePresetAndMultiCharLockWork() {
+        val project = DramaProject(
+            id = "p_timeline",
+            title = "时间轴与多角色测试",
+            genre = DramaGenre.ANCIENT_MYSTERY,
+            logline = "双强对峙"
+        )
+        val ep = Episode(
+            id = "ep_tl_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集 双强交锋",
+            synopsis = "宫门雨夜对峙"
+        )
+        val shot = StoryboardShot(
+            id = "shot_tl_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            characterIds = listOf("c_a", "c_b"),
+            visualPrompt = "双人对峙特写",
+            dialogue = "你究竟是谁？"
+        )
+        var capturedTimeline: Triple<Long, Long, Long>? = null
+        var capturedSubtitleStyle: String? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = listOf(ep),
+                    allShots = listOf(shot),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onUpdateShotTimeline = { _, trimStart, trimEnd, audioOffset ->
+                        capturedTimeline = Triple(trimStart, trimEnd, audioOffset)
+                    },
+                    onUpdateEpisodeSubtitleStyle = { _, styleId ->
+                        capturedSubtitleStyle = styleId
+                    }
+                )
+            }
+        }
+
+        // Scroll to the shot card and click timeline trim chip
+        composeRule.onAllNodes(hasScrollToNodeAction())
+            .filterToOne(hasAnyDescendant(hasText("入点：0ms")))
+            .performScrollToNode(hasText("入点：0ms"))
+        composeRule.onNodeWithText("入点：0ms").performClick()
+        composeRule.waitForIdle()
+        assertEquals(Triple(300L, 0L, 0L), capturedTimeline)
+
+        // Switch to Assemble tab and pick a subtitle style preset
+        composeRule.onNodeWithText("合成发布").performClick()
+        composeRule.onNodeWithText("字幕：悬疑白字红底").performClick()
+        composeRule.waitForIdle()
+        assertEquals("suspense_red", capturedSubtitleStyle)
+    }
 }

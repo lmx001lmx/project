@@ -34,6 +34,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.huangguo.drama.domain.model.SubtitleStylePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -45,6 +46,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 
 data class ShotRenderSegment(
     val videoFile: File,
@@ -52,7 +54,10 @@ data class ShotRenderSegment(
     val dialogue: String = "",
     val durationMs: Long = 5000L,
     val sfxCue: String = "",
-    val transitionType: String = "cut"
+    val transitionType: String = "cut",
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val audioOffsetMs: Long = 0L
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -61,6 +66,14 @@ class EpisodeMediaComposer(private val context: Context) {
         val durationMs: Long,
         val displayWidth: Int,
         val hasVideo: Boolean?
+    )
+
+    private data class PreparedMediaData(
+        val probes: List<MediaProbeInfo>,
+        val trimRanges: List<Pair<Long, Long>>,
+        val effectiveDurationsMs: List<Long>,
+        val audioItems: List<EditedMediaItem>,
+        val bgmDurationMs: Long
     )
 
     @OptIn(UnstableApi::class)
@@ -73,6 +86,7 @@ class EpisodeMediaComposer(private val context: Context) {
         episodeBadgeText: String = "",
         normalizeResolution: Boolean = false,
         hookBannerText: String = "",
+        subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -96,8 +110,9 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
         val hasHookBanner = hookBannerText.isNotBlank()
+        val hasTrim = validSegments.any { it.trimStartMs > 0L || it.trimEndMs > 0L }
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasTrim) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -133,19 +148,29 @@ class EpisodeMediaComposer(private val context: Context) {
         val composition: Composition
         val totalVideoDurationMs: Long
         try {
-            val (probeResults, audioEditedItems, bgmDurationMs) = withContext(Dispatchers.IO) {
+            val prepared = withContext(Dispatchers.IO) {
                 val probes = validSegments.map { segment ->
                     probeMediaInfo(
                         file = segment.videoFile,
                         fallbackMs = segment.durationMs.coerceAtLeast(1000L)
                     )
                 }
+                val trimRanges = validSegments.mapIndexed { index, segment ->
+                    computeEffectiveTrimRange(
+                        trimStartMs = segment.trimStartMs,
+                        trimEndMs = segment.trimEndMs,
+                        clipDurationMs = probes[index].durationMs
+                    )
+                }
+                val effectiveDurationsMs = trimRanges.mapIndexed { index, (trimStart, trimEnd) ->
+                    (trimEnd - trimStart).takeIf { it > 0L } ?: probes[index].durationMs
+                }
 
                 val audioItems = mutableListOf<EditedMediaItem>()
                 if (hasAudioTrack) {
                     val gapDir = File(context.cacheDir, "composer_gaps").apply { mkdirs() }
                     validSegments.forEachIndexed { index, segment ->
-                        val videoDurMs = probes[index].durationMs
+                        val videoDurMs = effectiveDurationsMs[index]
                         val audio = segment.audioFile
                         val hasReadableAudio = audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
                         val sfxCue = SfxCueType.fromId(segment.sfxCue)
@@ -160,17 +185,31 @@ class EpisodeMediaComposer(private val context: Context) {
 
                         val effectiveAudioFile: File? = when {
                             hasReadableAudio && audio != null -> {
-                                if (generatedSfxFile != null && audio.extension.equals("wav", ignoreCase = true)) {
+                                val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && audio.extension.equals("wav", ignoreCase = true)) {
+                                    val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
+                                    applyAudioOffsetToWav(
+                                        inputWav = audio,
+                                        outputWav = offsetFile,
+                                        offsetMs = segment.audioOffsetMs
+                                    ).also { result ->
+                                        if (result != audio) {
+                                            generatedGapFiles += result
+                                        }
+                                    }
+                                } else {
+                                    audio
+                                }
+                                if (generatedSfxFile != null && offsetAdjustedAudio.extension.equals("wav", ignoreCase = true)) {
                                     val mixedFile = File(gapDir, "sfx_mix_${index}_${System.nanoTime()}.wav")
                                     BuiltInSfxSynthesizer.mixSfxIntoWav(
-                                        baseWav = audio,
+                                        baseWav = offsetAdjustedAudio,
                                         sfxWav = generatedSfxFile,
                                         outputFile = mixedFile
                                     )
                                     generatedGapFiles += mixedFile
                                     mixedFile
                                 } else {
-                                    audio
+                                    offsetAdjustedAudio
                                 }
                             }
                             generatedSfxFile != null -> generatedSfxFile
@@ -230,10 +269,22 @@ class EpisodeMediaComposer(private val context: Context) {
                     0L
                 }
 
-                Triple(probes, audioItems, probedBgmDurationMs)
+                PreparedMediaData(
+                    probes = probes,
+                    trimRanges = trimRanges,
+                    effectiveDurationsMs = effectiveDurationsMs,
+                    audioItems = audioItems,
+                    bgmDurationMs = probedBgmDurationMs
+                )
             }
 
-            totalVideoDurationMs = probeResults.sumOf { it.durationMs }.coerceAtLeast(1000L)
+            val probeResults = prepared.probes
+            val trimRanges = prepared.trimRanges
+            val effectiveDurationsMs = prepared.effectiveDurationsMs
+            val audioEditedItems = prepared.audioItems
+            val bgmDurationMs = prepared.bgmDurationMs
+
+            totalVideoDurationMs = effectiveDurationsMs.sum().coerceAtLeast(1000L)
 
             val referenceWidth = if (normalizeResolution) {
                 NORMALIZED_VIDEO_WIDTH
@@ -261,9 +312,23 @@ class EpisodeMediaComposer(private val context: Context) {
                 .build()
 
             val videoEditedItems = validSegments.mapIndexed { index, segment ->
-                val itemBuilder = EditedMediaItem.Builder(
+                val rawVideoDurMs = probeResults[index].durationMs
+                val (trimStartMs, trimEndMs) = trimRanges[index]
+                val hasEffectiveTrim = trimStartMs > 0L || trimEndMs < rawVideoDurMs
+                val videoMediaItem = if (hasEffectiveTrim) {
+                    MediaItem.Builder()
+                        .setUri(Uri.fromFile(segment.videoFile))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(trimStartMs)
+                                .setEndPositionMs(trimEndMs)
+                                .build()
+                        )
+                        .build()
+                } else {
                     MediaItem.fromUri(Uri.fromFile(segment.videoFile))
-                )
+                }
+                val itemBuilder = EditedMediaItem.Builder(videoMediaItem)
                 if (hasAudioTrack) {
                     itemBuilder.setRemoveAudio(true)
                 }
@@ -279,7 +344,7 @@ class EpisodeMediaComposer(private val context: Context) {
 
                 val overlays = mutableListOf<TextureOverlay>()
                 if (burnSubtitles && segment.dialogue.isNotBlank()) {
-                    val subtitleBitmap = renderSubtitleBitmap(segment.dialogue.trim())
+                    val subtitleBitmap = renderSubtitleBitmap(segment.dialogue.trim(), subtitleStyle)
                     subtitleBitmaps += subtitleBitmap
                     overlays += BitmapOverlay.createStaticBitmapOverlay(
                         subtitleBitmap,
@@ -356,7 +421,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     totalVideoDurationMs = totalVideoDurationMs
                 )
                 if (bgmClips.isNotEmpty()) {
-                    val segmentDurationsMs = probeResults.map { it.durationMs }
+                    val segmentDurationsMs = effectiveDurationsMs
                     val segmentHasVoiceover = validSegments.map { seg ->
                         val audio = seg.audioFile
                         audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
@@ -643,12 +708,175 @@ class EpisodeMediaComposer(private val context: Context) {
         }
     }
 
-    internal fun renderSubtitleBitmap(dialogue: String): Bitmap {
+    internal fun computeEffectiveTrimRange(
+        trimStartMs: Long,
+        trimEndMs: Long,
+        clipDurationMs: Long
+    ): Pair<Long, Long> {
+        if (clipDurationMs <= 0L) return 0L to 0L
+        if (clipDurationMs <= MIN_TRIM_DURATION_MS) return 0L to clipDurationMs
+
+        val safeStart = trimStartMs.coerceIn(0L, clipDurationMs)
+        val rawEnd = if (trimEndMs <= 0L) {
+            clipDurationMs
+        } else {
+            trimEndMs.coerceAtMost(clipDurationMs)
+        }
+
+        if (rawEnd - safeStart >= MIN_TRIM_DURATION_MS) {
+            return safeStart to rawEnd
+        }
+
+        return if (safeStart + MIN_TRIM_DURATION_MS <= clipDurationMs) {
+            safeStart to (safeStart + MIN_TRIM_DURATION_MS)
+        } else {
+            (clipDurationMs - MIN_TRIM_DURATION_MS) to clipDurationMs
+        }
+    }
+
+    internal fun applyAudioOffsetToWav(
+        inputWav: File,
+        outputWav: File,
+        offsetMs: Long
+    ): File {
+        val clampedOffsetMs = offsetMs.coerceIn(-MAX_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+        if (clampedOffsetMs == 0L) return inputWav
+        if (!inputWav.exists() || !inputWav.isFile || inputWav.length() < 44L) return inputWav
+
+        val bytes = inputWav.readBytes()
+        if (bytes.size < 44) return inputWav
+        if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+            String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE"
+        ) {
+            return inputWav
+        }
+
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var sampleRate = 0
+        var channels = 0
+        var bitsPerSample = 0
+        var blockAlign = 0
+        var dataChunkOffset = -1
+        var dataChunkSize = 0
+
+        var cursor = 12
+        while (cursor + 8 <= bytes.size) {
+            val chunkId = String(bytes, cursor, 4, Charsets.US_ASCII)
+            val chunkSize = buf.getInt(cursor + 4)
+            if (chunkSize < 0) break
+            val chunkDataStart = cursor + 8
+            when (chunkId) {
+                "fmt " -> {
+                    if (chunkDataStart + 16 <= bytes.size) {
+                        channels = buf.getShort(chunkDataStart + 2).toInt() and 0xFFFF
+                        sampleRate = buf.getInt(chunkDataStart + 4)
+                        blockAlign = buf.getShort(chunkDataStart + 12).toInt() and 0xFFFF
+                        bitsPerSample = buf.getShort(chunkDataStart + 14).toInt() and 0xFFFF
+                    }
+                }
+                "data" -> {
+                    dataChunkOffset = cursor
+                    dataChunkSize = chunkSize
+                    break
+                }
+            }
+            val paddedSize = chunkSize + (chunkSize and 1)
+            val nextCursor = chunkDataStart.toLong() + paddedSize.toLong()
+            if (nextCursor > bytes.size.toLong()) break
+            cursor = nextCursor.toInt()
+        }
+
+        if (dataChunkOffset < 0 || sampleRate <= 0) return inputWav
+        val frameSize = if (blockAlign > 0) {
+            blockAlign
+        } else {
+            (channels * (bitsPerSample / 8)).coerceAtLeast(1)
+        }
+        if (frameSize <= 0) return inputWav
+
+        val pcmStart = dataChunkOffset + 8
+        val availablePcmBytes = minOf(dataChunkSize, bytes.size - pcmStart).coerceAtLeast(0)
+        val trailingStart = pcmStart + availablePcmBytes
+        val trailingSize = (bytes.size - trailingStart).coerceAtLeast(0)
+
+        val absOffsetMs = abs(clampedOffsetMs)
+        val offsetFrames = (sampleRate.toLong() * absOffsetMs) / 1000L
+        val maxAdditionalBytes = (Int.MAX_VALUE.toLong() - dataChunkOffset.toLong() - 8L - availablePcmBytes.toLong() - trailingSize.toLong())
+            .coerceAtLeast(0L)
+        val offsetBytes = (offsetFrames * frameSize.toLong())
+            .coerceIn(0L, maxAdditionalBytes)
+            .toInt()
+
+        val prefixHeader = bytes.copyOfRange(0, dataChunkOffset)
+        outputWav.parentFile?.mkdirs()
+
+        if (clampedOffsetMs > 0L) {
+            val newDataSize = availablePcmBytes + offsetBytes
+            val newRiffSize = dataChunkOffset + newDataSize + trailingSize
+            ByteBuffer.wrap(prefixHeader).order(ByteOrder.LITTLE_ENDIAN).putInt(4, newRiffSize)
+            val dataHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(newDataSize)
+            }.array()
+
+            FileOutputStream(outputWav).use { out ->
+                out.write(prefixHeader)
+                out.write(dataHeader)
+                val zeros = ByteArray(4096)
+                var remaining = offsetBytes
+                while (remaining > 0) {
+                    val toWrite = minOf(remaining, zeros.size)
+                    out.write(zeros, 0, toWrite)
+                    remaining -= toWrite
+                }
+                if (availablePcmBytes > 0) {
+                    out.write(bytes, pcmStart, availablePcmBytes)
+                }
+                if (trailingSize > 0) {
+                    out.write(bytes, trailingStart, trailingSize)
+                }
+            }
+        } else {
+            val minRetainedBytes = minOf(availablePcmBytes, frameSize)
+            val maxTrimBytes = (availablePcmBytes - minRetainedBytes).coerceAtLeast(0)
+            val actualTrimBytes = offsetBytes.coerceAtMost(maxTrimBytes)
+            val newDataSize = availablePcmBytes - actualTrimBytes
+            val newRiffSize = dataChunkOffset + newDataSize + trailingSize
+            ByteBuffer.wrap(prefixHeader).order(ByteOrder.LITTLE_ENDIAN).putInt(4, newRiffSize)
+            val dataHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(newDataSize)
+            }.array()
+
+            FileOutputStream(outputWav).use { out ->
+                out.write(prefixHeader)
+                out.write(dataHeader)
+                if (newDataSize > 0) {
+                    out.write(bytes, pcmStart + actualTrimBytes, newDataSize)
+                }
+                if (trailingSize > 0) {
+                    out.write(bytes, trailingStart, trailingSize)
+                }
+            }
+        }
+
+        return outputWav
+    }
+
+    internal fun renderSubtitleBitmap(
+        dialogue: String,
+        subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD
+    ): Bitmap {
         val canvasWidth = SUBTITLE_CANVAS_WIDTH
         val canvasHeight = SUBTITLE_CANVAS_HEIGHT
         val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
+
+        val fillColor = subtitleStyle.fillColorHex.toInt()
+        val strokeColor = subtitleStyle.strokeColorHex.toInt()
+        val bgColor = subtitleStyle.bgColorHex.toInt()
+        val hasBgBox = Color.alpha(bgColor) > 0
 
         val normalized = dialogue.replace(Regex("\\s+"), " ").trim()
         val text = normalized.ifEmpty { " " }
@@ -666,7 +894,7 @@ class EpisodeMediaComposer(private val context: Context) {
         for (size in candidateSizes) {
             chosenTextSize = size
             fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#FFD54F")
+                color = fillColor
                 textSize = chosenTextSize
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 isSubpixelText = true
@@ -675,7 +903,7 @@ class EpisodeMediaComposer(private val context: Context) {
                 style = Paint.Style.STROKE
                 strokeWidth = 8f
                 strokeJoin = Paint.Join.ROUND
-                color = Color.parseColor("#141210")
+                color = strokeColor
             }
             fillLayout = StaticLayout.Builder
                 .obtain(text, 0, text.length, fillPaint, maxTextWidth)
@@ -715,18 +943,13 @@ class EpisodeMediaComposer(private val context: Context) {
         val pillRect = RectF(pillLeft, pillTop, pillLeft + pillWidth, pillBottom)
         val cornerRadius = (pillHeight / 2f).coerceAtMost(44f)
 
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(185, 16, 16, 20)
-            style = Paint.Style.FILL
+        if (hasBgBox) {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = bgColor
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(pillRect, cornerRadius, cornerRadius, bgPaint)
         }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(120, 255, 184, 0)
-            style = Paint.Style.STROKE
-            strokeWidth = 2.5f
-        }
-
-        canvas.drawRoundRect(pillRect, cornerRadius, cornerRadius, bgPaint)
-        canvas.drawRoundRect(pillRect, cornerRadius, cornerRadius, borderPaint)
 
         val textTranslateX = (canvasWidth - maxTextWidth) / 2f
         val textTranslateY = pillTop + ((pillBottom - pillTop) - fillLayout.height) / 2f
@@ -990,6 +1213,8 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val HOOK_BANNER_HEIGHT = 112
         private const val MAX_SILENCE_DURATION_MS = 600_000L
         private const val MAX_BGM_LOOP_SEGMENTS = 120
+        private const val MIN_TRIM_DURATION_MS = 200L
+        private const val MAX_AUDIO_OFFSET_MS = 1000L
         private const val MIN_EXPORT_TIMEOUT_MS = 180_000L
         private const val MAX_EXPORT_TIMEOUT_MS = 900_000L
     }

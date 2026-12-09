@@ -296,7 +296,8 @@ data class VideoGenerationRequest(
     val shotLabel: String = "",
     val accentColor: Long = 0xFFFFB800,
     val secondaryColor: Long = 0xFFEA580C,
-    val generateAudio: Boolean = false
+    val generateAudio: Boolean = false,
+    val referenceImageUrls: List<String> = emptyList()
 )
 
 @Serializable

@@ -30,6 +30,16 @@ class VolcengineSeedanceAdapter(
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val endpoint = "${apiRoot(config.baseUrl)}/contents/generations/tasks"
+        val usedFrameUrls = buildSet {
+            if (request.firstFrameUrl.isNotBlank()) add(request.firstFrameUrl.trim())
+            if (request.lastFrameUrl.isNotBlank()) add(request.lastFrameUrl.trim())
+        }
+        val extraReferenceUrls = request.referenceImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it !in usedFrameUrls }
+            .distinct()
+            .take(MAX_REFERENCE_IMAGES)
+
         val contentArray = buildJsonArray {
             add(buildJsonObject {
                 put("type", "text")
@@ -51,6 +61,15 @@ class VolcengineSeedanceAdapter(
                         put("url", request.lastFrameUrl)
                     })
                     put("role", "last_frame")
+                })
+            }
+            extraReferenceUrls.forEach { refUrl ->
+                add(buildJsonObject {
+                    put("type", "image_url")
+                    put("image_url", buildJsonObject {
+                        put("url", refUrl)
+                    })
+                    put("role", "reference_image")
                 })
             }
         }
@@ -141,5 +160,9 @@ class VolcengineSeedanceAdapter(
     override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
         val url = "${apiRoot(config.baseUrl)}/contents/generations/tasks/probe_test_id"
         return support.probeEndpoint(url, authHeaders(config))
+    }
+
+    companion object {
+        private const val MAX_REFERENCE_IMAGES = 4
     }
 }

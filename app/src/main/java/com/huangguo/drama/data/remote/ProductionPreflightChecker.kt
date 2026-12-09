@@ -1,0 +1,649 @@
+package com.huangguo.drama.data.remote
+
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageHostMode
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
+import com.huangguo.drama.domain.model.LipSyncModelConfig
+import com.huangguo.drama.domain.model.LipSyncProviderType
+import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.TtsModelConfig
+import com.huangguo.drama.domain.model.TtsProviderType
+import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+
+enum class PreflightStatus {
+    READY,
+    LOCAL_FALLBACK,
+    WARN,
+    ERROR
+}
+
+data class PreflightCheckItem(
+    val stage: String,
+    val providerName: String,
+    val status: PreflightStatus,
+    val latencyMs: Long = 0L,
+    val detail: String,
+    val actionHint: String = ""
+)
+
+data class PreflightReport(
+    val overallScore: Int,
+    val readyForCloudProduction: Boolean,
+    val checkedAt: Long,
+    val items: List<PreflightCheckItem>,
+    val summary: String
+)
+
+/**
+ * 真实 API 全链路联调体检引擎：
+ * 依次诊断 6 大短剧生产环节（编剧 LLM、文生图、云端视频+容灾、情感配音 TTS、图床外链、唇形同步），
+ * 在批量出片前识别配置缺口与鉴权/连通性故障。
+ */
+class ProductionPreflightChecker(
+    httpClient: OkHttpClient = defaultPreflightClient()
+) {
+    private val probeClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun runPreflightCheck(
+        videoConfig: VideoModelConfig,
+        backupVideoConfigs: List<VideoModelConfig>,
+        imageConfig: ImageModelConfig,
+        ttsConfig: TtsModelConfig,
+        lipSyncConfig: LipSyncModelConfig,
+        imageHostConfig: ImageHostConfig,
+        llmConfig: LlmModelConfig,
+        probeRemote: Boolean = true
+    ): PreflightReport {
+        val llmItem = checkLlmStage(llmConfig, probeRemote)
+        val imageItem = checkImageStage(imageConfig, probeRemote)
+        val videoItem = checkVideoStage(videoConfig, backupVideoConfigs, probeRemote)
+        val ttsItem = checkTtsStage(ttsConfig, probeRemote)
+        val imageHostItem = checkImageHostStage(imageHostConfig, videoConfig)
+        val lipSyncItem = checkLipSyncStage(lipSyncConfig, probeRemote)
+
+        val items = listOf(
+            llmItem,
+            imageItem,
+            videoItem,
+            ttsItem,
+            imageHostItem,
+            lipSyncItem
+        )
+
+        val overallScore = computeOverallScore(
+            llmItem = llmItem,
+            imageItem = imageItem,
+            videoItem = videoItem,
+            ttsItem = ttsItem,
+            imageHostItem = imageHostItem,
+            lipSyncItem = lipSyncItem
+        )
+
+        val readyForCloudProduction =
+            videoConfig.providerType != VideoProviderType.LOCAL_DEMO &&
+                videoItem.status != PreflightStatus.ERROR &&
+                imageHostItem.status != PreflightStatus.ERROR
+
+        val summary = buildSummary(
+            items = items,
+            readyForCloudProduction = readyForCloudProduction
+        )
+
+        return PreflightReport(
+            overallScore = overallScore,
+            readyForCloudProduction = readyForCloudProduction,
+            checkedAt = System.currentTimeMillis(),
+            items = items,
+            summary = summary
+        )
+    }
+
+    private suspend fun checkLlmStage(
+        config: LlmModelConfig,
+        probeRemote: Boolean
+    ): PreflightCheckItem {
+        val providerName = config.providerLabel.ifBlank { "OpenAI 兼容编剧模型" }
+        val apiKey = config.apiKey.trim()
+        val baseUrl = config.baseUrl.trim()
+
+        if (apiKey.isBlank()) {
+            return PreflightCheckItem(
+                stage = STAGE_LLM,
+                providerName = providerName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "未填写 API Key，将使用本地爽剧节拍编剧引擎",
+                actionHint = "在「编剧LLM & 日志」填入 DeepSeek / Qwen 等 API Key 可启用云端分镜编剧"
+            )
+        }
+        if (!isValidHttpUrl(baseUrl)) {
+            return PreflightCheckItem(
+                stage = STAGE_LLM,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "Base URL 格式无效：${baseUrl.ifBlank { "未填写" }}",
+                actionHint = "请将编剧模型 Base URL 修正为以 http:// 或 https:// 开头的有效地址"
+            )
+        }
+        if (!probeRemote) {
+            return PreflightCheckItem(
+                stage = STAGE_LLM,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "已配置 Key 与接口地址（模型：${config.modelName.ifBlank { "默认" }}，已跳过远端探测）"
+            )
+        }
+        return probeModelsEndpoint(
+            stage = STAGE_LLM,
+            providerName = providerName,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            keyHintTarget = "编剧大模型"
+        )
+    }
+
+    private suspend fun checkImageStage(
+        config: ImageModelConfig,
+        probeRemote: Boolean
+    ): PreflightCheckItem {
+        val providerName = config.providerType.displayName
+        if (config.providerType == ImageProviderType.LOCAL_KEYFRAME) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE,
+                providerName = providerName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "使用本地演练分镜关键帧（免 Key）",
+                actionHint = "切换 Seedream / 通义生图并配置 Key，可生成高清角色定妆照与首尾帧"
+            )
+        }
+
+        val apiKey = config.apiKey.trim()
+        val baseUrl = config.baseUrl.trim()
+        if (apiKey.isBlank()) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "已选择云端文生图，但未配置 API Key",
+                actionHint = "请在「编剧LLM & 日志」填入文生图 API Key，或切回本地关键帧演练"
+            )
+        }
+        if (!isValidHttpUrl(baseUrl)) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "文生图 Base URL 格式无效：${baseUrl.ifBlank { "未填写" }}",
+                actionHint = "请填写以 http:// 或 https:// 开头的文生图 Base URL"
+            )
+        }
+        if (!probeRemote) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "云端文生图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+            )
+        }
+        return probeModelsEndpoint(
+            stage = STAGE_IMAGE,
+            providerName = providerName,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            keyHintTarget = "文生图"
+        )
+    }
+
+    private suspend fun checkVideoStage(
+        videoConfig: VideoModelConfig,
+        backupVideoConfigs: List<VideoModelConfig>,
+        probeRemote: Boolean
+    ): PreflightCheckItem {
+        val providerName = videoConfig.providerType.displayName
+        val readyBackupCount = backupVideoConfigs.count { backup ->
+            backup.providerType != VideoProviderType.LOCAL_DEMO &&
+                backup.providerType != videoConfig.providerType &&
+                backup.enabled &&
+                backup.apiKey.isNotBlank() &&
+                isValidHttpUrl(backup.baseUrl)
+        }
+
+        if (videoConfig.providerType == VideoProviderType.LOCAL_DEMO) {
+            return PreflightCheckItem(
+                stage = STAGE_VIDEO,
+                providerName = providerName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "当前默认使用本地 MediaCodec 演练引擎（免 Key），已就绪备用云端模型：$readyBackupCount 个",
+                actionHint = if (readyBackupCount > 0) {
+                    "已有 $readyBackupCount 个云端视频模型就绪，可随时设为默认出片引擎"
+                } else {
+                    "在「第三方视频模型」配置 Seedance / 可灵 / 海螺等 API Key 即可切换云端高清出片"
+                }
+            )
+        }
+
+        val apiKey = videoConfig.apiKey.trim()
+        val baseUrl = videoConfig.baseUrl.trim()
+        val backupSummary = if (readyBackupCount > 0) {
+            "备用容灾就绪：$readyBackupCount 个"
+        } else {
+            "备用容灾：0 个"
+        }
+        val backupActionHint = if (readyBackupCount == 0) {
+            "建议再配置 1 个备用云端视频模型以启用自动故障转移"
+        } else {
+            ""
+        }
+
+        if (apiKey.isBlank()) {
+            return PreflightCheckItem(
+                stage = STAGE_VIDEO,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "主视频模型未配置 API Key（$backupSummary）",
+                actionHint = "请点击「配置 Key / 模型」为 ${videoConfig.providerType.shortBadge} 填入有效 API Key"
+            )
+        }
+        if (!isValidHttpUrl(baseUrl)) {
+            return PreflightCheckItem(
+                stage = STAGE_VIDEO,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "主视频模型 Base URL 格式无效（$backupSummary）",
+                actionHint = "请将 ${videoConfig.providerType.shortBadge} Base URL 修正为 http:// 或 https:// 开头"
+            )
+        }
+
+        if (!probeRemote) {
+            return PreflightCheckItem(
+                stage = STAGE_VIDEO,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "主模型配置完整（$backupSummary，已跳过远端探测）",
+                actionHint = backupActionHint
+            )
+        }
+
+        val probeResult = probeModelsEndpoint(
+            stage = STAGE_VIDEO,
+            providerName = providerName,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            keyHintTarget = videoConfig.providerType.shortBadge
+        )
+        val mergedDetail = "${probeResult.detail}（$backupSummary）"
+        val mergedHint = when {
+            probeResult.actionHint.isNotBlank() && backupActionHint.isNotBlank() ->
+                "${probeResult.actionHint}；$backupActionHint"
+            probeResult.actionHint.isNotBlank() -> probeResult.actionHint
+            else -> backupActionHint
+        }
+        return probeResult.copy(detail = mergedDetail, actionHint = mergedHint)
+    }
+
+    private suspend fun checkTtsStage(
+        config: TtsModelConfig,
+        probeRemote: Boolean
+    ): PreflightCheckItem {
+        val providerName = config.providerType.displayName
+        if (config.providerType == TtsProviderType.LOCAL_SYNTH_TTS) {
+            return PreflightCheckItem(
+                stage = STAGE_TTS,
+                providerName = providerName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "使用本地 Android TTS 录音兜底（免 Key）",
+                actionHint = "配置 MiniMax / 百炼 CosyVoice / Fish Speech / OpenAI TTS 可提升角色情感配音表现"
+            )
+        }
+
+        val apiKey = config.apiKey.trim()
+        val baseUrl = config.baseUrl.trim()
+        if (apiKey.isBlank()) {
+            return PreflightCheckItem(
+                stage = STAGE_TTS,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "已选择云端配音，但未配置 TTS API Key",
+                actionHint = "请在「编剧LLM & 日志」填入 TTS API Key，或切换为本地 Android TTS 兜底"
+            )
+        }
+        if (!isValidHttpUrl(baseUrl)) {
+            return PreflightCheckItem(
+                stage = STAGE_TTS,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "TTS Base URL 格式无效：${baseUrl.ifBlank { "未填写" }}",
+                actionHint = "请填写以 http:// 或 https:// 开头的有效 TTS 接口地址"
+            )
+        }
+        if (!probeRemote) {
+            return PreflightCheckItem(
+                stage = STAGE_TTS,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "云端配音配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+            )
+        }
+        return probeModelsEndpoint(
+            stage = STAGE_TTS,
+            providerName = providerName,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            keyHintTarget = "情感配音 TTS"
+        )
+    }
+
+    private fun checkImageHostStage(
+        config: ImageHostConfig,
+        videoConfig: VideoModelConfig
+    ): PreflightCheckItem {
+        val providerName = config.mode.displayName
+        val isCloudVideo = videoConfig.providerType != VideoProviderType.LOCAL_DEMO
+
+        if (config.mode == ImageHostMode.LITTERBOX_FREE) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE_HOST,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "已启用免配置免费临时图床 (24h)，支持本地首尾帧与参考图公网直传"
+            )
+        }
+
+        val uploadUrl = config.uploadUrl.trim()
+        if (uploadUrl.isBlank()) {
+            return if (isCloudVideo) {
+                PreflightCheckItem(
+                    stage = STAGE_IMAGE_HOST,
+                    providerName = providerName,
+                    status = PreflightStatus.WARN,
+                    detail = "主视频模型为云端模式，但图床上传地址未配置",
+                    actionHint = "云端图生视频需要公网图片 URL，建议切换为免配置免费临时图床 (24h) 或配置 OSS 预签名直传"
+                )
+            } else {
+                PreflightCheckItem(
+                    stage = STAGE_IMAGE_HOST,
+                    providerName = providerName,
+                    status = PreflightStatus.LOCAL_FALLBACK,
+                    detail = "当前为本地演练模式，暂无需公网图床外链",
+                    actionHint = "切换云端图生视频前，建议启用免配置免费临时图床 (24h) 或配置 OSS 预签名直传"
+                )
+            }
+        }
+
+        if (!isValidHttpUrl(uploadUrl)) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE_HOST,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "图床上传 URL 格式无效：$uploadUrl",
+                actionHint = "请填写以 http:// 或 https:// 开头的有效上传 URL，或切换为免配置免费临时图床 (24h)"
+            )
+        }
+
+        if (config.mode == ImageHostMode.PRESIGNED_PUT &&
+            config.publicUrlOverride.isNotBlank() &&
+            !isValidHttpUrl(config.publicUrlOverride)
+        ) {
+            return PreflightCheckItem(
+                stage = STAGE_IMAGE_HOST,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "图床公网访问 URL 覆盖项格式无效",
+                actionHint = "请修正公网访问 URL（http:// 或 https:// 开头），或留空由系统自动去参"
+            )
+        }
+
+        return PreflightCheckItem(
+            stage = STAGE_IMAGE_HOST,
+            providerName = providerName,
+            status = PreflightStatus.READY,
+            detail = "图床上传网关已就绪（${config.mode.displayName}）"
+        )
+    }
+
+    private suspend fun checkLipSyncStage(
+        config: LipSyncModelConfig,
+        probeRemote: Boolean
+    ): PreflightCheckItem {
+        val providerName = config.providerType.displayName
+        if (config.providerType == LipSyncProviderType.DISABLED) {
+            return PreflightCheckItem(
+                stage = STAGE_LIP_SYNC,
+                providerName = providerName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "当前未启用自动对口型（可选增强模块）",
+                actionHint = "可按需在「编剧LLM & 日志」开启可灵口型或 MuseTalk 1.5"
+            )
+        }
+
+        val apiKey = config.apiKey.trim()
+        val baseUrl = config.baseUrl.trim()
+        if (apiKey.isBlank()) {
+            return PreflightCheckItem(
+                stage = STAGE_LIP_SYNC,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "已启用唇形同步，但未配置 API Key",
+                actionHint = "请填入对口型 API Key，或先关闭自动对口型"
+            )
+        }
+        if (!isValidHttpUrl(baseUrl)) {
+            return PreflightCheckItem(
+                stage = STAGE_LIP_SYNC,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                detail = "唇形同步 Base URL 格式无效：${baseUrl.ifBlank { "未填写" }}",
+                actionHint = "请填写以 http:// 或 https:// 开头的有效对口型服务地址"
+            )
+        }
+        if (!probeRemote) {
+            return PreflightCheckItem(
+                stage = STAGE_LIP_SYNC,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "唇形同步配置完整（未探测远端）"
+            )
+        }
+        return probeModelsEndpoint(
+            stage = STAGE_LIP_SYNC,
+            providerName = providerName,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            keyHintTarget = "唇形同步"
+        )
+    }
+
+    private suspend fun probeModelsEndpoint(
+        stage: String,
+        providerName: String,
+        baseUrl: String,
+        apiKey: String,
+        keyHintTarget: String
+    ): PreflightCheckItem = withContext(Dispatchers.IO) {
+        val probeUrl = "${baseUrl.trim().trimEnd('/')}/models"
+        val startMs = System.currentTimeMillis()
+        val result = runCatching {
+            val request = Request.Builder()
+                .url(probeUrl)
+                .get()
+                .header("Authorization", "Bearer ${apiKey.trim()}")
+                .build()
+
+            probeClient.newCall(request).execute().use { response ->
+                val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                val code = response.code
+                when {
+                    code in 200..299 -> PreflightCheckItem(
+                        stage = stage,
+                        providerName = providerName,
+                        status = PreflightStatus.READY,
+                        latencyMs = latency,
+                        detail = "接口连通正常（HTTP $code，${latency}ms）"
+                    )
+                    code == 401 || code == 403 -> PreflightCheckItem(
+                        stage = stage,
+                        providerName = providerName,
+                        status = PreflightStatus.ERROR,
+                        latencyMs = latency,
+                        detail = "鉴权失败（HTTP $code）",
+                        actionHint = "请检查${keyHintTarget} API Key 是否填写正确、有效或已欠费"
+                    )
+                    code == 404 || code == 405 -> PreflightCheckItem(
+                        stage = stage,
+                        providerName = providerName,
+                        status = PreflightStatus.READY,
+                        latencyMs = latency,
+                        detail = "接口可达（HTTP $code，服务端未开放 /models 列表，${latency}ms）"
+                    )
+                    code == 429 -> PreflightCheckItem(
+                        stage = stage,
+                        providerName = providerName,
+                        status = PreflightStatus.WARN,
+                        latencyMs = latency,
+                        detail = "接口可达但触发限流（HTTP 429，${latency}ms）",
+                        actionHint = "当前账号触发频率限制，建议稍后重试或降低批量生成并发"
+                    )
+                    code in 500..599 -> PreflightCheckItem(
+                        stage = stage,
+                        providerName = providerName,
+                        status = PreflightStatus.ERROR,
+                        latencyMs = latency,
+                        detail = "远端服务异常（HTTP $code，${latency}ms）",
+                        actionHint = "服务端暂不可用，请稍后重试或切换备用模型"
+                    )
+                    else -> PreflightCheckItem(
+                        stage = stage,
+                        providerName = providerName,
+                        status = PreflightStatus.WARN,
+                        latencyMs = latency,
+                        detail = "接口可达但返回非常规状态（HTTP $code，${latency}ms）",
+                        actionHint = "请确认${keyHintTarget} Base URL 路径与服务商文档一致"
+                    )
+                }
+            }
+        }
+
+        result.getOrElse { throwable ->
+            if (throwable is CancellationException) {
+                throw throwable
+            }
+            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            val (detail, hint) = describeNetworkError(throwable)
+            PreflightCheckItem(
+                stage = stage,
+                providerName = providerName,
+                status = PreflightStatus.ERROR,
+                latencyMs = latency,
+                detail = detail,
+                actionHint = hint
+            )
+        }
+    }
+
+    private fun describeNetworkError(throwable: Throwable): Pair<String, String> = when (throwable) {
+        is SocketTimeoutException ->
+            "探测超时（超过 ${PROBE_TIMEOUT_SECONDS}s）" to "请检查当前网络延迟、代理设置或服务端响应状态"
+        is UnknownHostException ->
+            "域名无法解析" to "请检查 Base URL 域名拼写以及设备网络连接"
+        is ConnectException ->
+            "无法连接目标服务器" to "请确认服务端地址端口可达或代理配置正确"
+        is SSLException ->
+            "HTTPS 证书校验失败" to "请检查设备系统时间或服务端 TLS 证书配置"
+        is IllegalArgumentException ->
+            "请求地址格式非法：${throwable.message.orEmpty()}" to "请检查 Base URL 是否以 http:// 或 https:// 开头且不含非法字符"
+        else ->
+            "网络探测失败：${throwable.message ?: throwable.javaClass.simpleName}" to "请检查网络连接、Base URL 与 API Key 配置"
+    }
+
+    private fun computeOverallScore(
+        llmItem: PreflightCheckItem,
+        imageItem: PreflightCheckItem,
+        videoItem: PreflightCheckItem,
+        ttsItem: PreflightCheckItem,
+        imageHostItem: PreflightCheckItem,
+        lipSyncItem: PreflightCheckItem
+    ): Int {
+        fun stageScore(item: PreflightCheckItem, weight: Int, isOptional: Boolean = false): Int {
+            return when (item.status) {
+                PreflightStatus.READY -> weight
+                PreflightStatus.LOCAL_FALLBACK -> if (isOptional) (weight * 4) / 5 else (weight * 65) / 100
+                PreflightStatus.WARN -> weight / 2
+                PreflightStatus.ERROR -> 0
+            }
+        }
+
+        val total = stageScore(videoItem, weight = 30) +
+            stageScore(llmItem, weight = 20) +
+            stageScore(imageItem, weight = 15) +
+            stageScore(ttsItem, weight = 15) +
+            stageScore(imageHostItem, weight = 15) +
+            stageScore(lipSyncItem, weight = 5, isOptional = true)
+
+        return total.coerceIn(0, 100)
+    }
+
+    private fun buildSummary(
+        items: List<PreflightCheckItem>,
+        readyForCloudProduction: Boolean
+    ): String {
+        val errorCount = items.count { it.status == PreflightStatus.ERROR }
+        val warnCount = items.count { it.status == PreflightStatus.WARN }
+        val readyCount = items.count { it.status == PreflightStatus.READY }
+
+        return when {
+            errorCount > 0 ->
+                "发现 $errorCount 项阻塞错误（$readyCount/${items.size} 已就绪），请先按修复建议处理后再批量出片"
+            readyForCloudProduction && warnCount == 0 ->
+                "云端全链路已就绪（$readyCount/${items.size} 云端可用），可直接开启批量成片"
+            readyForCloudProduction ->
+                "云端主链路可用，但有 $warnCount 项优化警告，建议补齐以防批量出片异常"
+            else ->
+                "当前为本地演练模式（免 Key 可跑通流程），填入云端模型 API Key 即可切换高清云端出片"
+        }
+    }
+
+    private fun isValidHttpUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val afterScheme = trimmed.substringAfter("://")
+        return afterScheme.isNotBlank() && !afterScheme.startsWith("/") && !afterScheme.contains(" ")
+    }
+
+    companion object {
+        private const val PROBE_TIMEOUT_SECONDS = 5L
+
+        const val STAGE_LLM = "编剧大模型"
+        const val STAGE_IMAGE = "文生图/定妆照"
+        const val STAGE_VIDEO = "云端视频生成"
+        const val STAGE_TTS = "情感配音 TTS"
+        const val STAGE_IMAGE_HOST = "图床外链"
+        const val STAGE_LIP_SYNC = "唇形同步"
+
+        private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
+}

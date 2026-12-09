@@ -3,6 +3,7 @@ package com.huangguo.drama.media
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.SubtitleStylePreset
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -15,6 +16,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -39,6 +41,10 @@ class JianyingDraftExporter {
         val draftName = "${project.title}_第${episode.episodeNumber}集_${episode.title}"
         val nowUs = System.currentTimeMillis() * 1000L
         val (canvasWidth, canvasHeight) = resolveCanvasSize(project.aspectRatio)
+        val subtitlePreset = SubtitleStylePreset.fromId(episode.subtitleStyleId)
+        val subtitleFillColorHex = formatRgbHex(subtitlePreset.fillColorHex)
+        val subtitleBgColorHex = formatRgbHex(subtitlePreset.bgColorHex)
+        val subtitleBgAlpha = ((subtitlePreset.bgColorHex ushr 24) and 0xFFL).toDouble() / 255.0
 
         val videoMaterials = mutableListOf<JsonObject>()
         val audioMaterials = mutableListOf<JsonObject>()
@@ -62,11 +68,18 @@ class JianyingDraftExporter {
                 "${baseShotKey}_${index + 1}".also { usedShotKeys.add(it) }
             }
 
-            val shotDurationMs = maxOf(
+            val rawShotDurationMs = maxOf(
                 shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
                 shot.audioDurationMs.coerceAtLeast(0L)
             )
-            val shotDurationUs = shotDurationMs * 1000L
+            val (trimStartMs, trimEndMs) = resolveEffectiveTrimRangeMs(
+                trimStartMs = shot.trimStartMs,
+                trimEndMs = shot.trimEndMs,
+                clipDurationMs = rawShotDurationMs
+            )
+            val rawShotDurationUs = rawShotDurationMs * 1000L
+            val videoSourceStartUs = trimStartMs * 1000L
+            val effectiveShotDurationUs = (trimEndMs - trimStartMs) * 1000L
             val segmentStartUs = timelineCursorUs
 
             val sourceVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
@@ -82,7 +95,7 @@ class JianyingDraftExporter {
                         put("type", "video")
                         put("material_name", videoFileName)
                         put("path", "media/$videoFileName")
-                        put("duration", shotDurationUs)
+                        put("duration", rawShotDurationUs)
                         put("width", canvasWidth)
                         put("height", canvasHeight)
                     }
@@ -90,8 +103,9 @@ class JianyingDraftExporter {
                         segmentId = "seg_vid_$uniqueShotKey",
                         materialId = videoMaterialId,
                         startUs = segmentStartUs,
-                        durationUs = shotDurationUs,
-                        includeSourceRange = true
+                        durationUs = effectiveShotDurationUs,
+                        includeSourceRange = true,
+                        sourceStartUs = videoSourceStartUs
                     )
                 }
             }
@@ -106,8 +120,9 @@ class JianyingDraftExporter {
                     val audioDurationUs = if (shot.audioDurationMs > 0L) {
                         shot.audioDurationMs * 1000L
                     } else {
-                        shotDurationUs
+                        effectiveShotDurationUs
                     }
+                    val audioStartUs = (segmentStartUs + shot.audioOffsetMs * 1000L).coerceAtLeast(0L)
                     val audioMaterialId = "aud_$uniqueShotKey"
                     audioMaterials += buildJsonObject {
                         put("id", audioMaterialId)
@@ -119,8 +134,8 @@ class JianyingDraftExporter {
                     audioSegments += buildTimelineSegment(
                         segmentId = "seg_aud_$uniqueShotKey",
                         materialId = audioMaterialId,
-                        startUs = segmentStartUs,
-                        durationUs = audioDurationUs.coerceAtMost(shotDurationUs),
+                        startUs = audioStartUs,
+                        durationUs = audioDurationUs.coerceAtMost(effectiveShotDurationUs),
                         includeSourceRange = true
                     )
                 }
@@ -139,7 +154,7 @@ class JianyingDraftExporter {
                     exportedMediaNames += sfxFileName
                     val sfxDurationUs = resolveWavDurationUs(
                         wavFile = generatedSfx,
-                        fallbackUs = minOf(shotDurationUs, 1_000_000L)
+                        fallbackUs = minOf(effectiveShotDurationUs, 1_000_000L)
                     )
                     val sfxMaterialId = "sfx_$uniqueShotKey"
                     audioMaterials += buildJsonObject {
@@ -154,7 +169,7 @@ class JianyingDraftExporter {
                         segmentId = "seg_sfx_$uniqueShotKey",
                         materialId = sfxMaterialId,
                         startUs = segmentStartUs,
-                        durationUs = sfxDurationUs.coerceAtMost(shotDurationUs),
+                        durationUs = sfxDurationUs.coerceAtMost(effectiveShotDurationUs),
                         includeSourceRange = true
                     )
                 }
@@ -167,20 +182,22 @@ class JianyingDraftExporter {
                     put("type", "subtitle")
                     put("content", shot.dialogue.trim())
                     put("font_size", 8.0)
-                    put("text_color", "#FFD54F")
-                    put("background_color", "#000000")
-                    put("background_alpha", 0.72)
+                    put("style_preset", subtitlePreset.id)
+                    put("fill_color", subtitleFillColorHex)
+                    put("text_color", subtitleFillColorHex)
+                    put("background_color", subtitleBgColorHex)
+                    put("background_alpha", subtitleBgAlpha)
                 }
                 textSegments += buildTimelineSegment(
                     segmentId = "seg_txt_$uniqueShotKey",
                     materialId = textMaterialId,
                     startUs = segmentStartUs,
-                    durationUs = shotDurationUs,
+                    durationUs = effectiveShotDurationUs,
                     includeSourceRange = false
                 )
             }
 
-            timelineCursorUs += shotDurationUs
+            timelineCursorUs += effectiveShotDurationUs
         }
 
         if (bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.length() > 0L) {
@@ -391,13 +408,14 @@ class JianyingDraftExporter {
         materialId: String,
         startUs: Long,
         durationUs: Long,
-        includeSourceRange: Boolean
+        includeSourceRange: Boolean,
+        sourceStartUs: Long = 0L
     ): JsonObject = buildJsonObject {
         put("id", segmentId)
         put("material_id", materialId)
         if (includeSourceRange) {
             put("source_timerange", buildJsonObject {
-                put("start", 0L)
+                put("start", sourceStartUs)
                 put("duration", durationUs)
             })
         }
@@ -405,6 +423,37 @@ class JianyingDraftExporter {
             put("start", startUs)
             put("duration", durationUs)
         })
+    }
+
+    private fun resolveEffectiveTrimRangeMs(
+        trimStartMs: Long,
+        trimEndMs: Long,
+        clipDurationMs: Long
+    ): Pair<Long, Long> {
+        if (clipDurationMs <= 0L) return 0L to 0L
+        if (clipDurationMs <= MIN_TRIM_DURATION_MS) return 0L to clipDurationMs
+
+        val safeStart = trimStartMs.coerceIn(0L, clipDurationMs)
+        val rawEnd = if (trimEndMs <= 0L) {
+            clipDurationMs
+        } else {
+            trimEndMs.coerceAtMost(clipDurationMs)
+        }
+
+        if (rawEnd - safeStart >= MIN_TRIM_DURATION_MS) {
+            return safeStart to rawEnd
+        }
+
+        return if (safeStart + MIN_TRIM_DURATION_MS <= clipDurationMs) {
+            safeStart to (safeStart + MIN_TRIM_DURATION_MS)
+        } else {
+            (clipDurationMs - MIN_TRIM_DURATION_MS) to clipDurationMs
+        }
+    }
+
+    private fun formatRgbHex(argbColor: Long): String {
+        val rgb = argbColor and 0xFFFFFFL
+        return String.format(Locale.US, "#%06X", rgb)
     }
 
     private fun resolveExistingFile(vararg paths: String): File? {
@@ -466,5 +515,9 @@ class JianyingDraftExporter {
         "4:3" -> 1440 to 1080
         "3:4" -> 1080 to 1440
         else -> 1080 to 1920
+    }
+
+    companion object {
+        private const val MIN_TRIM_DURATION_MS = 200L
     }
 }

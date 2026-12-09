@@ -37,6 +37,7 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TheaterEpisodeItem
@@ -391,6 +392,37 @@ class DramaRepository(
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertShot(updated.toEntity())
+        return updated
+    }
+
+    suspend fun updateShotTimeline(
+        shotId: String,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        audioOffsetMs: Long
+    ): StoryboardShot? {
+        val shot = dao.getShot(shotId)?.toDomain() ?: return null
+        val safeStart = trimStartMs.coerceAtLeast(0L)
+        val safeEnd = if (trimEndMs > 0L) trimEndMs.coerceAtLeast(safeStart + 200L) else 0L
+        val safeOffset = audioOffsetMs.coerceIn(-1000L, 1000L)
+        val updated = shot.copy(
+            trimStartMs = safeStart,
+            trimEndMs = safeEnd,
+            audioOffsetMs = safeOffset,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(updated.toEntity())
+        return updated
+    }
+
+    suspend fun updateEpisodeSubtitleStyle(
+        episodeId: String,
+        subtitleStyleId: String
+    ): Episode? {
+        val ep = dao.getEpisode(episodeId)?.toDomain() ?: return null
+        val preset = SubtitleStylePreset.fromId(subtitleStyleId)
+        val updated = ep.copy(subtitleStyleId = preset.id)
+        dao.upsertEpisode(updated.toEntity())
         return updated
     }
 
@@ -936,7 +968,10 @@ class DramaRepository(
                             sfxCue = shot.sfxCue.ifBlank {
                                 BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
                             },
-                            transitionType = shot.transitionType.ifBlank { "cut" }
+                            transitionType = shot.transitionType.ifBlank { "cut" },
+                            trimStartMs = shot.trimStartMs,
+                            trimEndMs = shot.trimEndMs,
+                            audioOffsetMs = shot.audioOffsetMs
                         )
                     }
                 }
@@ -949,6 +984,7 @@ class DramaRepository(
                     episodeBadgeText = episodeBadgeText,
                     normalizeResolution = true,
                     hookBannerText = episode.hookEnding.trim(),
+                    subtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId),
                     onProgress = onProgress
                 )
             } else {

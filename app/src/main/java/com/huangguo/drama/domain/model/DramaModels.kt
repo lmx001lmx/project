@@ -33,6 +33,25 @@ enum class ShotScale(val label: String) {
 }
 
 @Serializable
+enum class SubtitleStylePreset(
+    val id: String,
+    val label: String,
+    val fillColorHex: Long,
+    val strokeColorHex: Long,
+    val bgColorHex: Long
+) {
+    HONGGUO_GOLD("hongguo_gold", "红果爆款黄", 0xFFFFD84D, 0xFF000000, 0x00000000),
+    SUSPENSE_RED("suspense_red", "悬疑白字红底", 0xFFFFFFFF, 0xFF1A0000, 0xCC991B1B),
+    ANCIENT_AMBER("ancient_amber", "古风鎏金影", 0xFFFDE68A, 0xFF291808, 0x991C1917),
+    CLEAN_WHITE("clean_white", "电影极简白", 0xFFFFFFFF, 0xFF000000, 0x80000000);
+
+    companion object {
+        fun fromId(id: String): SubtitleStylePreset =
+            entries.firstOrNull { it.id == id } ?: HONGGUO_GOLD
+    }
+}
+
+@Serializable
 enum class ShotStatus(val label: String) {
     DRAFT("待生成"),
     QUEUED("排队中"),
@@ -112,7 +131,8 @@ data class Episode(
     val exportedAt: Long = 0L,
     val bgmStyle: String = "悬疑燃向",
     val burnSubtitles: Boolean = true,
-    val storyMemorySummary: String = ""
+    val storyMemorySummary: String = "",
+    val subtitleStyleId: String = SubtitleStylePreset.HONGGUO_GOLD.id
 )
 
 @Serializable
@@ -146,7 +166,10 @@ data class StoryboardShot(
     val lipSyncedVideoPath: String = "",
     val remotePollEndpoint: String = "",
     val sfxCue: String = "",
-    val transitionType: String = "cut"
+    val transitionType: String = "cut",
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val audioOffsetMs: Long = 0L
 )
 
 @Serializable

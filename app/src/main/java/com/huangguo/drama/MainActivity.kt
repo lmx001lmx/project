@@ -429,6 +429,12 @@ fun HuangguoRootApp(
                         },
                         onExportJianyingZip = { epId, bgmFile ->
                             repository.exportJianyingDraftZip(epId, bgmFile)
+                        },
+                        onUpdateShotTimeline = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
+                            repository.updateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
+                        },
+                        onUpdateEpisodeSubtitleStyle = { epId, styleId ->
+                            repository.updateEpisodeSubtitleStyle(epId, styleId)
                         }
                     )
                 } else {

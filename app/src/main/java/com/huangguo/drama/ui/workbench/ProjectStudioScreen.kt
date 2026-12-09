@@ -104,6 +104,7 @@ import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
@@ -166,6 +167,8 @@ fun ProjectStudioScreen(
     onAutoOptimizePacing: suspend (episodeId: String) -> Result<PacingDiagnosticReport> = { Result.failure(UnsupportedOperationException("未配置一键节奏优化")) },
     onGenerateCoverPoster: suspend (episodeId: String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置封面海报生成")) },
     onExportJianyingZip: suspend (episodeId: String, bgmFile: File?) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置剪映草稿打包")) },
+    onUpdateShotTimeline: suspend (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
+    onUpdateEpisodeSubtitleStyle: suspend (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -627,6 +630,19 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                onUpdateShotTimeline = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
+                    scope.launch {
+                        try {
+                            onUpdateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
+                            val offsetStr = if (audioOffsetMs >= 0L) "+${audioOffsetMs}ms" else "${audioOffsetMs}ms"
+                            statusBanner = "已更新分镜时间轴：入点 ${trimStartMs}ms · 口型偏移 $offsetStr"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            statusBanner = "更新时间轴失败：${e.message}"
+                        }
+                    }
+                },
                 onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
                     scope.launch {
                         try {
@@ -806,6 +822,18 @@ fun ProjectStudioScreen(
                             } finally {
                                 isGeneratingCover = false
                             }
+                        }
+                    }
+                },
+                onUpdateSubtitleStyle = { epId, styleId ->
+                    scope.launch {
+                        try {
+                            onUpdateEpisodeSubtitleStyle(epId, styleId)
+                            statusBanner = "字幕模板已切换：${SubtitleStylePreset.fromId(styleId).label}"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            statusBanner = "切换字幕模板失败：${e.message}"
                         }
                     }
                 },
@@ -1487,6 +1515,7 @@ private fun StoryboardPipelineTab(
     onEnqueueBackgroundBatch: (String) -> Unit,
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
+    onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
     onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     isOptimizingPacing: Boolean,
     onAutoOptimizePacing: (episodeId: String) -> Unit,
@@ -1974,6 +2003,36 @@ private fun StoryboardPipelineTab(
                         val nextTrans = TRANSITION_TYPE_CYCLE[(curIdx + 1) % TRANSITION_TYPE_CYCLE.size]
                         onUpdateShotSfxTransition(shot.id, shot.sfxCue, nextTrans)
                     }
+                    val trimLabel = if (shot.trimStartMs > 0L) "入点：+${shot.trimStartMs}ms" else "入点：0ms"
+                    ChipButton(
+                        label = trimLabel,
+                        selected = shot.trimStartMs > 0L
+                    ) {
+                        val trimCycle = listOf(0L, 300L, 600L, 1000L)
+                        val idx = trimCycle.indexOf(shot.trimStartMs)
+                        val nextTrim = trimCycle[(idx + 1) % trimCycle.size]
+                        onUpdateShotTimeline(shot.id, nextTrim, shot.trimEndMs, shot.audioOffsetMs)
+                    }
+                    val offsetLabel = when {
+                        shot.audioOffsetMs > 0L -> "口型：+${shot.audioOffsetMs}ms"
+                        shot.audioOffsetMs < 0L -> "口型：${shot.audioOffsetMs}ms"
+                        else -> "口型：0ms"
+                    }
+                    ChipButton(
+                        label = offsetLabel,
+                        selected = shot.audioOffsetMs != 0L
+                    ) {
+                        val offsetCycle = listOf(0L, 150L, 300L, -150L, -300L)
+                        val idx = offsetCycle.indexOf(shot.audioOffsetMs)
+                        val nextOffset = offsetCycle[(idx + 1) % offsetCycle.size]
+                        onUpdateShotTimeline(shot.id, shot.trimStartMs, shot.trimEndMs, nextOffset)
+                    }
+                    if (shot.characterIds.size >= 2) {
+                        StatusPill(
+                            text = "多角色锁定(${shot.characterIds.size}人)",
+                            color = HuangguoColors.Gold
+                        )
+                    }
                 }
 
                 // Multi-version Gacha Takes Pool
@@ -2097,6 +2156,7 @@ private fun AssembleAndPublishTab(
     onExportJianying: (episodeId: String) -> Unit,
     onPublish: (episodeId: String) -> Unit,
     onGenerateCoverPoster: (episodeId: String) -> Unit,
+    onUpdateSubtitleStyle: (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     onExportJianyingZip: (episodeId: String, bgmFile: File?) -> Unit,
     onOpenTheater: () -> Unit
 ) {
@@ -2179,6 +2239,15 @@ private fun AssembleAndPublishTab(
                             label = if (burnSubtitles) "烧录黄果描边字幕：开" else "烧录黄果描边字幕：关",
                             selected = burnSubtitles
                         ) { burnSubtitles = !burnSubtitles }
+                        val activeSubtitlePreset = SubtitleStylePreset.fromId(currentEp.subtitleStyleId)
+                        SubtitleStylePreset.entries.forEach { preset ->
+                            ChipButton(
+                                label = "字幕：${preset.label}",
+                                selected = activeSubtitlePreset == preset
+                            ) {
+                                onUpdateSubtitleStyle(currentEp.id, preset.id)
+                            }
+                        }
                         ChipButton(
                             label = when {
                                 isCopyingBgm -> "导入BGM中..."

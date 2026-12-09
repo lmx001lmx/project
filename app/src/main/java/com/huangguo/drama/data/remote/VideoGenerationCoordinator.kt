@@ -6,6 +6,8 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.RemoteTaskPhase
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
@@ -37,7 +39,8 @@ class VideoGenerationCoordinator(
     private val configStore: SecureConfigStore,
     private val adapterRegistry: VideoModelAdapterRegistry,
     private val httpClient: OkHttpClient,
-    private val shotsDir: File
+    private val shotsDir: File,
+    private val imageHostUploader: ImageHostUploader? = ImageHostUploader(httpClient)
 ) {
     private val downloadClient: OkHttpClient by lazy {
         httpClient.newBuilder()
@@ -83,8 +86,10 @@ class VideoGenerationCoordinator(
             return Result.failure(IllegalStateException(errMsg))
         }
 
+        val referenceImageUrls = collectReferenceImageUrls(shot, characters, scene)
         val firstFrame = shot.firstFrameUrl.ifBlank {
-            characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl
+            referenceImageUrls.firstOrNull()
+                ?: characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl
                 ?: scene?.referenceImageUrl.orEmpty()
         }
         val shotForPrompt = if (firstFrame != shot.firstFrameUrl) {
@@ -101,6 +106,7 @@ class VideoGenerationCoordinator(
                 characters = characters,
                 scene = scene,
                 firstFrame = firstFrame,
+                referenceImageUrls = referenceImageUrls,
                 config = primaryConfig,
                 forceNewSubmit = forceNewSubmit
             )
@@ -139,6 +145,7 @@ class VideoGenerationCoordinator(
                         characters = characters,
                         scene = scene,
                         firstFrame = firstFrame,
+                        referenceImageUrls = referenceImageUrls,
                         config = fallbackConfig,
                         forceNewSubmit = true
                     )
@@ -174,6 +181,76 @@ class VideoGenerationCoordinator(
         }
     }
 
+    internal suspend fun collectReferenceImageUrls(
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset?
+    ): List<String> {
+        val collected = LinkedHashSet<String>()
+        var cachedHostConfig: ImageHostConfig? = null
+        var hostConfigLoaded = false
+
+        suspend fun resolvePublicUrl(rawCandidate: String): String? {
+            val trimmed = rawCandidate.trim()
+            if (trimmed.isBlank()) return null
+            if (isHttpUrl(trimmed)) return trimmed
+            val uploader = imageHostUploader ?: return null
+            val localFile = resolveExistingLocalFile(trimmed) ?: return null
+            if (!hostConfigLoaded) {
+                cachedHostConfig = runCatching { configStore.getImageHostConfig() }.getOrNull()
+                hostConfigLoaded = true
+            }
+            val hostCfg = cachedHostConfig ?: return null
+            if (!isImageHostReady(hostCfg)) return null
+            return try {
+                val uploaded = uploader.uploadImage(hostCfg, localFile).trim()
+                uploaded.takeIf { isHttpUrl(it) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val charById = characters.associateBy { it.id }
+        val shotCharacters = shot.characterIds.distinct().mapNotNull { charById[it] }
+        for (character in shotCharacters) {
+            if (collected.size >= MAX_REFERENCE_IMAGES) break
+            val resolved = resolvePublicUrl(character.referenceImageUrl)
+            if (!resolved.isNullOrBlank()) {
+                collected.add(resolved)
+            }
+        }
+
+        if (collected.size < MAX_REFERENCE_IMAGES && scene != null) {
+            val sceneUrl = resolvePublicUrl(scene.referenceImageUrl)
+                ?: resolvePublicUrl(scene.localImagePath)
+            if (!sceneUrl.isNullOrBlank()) {
+                collected.add(sceneUrl)
+            }
+        }
+
+        return collected.take(MAX_REFERENCE_IMAGES)
+    }
+
+    private fun isHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    private fun isImageHostReady(hostCfg: ImageHostConfig): Boolean =
+        hostCfg.mode == ImageHostMode.LITTERBOX_FREE || hostCfg.uploadUrl.isNotBlank()
+
+    private fun resolveExistingLocalFile(path: String): File? {
+        val trimmed = path.trim()
+        if (trimmed.isBlank() || isHttpUrl(trimmed)) return null
+        val normalized = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            trimmed.removePrefix("file://")
+        } else {
+            trimmed
+        }
+        val file = File(normalized)
+        return file.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    }
+
     private suspend fun selectFallbackConfig(primaryConfig: VideoModelConfig): VideoModelConfig? {
         return configStore.getVideoConfigs().firstOrNull { candidate ->
             candidate.enabled &&
@@ -191,6 +268,7 @@ class VideoGenerationCoordinator(
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
         firstFrame: String,
+        referenceImageUrls: List<String>,
         config: VideoModelConfig,
         forceNewSubmit: Boolean
     ): StoryboardShot {
@@ -215,7 +293,8 @@ class VideoGenerationCoordinator(
             shotLabel = "镜${shot.shotIndex} · ${shot.scale.label} · ${shot.cameraMovement.label}",
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
-            generateAudio = config.providerType == VideoProviderType.SEEDANCE && shot.localAudioPath.isBlank()
+            generateAudio = config.providerType == VideoProviderType.SEEDANCE && shot.localAudioPath.isBlank(),
+            referenceImageUrls = referenceImageUrls
         )
 
         val canResumePolling = !forceNewSubmit &&
@@ -476,5 +555,9 @@ class VideoGenerationCoordinator(
                 rawSnippet = rawSnippet.take(500)
             ).toEntity()
         )
+    }
+
+    companion object {
+        private const val MAX_REFERENCE_IMAGES = 4
     }
 }

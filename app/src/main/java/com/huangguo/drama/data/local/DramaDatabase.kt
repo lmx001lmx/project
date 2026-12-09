@@ -106,7 +106,8 @@ data class EpisodeEntity(
     val exportedAt: Long,
     val bgmStyle: String = "悬疑燃向",
     val burnSubtitles: Boolean = true,
-    val storyMemorySummary: String = ""
+    val storyMemorySummary: String = "",
+    val subtitleStyleId: String = "hongguo_gold"
 )
 
 @Entity(tableName = "storyboard_shots")
@@ -140,7 +141,10 @@ data class StoryboardShotEntity(
     val lipSyncedVideoPath: String = "",
     val remotePollEndpoint: String = "",
     val sfxCue: String = "",
-    val transitionType: String = "cut"
+    val transitionType: String = "cut",
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val audioOffsetMs: Long = 0L
 )
 
 @Entity(tableName = "theater_dramas")
@@ -500,7 +504,7 @@ interface DramaDao {
         TaskLogEntity::class,
         WatchHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -593,13 +597,30 @@ abstract class DramaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `episodes` ADD COLUMN `subtitleStyleId` TEXT NOT NULL DEFAULT 'hongguo_gold'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `trimStartMs` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `trimEndMs` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `audioOffsetMs` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DramaDatabase::class.java,
                 "huangguo_drama.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
@@ -728,7 +749,8 @@ fun EpisodeEntity.toDomain() = Episode(
     exportedAt = exportedAt,
     bgmStyle = bgmStyle,
     burnSubtitles = burnSubtitles,
-    storyMemorySummary = storyMemorySummary
+    storyMemorySummary = storyMemorySummary,
+    subtitleStyleId = subtitleStyleId
 )
 
 fun Episode.toEntity() = EpisodeEntity(
@@ -742,7 +764,8 @@ fun Episode.toEntity() = EpisodeEntity(
     exportedAt = exportedAt,
     bgmStyle = bgmStyle,
     burnSubtitles = burnSubtitles,
-    storyMemorySummary = storyMemorySummary
+    storyMemorySummary = storyMemorySummary,
+    subtitleStyleId = subtitleStyleId
 )
 
 fun StoryboardShotEntity.toDomain() = StoryboardShot(
@@ -775,7 +798,10 @@ fun StoryboardShotEntity.toDomain() = StoryboardShot(
     lipSyncedVideoPath = lipSyncedVideoPath,
     remotePollEndpoint = remotePollEndpoint,
     sfxCue = sfxCue,
-    transitionType = transitionType
+    transitionType = transitionType,
+    trimStartMs = trimStartMs,
+    trimEndMs = trimEndMs,
+    audioOffsetMs = audioOffsetMs
 )
 
 fun StoryboardShot.toEntity() = StoryboardShotEntity(
@@ -808,7 +834,10 @@ fun StoryboardShot.toEntity() = StoryboardShotEntity(
     lipSyncedVideoPath = lipSyncedVideoPath,
     remotePollEndpoint = remotePollEndpoint,
     sfxCue = sfxCue,
-    transitionType = transitionType
+    transitionType = transitionType,
+    trimStartMs = trimStartMs,
+    trimEndMs = trimEndMs,
+    audioOffsetMs = audioOffsetMs
 )
 
 fun TheaterDramaEntity.toDomain() = TheaterDramaItem(
