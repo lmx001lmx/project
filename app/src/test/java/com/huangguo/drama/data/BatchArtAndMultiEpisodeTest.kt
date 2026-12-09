@@ -29,7 +29,12 @@ import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,8 +46,11 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class BatchArtAndMultiEpisodeTest {
+
+    private val mainDispatcher = UnconfinedTestDispatcher()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -50,6 +58,7 @@ class BatchArtAndMultiEpisodeTest {
 
     @Before
     fun setUp() {
+        Dispatchers.setMain(mainDispatcher)
         context = ApplicationProvider.getApplicationContext()
         db = Room.inMemoryDatabaseBuilder(context, DramaDatabase::class.java)
             .allowMainThreadQueries()
@@ -61,6 +70,7 @@ class BatchArtAndMultiEpisodeTest {
 
     @After
     fun tearDown() {
+        Dispatchers.resetMain()
         db.close()
         testRootDir.deleteRecursively()
     }
