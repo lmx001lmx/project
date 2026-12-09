@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
@@ -11,6 +12,22 @@ import com.huangguo.drama.domain.model.VideoProviderType
 object PromptCompiler {
 
     private const val MAX_MEMORY_EPISODES = 5
+    private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf("漫剧", "二次元", "动漫", "anime", "comic")
+    private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
+
+    fun isLiveActionProject(project: DramaProject): Boolean {
+        if (project.genre == DramaGenre.AI_COMIC) return false
+        val styleLower = project.visualStyle.lowercase()
+        return NON_LIVE_ACTION_STYLE_KEYWORDS.none { styleLower.contains(it) }
+    }
+
+    fun compileNegativePrompt(project: DramaProject): String {
+        return if (isLiveActionProject(project)) {
+            "3D渲染, CG感, 二次元, 动漫, 塑料磨皮脸, 蜡像质感, 畸变手指, 多余肢体, 串脸, 水印, 字幕, 文字, Logo"
+        } else {
+            "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
+        }
+    }
 
     fun compileVideoPrompt(
         providerType: VideoProviderType,
@@ -33,6 +50,7 @@ object PromptCompiler {
         scene: SceneAsset? = null
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
+        val isLiveAction = isLiveActionProject(project)
         val parts = mutableListOf<String>()
         val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
 
@@ -59,6 +77,10 @@ object PromptCompiler {
             parts += buildMultiCharacterIdentityLockChinese(activeCharacters)
         }
 
+        if (isShotReverseShot(shot, activeCharacters)) {
+            parts += buildShotReverseShotChineseHint()
+        }
+
         if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -72,6 +94,10 @@ object PromptCompiler {
 
         if (project.visualStyle.isNotBlank()) {
             parts += "视觉画风：${project.visualStyle.trim()}"
+        }
+
+        if (isLiveAction) {
+            parts += "实拍摄影约束：真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
         }
 
         parts += "画质与约束：8K电影级细节，真实肌肤质感与景深层次，无文字，无字幕，无水印，无Logo，无多余肢体畸变"
@@ -109,6 +135,7 @@ object PromptCompiler {
     ): String {
         val segments = mutableListOf<String>()
         val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
+        val isLiveAction = isLiveActionProject(project)
 
         segments += "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
 
@@ -153,6 +180,10 @@ object PromptCompiler {
             segments += buildMultiCharacterIdentityLockEnglish(characters)
         }
 
+        if (isShotReverseShot(shot, characters)) {
+            segments += buildShotReverseShotEnglishHint()
+        }
+
         val lightingSegment = if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -173,6 +204,10 @@ object PromptCompiler {
             segments += "Visual Style: ${project.visualStyle.trim()}"
         }
 
+        if (isLiveAction) {
+            segments += "Cinematography: photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin pores and subtle micro-expressions, authentic cinematic lighting"
+        }
+
         if (shot.firstFrameUrl.isNotBlank()) {
             segments += "Continuity: strictly preserve character facial features and wardrobe from the first reference frame"
         }
@@ -189,6 +224,7 @@ object PromptCompiler {
     ): String {
         val sections = mutableListOf<String>()
         val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
+        val isLiveAction = isLiveActionProject(project)
 
         val subjectContent = buildString {
             append(shot.visualPrompt.trim())
@@ -210,6 +246,10 @@ object PromptCompiler {
             sections += buildMultiCharacterIdentityLockChinese(characters)
         }
 
+        if (isShotReverseShot(shot, characters)) {
+            sections += "【正反打机位轴线】${buildShotReverseShotChineseHint()}"
+        }
+
         val sceneContent = if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -227,6 +267,10 @@ object PromptCompiler {
         val styleContent = project.visualStyle.trim().ifBlank { "电影级写实竖屏微短剧质感" }
         sections += "【风格】$styleContent"
 
+        if (isLiveAction) {
+            sections += "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+        }
+
         val supportsStrictFirstFrame =
             providerType == VideoProviderType.SEEDANCE || providerType == VideoProviderType.KLING
         if (shot.firstFrameUrl.isNotBlank() && supportsStrictFirstFrame) {
@@ -235,6 +279,17 @@ object PromptCompiler {
 
         return sections.joinToString("\n")
     }
+
+    private fun isShotReverseShot(
+        shot: StoryboardShot,
+        activeCharacters: List<CharacterAsset>
+    ): Boolean = activeCharacters.size >= 2 && shot.scale in SHOT_REVERSE_SHOT_SCALES
+
+    private fun buildShotReverseShotChineseHint(): String =
+        "180°轴线正反打构图：保持视线方向连贯不越轴，前景虚化肩背与后景正脸情绪对比"
+
+    private fun buildShotReverseShotEnglishHint(): String =
+        "180-degree shot-reverse-shot eyeline continuity: maintain consistent eyeline direction without crossing the axis, contrasting blurred foreground shoulder/back with crisp facial emotion"
 
     private fun resolveActiveCharacters(
         shot: StoryboardShot,

@@ -284,6 +284,7 @@ class VideoGenerationCoordinator(
         val request = VideoGenerationRequest(
             shotId = shot.id,
             prompt = compiledPrompt,
+            negativePrompt = PromptCompiler.compileNegativePrompt(project),
             aspectRatio = project.aspectRatio,
             durationSeconds = shot.durationSeconds,
             resolution = config.defaultResolution,

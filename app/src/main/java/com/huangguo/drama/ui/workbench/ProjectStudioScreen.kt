@@ -172,6 +172,7 @@ fun ProjectStudioScreen(
     onUpdateEpisodeSubtitleStyle: suspend (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
     onInspectExportedEpisode: suspend (episodeId: String) -> Result<EpisodeQaReport> = { Result.failure(UnsupportedOperationException("未配置成片质检")) },
+    onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -319,6 +320,18 @@ fun ProjectStudioScreen(
                 episodes = episodes,
                 isGenerating = isGeneratingScript,
                 isContinuingNext = isContinuingNextEpisode,
+                onApplyLiveActionPreset = {
+                    scope.launch {
+                        try {
+                            onApplyLiveActionPreset(project.id)
+                            statusBanner = "已切换为真人影视级写实画风预设"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            statusBanner = "切换画风失败：${e.message}"
+                        }
+                    }
+                },
                 onContinueNext = {
                     if (!isContinuingNextEpisode && !isGeneratingScript) {
                         scope.launch {
@@ -939,6 +952,7 @@ private fun ScriptAndAiSplitTab(
     episodes: List<Episode>,
     isGenerating: Boolean,
     isContinuingNext: Boolean,
+    onApplyLiveActionPreset: () -> Unit,
     onContinueNext: () -> Unit,
     onGenerate: (String, Int, Int) -> Unit,
     onJumpToStoryboard: (String) -> Unit
@@ -969,6 +983,29 @@ private fun ScriptAndAiSplitTab(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "当前画风：${project.visualStyle}",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    )
+                    ChipButton(
+                        label = "切换真人影视画风",
+                        selected = project.visualStyle.contains("ARRI"),
+                        enabled = !isGenerating && !isContinuingNext
+                    ) {
+                        onApplyLiveActionPreset()
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

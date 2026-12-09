@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -16,6 +17,42 @@ class LipSyncService(
     private val support: HttpAdapterSupport,
     private val outputDir: File
 ) {
+
+    fun validateLipSyncInputs(
+        videoUrl: String,
+        audioUrl: String,
+        durationSeconds: Int = 5
+    ): Result<Unit> {
+        if (videoUrl.isBlank()) {
+            return Result.failure(IllegalArgumentException("对口型视频 URL 不能为空，请先提供有效的 http(s):// 视频地址"))
+        }
+        if (!isValidHttpUrl(videoUrl)) {
+            return Result.failure(IllegalArgumentException("对口型视频 URL 格式无效，仅支持合法的 http(s):// 地址"))
+        }
+        if (audioUrl.isBlank()) {
+            return Result.failure(IllegalArgumentException("对口型音频 URL 不能为空，请先提供有效的 http(s):// 音频地址"))
+        }
+        if (!isValidHttpUrl(audioUrl)) {
+            return Result.failure(IllegalArgumentException("对口型音频 URL 格式无效，仅支持合法的 http(s):// 地址"))
+        }
+        if (durationSeconds !in 1..60) {
+            return Result.failure(
+                IllegalArgumentException("对口型音画时长需在 1..60 秒范围内（当前为 ${durationSeconds} 秒）")
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    private fun isValidHttpUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val parsed = trimmed.toHttpUrlOrNull() ?: return false
+        return parsed.host.isNotBlank()
+    }
 
     suspend fun applyLipSync(
         config: LipSyncModelConfig,
@@ -41,10 +78,159 @@ class LipSyncService(
                 applyMuseTalkCompat(config, videoUrl, audioUrl, shotId, pollIntervalMs, maxAttempts)
             }
 
+            LipSyncProviderType.FAL_LATENTSYNC -> {
+                applyFalLatentSync(config, videoUrl, audioUrl, shotId, pollIntervalMs, maxAttempts)
+            }
+
             LipSyncProviderType.DISABLED -> {
                 throw IllegalStateException("对口型服务未启用")
             }
         }
+    }
+
+    private suspend fun applyFalLatentSync(
+        config: LipSyncModelConfig,
+        videoUrl: String,
+        audioUrl: String,
+        shotId: String,
+        pollIntervalMs: Long,
+        maxAttempts: Int
+    ): File {
+        validateLipSyncInputs(videoUrl, audioUrl).getOrThrow()
+
+        val root = support.stripPathSuffix(
+            config.baseUrl.ifBlank { LipSyncProviderType.FAL_LATENTSYNC.defaultBaseUrl },
+            "/fal-ai/latentsync"
+        )
+        val endpoint = "$root/fal-ai/latentsync"
+        val headers = mapOf("Authorization" to "Key ${config.apiKey.trim()}")
+
+        val submitBody = buildJsonObject {
+            put("video_url", videoUrl.trim())
+            put("audio_url", audioUrl.trim())
+        }.toString()
+
+        val submitResp = support.postJson(endpoint, submitBody, headers)
+        if (!submitResp.isSuccessful) {
+            throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
+        }
+
+        val immediateVideoUrl = JsonPathExtractor.firstNonBlank(
+            submitResp.parsedJson,
+            "video.url",
+            "data.video.url",
+            "output.video.url"
+        )
+        if (immediateVideoUrl.isNotBlank()) {
+            return downloadVideo(immediateVideoUrl, shotId)
+        }
+
+        val requestId = JsonPathExtractor.firstNonBlank(
+            submitResp.parsedJson,
+            "request_id",
+            "id"
+        )
+        val statusUrl = JsonPathExtractor.extractString(submitResp.parsedJson, "status_url")
+            .ifBlank {
+                if (requestId.isNotBlank()) {
+                    "$root/fal-ai/latentsync/requests/$requestId/status"
+                } else {
+                    ""
+                }
+            }
+        if (statusUrl.isBlank()) {
+            throw AdapterException(
+                submitResp.code,
+                "fal.ai LatentSync 返回缺少 video.url、status_url 及 request_id",
+                submitResp.body
+            )
+        }
+        val submitResponseUrl = JsonPathExtractor.extractString(submitResp.parsedJson, "response_url")
+
+        val attempts = maxAttempts.coerceAtLeast(1)
+        for (attempt in 0 until attempts) {
+            val pollResp = support.get(statusUrl, headers)
+            if (!pollResp.isSuccessful) {
+                throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
+            }
+            val status = JsonPathExtractor.firstNonBlank(
+                pollResp.parsedJson,
+                "status",
+                "data.status"
+            ).trim().uppercase()
+            if (status.isBlank()) {
+                throw AdapterException(pollResp.code, "fal.ai LatentSync 状态查询返回缺少 status", pollResp.body)
+            }
+
+            when (status) {
+                "COMPLETED", "SUCCEEDED", "SUCCESS" -> {
+                    val inlineVideoUrl = JsonPathExtractor.firstNonBlank(
+                        pollResp.parsedJson,
+                        "video.url",
+                        "data.video.url",
+                        "output.video.url"
+                    )
+                    if (inlineVideoUrl.isNotBlank()) {
+                        return downloadVideo(inlineVideoUrl, shotId)
+                    }
+                    val responseUrl = JsonPathExtractor.extractString(pollResp.parsedJson, "response_url")
+                        .ifBlank { submitResponseUrl }
+                        .ifBlank {
+                            if (requestId.isNotBlank()) {
+                                "$root/fal-ai/latentsync/requests/$requestId"
+                            } else {
+                                ""
+                            }
+                        }
+                    if (responseUrl.isBlank()) {
+                        throw AdapterException(
+                            pollResp.code,
+                            "fal.ai LatentSync 任务完成但缺少 video.url 与 response_url",
+                            pollResp.body
+                        )
+                    }
+                    val resultResp = support.get(responseUrl, headers)
+                    if (!resultResp.isSuccessful) {
+                        throw AdapterException(resultResp.code, support.extractErrorMessage(resultResp), resultResp.body)
+                    }
+                    val resultVideoUrl = JsonPathExtractor.firstNonBlank(
+                        resultResp.parsedJson,
+                        "video.url",
+                        "data.video.url",
+                        "output.video.url"
+                    )
+                    if (resultVideoUrl.isBlank()) {
+                        throw AdapterException(resultResp.code, "fal.ai LatentSync 结果响应缺少 video.url", resultResp.body)
+                    }
+                    return downloadVideo(resultVideoUrl, shotId)
+                }
+
+                "FAILED", "ERROR", "CANCELED", "CANCELLED" -> {
+                    val errMsg = JsonPathExtractor.firstNonBlank(
+                        pollResp.parsedJson,
+                        "error.message",
+                        "error",
+                        "message",
+                        "detail"
+                    ).ifBlank { "fal.ai LatentSync 任务失败 (status=$status)" }
+                    throw AdapterException(pollResp.code, errMsg, pollResp.body)
+                }
+
+                "IN_QUEUE", "IN_PROGRESS", "QUEUED", "PROCESSING", "PENDING", "RUNNING" -> {
+                    if (attempt < attempts - 1 && pollIntervalMs > 0L) {
+                        delay(pollIntervalMs)
+                    }
+                }
+
+                else -> {
+                    if (attempt < attempts - 1 && pollIntervalMs > 0L) {
+                        delay(pollIntervalMs)
+                    }
+                }
+            }
+        }
+        val idLabel = requestId.ifBlank { statusUrl }
+        throw AdapterException(408, "fal.ai LatentSync 任务轮询超时: $idLabel")
     }
 
     private suspend fun applyKlingLipSync(

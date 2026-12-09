@@ -247,6 +247,16 @@ class DramaRepository(
         dao.upsertProject(project.copy(updatedAt = System.currentTimeMillis()).toEntity())
     }
 
+    suspend fun applyLiveActionStylePreset(projectId: String): DramaProject? {
+        val existing = dao.getProject(projectId)?.toDomain() ?: return null
+        val updated = existing.copy(
+            visualStyle = LIVE_ACTION_VISUAL_STYLE,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertProject(updated.toEntity())
+        return updated
+    }
+
     suspend fun deleteProject(projectId: String) {
         val projectEpisodes = dao.getProjectEpisodes(projectId)
         val projectShots = dao.getProjectShots(projectId)
@@ -1044,6 +1054,8 @@ class DramaRepository(
                     normalizeResolution = true,
                     hookBannerText = episode.hookEnding.trim(),
                     subtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId),
+                    respectVerticalSafeArea = true,
+                    coldOpenTitleText = if (episode.episodeNumber == 1) project.title.trim() else "",
                     onProgress = onProgress
                 )
             } else {
@@ -1455,5 +1467,10 @@ class DramaRepository(
         } catch (e: Throwable) {
             Result.failure(e)
         }
+    }
+
+    companion object {
+        const val LIVE_ACTION_VISUAL_STYLE =
+            "真人影视级写实，ARRI 35mm/85mm浅景深，真实皮肤纹理与自然毛孔，高对比戏剧光影，竖屏9:16微短剧构图"
     }
 }

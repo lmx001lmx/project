@@ -441,6 +441,9 @@ fun HuangguoRootApp(
                         },
                         onInspectExportedEpisode = { epId ->
                             repository.inspectExportedEpisode(epId)
+                        },
+                        onApplyLiveActionPreset = { projId ->
+                            repository.applyLiveActionStylePreset(projId)
                         }
                     )
                 } else {

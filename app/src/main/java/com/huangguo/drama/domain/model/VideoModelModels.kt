@@ -191,6 +191,11 @@ enum class LipSyncProviderType(
         displayName = "MuseTalk 1.5 自建网关",
         defaultBaseUrl = "http://127.0.0.1:8000"
     ),
+    FAL_LATENTSYNC(
+        id = "fal_latentsync",
+        displayName = "fal.ai LatentSync 真人对口型",
+        defaultBaseUrl = "https://queue.fal.run"
+    ),
     DISABLED(
         id = "disabled",
         displayName = "关闭自动对口型",

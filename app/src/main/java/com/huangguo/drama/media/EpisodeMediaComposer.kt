@@ -89,6 +89,8 @@ class EpisodeMediaComposer(private val context: Context) {
         normalizeResolution: Boolean = false,
         hookBannerText: String = "",
         subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD,
+        respectVerticalSafeArea: Boolean = true,
+        coldOpenTitleText: String = "",
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -112,9 +114,10 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
         val hasHookBanner = hookBannerText.isNotBlank()
+        val hasColdOpenTitle = coldOpenTitleText.isNotBlank()
         val hasTrim = validSegments.any { it.trimStartMs > 0L || it.trimEndMs > 0L }
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasTrim) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasColdOpenTitle && !hasTrim) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -296,7 +299,12 @@ class EpisodeMediaComposer(private val context: Context) {
             val overlayScale = computeSubtitleOverlayScale(referenceWidth)
             val subtitleOverlaySettings = OverlaySettings.Builder()
                 .setOverlayFrameAnchor(0f, -1f)
-                .setBackgroundFrameAnchor(0f, -0.78f)
+                .setBackgroundFrameAnchor(0f, resolveSubtitleAnchorY(respectVerticalSafeArea))
+                .setScale(overlayScale, overlayScale)
+                .build()
+            val coldOpenTitleOverlaySettings = OverlaySettings.Builder()
+                .setOverlayFrameAnchor(0f, 0f)
+                .setBackgroundFrameAnchor(0f, 0.42f)
                 .setScale(overlayScale, overlayScale)
                 .build()
             val badgeOverlaySettings = OverlaySettings.Builder()
@@ -392,6 +400,14 @@ class EpisodeMediaComposer(private val context: Context) {
                     overlays += BitmapOverlay.createStaticBitmapOverlay(
                         badgeBitmap,
                         badgeOverlaySettings
+                    )
+                }
+                if (index == 0 && hasColdOpenTitle) {
+                    val coldOpenBitmap = renderColdOpenTitleBitmap(coldOpenTitleText.trim())
+                    subtitleBitmaps += coldOpenBitmap
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(
+                        coldOpenBitmap,
+                        coldOpenTitleOverlaySettings
                     )
                 }
                 if (hasHookBanner && index == validSegments.lastIndex) {
@@ -699,6 +715,14 @@ class EpisodeMediaComposer(private val context: Context) {
     internal fun computeSubtitleOverlayScale(videoWidthPx: Int): Float {
         if (videoWidthPx <= 0 || videoWidthPx >= SUBTITLE_CANVAS_WIDTH) return 1.0f
         return (videoWidthPx.toFloat() / SUBTITLE_CANVAS_WIDTH.toFloat()).coerceIn(0.35f, 1.0f)
+    }
+
+    internal fun resolveSubtitleAnchorY(respectVerticalSafeArea: Boolean): Float {
+        return if (respectVerticalSafeArea) {
+            SUBTITLE_SAFE_AREA_ANCHOR_Y
+        } else {
+            SUBTITLE_DEFAULT_ANCHOR_Y
+        }
     }
 
     internal fun writeSilenceWav(file: File, durationMs: Long) {
@@ -1377,6 +1401,118 @@ class EpisodeMediaComposer(private val context: Context) {
         return bitmap
     }
 
+    internal fun renderColdOpenTitleBitmap(titleText: String): Bitmap {
+        val canvasWidth = COLD_OPEN_TITLE_WIDTH
+        val canvasHeight = COLD_OPEN_TITLE_HEIGHT
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
+        val normalized = titleText.replace(Regex("\\s+"), " ").trim()
+        val rawTitle = normalized.ifEmpty { "精彩短剧" }
+        val displayTitle = if (rawTitle.startsWith("《") && rawTitle.endsWith("》")) {
+            rawTitle
+        } else {
+            "《$rawTitle》"
+        }
+
+        val inset = 4f
+        val cardRect = RectF(inset, inset, canvasWidth - inset, canvasHeight - inset)
+        val cardRadius = 24f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                cardRect.left,
+                cardRect.top,
+                cardRect.right,
+                cardRect.bottom,
+                intArrayOf(
+                    Color.argb(222, 34, 24, 10),
+                    Color.argb(226, 16, 13, 10),
+                    Color.argb(222, 28, 20, 9)
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            shader = LinearGradient(
+                cardRect.left,
+                cardRect.top,
+                cardRect.right,
+                cardRect.bottom,
+                Color.parseColor("#FFE082"),
+                Color.parseColor("#C8962E"),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, bgPaint)
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, borderPaint)
+
+        val maxTitleWidth = (canvasWidth - 48).coerceAtLeast(120)
+        lateinit var fillPaint: TextPaint
+        lateinit var strokePaint: TextPaint
+        lateinit var fillLayout: StaticLayout
+        lateinit var strokeLayout: StaticLayout
+
+        val candidateSizes = floatArrayOf(38f, 32f, 26f, 22f)
+        for (size in candidateSizes) {
+            fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#FFE082")
+                textSize = size
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isSubpixelText = true
+            }
+            strokePaint = TextPaint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+                strokeJoin = Paint.Join.ROUND
+                color = Color.parseColor("#1A1206")
+            }
+            fillLayout = StaticLayout.Builder
+                .obtain(displayTitle, 0, displayTitle.length, fillPaint, maxTitleWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setIncludePad(false)
+                .setMaxLines(1)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            strokeLayout = StaticLayout.Builder
+                .obtain(displayTitle, 0, displayTitle.length, strokePaint, maxTitleWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setIncludePad(false)
+                .setMaxLines(1)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            if (fillPaint.measureText(displayTitle) <= maxTitleWidth) {
+                break
+            }
+        }
+
+        val titleTop = 22f
+        val titleTranslateX = (canvasWidth - maxTitleWidth) / 2f
+        canvas.save()
+        canvas.translate(titleTranslateX, titleTop)
+        strokeLayout.draw(canvas)
+        fillLayout.draw(canvas)
+        canvas.restore()
+
+        val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E6C27A")
+            textSize = 22f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            textAlign = Paint.Align.CENTER
+        }
+        val subFm = subtitlePaint.fontMetrics
+        val subCenterY = canvasHeight - 30f
+        val subBaseline = subCenterY - (subFm.ascent + subFm.descent) / 2f
+        canvas.drawText("高能短剧 · 竖屏直拍", canvasWidth / 2f, subBaseline, subtitlePaint)
+
+        return bitmap
+    }
+
     internal fun renderTransitionFlashBitmap(type: ShotTransitionType, alpha: Int): Bitmap {
         val clampedAlpha = alpha.coerceIn(0, 255)
         val color = when (type) {
@@ -1405,6 +1541,10 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val BADGE_CANVAS_HEIGHT = 92
         private const val HOOK_BANNER_WIDTH = 920
         private const val HOOK_BANNER_HEIGHT = 112
+        private const val COLD_OPEN_TITLE_WIDTH = 760
+        private const val COLD_OPEN_TITLE_HEIGHT = 130
+        private const val SUBTITLE_SAFE_AREA_ANCHOR_Y = -0.58f
+        private const val SUBTITLE_DEFAULT_ANCHOR_Y = -0.78f
         private const val MAX_SILENCE_DURATION_MS = 600_000L
         private const val MAX_BGM_LOOP_SEGMENTS = 120
         private const val MIN_TRIM_DURATION_MS = 200L

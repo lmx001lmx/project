@@ -145,12 +145,23 @@ class LlmScriptGenerator(
                 """.trimIndent()
             }
 
+            val liveActionShotRuleBlock = if (genre != DramaGenre.AI_COMIC) {
+                """
+                【真人影视级正反打机位与微表情规范】
+                - 双人冲突或对话分镜必须采用真人短剧正反打机位节奏：MS/OTS（过肩建立关系）-> 反打 CU（特写承接台词压迫）-> 情绪微表情 ECU（大特写捕捉情绪爆发），严禁越轴跳切；
+                - 强化真实肢体动作与微表情细节描写（如眼神闪躲、指节发白、甩手、推门、喉结滚动、指尖轻叩桌面），杜绝空洞形容词或塑料摆拍感。
+                """.trimIndent()
+            } else {
+                ""
+            }
+
             val systemPrompt = """
                 你是一位精通中国竖屏微短剧（红果/黄果短剧工业化工作流）的金牌导演与AI分镜编剧。
                 核心节拍要求：
                 1. 黄金 3 秒强冲突钩子开场，第 1 镜即引爆视觉与情绪冲击；
                 2. 每镜具备清晰情绪张力推进，镜头景别与运镜交替服务爽点节奏；
                 3. 每集末尾必须设置强悬念卡点断章（hookEnding），勾住观众追更下一集。
+                $liveActionShotRuleBlock
                 $adaptationRuleBlock
                 必须严格只返回纯 JSON，格式如下：
                 {
@@ -339,6 +350,16 @@ class LlmScriptGenerator(
                 "上集末镜：无具体分镜记录，请直接承接上集 hookEnding。"
             }
 
+            val liveActionShotRuleBlock = if (project.genre != DramaGenre.AI_COMIC) {
+                """
+                【真人影视级正反打机位与微表情规范】
+                - 双人冲突或对话分镜必须采用真人短剧正反打机位节奏：MS/OTS（过肩建立关系）-> 反打 CU（特写承接台词压迫）-> 情绪微表情 ECU（大特写捕捉情绪爆发），严禁越轴跳切；
+                - 强化真实肢体动作与微表情细节描写（如眼神闪躲、指节发白、甩手、推门、喉结滚动），杜绝空洞形容词。
+                """.trimIndent()
+            } else {
+                ""
+            }
+
             val systemPrompt = """
                 你是一位精通中国竖屏微短剧（红果/黄果短剧工业化连载工作流）的金牌导演与AI分镜编剧。
                 当前任务：在已有连续剧上下文基础上，严格承接上一集结尾悬念（hookEnding）与末镜画面/台词，创作第 $nextEpisodeNumber 集的强节奏分镜脚本，并输出更新后的剧情记忆总结（storyMemorySummary）。
@@ -346,6 +367,7 @@ class LlmScriptGenerator(
                 1. 第 1 镜必须在 3 秒内正面承接上集 hookEnding 的悬念冲突，不能断层或吃书；
                 2. 保持角色外貌与当前 outfitState 造型连续性，优先复用已有角色与场景名称；
                 3. 本集结尾同样设置新的强卡点悬念（hookEnding），并在 storyMemorySummary 中汇总截至第 $nextEpisodeNumber 集的最新人物关系、造型变化与未解伏笔。
+                $liveActionShotRuleBlock
                 必须严格只返回纯 JSON，格式如下：
                 {
                   "storyMemorySummary": "截至第${nextEpisodeNumber}集结束的最新剧情记忆与伏笔追踪总结",
@@ -553,28 +575,53 @@ class LlmScriptGenerator(
             hookEnding = nextHook
         )
 
-        val continuationBeats = listOf(
-            Triple(
-                ShotScale.ECU,
-                CameraMovement.PUSH_IN,
-                "紧接上集悬念「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（承接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}瞳孔骤缩，眼神瞬间凌厉反击"
-            ),
-            Triple(
-                ShotScale.CU,
-                CameraMovement.ORBIT,
-                "${foilName}冷笑逼近试图压场，却在看清${leadName}手中证物后脸色剧变"
-            ),
-            Triple(
-                ShotScale.MS,
-                CameraMovement.PAN_UP,
-                "${leadName}${leadOutfitHint}缓步起身，反手亮出关键铁证，局势瞬间完成高能反转"
-            ),
-            Triple(
-                ShotScale.WS,
-                CameraMovement.PULL_OUT,
-                "全景定格：众人骇然退步，${leadName}逼视${foilName}留下一句致命卡点悬念"
+        val continuationBeats = if (project.genre != DramaGenre.AI_COMIC) {
+            listOf(
+                Triple(
+                    ShotScale.OTS,
+                    CameraMovement.PUSH_IN,
+                    "紧接上集悬念「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（承接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}推门走近与${foilName}正面对峙，过肩机位（OTS）沿180°轴线建立压迫感，${leadName}攥紧证物指节发白"
+                ),
+                Triple(
+                    ShotScale.CU,
+                    CameraMovement.PUSH_IN,
+                    "反打特写（CU）：${foilName}强装冷笑试图压场，却在看清${leadName}手中证物后眼神闪躲、喉结微动"
+                ),
+                Triple(
+                    ShotScale.ECU,
+                    CameraMovement.FIXED,
+                    "情绪微表情大特写（ECU）：${leadName}${leadOutfitHint}甩手将铁证拍在桌面，${foilName}瞳孔骤缩、指节发白僵在原地"
+                ),
+                Triple(
+                    ShotScale.MS,
+                    CameraMovement.PULL_OUT,
+                    "中景（MS）收束反转：众人骇然退步，${leadName}逼视${foilName}留下一句致命卡点悬念后转身推门"
+                )
             )
-        )
+        } else {
+            listOf(
+                Triple(
+                    ShotScale.ECU,
+                    CameraMovement.PUSH_IN,
+                    "紧接上集悬念「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（承接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}瞳孔骤缩，眼神瞬间凌厉反击"
+                ),
+                Triple(
+                    ShotScale.CU,
+                    CameraMovement.ORBIT,
+                    "${foilName}冷笑逼近试图压场，却在看清${leadName}手中证物后脸色剧变"
+                ),
+                Triple(
+                    ShotScale.MS,
+                    CameraMovement.PAN_UP,
+                    "${leadName}${leadOutfitHint}缓步起身，反手亮出关键铁证，局势瞬间完成高能反转"
+                ),
+                Triple(
+                    ShotScale.WS,
+                    CameraMovement.PULL_OUT,
+                    "全景定格：众人骇然退步，${leadName}逼视${foilName}留下一句致命卡点悬念"
+                )
+            )
+        }
         val continuationDialogues = listOf(
             "「你以为刚才那就是结局？真正的局，现在才算揭幕。」",
             "「不可能！这份绝密档案怎么会在你手里？！」",
@@ -585,10 +632,14 @@ class LlmScriptGenerator(
 
         val shots = continuationBeats.mapIndexed { idx, (scale, camera, promptCore) ->
             val boundScene = activeScenes[idx % activeScenes.size]
-            val charIds = when (idx % 3) {
-                0 -> listOfNotNull(lead?.id)
-                1 -> listOfNotNull(foil?.id ?: lead?.id)
-                else -> listOfNotNull(lead?.id, foil?.id).distinct()
+            val charIds = if (scale == ShotScale.OTS) {
+                listOfNotNull(lead?.id, foil?.id).distinct()
+            } else {
+                when (idx % 3) {
+                    0 -> listOfNotNull(lead?.id)
+                    1 -> listOfNotNull(foil?.id ?: lead?.id)
+                    else -> listOfNotNull(lead?.id, foil?.id).distinct()
+                }
             }
             StoryboardShot(
                 id = "shot_${UUID.randomUUID().toString().take(8)}",
@@ -1081,12 +1132,21 @@ class LlmScriptGenerator(
         val foilId = activeCharacters.getOrNull(1)?.id
         val compactPremise = premise.trim().let { if (it.length > 80) "${it.take(80)}…" else it }
 
-        val beatTemplates = listOf(
-            Triple(ShotScale.ECU, CameraMovement.PUSH_IN, "黄金三秒强冲突开场：$compactPremise ，霓虹与高光打在${leadName}冷峻脸庞上"),
-            Triple(ShotScale.CU, CameraMovement.ORBIT, "${foilName}当众冷笑挑衅，周围人群目光聚焦，气氛瞬间剑拔弩张"),
-            Triple(ShotScale.MS, CameraMovement.PAN_UP, "${leadName}缓缓抬眸释放压迫感，隐藏身份或神秘底牌触发金色光效反转"),
-            Triple(ShotScale.WS, CameraMovement.PULL_OUT, "全景爆发名场面：全场震惊失色，${leadName}留下一句悬念金句转身离场")
-        )
+        val beatTemplates = if (genre != DramaGenre.AI_COMIC) {
+            listOf(
+                Triple(ShotScale.OTS, CameraMovement.PUSH_IN, "黄金三秒强冲突开场：$compactPremise，${leadName}推门而入与${foilName}正面对峙，过肩机位（OTS）沿180°轴线建立压迫感，${leadName}指节发白攥紧底牌"),
+                Triple(ShotScale.CU, CameraMovement.PUSH_IN, "反打特写（CU）：${foilName}强撑冷笑挑衅，眼神闪躲却被${leadName}逼视得连退半步"),
+                Triple(ShotScale.ECU, CameraMovement.FIXED, "情绪微表情大特写（ECU）：${leadName}甩手亮出绝密铁证，${foilName}瞳孔骤缩、指节发白失神僵立"),
+                Triple(ShotScale.MS, CameraMovement.PULL_OUT, "中景（MS）收束反转：全场宾客哗然失色，${leadName}整衣转身推门离场留下致命悬念")
+            )
+        } else {
+            listOf(
+                Triple(ShotScale.ECU, CameraMovement.PUSH_IN, "黄金三秒强冲突开场：$compactPremise ，霓虹与高光打在${leadName}冷峻脸庞上"),
+                Triple(ShotScale.CU, CameraMovement.ORBIT, "${foilName}当众冷笑挑衅，周围人群目光聚焦，气氛瞬间剑拔弩张"),
+                Triple(ShotScale.MS, CameraMovement.PAN_UP, "${leadName}缓缓抬眸释放压迫感，隐藏身份或神秘底牌触发金色光效反转"),
+                Triple(ShotScale.WS, CameraMovement.PULL_OUT, "全景爆发名场面：全场震惊失色，${leadName}留下一句悬念金句转身离场")
+            )
+        }
         val dialogueTemplates = listOf(
             "「记住你刚才说过的每一个字，三分钟后，你会跪着收回去。」",
             "「凭你？也配在$title 的局里和我谈条件？」",
@@ -1118,10 +1178,14 @@ class LlmScriptGenerator(
             val totalShotsInEp = shotsPerEpisode.coerceIn(2, 6)
             for (sIdx in 0 until totalShotsInEp) {
                 val (scale, cam, promptTpl) = beatTemplates[sIdx % beatTemplates.size]
-                val charIds = when (sIdx % 3) {
-                    0 -> listOfNotNull(leadId)
-                    1 -> listOfNotNull(foilId ?: leadId)
-                    else -> listOfNotNull(leadId, foilId)
+                val charIds = if (scale == ShotScale.OTS) {
+                    listOfNotNull(leadId, foilId).distinct()
+                } else {
+                    when (sIdx % 3) {
+                        0 -> listOfNotNull(leadId)
+                        1 -> listOfNotNull(foilId ?: leadId)
+                        else -> listOfNotNull(leadId, foilId)
+                    }
                 }
                 val boundScene = generatedScenes[sIdx % generatedScenes.size]
                 shots.add(

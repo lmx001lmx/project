@@ -1019,4 +1019,49 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("质检通过").assertIsDisplayed()
         composeRule.onAllNodesWithText(qaSummary).onFirst().assertIsDisplayed()
     }
+
+    @Test
+    fun projectStudioLiveActionPresetWorks() {
+        val project = DramaProject(
+            id = "p_live_action",
+            title = "真人影视画风测试",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "豪门逆袭"
+        )
+        var appliedProjectId: String? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = emptyList(),
+                    allShots = emptyList(),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onApplyLiveActionPreset = { projId ->
+                        appliedProjectId = projId
+                    }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("剧本拆解").performClick()
+        composeRule.onNodeWithText("切换真人影视画风").performClick()
+        composeRule.waitForIdle()
+        assertEquals(project.id, appliedProjectId)
+        composeRule.onNodeWithText("已切换为真人影视级写实画风预设").assertIsDisplayed()
+    }
 }

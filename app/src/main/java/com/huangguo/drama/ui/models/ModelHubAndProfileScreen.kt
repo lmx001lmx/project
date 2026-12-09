@@ -845,13 +845,19 @@ private fun LlmAndLogsTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("对口型 (Lip-Sync)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     LipSyncProviderType.entries.forEach { p ->
                         val active = p == lipProvider
                         Text(
                             text = when (p) {
                                 LipSyncProviderType.KLING_LIPSYNC -> "可灵口型"
                                 LipSyncProviderType.MUSETALK_COMPAT -> "MuseTalk 1.5"
+                                LipSyncProviderType.FAL_LATENTSYNC -> "LatentSync"
                                 LipSyncProviderType.DISABLED -> "关闭"
                             },
                             color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
@@ -870,7 +876,32 @@ private fun LlmAndLogsTab(
                 }
                 if (lipProvider != LipSyncProviderType.DISABLED) {
                     OutlinedTextField(value = lipBaseUrl, onValueChange = { lipBaseUrl = it }, label = { Text("对口型 Base URL") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = lipKey, onValueChange = { lipKey = it }, label = { Text("对口型 API Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = lipKey,
+                        onValueChange = { lipKey = it },
+                        label = {
+                            Text(
+                                if (lipProvider == LipSyncProviderType.FAL_LATENTSYNC) {
+                                    "fal.ai API Key（支持 key_id:key_secret 或 Bearer Key）"
+                                } else {
+                                    "对口型 API Key（支持可灵 / MuseTalk / fal.ai Key）"
+                                }
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                if (lipProvider == LipSyncProviderType.FAL_LATENTSYNC) {
+                                    "输入 fal.ai API Key"
+                                } else {
+                                    "输入对应服务 API Key"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 MangoGradientButton(
                     text = "保存对口型配置",
