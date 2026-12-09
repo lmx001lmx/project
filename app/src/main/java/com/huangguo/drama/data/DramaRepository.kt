@@ -435,6 +435,19 @@ class DramaRepository(
         return updated
     }
 
+    suspend fun updateShotLastFrame(
+        shotId: String,
+        lastFrameUrl: String
+    ): StoryboardShot? {
+        val shot = dao.getShot(shotId)?.toDomain() ?: return null
+        val updated = shot.copy(
+            lastFrameUrl = lastFrameUrl.trim(),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(updated.toEntity())
+        return updated
+    }
+
     suspend fun updateEpisodeSubtitleStyle(
         episodeId: String,
         subtitleStyleId: String
@@ -670,6 +683,126 @@ class DramaRepository(
             project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
         )
         primaryNewEpisode
+    }
+
+    suspend fun importNovelAndSplitEpisodes(
+        projectId: String,
+        novelText: String,
+        targetEpisodeCount: Int = 3
+    ): Result<List<Episode>> = runSuspendCatching {
+        val cleanNovel = novelText.trim()
+        require(cleanNovel.isNotEmpty()) { "小说文本不能为空" }
+        val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+        val existingEpisodes = dao.getProjectEpisodes(projectId)
+            .map { it.toDomain() }
+            .sortedBy { it.episodeNumber }
+        val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
+        val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
+        val startEpisodeNumber = (existingEpisodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
+        val safeTargetCount = targetEpisodeCount.coerceAtLeast(1)
+
+        val llmCfg = configStore.getLlmConfig()
+        val generatedResults = scriptGenerator.splitNovelIntoEpisodes(
+            config = llmCfg,
+            project = project,
+            novelText = cleanNovel,
+            targetEpisodeCount = safeTargetCount,
+            characters = existingChars,
+            scenes = existingScenes
+        )
+        require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何剧集" }
+
+        val charNameToId = mutableMapOf<String, String>()
+        existingChars.forEach { existing ->
+            val key = existing.name.trim().lowercase()
+            if (key.isNotBlank()) {
+                charNameToId.putIfAbsent(key, existing.id)
+            }
+        }
+        val charIdRemap = mutableMapOf<String, String>()
+        val newCharactersToInsert = mutableListOf<CharacterAsset>()
+        generatedResults.flatMap { it.characters }.forEach { genChar ->
+            val key = genChar.name.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val existingId = charNameToId[key]
+            if (existingId != null) {
+                if (genChar.id != existingId) {
+                    charIdRemap[genChar.id] = existingId
+                }
+            } else {
+                val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
+                charNameToId[key] = normalizedChar.id
+                newCharactersToInsert.add(normalizedChar)
+            }
+        }
+
+        val sceneNameToId = mutableMapOf<String, String>()
+        existingScenes.forEach { existing ->
+            val key = existing.name.trim().lowercase()
+            if (key.isNotBlank()) {
+                sceneNameToId.putIfAbsent(key, existing.id)
+            }
+        }
+        val sceneIdRemap = mutableMapOf<String, String>()
+        val newScenesToInsert = mutableListOf<SceneAsset>()
+        generatedResults.flatMap { it.scenes }.forEach { genScene ->
+            val key = genScene.name.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val existingId = sceneNameToId[key]
+            if (existingId != null) {
+                if (genScene.id != existingId) {
+                    sceneIdRemap[genScene.id] = existingId
+                }
+            } else {
+                val normalizedScene = if (genScene.projectId == projectId) genScene else genScene.copy(projectId = projectId)
+                sceneNameToId[key] = normalizedScene.id
+                newScenesToInsert.add(normalizedScene)
+            }
+        }
+
+        val normalizedEpisodes = mutableListOf<Episode>()
+        val normalizedShots = mutableListOf<StoryboardShot>()
+        generatedResults.forEachIndexed { idx, res ->
+            val epNumber = startEpisodeNumber + idx
+            val normalizedEp = res.episode.copy(
+                projectId = projectId,
+                episodeNumber = epNumber,
+                storyMemorySummary = res.storyMemorySummary.ifBlank { res.episode.storyMemorySummary }
+            )
+            normalizedEpisodes.add(normalizedEp)
+            res.shots.forEachIndexed { shotIdx, shot ->
+                val remappedCharIds = shot.characterIds
+                    .map { cid -> charIdRemap[cid] ?: cid }
+                    .distinct()
+                val remappedSceneId = if (shot.sceneId.isNotBlank()) {
+                    sceneIdRemap[shot.sceneId] ?: shot.sceneId
+                } else {
+                    shot.sceneId
+                }
+                normalizedShots.add(
+                    shot.copy(
+                        projectId = projectId,
+                        episodeId = normalizedEp.id,
+                        shotIndex = if (shot.shotIndex > 0) shot.shotIndex else shotIdx + 1,
+                        characterIds = remappedCharIds,
+                        sceneId = remappedSceneId
+                    )
+                )
+            }
+        }
+
+        if (newCharactersToInsert.isNotEmpty()) {
+            dao.upsertCharacters(newCharactersToInsert.map { it.toEntity() })
+        }
+        if (newScenesToInsert.isNotEmpty()) {
+            newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
+        }
+        dao.saveGeneratedScriptAtomic(
+            episodes = normalizedEpisodes.map { it.toEntity() },
+            shots = normalizedShots.map { it.toEntity() },
+            project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
+        )
+        normalizedEpisodes
     }
 
     suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> = runSuspendCatching {

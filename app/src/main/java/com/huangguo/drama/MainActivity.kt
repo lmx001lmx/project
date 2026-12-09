@@ -458,6 +458,15 @@ fun HuangguoRootApp(
                         },
                         onAuditionCharacterVoice = { charId, sampleLine ->
                             repository.auditionCharacterVoice(charId, sampleLine)
+                        },
+                        onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
+                            repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
+                        },
+                        onUpdateShotLastFrame = { shotId, lastFrameUrl ->
+                            repository.updateShotLastFrame(shotId, lastFrameUrl)
+                        },
+                        onEnqueueBackgroundProduction = { epId ->
+                            BatchGenerationScheduler.enqueueAutoProduceEpisode(context, epId)
                         }
                     )
                 } else {

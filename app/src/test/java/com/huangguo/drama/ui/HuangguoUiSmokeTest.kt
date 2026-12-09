@@ -1191,4 +1191,132 @@ class HuangguoUiSmokeTest {
             auditionAudio.delete()
         }
     }
+
+    @Test
+    fun projectStudioNovelSplitTailFrameAndBackgroundQueueWork() {
+        val project = DramaProject(
+            id = "p_novel_tail",
+            title = "长小说拆集与尾帧队列测试",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "豪门逆袭"
+        )
+        val ep1 = Episode(
+            id = "ep_nt_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集：暴雨归来",
+            synopsis = "主角暴雨夜归来"
+        )
+        val shot1 = StoryboardShot(
+            id = "shot_nt_1",
+            episodeId = ep1.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "暴雨夜街头远景",
+            dialogue = "我回来了。"
+        )
+        val shot2 = StoryboardShot(
+            id = "shot_nt_2",
+            episodeId = ep1.id,
+            projectId = project.id,
+            shotIndex = 2,
+            visualPrompt = "主角推门特写",
+            dialogue = "这笔账该算了。"
+        )
+        var shotsState by mutableStateOf(listOf(shot1, shot2))
+        var novelSplitCall: Triple<String, String, Int>? = null
+        var bgProdEpId: String? = null
+        var extractTailShotId: String? = null
+        var lastFrameUpdateCall: Pair<String, String>? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = listOf(ep1),
+                    allShots = shotsState,
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onImportNovelSplitEpisodes = { projId, novelText, epCount ->
+                        novelSplitCall = Triple(projId, novelText, epCount)
+                        Result.success(listOf(ep1))
+                    },
+                    onEnqueueBackgroundProduction = { epId ->
+                        bgProdEpId = epId
+                        "work_bg_123"
+                    },
+                    onExtractPrevTailFrame = { shotId ->
+                        extractTailShotId = shotId
+                        Result.success(shot2.copy(firstFrameUrl = "https://cdn.example.com/tail_1.png"))
+                    },
+                    onUpdateShotLastFrame = { shotId, url ->
+                        lastFrameUpdateCall = shotId to url
+                        shotsState = shotsState.map {
+                            if (it.id == shotId) it.copy(lastFrameUrl = url) else it
+                        }
+                    }
+                )
+            }
+        }
+
+        // 1. 剧本拆解 Tab：展开「导入长小说拆集」输入正文并拆分为多集
+        composeRule.onNodeWithText("剧本拆解").performClick()
+        composeRule.onNodeWithText("导入长小说拆集").performClick()
+        composeRule.onNodeWithText("粘贴小说或长剧本正文").performTextInput("暴雨夜，陆沉舟推开顾家大门，全场震惊。")
+        composeRule.onNodeWithText("5集").performClick()
+        composeRule.onNodeWithText("一键拆分为多集").performClick()
+        composeRule.waitForIdle()
+        assertEquals(Triple(project.id, "暴雨夜，陆沉舟推开顾家大门，全场震惊。", 5), novelSplitCall)
+        composeRule.onNodeWithText("已从长小说拆出 1 集剧本与分镜！").assertIsDisplayed()
+
+        // 2. 分镜出片 Tab：后台挂起制片 + 第 2 镜衔接上一镜尾帧 + 锁定尾帧
+        composeRule.onNodeWithText("分镜出片").performClick()
+        composeRule.onNodeWithText("后台挂起制片").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ep1.id, bgProdEpId)
+        composeRule.onNodeWithText("已加入后台制片队列", substring = true).assertIsDisplayed()
+
+        composeRule.onAllNodes(hasScrollToNodeAction())
+            .filterToOne(hasAnyDescendant(hasText("衔接上一镜尾帧")))
+            .performScrollToNode(hasText("衔接上一镜尾帧"))
+        composeRule.onNodeWithText("衔接上一镜尾帧").performClick()
+        composeRule.waitForIdle()
+        assertEquals(shot2.id, extractTailShotId)
+        composeRule.onNodeWithText("已提取上一镜尾帧作为镜 #2 首帧！").assertIsDisplayed()
+
+        composeRule.onAllNodes(hasScrollToNodeAction())
+            .filterToOne(hasAnyDescendant(hasText("镜 #1")))
+            .performScrollToNode(hasText("镜 #1"))
+        composeRule.onAllNodesWithText("锁定尾帧").onFirst().performClick()
+        composeRule.onNodeWithText("尾帧参考图 URL").performTextInput("https://cdn.example.com/end_frame.jpg")
+        composeRule.onNodeWithText("保存尾帧").performClick()
+        composeRule.waitForIdle()
+        assertEquals(shot1.id to "https://cdn.example.com/end_frame.jpg", lastFrameUpdateCall)
+        composeRule.onNodeWithText("已锁尾帧").assertIsDisplayed()
+
+        // 3. 合成发布 Tab：片尾悬念尾卡与胶片调色快捷切换
+        composeRule.onNodeWithText("合成发布").performClick()
+        composeRule.onNodeWithText("片尾悬念尾卡", substring = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("片尾悬念尾卡：关").assertIsDisplayed()
+        composeRule.onNodeWithText("已关闭片尾悬念尾卡").assertIsDisplayed()
+
+        composeRule.onNodeWithText("胶片调色：自然原片").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("胶片调色：暖金豪门").assertIsDisplayed()
+        composeRule.onNodeWithText("胶片调色已切换：暖金豪门").assertIsDisplayed()
+    }
 }

@@ -111,6 +111,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeQaReport
+import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.SfxCueType
 import com.huangguo.drama.media.ShotTransitionType
 import com.huangguo.drama.ui.components.MangoGradientButton
@@ -149,7 +150,7 @@ fun ProjectStudioScreen(
     onSaveScene: (SceneAsset) -> Unit = {},
     onDeleteScene: (String) -> Unit = {},
     onGenerateKeyframe: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
-    onExtractPrevTailFrame: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
+    onExtractPrevTailFrame: suspend (shotId: String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException("未配置尾帧提取")) },
     onGenerateShotAudio: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onApplyLipSync: suspend (String) -> Result<StoryboardShot> = { Result.failure(UnsupportedOperationException()) },
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
@@ -178,6 +179,9 @@ fun ProjectStudioScreen(
     onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
     onAutoProduceAllEpisodes: suspend (projectId: String, burnSubtitles: Boolean, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<MultiEpisodeProductionReport> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置全剧多集连产")) },
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
+    onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
+    onUpdateShotLastFrame: suspend (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
+    onEnqueueBackgroundProduction: (episodeId: String) -> String = { "" },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -196,6 +200,7 @@ fun ProjectStudioScreen(
     var previewClipFiles by remember { mutableStateOf<List<String>?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isGeneratingScript by remember { mutableStateOf(false) }
+    var isImportingNovel by remember { mutableStateOf(false) }
     var isContinuingNextEpisode by remember { mutableStateOf(false) }
     var isInspectingQa by remember { mutableStateOf(false) }
     var qaReportsByEpisode by remember(project.id) { mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap()) }
@@ -333,6 +338,7 @@ fun ProjectStudioScreen(
                 project = project,
                 episodes = episodes,
                 isGenerating = isGeneratingScript,
+                isImportingNovel = isImportingNovel,
                 isContinuingNext = isContinuingNextEpisode,
                 onApplyLiveActionPreset = {
                     scope.launch {
@@ -384,6 +390,30 @@ fun ProjectStudioScreen(
                                 statusBanner = "剧本生成失败：${e.message}"
                             } finally {
                                 isGeneratingScript = false
+                            }
+                        }
+                    }
+                },
+                onImportNovelSplit = { novelText, count ->
+                    if (!isImportingNovel && !isGeneratingScript && !isContinuingNextEpisode) {
+                        scope.launch {
+                            isImportingNovel = true
+                            statusBanner = "正在拆解长小说为多集分镜..."
+                            try {
+                                val res = onImportNovelSplitEpisodes(project.id, novelText, count)
+                                statusBanner = res.fold(
+                                    onSuccess = { eps ->
+                                        eps.firstOrNull()?.let { selectedEpisodeId = it.id }
+                                        "已从长小说拆出 ${eps.size} 集剧本与分镜！"
+                                    },
+                                    onFailure = { "长小说拆集失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "长小说拆集失败：${e.message}"
+                            } finally {
+                                isImportingNovel = false
                             }
                         }
                     }
@@ -731,6 +761,36 @@ fun ProjectStudioScreen(
                     onEnqueueBackgroundBatch(epId)
                     statusBanner = "已加入 WorkManager 后台队列，切后台/锁屏也能继续出片！"
                 },
+                onEnqueueBackgroundProduction = { epId ->
+                    val workId = onEnqueueBackgroundProduction(epId)
+                    statusBanner = if (workId.isNotBlank()) {
+                        "已加入后台制片队列（任务ID：$workId），切后台/锁屏不中断！"
+                    } else {
+                        "已加入后台制片队列，切后台/锁屏不中断！"
+                    }
+                },
+                onUpdateShotLastFrame = { shotId, lastFrameUrl ->
+                    val lockKey = "lastframe:$shotId"
+                    if (lockKey !in busyShotActions) {
+                        scope.launch {
+                            busyShotActions = busyShotActions + lockKey
+                            try {
+                                onUpdateShotLastFrame(shotId, lastFrameUrl)
+                                statusBanner = if (lastFrameUrl.isNotBlank()) {
+                                    "已锁定分镜尾帧参考图"
+                                } else {
+                                    "已清除分镜尾帧锁定"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "锁定尾帧失败：${e.message}"
+                            } finally {
+                                busyShotActions = busyShotActions - lockKey
+                            }
+                        }
+                    }
+                },
                 isReorderingShots = isReorderingShots,
                 onReorderShot = { epId, shotId, moveUp ->
                     if (!isReorderingShots) {
@@ -1052,19 +1112,25 @@ fun ProjectStudioScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScriptAndAiSplitTab(
     project: DramaProject,
     episodes: List<Episode>,
     isGenerating: Boolean,
+    isImportingNovel: Boolean,
     isContinuingNext: Boolean,
     onApplyLiveActionPreset: () -> Unit,
     onContinueNext: () -> Unit,
     onGenerate: (String, Int, Int) -> Unit,
+    onImportNovelSplit: (novelText: String, episodeCount: Int) -> Unit,
     onJumpToStoryboard: (String) -> Unit
 ) {
     var premise by remember(project.id) { mutableStateOf(project.logline) }
     var isNovelMode by remember(project.id) { mutableStateOf(false) }
+    var showNovelSplitPanel by remember(project.id) { mutableStateOf(false) }
+    var longNovelText by remember(project.id) { mutableStateOf("") }
+    var splitEpisodeCount by remember(project.id) { mutableIntStateOf(3) }
     var epCount by remember { mutableIntStateOf(2) }
     var shotsPerEp by remember { mutableIntStateOf(4) }
 
@@ -1112,10 +1178,10 @@ private fun ScriptAndAiSplitTab(
                         onApplyLiveActionPreset()
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ChipButton(
                         label = "一句话创意",
@@ -1125,6 +1191,53 @@ private fun ScriptAndAiSplitTab(
                         label = "网文/小说章节拆解",
                         selected = isNovelMode
                     ) { isNovelMode = true }
+                    ChipButton(
+                        label = "导入长小说拆集",
+                        selected = showNovelSplitPanel,
+                        enabled = !isImportingNovel
+                    ) { showNovelSplitPanel = !showNovelSplitPanel }
+                }
+                if (showNovelSplitPanel) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.SurfaceDark)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = longNovelText,
+                            onValueChange = { longNovelText = it },
+                            label = { Text("粘贴小说或长剧本正文") },
+                            minLines = 4,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("拆分集数：${splitEpisodeCount}集", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(2, 3, 5).forEach { count ->
+                                    ChipButton(
+                                        label = "${count}集",
+                                        selected = splitEpisodeCount == count,
+                                        enabled = !isImportingNovel
+                                    ) { splitEpisodeCount = count }
+                                }
+                            }
+                        }
+                        MangoGradientButton(
+                            text = if (isImportingNovel) "正在拆分为多集..." else "一键拆分为多集",
+                            enabled = !isImportingNovel && longNovelText.isNotBlank(),
+                            onClick = { onImportNovelSplit(longNovelText, splitEpisodeCount) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 if (isNovelMode) {
                     Text(
@@ -1752,6 +1865,8 @@ private fun StoryboardPipelineTab(
     onAutoProduceEpisode: (String, Boolean) -> Unit,
     onSelectTake: (String, ShotTake) -> Unit,
     onEnqueueBackgroundBatch: (String) -> Unit,
+    onEnqueueBackgroundProduction: (String) -> Unit = {},
+    onUpdateShotLastFrame: (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
     onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
@@ -1765,6 +1880,8 @@ private fun StoryboardPipelineTab(
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     var editingShot by remember { mutableStateOf<StoryboardShot?>(null) }
+    var editingLastFrameShotId by remember { mutableStateOf<String?>(null) }
+    var lastFrameUrlDraft by remember { mutableStateOf("") }
     var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1950,6 +2067,13 @@ private fun StoryboardPipelineTab(
                         enabled = !isBatchGenerating && !isAutoProducingAll && episodes.isNotEmpty()
                     ) {
                         onAutoProduceAllEpisodes()
+                    }
+                    ChipButton(
+                        label = "后台挂起制片",
+                        selected = false,
+                        enabled = currentEp != null
+                    ) {
+                        currentEp?.let { ep -> onEnqueueBackgroundProduction(ep.id) }
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -2197,11 +2321,31 @@ private fun StoryboardPipelineTab(
                     if (shot.shotIndex > 1) {
                         item {
                             ChipButton(
-                                label = if (tailBusy) "提取中..." else "接上镜尾帧",
+                                label = if (tailBusy) "提取中..." else "衔接上一镜尾帧",
                                 selected = false,
                                 enabled = !tailBusy
                             ) {
                                 onExtractPrevTailFrame(shot.id)
+                            }
+                        }
+                    }
+                    item {
+                        val lastFrameLocked = shot.lastFrameUrl.isNotBlank()
+                        val lastFrameBusy = "lastframe:${shot.id}" in busyShotActions
+                        ChipButton(
+                            label = when {
+                                lastFrameBusy -> "保存尾帧中..."
+                                lastFrameLocked -> "已锁尾帧"
+                                else -> "锁定尾帧"
+                            },
+                            selected = lastFrameLocked || editingLastFrameShotId == shot.id,
+                            enabled = !lastFrameBusy
+                        ) {
+                            if (editingLastFrameShotId == shot.id) {
+                                editingLastFrameShotId = null
+                            } else {
+                                editingLastFrameShotId = shot.id
+                                lastFrameUrlDraft = shot.lastFrameUrl
                             }
                         }
                     }
@@ -2229,6 +2373,47 @@ private fun StoryboardPipelineTab(
                                 selected = shot.lipSyncedVideoPath.isNotBlank(),
                                 enabled = !lipBusy
                             ) { onApplyLipSync(shot.id) }
+                        }
+                    }
+                }
+
+                if (editingLastFrameShotId == shot.id) {
+                    val lastFrameBusy = "lastframe:${shot.id}" in busyShotActions
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.SurfaceDark)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = lastFrameUrlDraft,
+                            onValueChange = { lastFrameUrlDraft = it },
+                            label = { Text("尾帧参考图 URL") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { editingLastFrameShotId = null }) {
+                                Text("取消", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                            }
+                            TextButton(
+                                enabled = !lastFrameBusy,
+                                onClick = {
+                                    val url = lastFrameUrlDraft.trim()
+                                    editingLastFrameShotId = null
+                                    onUpdateShotLastFrame(shot.id, url)
+                                }
+                            ) {
+                                Text("保存尾帧", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -2432,6 +2617,8 @@ private fun AssembleAndPublishTab(
     val readyClips = shots.filter { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() && File(it.localVideoPath).exists() }
     val audioReadyCount = shots.count { it.localAudioPath.isNotBlank() && File(it.localAudioPath).exists() }
     var burnSubtitles by remember(currentEp?.id) { mutableStateOf(currentEp?.burnSubtitles ?: true) }
+    var enableSuspenseEndCard by remember(currentEp?.id) { mutableStateOf(true) }
+    var selectedColorGrade by remember(currentEp?.id) { mutableStateOf(FilmColorGrade.NATURAL) }
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
     var selectedBgmPreset by remember(currentEp?.id) { mutableStateOf<BgmMoodPreset?>(null) }
     var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
@@ -2515,6 +2702,25 @@ private fun AssembleAndPublishTab(
                             ) {
                                 onUpdateSubtitleStyle(currentEp.id, preset.id)
                             }
+                        }
+                        ChipButton(
+                            label = if (enableSuspenseEndCard) "片尾悬念尾卡：开" else "片尾悬念尾卡：关",
+                            selected = enableSuspenseEndCard
+                        ) {
+                            enableSuspenseEndCard = !enableSuspenseEndCard
+                            onStatusMessage(
+                                if (enableSuspenseEndCard) "已开启片尾悬念尾卡（成片末尾自动叠加下集悬念卡）"
+                                else "已关闭片尾悬念尾卡"
+                            )
+                        }
+                        ChipButton(
+                            label = "胶片调色：${selectedColorGrade.label}",
+                            selected = selectedColorGrade != FilmColorGrade.NATURAL
+                        ) {
+                            val grades = FilmColorGrade.entries
+                            val nextIdx = (grades.indexOf(selectedColorGrade) + 1) % grades.size
+                            selectedColorGrade = grades[nextIdx]
+                            onStatusMessage("胶片调色已切换：${selectedColorGrade.label}")
                         }
                         ChipButton(
                             label = when {

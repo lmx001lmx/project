@@ -25,6 +25,7 @@ import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -47,6 +48,45 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
+
+enum class FilmColorGrade(val id: String, val label: String) {
+    NATURAL("natural", "自然原片"),
+    WARM_GOLD("warm_gold", "暖金豪门"),
+    COLD_NOIR("cold_noir", "冷青悬疑"),
+    CINEMA_CONTRAST("cinema", "高对比胶片");
+
+    companion object {
+        fun fromId(id: String): FilmColorGrade =
+            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: NATURAL
+    }
+}
+
+internal fun buildFilmColorMatrix(grade: FilmColorGrade): FloatArray = when (grade) {
+    FilmColorGrade.NATURAL -> floatArrayOf(
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 0f, 0f, 1f
+    )
+    FilmColorGrade.WARM_GOLD -> floatArrayOf(
+        1.12f, 0f, 0f, 0f,
+        0f, 1.04f, 0f, 0f,
+        0f, 0f, 0.86f, 0f,
+        0.02f, 0.01f, -0.02f, 1f
+    )
+    FilmColorGrade.COLD_NOIR -> floatArrayOf(
+        0.86f, 0f, 0f, 0f,
+        0f, 1.04f, 0f, 0f,
+        0f, 0f, 1.14f, 0f,
+        -0.02f, 0.01f, 0.03f, 1f
+    )
+    FilmColorGrade.CINEMA_CONTRAST -> floatArrayOf(
+        1.26f, -0.03f, -0.03f, 0f,
+        -0.10f, 1.20f, -0.10f, 0f,
+        -0.01f, -0.01f, 1.28f, 0f,
+        -0.08f, -0.08f, -0.07f, 1f
+    )
+}
 
 data class ShotRenderSegment(
     val videoFile: File,
@@ -91,6 +131,8 @@ class EpisodeMediaComposer(private val context: Context) {
         subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD,
         respectVerticalSafeArea: Boolean = true,
         coldOpenTitleText: String = "",
+        includeCliffhangerEndCard: Boolean = false,
+        filmColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -116,8 +158,10 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasHookBanner = hookBannerText.isNotBlank()
         val hasColdOpenTitle = coldOpenTitleText.isNotBlank()
         val hasTrim = validSegments.any { it.trimStartMs > 0L || it.trimEndMs > 0L }
+        val hasCliffhangerEndCard = includeCliffhangerEndCard && hasHookBanner
+        val hasFilmColorGrade = filmColorGrade != FilmColorGrade.NATURAL
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasColdOpenTitle && !hasTrim) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasColdOpenTitle && !hasTrim && !hasCliffhangerEndCard && !hasFilmColorGrade) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -364,6 +408,9 @@ class EpisodeMediaComposer(private val context: Context) {
                         Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                     )
                 }
+                if (hasFilmColorGrade) {
+                    videoEffects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
+                }
 
                 val overlays = mutableListOf<TextureOverlay>()
                 if (burnSubtitles && segment.dialogue.isNotBlank()) {
@@ -430,6 +477,40 @@ class EpisodeMediaComposer(private val context: Context) {
                         hookBitmap,
                         hookBannerOverlaySettings
                     )
+                }
+                if (hasCliffhangerEndCard && index == validSegments.lastIndex) {
+                    val lastSegDurUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
+                    val endCardStartUs = (lastSegDurUs - CLIFFHANGER_END_CARD_DURATION_US).coerceAtLeast(0L)
+                    val endCardBitmap = renderCliffhangerEndCardBitmap(
+                        hookText = hookBannerText.trim()
+                    )
+                    val transparentBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(Color.TRANSPARENT)
+                    }
+                    subtitleBitmaps += endCardBitmap
+                    subtitleBitmaps += transparentBitmap
+
+                    val endCardScale = (referenceWidth.toFloat() / END_CARD_CANVAS_WIDTH.toFloat())
+                        .coerceIn(0.5f, 3.0f)
+                    val endCardOverlaySettings = OverlaySettings.Builder()
+                        .setOverlayFrameAnchor(0f, 0f)
+                        .setBackgroundFrameAnchor(0f, 0f)
+                        .setScale(endCardScale, endCardScale)
+                        .build()
+
+                    overlays += object : BitmapOverlay() {
+                        override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                            return if (presentationTimeUs >= endCardStartUs) {
+                                endCardBitmap
+                            } else {
+                                transparentBitmap
+                            }
+                        }
+
+                        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                            return endCardOverlaySettings
+                        }
+                    }
                 }
                 val transitionType = ShotTransitionType.fromId(segment.transitionType)
                 if (index > 0 && transitionType != ShotTransitionType.CUT) {
@@ -1542,8 +1623,189 @@ class EpisodeMediaComposer(private val context: Context) {
         }
     }
 
+    fun renderCliffhangerEndCardBitmap(
+        hookText: String,
+        nextEpisodeLabel: String = "下集更精彩 · 点击追更",
+        width: Int = END_CARD_CANVAS_WIDTH,
+        height: Int = END_CARD_CANVAS_HEIGHT
+    ): Bitmap {
+        val safeWidth = width.coerceAtLeast(160)
+        val safeHeight = height.coerceAtLeast(280)
+        val bitmap = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        // Deep dark 9:16 vertical gradient backdrop
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                0f,
+                0f,
+                0f,
+                safeHeight.toFloat(),
+                intArrayOf(
+                    Color.argb(242, 11, 10, 16),
+                    Color.argb(242, 28, 15, 19),
+                    Color.argb(242, 14, 11, 8)
+                ),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, safeWidth.toFloat(), safeHeight.toFloat(), bgPaint)
+
+        val scale = safeWidth.toFloat() / END_CARD_CANVAS_WIDTH.toFloat()
+        val margin = 36f * scale
+        val cornerLen = 44f * scale
+
+        // Subtle inner golden frame border
+        val innerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (1.8f * scale).coerceAtLeast(1f)
+            color = Color.argb(110, 245, 196, 81)
+        }
+        val frameRect = RectF(margin, margin, safeWidth - margin, safeHeight - margin)
+        canvas.drawRoundRect(frameRect, 20f * scale, 20f * scale, innerBorderPaint)
+
+        // Golden L-shaped corner accents
+        val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (4.5f * scale).coerceAtLeast(2f)
+            strokeCap = Paint.Cap.ROUND
+            color = Color.parseColor("#FFD54F")
+        }
+        val left = margin
+        val top = margin
+        val right = safeWidth - margin
+        val bottom = safeHeight - margin
+        // Top-left
+        canvas.drawLine(left, top, left + cornerLen, top, cornerPaint)
+        canvas.drawLine(left, top, left, top + cornerLen, cornerPaint)
+        // Top-right
+        canvas.drawLine(right - cornerLen, top, right, top, cornerPaint)
+        canvas.drawLine(right, top, right, top + cornerLen, cornerPaint)
+        // Bottom-left
+        canvas.drawLine(left, bottom - cornerLen, left, bottom, cornerPaint)
+        canvas.drawLine(left, bottom, left + cornerLen, bottom, cornerPaint)
+        // Bottom-right
+        canvas.drawLine(right - cornerLen, bottom, right, bottom, cornerPaint)
+        canvas.drawLine(right, bottom - cornerLen, right, bottom, cornerPaint)
+
+        // Top tag: 「下集高能预警」
+        val headerTagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E6C27A")
+            textSize = 26f * scale
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("— 下集高能预警 —", safeWidth / 2f, safeHeight * 0.30f, headerTagPaint)
+
+        // Center auto-wrapping prominent hook copy
+        val normalizedHook = hookText.replace(Regex("\s+"), " ").trim()
+        val displayHook = normalizedHook.ifEmpty { "真相即将揭晓，下集更精彩！" }
+        val maxHookWidth = (safeWidth - 120f * scale).toInt().coerceAtLeast(100)
+        val maxHookHeight = (safeHeight * 0.34f).toInt().coerceAtLeast(80)
+
+        lateinit var fillPaint: TextPaint
+        lateinit var strokePaint: TextPaint
+        lateinit var fillLayout: StaticLayout
+        lateinit var strokeLayout: StaticLayout
+
+        val candidateSizes = floatArrayOf(50f * scale, 42f * scale, 35f * scale, 28f * scale)
+        for (size in candidateSizes) {
+            fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#FFFDF5")
+                textSize = size
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isSubpixelText = true
+            }
+            strokePaint = TextPaint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (5f * scale).coerceAtLeast(2f)
+                strokeJoin = Paint.Join.ROUND
+                color = Color.parseColor("#1A0E08")
+            }
+            fillLayout = StaticLayout.Builder
+                .obtain(displayHook, 0, displayHook.length, fillPaint, maxHookWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(12f * scale, 1.0f)
+                .setIncludePad(false)
+                .setMaxLines(4)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            strokeLayout = StaticLayout.Builder
+                .obtain(displayHook, 0, displayHook.length, strokePaint, maxHookWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(12f * scale, 1.0f)
+                .setIncludePad(false)
+                .setMaxLines(4)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            if (fillLayout.height <= maxHookHeight) {
+                break
+            }
+        }
+
+        val hookX = (safeWidth - maxHookWidth) / 2f
+        val hookY = (safeHeight * 0.46f - fillLayout.height / 2f).coerceAtLeast(safeHeight * 0.34f)
+        canvas.save()
+        canvas.translate(hookX, hookY)
+        strokeLayout.draw(canvas)
+        fillLayout.draw(canvas)
+        canvas.restore()
+
+        // Bottom golden CTA capsule
+        val normalizedCta = nextEpisodeLabel.replace(Regex("\s+"), " ").trim()
+        val displayCta = normalizedCta.ifEmpty { "下集更精彩 · 点击追更" }
+        val ctaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#241206")
+            textSize = 28f * scale
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val ctaTextWidth = ctaPaint.measureText(displayCta)
+        val capsuleWidth = (ctaTextWidth + 88f * scale).coerceIn(280f * scale, safeWidth - 96f * scale)
+        val capsuleHeight = 76f * scale
+        val capsuleLeft = (safeWidth - capsuleWidth) / 2f
+        val capsuleTop = safeHeight * 0.78f
+        val capsuleRect = RectF(capsuleLeft, capsuleTop, capsuleLeft + capsuleWidth, capsuleTop + capsuleHeight)
+        val capsuleRadius = capsuleHeight / 2f
+
+        val capsuleBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                capsuleRect.left,
+                capsuleRect.top,
+                capsuleRect.right,
+                capsuleRect.bottom,
+                intArrayOf(
+                    Color.parseColor("#FFE082"),
+                    Color.parseColor("#F5C451"),
+                    Color.parseColor("#D97706")
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val capsuleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (2.5f * scale).coerceAtLeast(1.5f)
+            color = Color.parseColor("#FFF8E1")
+        }
+        canvas.drawRoundRect(capsuleRect, capsuleRadius, capsuleRadius, capsuleBgPaint)
+        canvas.drawRoundRect(capsuleRect, capsuleRadius, capsuleRadius, capsuleBorderPaint)
+
+        val ctaFm = ctaPaint.fontMetrics
+        val ctaBaseline = capsuleRect.centerY() - (ctaFm.ascent + ctaFm.descent) / 2f
+        canvas.drawText(displayCta, capsuleRect.centerX(), ctaBaseline, ctaPaint)
+
+        return bitmap
+    }
+
     companion object {
         private const val SUBTITLE_CANVAS_WIDTH = 1080
+        private const val END_CARD_CANVAS_WIDTH = 720
+        private const val END_CARD_CANVAS_HEIGHT = 1280
+        private const val CLIFFHANGER_END_CARD_DURATION_US = 1_800_000L
         private const val TRANSITION_BITMAP_SIZE = 64
         private const val TRANSITION_DURATION_US = 220_000L
         private const val TRANSITION_ALPHA_STEPS = 8

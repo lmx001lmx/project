@@ -84,6 +84,28 @@ data class GeneratedScriptResult(
     val scenes: List<SceneAsset> = emptyList()
 )
 
+@Serializable
+data class SplitNovelEpisodeItem(
+    val episodeNumber: Int = 0,
+    val episodeTitle: String = "",
+    val title: String = "",
+    val episodeSynopsis: String = "",
+    val synopsis: String = "",
+    val hookEnding: String = "",
+    val storyMemorySummary: String = "",
+    val characters: List<GeneratedCharacterItem> = emptyList(),
+    val scenes: List<GeneratedSceneItem> = emptyList(),
+    val shots: List<GeneratedShotItem> = emptyList()
+)
+
+@Serializable
+data class SplitNovelBundle(
+    val episodes: List<SplitNovelEpisodeItem> = emptyList(),
+    val characters: List<GeneratedCharacterItem> = emptyList(),
+    val scenes: List<GeneratedSceneItem> = emptyList(),
+    val storyMemorySummary: String = ""
+)
+
 class LlmScriptGenerator(
     private val support: HttpAdapterSupport
 ) {
@@ -528,6 +550,542 @@ class LlmScriptGenerator(
         }
     }
 
+    suspend fun splitNovelIntoEpisodes(
+        config: LlmModelConfig,
+        project: DramaProject,
+        novelText: String,
+        targetEpisodeCount: Int = 3,
+        characters: List<CharacterAsset> = emptyList(),
+        scenes: List<SceneAsset> = emptyList()
+    ): List<GeneratedScriptResult> {
+        val trimmedNovel = novelText.trim()
+        if (trimmedNovel.isEmpty()) {
+            throw IllegalArgumentException("请输入需要拆解的小说或剧本正文")
+        }
+        val count = targetEpisodeCount.coerceIn(1, 10)
+
+        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
+            return buildOfflineSplitEpisodes(
+                project = project,
+                novelText = trimmedNovel,
+                count = count,
+                characters = characters,
+                scenes = scenes,
+                note = "未配置编剧大模型 Key，已使用红果长文本本地拆集引擎拆分为 $count 集"
+            )
+        }
+
+        return try {
+            val base = support.normalizeBaseUrl(config.baseUrl)
+            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
+                base
+            } else {
+                "$base/chat/completions"
+            }
+
+            val characterContext = if (characters.isEmpty()) {
+                "暂无预设角色，请从原文自动提取核心主角、反派与关键配角"
+            } else {
+                characters.joinToString("\n") { char ->
+                    "- ${char.name}（${char.roleTag}）：外貌=${char.appearancePrompt}；服装=${char.wardrobePrompt}"
+                }
+            }
+
+            val sceneContext = if (scenes.isEmpty()) {
+                "暂无预设场景，请从原文自动提炼高频核心场景"
+            } else {
+                scenes.joinToString("\n") { scene ->
+                    "- ${scene.name}：${scene.environmentPrompt}（光影：${scene.lightingStyle}）"
+                }
+            }
+
+            val liveActionShotRuleBlock = if (project.genre != DramaGenre.AI_COMIC) {
+                """
+                【真人影视级正反打机位与微表情规范】
+                - 双人冲突或对话分镜必须采用真人短剧正反打机位节奏：MS/OTS（过肩建立关系）-> 反打 CU（特写承接台词压迫）-> 情绪微表情 ECU（大特写捕捉情绪爆发），严禁越轴跳切；
+                - 强化真实肢体动作与微表情细节描写（如眼神闪躲、指节发白、甩手、推门、喉结滚动），杜绝空洞形容词。
+                """.trimIndent()
+            } else {
+                ""
+            }
+
+            val systemPrompt = """
+                你是一位精通中国竖屏微短剧（红果短剧 / Toonflow / waoowaoo 工业化长文本拆集工作流）的金牌总编剧与AI分镜导演。
+                当前任务：将用户提供的小说长文/多场剧本，严格按照“黄金3秒开场钩子 -> 冲突升级正反打 -> 高潮反转卡点断章”的竖屏短剧结构，精准拆解为 $count 集连续短剧脚本。
+                核心拆集原则：
+                1. 严格按剧情高潮卡点将长文本拆分为 $count 集，每集独立成章又环环相扣，绝不允许流水账平铺直叙；
+                2. 每集必须提炼核心冲突梗概（episodeSynopsis）、递进式爆款剧集标题（episodeTitle）与末尾强悬念断章钩子（hookEnding）；
+                3. 每集生成 4~6 个 9:16 竖屏强节奏分镜（开场钩子特写、正反打对话、反转爆点），保留原著关键爽点台词；
+                4. 为每集提取或复用核心角色（characters）与场景（scenes），确保每个分镜绑定准确的 characterName 与 sceneName。
+                $liveActionShotRuleBlock
+                必须严格只返回纯 JSON，格式如下：
+                {
+                  "episodes": [
+                    {
+                      "episodeNumber": 1,
+                      "episodeTitle": "第1集：开局撕破脸",
+                      "episodeSynopsis": "本集核心冲突梗概",
+                      "hookEnding": "下集预告：强悬念卡点",
+                      "characters": [
+                        {
+                          "name": "角色名",
+                          "roleTag": "男主|女主|反派|配角",
+                          "appearancePrompt": "外貌气质锚点",
+                          "wardrobePrompt": "定妆服装",
+                          "voiceStyle": "磁性低沉青年音",
+                          "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                        }
+                      ],
+                      "scenes": [
+                        {
+                          "name": "场景名",
+                          "environmentPrompt": "9:16竖屏空间环境与陈设细节",
+                          "lightingStyle": "光影氛围"
+                        }
+                      ],
+                      "shots": [
+                        {
+                          "scale": "ECU|CU|MS|WS|OTS",
+                          "camera": "PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED",
+                          "characterName": "角色名",
+                          "sceneName": "场景名",
+                          "visualPrompt": "用于视频生成模型的详细中文画面描述",
+                          "dialogue": "「短剧台词」",
+                          "emotionMood": "黄金钩子|高压对峙|反转爆点|卡点悬念",
+                          "durationSeconds": 5
+                        }
+                      ]
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val userPrompt = """
+                剧名：《${project.title}》
+                题材：${project.genre.label}
+                核心梗概：${project.logline}
+                目标拆解集数：$count 集
+                已有角色参考：
+                $characterContext
+                已有场景参考：
+                $sceneContext
+                小说/剧本正文（共 ${trimmedNovel.length} 字，请严格按高潮卡点拆分为 $count 集）：
+                $trimmedNovel
+            """.trimIndent()
+
+            val body = buildJsonObject {
+                put("model", config.modelName.ifBlank { "deepseek-chat" })
+                put("temperature", config.temperature.toDouble())
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                })
+            }.toString()
+
+            val resp = support.postJson(
+                url = endpoint,
+                bodyJson = body,
+                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+            )
+            if (!resp.isSuccessful) {
+                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            }
+
+            val content = JsonPathExtractor.firstNonBlank(
+                resp.parsedJson,
+                "choices[0].message.content",
+                "output.text"
+            )
+            val splitBundle = parseSplitNovelBundle(content)
+            if (splitBundle.episodes.isEmpty() || splitBundle.episodes.all { it.shots.isEmpty() }) {
+                throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
+            }
+
+            val targetEpisodes = splitBundle.episodes.take(count)
+            val results = mutableListOf<GeneratedScriptResult>()
+            var accumulatedCharacters = characters
+            var accumulatedScenes = scenes
+            var runningMemory = splitBundle.storyMemorySummary.trim()
+
+            targetEpisodes.forEachIndexed { idx, epItem ->
+                val epNum = if (epItem.episodeNumber > 0) epItem.episodeNumber else idx + 1
+                val epTitle = epItem.episodeTitle.trim()
+                    .ifBlank { epItem.title.trim() }
+                    .ifBlank { buildProgressiveSplitTitle(epNum, targetEpisodes.size) }
+                val epSynopsis = epItem.episodeSynopsis.trim()
+                    .ifBlank { epItem.synopsis.trim() }
+                    .ifBlank { "第${epNum}集：高能冲突推进与反转铺垫" }
+                val epHook = epItem.hookEnding.trim()
+                    .ifBlank { "下集预告：关键底牌即将揭晓，危机骤然升级……" }
+
+                runningMemory = epItem.storyMemorySummary.trim().ifBlank {
+                    buildUpdatedMemorySummary(
+                        previousMemory = runningMemory,
+                        episodeNumber = epNum,
+                        title = epTitle,
+                        synopsis = epSynopsis,
+                        hookEnding = epHook
+                    )
+                }
+
+                val singleBundle = GeneratedStoryboardBundle(
+                    characters = if (idx == 0) (splitBundle.characters + epItem.characters) else epItem.characters,
+                    scenes = if (idx == 0) (splitBundle.scenes + epItem.scenes) else epItem.scenes,
+                    episodes = listOf(
+                        GeneratedEpisodeItem(
+                            episodeNumber = epNum,
+                            title = epTitle,
+                            synopsis = epSynopsis,
+                            hookEnding = epHook,
+                            storyMemorySummary = runningMemory,
+                            shots = epItem.shots
+                        )
+                    ),
+                    storyMemorySummary = runningMemory
+                )
+
+                val mapped = mapBundleToDomain(
+                    projectId = project.id,
+                    existingCharacters = accumulatedCharacters,
+                    existingScenes = accumulatedScenes,
+                    defaultProviderId = project.defaultProviderId,
+                    bundle = singleBundle,
+                    usedRemote = true,
+                    note = "已通过 ${config.modelName} 智能拆解为 ${targetEpisodes.size} 集短剧（第${epNum}集）"
+                )
+                val newChars = mapped.characters.filter { char ->
+                    accumulatedCharacters.none { it.id == char.id }
+                }
+                val newScenes = mapped.scenes.filter { scene ->
+                    accumulatedScenes.none { it.id == scene.id }
+                }
+                accumulatedCharacters = accumulatedCharacters + newChars
+                accumulatedScenes = accumulatedScenes + newScenes
+
+                val mappedEpisode = mapped.episodes.first().copy(
+                    episodeNumber = epNum,
+                    storyMemorySummary = runningMemory
+                )
+                results.add(
+                    GeneratedScriptResult(
+                        episode = mappedEpisode,
+                        shots = mapped.shots.map { it.copy(episodeId = mappedEpisode.id) },
+                        storyMemorySummary = runningMemory,
+                        usedRemoteLlm = true,
+                        note = mapped.note,
+                        characters = newChars,
+                        scenes = newScenes
+                    )
+                )
+            }
+            results
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            buildOfflineSplitEpisodes(
+                project = project,
+                novelText = trimmedNovel,
+                count = count,
+                characters = characters,
+                scenes = scenes,
+                note = "远程LLM拆集回退(${err.message?.take(60)})，已切换本地红果长文本拆集引擎"
+            )
+        }
+    }
+
+    private fun parseSplitNovelBundle(raw: String): SplitNovelBundle {
+        val cleaned = extractJsonPayload(raw).trim()
+        if (cleaned.startsWith("[")) {
+            val list = lenientJson.decodeFromString<List<SplitNovelEpisodeItem>>(cleaned)
+            return SplitNovelBundle(episodes = list)
+        }
+        return lenientJson.decodeFromString<SplitNovelBundle>(cleaned)
+    }
+
+    private fun buildOfflineSplitEpisodes(
+        project: DramaProject,
+        novelText: String,
+        count: Int,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        note: String
+    ): List<GeneratedScriptResult> {
+        val newCharacters = if (characters.isEmpty()) {
+            buildDefaultOfflineCharacters(project.id, project.genre)
+        } else {
+            emptyList()
+        }
+        val activeCharacters = if (characters.isNotEmpty()) characters else newCharacters
+
+        val newScenes = if (scenes.isEmpty()) {
+            buildDefaultOfflineScenes(project.id, project.genre)
+        } else {
+            emptyList()
+        }
+        val activeScenes = if (scenes.isNotEmpty()) scenes else newScenes
+
+        val lead = activeCharacters.firstOrNull()
+        val foil = activeCharacters.getOrNull(1) ?: lead
+        val leadName = lead?.name ?: "主角"
+        val foilName = foil?.name ?: "对手"
+
+        val segments = segmentNovelText(novelText, count)
+        val results = mutableListOf<GeneratedScriptResult>()
+        var runningMemory = ""
+
+        segments.forEachIndexed { idx, segment ->
+            val epNum = idx + 1
+            val epId = "ep_${UUID.randomUUID().toString().take(8)}"
+            val epTitle = buildProgressiveSplitTitle(epNum, count)
+            val conflictSynopsis = extractConflictSynopsis(segment, epNum, leadName, foilName)
+            val nextSegment = segments.getOrNull(idx + 1)
+            val hookEnding = buildSplitHookEnding(epNum, count, segment, nextSegment, foilName)
+
+            runningMemory = buildUpdatedMemorySummary(
+                previousMemory = runningMemory,
+                episodeNumber = epNum,
+                title = epTitle,
+                synopsis = conflictSynopsis,
+                hookEnding = hookEnding
+            )
+
+            val shots = buildOfflineSplitShots(
+                epId = epId,
+                project = project,
+                segment = segment,
+                hookEnding = hookEnding,
+                lead = lead,
+                foil = foil,
+                activeScenes = activeScenes
+            )
+
+            val episode = Episode(
+                id = epId,
+                projectId = project.id,
+                episodeNumber = epNum,
+                title = epTitle,
+                synopsis = conflictSynopsis,
+                hookEnding = hookEnding,
+                storyMemorySummary = runningMemory
+            )
+
+            results.add(
+                GeneratedScriptResult(
+                    episode = episode,
+                    shots = shots,
+                    storyMemorySummary = runningMemory,
+                    usedRemoteLlm = false,
+                    note = note,
+                    characters = if (idx == 0) newCharacters else emptyList(),
+                    scenes = if (idx == 0) newScenes else emptyList()
+                )
+            )
+        }
+        return results
+    }
+
+    private fun segmentNovelText(novelText: String, count: Int): List<String> {
+        val cleaned = novelText.trim()
+        if (count <= 1) return listOf(cleaned)
+
+        val paragraphs = cleaned.split(Regex("\\n+"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        if (paragraphs.size >= count) {
+            return partitionUnitsEvenly(paragraphs, count, "\n")
+        }
+
+        val sentences = Regex("[^。！？；.!?\n]+[。！？；.!?\n]?")
+            .findAll(cleaned)
+            .map { it.value.trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+
+        if (sentences.size >= count) {
+            return partitionUnitsEvenly(sentences, count, "")
+        }
+
+        if (cleaned.length >= count) {
+            return (0 until count).map { idx ->
+                val start = idx * cleaned.length / count
+                val end = (idx + 1) * cleaned.length / count
+                cleaned.substring(start, end).trim().ifBlank { cleaned }
+            }
+        }
+        return List(count) { cleaned }
+    }
+
+    private fun partitionUnitsEvenly(units: List<String>, count: Int, joiner: String): List<String> {
+        val totalUnits = units.size
+        val totalChars = units.sumOf { it.length }.coerceAtLeast(1)
+        val result = ArrayList<String>(count)
+        var cursor = 0
+        var consumedChars = 0
+
+        for (bucket in 0 until count) {
+            val remainingBuckets = count - bucket
+            if (remainingBuckets == 1) {
+                result.add(units.subList(cursor, totalUnits).joinToString(joiner))
+                break
+            }
+            val targetCumulativeChars = ((bucket + 1).toDouble() / count.toDouble()) * totalChars
+            val maxEndExclusive = totalUnits - (remainingBuckets - 1)
+            var end = cursor + 1
+            var bucketChars = units[cursor].length
+            while (end < maxEndExclusive) {
+                val nextChars = units[end].length
+                val currentDiff = kotlin.math.abs((consumedChars + bucketChars) - targetCumulativeChars)
+                val nextDiff = kotlin.math.abs((consumedChars + bucketChars + nextChars) - targetCumulativeChars)
+                if (nextDiff <= currentDiff) {
+                    bucketChars += nextChars
+                    end++
+                } else {
+                    break
+                }
+            }
+            consumedChars += bucketChars
+            result.add(units.subList(cursor, end).joinToString(joiner))
+            cursor = end
+        }
+        return result
+    }
+
+    private fun buildProgressiveSplitTitle(epNum: Int, totalCount: Int): String {
+        if (totalCount == 1) return "第1集：开局撕破脸·终局逆转"
+        return when {
+            epNum == 1 -> "第1集：开局撕破脸"
+            epNum == totalCount -> "第${epNum}集：终局逆转"
+            epNum == 2 -> "第2集：步步紧逼·暗流涌动"
+            epNum == 3 -> "第3集：正面交锋·底牌初现"
+            epNum == 4 -> "第4集：危机升级·舆论反噬"
+            epNum == 5 -> "第5集：真相撕裂·局势倾斜"
+            epNum == 6 -> "第6集：绝境反杀·众叛亲离"
+            epNum == 7 -> "第7集：幕后现身·生死对峙"
+            epNum == 8 -> "第8集：铁证如山·全盘翻案"
+            else -> "第${epNum}集：高能爆发·清算时刻"
+        }
+    }
+
+    private fun extractConflictSynopsis(
+        segment: String,
+        epNum: Int,
+        leadName: String,
+        foilName: String
+    ): String {
+        val sentences = Regex("[^。！？；.!?\n]+[。！？；.!?\n]?")
+            .findAll(segment)
+            .map { it.value.trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+        val conflictKeywords = listOf("撕", "跪", "滚", "杀", "骗", "真相", "秘密", "合同", "股份", "身份", "反转", "质问", "冷笑", "怒", "！", "？", "「", "“")
+        val highlighted = sentences.firstOrNull { s ->
+            conflictKeywords.any { kw -> s.contains(kw) }
+        } ?: sentences.firstOrNull() ?: segment
+        val compact = highlighted.replace(Regex("\\s+"), " ").trim().let {
+            if (it.length > 90) "${it.take(90)}…" else it
+        }
+        return "第${epNum}集核心冲突（${leadName} vs ${foilName}）：$compact"
+    }
+
+    private fun buildSplitHookEnding(
+        epNum: Int,
+        totalCount: Int,
+        currentSegment: String,
+        nextSegment: String?,
+        foilName: String
+    ): String {
+        val anchorSource = nextSegment?.takeIf { it.isNotBlank() } ?: currentSegment
+        val tailSnippet = anchorSource.replace(Regex("\\s+"), " ").trim().let {
+            if (it.length > 26) it.take(26) else it
+        }
+        return if (epNum < totalCount) {
+            "下集预告：${tailSnippet}……${foilName}未曾料到的真正底牌即将引爆！"
+        } else {
+            "下集预告：${tailSnippet}……终局余波未平，神秘幕后推手悄然现身！"
+        }
+    }
+
+    private fun buildOfflineSplitShots(
+        epId: String,
+        project: DramaProject,
+        segment: String,
+        hookEnding: String,
+        lead: CharacterAsset?,
+        foil: CharacterAsset?,
+        activeScenes: List<SceneAsset>
+    ): List<StoryboardShot> {
+        val leadName = lead?.name ?: "主角"
+        val foilName = foil?.name ?: "对手"
+        val sentences = Regex("[^。！？；.!?\n]+[。！？；.!?\n]?")
+            .findAll(segment)
+            .map { it.value.trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+        val fallbackSnippet = segment.replace(Regex("\\s+"), " ").trim().take(48)
+        fun pickSlice(idx: Int): String {
+            if (sentences.isEmpty()) return fallbackSnippet
+            val raw = sentences[idx.coerceIn(0, sentences.lastIndex)]
+            return if (raw.length > 52) "${raw.take(52)}…" else raw
+        }
+
+        val extractedDialogues = Regex("[「“\"]([^」”\"\\n]{2,40})[」”\"]")
+            .findAll(segment)
+            .map { "「${it.groupValues[1].trim()}」" }
+            .toList()
+
+        val defaultDialogues = listOf(
+            "「别急着嚣张，你很快就会看清谁才是真正的掌控者。」",
+            "「凭你也敢在这里指手画脚？今天我就要让你彻底出局！」",
+            "「你确定要当着所有人的面，把这层窗户纸捅破吗？」",
+            "「看看这份证据上的签名——现在，游戏规则由我改写！」",
+            "「这仅仅是开始，下一秒，轮到你付出代价。」"
+        )
+
+        val endScale = if (project.genre == DramaGenre.AI_COMIC) ShotScale.WS else ShotScale.MS
+        val beats = listOf(
+            Triple(ShotScale.ECU, CameraMovement.PUSH_IN, "开场钩子特写（ECU）：${pickSlice(0)}，${leadName}眼神骤冷、指节发白"),
+            Triple(ShotScale.OTS, CameraMovement.FOLLOW, "正反打对话（OTS）：${leadName}与${foilName}沿180°轴线对峙，${pickSlice(sentences.size / 4)}"),
+            Triple(ShotScale.CU, CameraMovement.PUSH_IN, "正反打反压迫（CU）：${foilName}强装镇定却眼神闪躲，${pickSlice(sentences.size / 2)}"),
+            Triple(ShotScale.ECU, CameraMovement.ORBIT, "反转爆点微表情（ECU）：${leadName}甩手亮出铁证，${pickSlice((sentences.size * 3) / 4)}"),
+            Triple(endScale, CameraMovement.PULL_OUT, "卡点断章收尾（${endScale.name}）：全场哗然，${hookEnding}")
+        )
+        val moods = listOf("黄金钩子", "高压对峙", "针锋相对", "反转爆点", "卡点悬念")
+
+        return beats.mapIndexed { idx, (scale, camera, promptCore) ->
+            val boundScene = activeScenes[idx % activeScenes.size]
+            val charIds = when (idx) {
+                0 -> listOfNotNull(lead?.id)
+                1 -> listOfNotNull(lead?.id, foil?.id).distinct()
+                2 -> listOfNotNull(foil?.id ?: lead?.id)
+                else -> listOfNotNull(lead?.id, foil?.id).distinct()
+            }
+            val dialogue = extractedDialogues.getOrNull(idx) ?: defaultDialogues[idx]
+            StoryboardShot(
+                id = "shot_${UUID.randomUUID().toString().take(8)}",
+                episodeId = epId,
+                projectId = project.id,
+                shotIndex = idx + 1,
+                scale = scale,
+                cameraMovement = camera,
+                characterIds = charIds,
+                visualPrompt = "$promptCore，场景：${boundScene.name}（${boundScene.lightingStyle}），${project.genre.label}风格，9:16竖屏电影级光影",
+                dialogue = dialogue,
+                emotionMood = moods[idx],
+                durationSeconds = 5,
+                providerId = project.defaultProviderId,
+                status = ShotStatus.DRAFT,
+                sceneId = boundScene.id
+            )
+        }
+    }
+
     private fun buildOfflineEpisodeContinuation(
         project: DramaProject,
         nextEpisodeNumber: Int,
@@ -702,8 +1260,13 @@ class LlmScriptGenerator(
         val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```")
         val match = fenceRegex.find(trimmed)
         if (match != null) return match.groupValues[1].trim()
+        val firstBracket = trimmed.indexOf('[')
+        val lastBracket = trimmed.lastIndexOf(']')
         val firstBrace = trimmed.indexOf('{')
         val lastBrace = trimmed.lastIndexOf('}')
+        if (firstBracket >= 0 && lastBracket > firstBracket && (firstBrace < 0 || firstBracket < firstBrace)) {
+            return trimmed.substring(firstBracket, lastBracket + 1)
+        }
         return if (firstBrace >= 0 && lastBrace > firstBrace) {
             trimmed.substring(firstBrace, lastBrace + 1)
         } else {

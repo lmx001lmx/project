@@ -1,0 +1,287 @@
+package com.huangguo.drama.data
+
+import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ShotScale
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+
+class NovelMultiEpisodeSplitTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var generator: LlmScriptGenerator
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun sampleProject(): DramaProject = DramaProject(
+        id = "proj_novel_split_1",
+        title = "暴雨夜的黑金继承人",
+        genre = DramaGenre.DOMINEERING_CEO,
+        logline = "被逐出家门的隐世继承人携黑金密令强势归来",
+        defaultProviderId = "local_demo"
+    )
+
+    private fun sampleCharacters(): List<CharacterAsset> = listOf(
+        CharacterAsset(
+            id = "char_lead",
+            projectId = "proj_novel_split_1",
+            name = "沈砚舟",
+            roleTag = "男主",
+            appearancePrompt = "28岁冷峻禁欲系总裁，剑眉星目",
+            wardrobePrompt = "定制黑色高定西装"
+        ),
+        CharacterAsset(
+            id = "char_foil",
+            projectId = "proj_novel_split_1",
+            name = "顾明轩",
+            roleTag = "反派",
+            appearancePrompt = "29岁嚣张豪门公子",
+            wardrobePrompt = "酒红丝绒礼服"
+        )
+    )
+
+    private fun sampleScenes(): List<SceneAsset> = listOf(
+        SceneAsset(
+            id = "scene_banquet",
+            projectId = "proj_novel_split_1",
+            name = "天穹水晶宴会厅",
+            environmentPrompt = "挑高水晶吊灯宴会厅，大理石长廊",
+            lightingStyle = "高奢暖金主光与冷青轮廓光"
+        ),
+        SceneAsset(
+            id = "scene_boardroom",
+            projectId = "proj_novel_split_1",
+            name = "顶层董事局密室",
+            environmentPrompt = "黑曜石长桌议事厅，整面落地玻璃",
+            lightingStyle = "冷青夜景逆光"
+        )
+    )
+
+    private fun buildLongNovelOver1200Chars(): String {
+        val part1 = buildString {
+            appendLine("第一幕【开篇退婚冲突】：暴雨倾盆的天穹水晶宴会厅外，霓虹灯在湿滑的青石路面上碎成一片冷青色。")
+            appendLine("沈砚舟浑身湿透地推开宴会厅沉重的鎏金大门，手中紧攥着一份泛黄的股权转让协议，指节因为用力而泛白。")
+            appendLine("主桌正中，顾明轩摇晃着红酒杯冷笑出声：「沈砚舟，三年期限已到，你一个连医药费都凑不齐的落魄赘婿，也配踏进顾氏家族的订婚现场？」")
+            appendLine("周围宾客哄堂大笑，顾明轩更是当众将那份退婚书撕得粉碎，雪白的纸片砸在沈砚舟肩头。")
+            appendLine("沈砚舟没有弯腰去捡，只是缓缓抬起黑沉的眼眸，声音低哑却穿透整座大厅：「记住你今天撕掉的每一页纸，十分钟后，你会跪着求我签回来。」")
+            appendLine("话音未落，宴会厅顶层的应急红灯突然闪烁起来，门外传来一排黑色迈巴赫整齐刹停的轰鸣声，所有宾客的笑容瞬间凝固在脸上。")
+        }
+        val part2 = buildString {
+            appendLine("第二幕【中段身份交锋】：迈巴赫车门同时推开，十二名身穿玄黑风衣的黑金护卫列队步入宴会厅，为首的总裁特助单膝跪地。")
+            appendLine("特助双手高举一枚刻着天穹集团徽记的黑金密令，朗声宣告：「天穹全球资本最高决策人沈总驾到，顾氏集团百分之五十一控股权今日正式交割！」")
+            appendLine("顾明轩脸色煞白，手中的红酒杯哐当一声摔碎在地毯上，他歇斯底里地吼道：「不可能！天穹集团怎么会听命于一个被我踩在脚底三年的废物！」")
+            appendLine("沈砚舟接过黑金密令，缓步走上主台，将平板电脑投屏到宴会厅巨幕之上，上面赫然滚动着顾明轩挪用三亿公款的银行流水铁证。")
+            appendLine("原本附庸顾明轩的几位董事纷纷脸色大变，当场站起身倒戈表态，大厅内的舆论风向在三十秒内彻底逆转。")
+            appendLine("顾明轩双腿一软踉跄后退，却在此时咬牙按下了西装口袋里的加密求助按钮，嘴角露出一抹怨毒的冷笑。")
+        }
+        val part3 = buildString {
+            appendLine("第三幕【终局逆转清算】：顶层董事局密室的落地窗外雷声炸响，顾明轩叫嚣着幕后真正的神秘资本大佬已经带人封锁了整栋大厦。")
+            appendLine("沈砚舟神色平静地端起黑曜石长桌上的冷茶，轻叩桌面三下：「你以为我等了三年，等的只是顾氏这点微末家产吗？」")
+            appendLine("密室大门再次被推开，原本被顾明轩视为最后靠山的神秘大佬却径直走过他身边，俯身向沈砚舟恭敬行礼：「少主，外围暗网资金已全部收网！」")
+            appendLine("顾明轩彻底瘫软在冰冷的大理石地面上，瞳孔骤缩到极致，嘴唇颤抖着连一句完整的话都说不出来。")
+            appendLine("沈砚舟俯视着昔日不可一世的对手，将最终清算文件拍在桌上：「顾明轩，属于你的时代结束了，现在该清算三年前那场火灾的真相了。」")
+            appendLine("就在法务团队上前控制现场的一刹那，沈砚舟的私人加密终端突然亮起一条来自海外孤岛的红色警告，一个尘封十年的代号赫然浮现。")
+        }
+        return "$part1\n$part2\n$part3"
+    }
+
+    @Test
+    fun `splitNovelIntoEpisodes throws IllegalArgumentException when novelText is blank`() = runTest {
+        val project = sampleProject()
+        val offlineConfig = LlmModelConfig(apiKey = "", baseUrl = "")
+
+        for (blankInput in listOf("", "   ", "\n\t  \n")) {
+            try {
+                generator.splitNovelIntoEpisodes(
+                    config = offlineConfig,
+                    project = project,
+                    novelText = blankInput
+                )
+                fail("Expected IllegalArgumentException for blank novelText")
+            } catch (e: IllegalArgumentException) {
+                assertEquals("请输入需要拆解的小说或剧本正文", e.message)
+            }
+        }
+    }
+
+    @Test
+    fun `offline splitNovelIntoEpisodes splits 1200+ char novel into 3 distinct episodes with hooks and 9-16 shots`() = runTest {
+        val novelText = buildLongNovelOver1200Chars()
+        assertTrue("Test novel should exceed 1200 chars, actual=${novelText.length}", novelText.length >= 1200)
+
+        val results = generator.splitNovelIntoEpisodes(
+            config = LlmModelConfig(apiKey = "", baseUrl = ""),
+            project = sampleProject(),
+            novelText = novelText,
+            targetEpisodeCount = 3,
+            characters = sampleCharacters(),
+            scenes = sampleScenes()
+        )
+
+        assertEquals(3, results.size)
+        results.forEachIndexed { idx, result ->
+            assertFalse(result.usedRemoteLlm)
+            assertEquals(idx + 1, result.episode.episodeNumber)
+            assertTrue(result.episode.title.isNotBlank())
+            assertTrue(result.episode.synopsis.isNotBlank())
+            assertTrue(result.episode.hookEnding.isNotBlank())
+            assertTrue(result.storyMemorySummary.isNotBlank())
+            assertTrue(
+                "Episode ${idx + 1} should have 4..6 shots, actual=${result.shots.size}",
+                result.shots.size in 4..6
+            )
+            assertTrue(result.shots.all { it.episodeId == result.episode.id })
+            assertTrue(result.shots.all { it.visualPrompt.contains("9:16") })
+            assertTrue(result.shots.any { it.scale == ShotScale.ECU })
+            assertTrue(result.shots.any { it.scale == ShotScale.OTS || it.scale == ShotScale.CU })
+        }
+
+        // Verify progressive episode titles
+        assertTrue(results[0].episode.title.contains("第1集"))
+        assertTrue(results[2].episode.title.contains("第3集"))
+        assertTrue(results[2].episode.title.contains("终局"))
+
+        // Verify each episode covers different paragraphs/content from the original novel
+        val ep1Blob = results[0].episode.synopsis + results[0].shots.joinToString { it.visualPrompt + it.dialogue }
+        val ep2Blob = results[1].episode.synopsis + results[1].shots.joinToString { it.visualPrompt + it.dialogue }
+        val ep3Blob = results[2].episode.synopsis + results[2].shots.joinToString { it.visualPrompt + it.dialogue }
+
+        assertTrue("Episode 1 should cover part 1", ep1Blob.contains("退婚") || ep1Blob.contains("暴雨"))
+        assertTrue("Episode 2 should cover part 2", ep2Blob.contains("迈巴赫") || ep2Blob.contains("控股权") || ep2Blob.contains("三亿"))
+        assertTrue("Episode 3 should cover part 3", ep3Blob.contains("密室") || ep3Blob.contains("神秘大佬") || ep3Blob.contains("清算"))
+    }
+
+    @Test
+    fun `splitNovelIntoEpisodes clamps targetEpisodeCount to range 1 to 10`() = runTest {
+        val novelText = buildLongNovelOver1200Chars()
+        val offlineConfig = LlmModelConfig(apiKey = "", baseUrl = "")
+
+        val singleEp = generator.splitNovelIntoEpisodes(
+            config = offlineConfig,
+            project = sampleProject(),
+            novelText = novelText,
+            targetEpisodeCount = 1
+        )
+        assertEquals(1, singleEp.size)
+        assertEquals(1, singleEp.first().episode.episodeNumber)
+        assertTrue(singleEp.first().shots.size in 4..6)
+
+        val zeroClamped = generator.splitNovelIntoEpisodes(
+            config = offlineConfig,
+            project = sampleProject(),
+            novelText = novelText,
+            targetEpisodeCount = 0
+        )
+        assertEquals(1, zeroClamped.size)
+
+        val maxClamped = generator.splitNovelIntoEpisodes(
+            config = offlineConfig,
+            project = sampleProject(),
+            novelText = novelText,
+            targetEpisodeCount = 25
+        )
+        assertEquals(10, maxClamped.size)
+        assertEquals((1..10).toList(), maxClamped.map { it.episode.episodeNumber })
+        assertTrue(maxClamped.all { it.episode.title.isNotBlank() && it.episode.hookEnding.isNotBlank() && it.shots.size in 4..6 })
+    }
+
+    @Test
+    fun `online splitNovelIntoEpisodes parses remote JSON episodes and falls back safely on server error`() = runTest {
+        val remoteJson = """
+            {
+              "episodes": [
+                {
+                  "episodeNumber": 1,
+                  "episodeTitle": "第1集：暴雨退婚现场",
+                  "episodeSynopsis": "沈砚舟当众遭遇退婚羞辱",
+                  "hookEnding": "下集预告：黑金车队骤然降临",
+                  "characters": [
+                    {"name": "沈砚舟", "roleTag": "男主", "appearancePrompt": "冷峻青年", "wardrobePrompt": "黑西装"}
+                  ],
+                  "scenes": [
+                    {"name": "宴会厅", "environmentPrompt": "水晶吊灯大厅", "lightingStyle": "冷暖强对比"}
+                  ],
+                  "shots": [
+                    {"scale": "ECU", "camera": "PUSH_IN", "characterName": "沈砚舟", "sceneName": "宴会厅", "visualPrompt": "沈砚舟捏紧协议指节发白", "dialogue": "「你会跪着求我。」", "emotionMood": "黄金钩子", "durationSeconds": 5}
+                  ]
+                },
+                {
+                  "episodeNumber": 2,
+                  "episodeTitle": "第2集：黑金令现身",
+                  "episodeSynopsis": "特助宣读控股交割令",
+                  "hookEnding": "下集预告：神秘幕后大佬现身",
+                  "shots": [
+                    {"scale": "OTS", "camera": "FOLLOW", "characterName": "沈砚舟", "sceneName": "宴会厅", "visualPrompt": "过肩镜头对峙顾明轩", "dialogue": "「股权交割完毕。」", "emotionMood": "反转爆点", "durationSeconds": 5}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val wrappedReply = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "content": ${kotlinx.serialization.json.JsonPrimitive(remoteJson)}
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(wrappedReply))
+
+        val onlineConfig = LlmModelConfig(
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "sk-test-split",
+            modelName = "deepseek-chat"
+        )
+        val onlineResults = generator.splitNovelIntoEpisodes(
+            config = onlineConfig,
+            project = sampleProject(),
+            novelText = buildLongNovelOver1200Chars(),
+            targetEpisodeCount = 2
+        )
+        assertEquals(2, onlineResults.size)
+        assertTrue(onlineResults.all { it.usedRemoteLlm })
+        assertEquals("第1集：暴雨退婚现场", onlineResults[0].episode.title)
+        assertEquals("下集预告：黑金车队骤然降临", onlineResults[0].episode.hookEnding)
+        assertEquals("第2集：黑金令现身", onlineResults[1].episode.title)
+
+        // Verify safe fallback when remote fails with HTTP 500
+        server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
+        val fallbackResults = generator.splitNovelIntoEpisodes(
+            config = onlineConfig,
+            project = sampleProject(),
+            novelText = buildLongNovelOver1200Chars(),
+            targetEpisodeCount = 3
+        )
+        assertEquals(3, fallbackResults.size)
+        assertTrue(fallbackResults.all { !it.usedRemoteLlm })
+        assertTrue(fallbackResults.all { it.shots.size in 4..6 })
+    }
+}
