@@ -2,6 +2,7 @@ package com.huangguo.drama.ui.workbench
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaPlayer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -11,6 +12,7 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
+import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.imePadding
@@ -173,6 +175,9 @@ fun ProjectStudioScreen(
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
     onInspectExportedEpisode: suspend (episodeId: String) -> Result<EpisodeQaReport> = { Result.failure(UnsupportedOperationException("未配置成片质检")) },
     onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
+    onBatchGenerateCharactersAndScenes: suspend (projectId: String) -> Result<Pair<Int, Int>> = { Result.failure(UnsupportedOperationException("未配置批量定妆生图")) },
+    onAutoProduceAllEpisodes: suspend (projectId: String, burnSubtitles: Boolean, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<MultiEpisodeProductionReport> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置全剧多集连产")) },
+    onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -195,6 +200,15 @@ fun ProjectStudioScreen(
     var isInspectingQa by remember { mutableStateOf(false) }
     var qaReportsByEpisode by remember(project.id) { mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap()) }
     var isBatchGenerating by remember { mutableStateOf(false) }
+    var isBatchGeneratingAssets by remember { mutableStateOf(false) }
+    var isAutoProducingAll by remember { mutableStateOf(false) }
+    var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeVoicePlayer?.release() }
+            activeVoicePlayer = null
+        }
+    }
     var isAssembling by remember { mutableStateOf(false) }
     var isExportingJianying by remember { mutableStateOf(false) }
     var isExportingSrt by remember { mutableStateOf(false) }
@@ -473,6 +487,69 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                isBatchGeneratingAssets = isBatchGeneratingAssets,
+                onBatchGenerateCharactersAndScenes = {
+                    if (!isBatchGeneratingAssets) {
+                        scope.launch {
+                            isBatchGeneratingAssets = true
+                            statusBanner = "正在批量生成全员定妆照与场景概念图..."
+                            try {
+                                val res = onBatchGenerateCharactersAndScenes(project.id)
+                                statusBanner = res.fold(
+                                    onSuccess = { (charCount, sceneCount) ->
+                                        "已完成批量生图：角色定妆照 $charCount 张、场景概念图 $sceneCount 张"
+                                    },
+                                    onFailure = { "批量定妆/场景生图失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "批量定妆/场景生图失败：${e.message}"
+                            } finally {
+                                isBatchGeneratingAssets = false
+                            }
+                        }
+                    }
+                },
+                onAuditionCharacterVoice = { charId ->
+                    val lockKey = "audition:$charId"
+                    if (lockKey !in busyAssetActions) {
+                        scope.launch {
+                            busyAssetActions = busyAssetActions + lockKey
+                            val charName = characters.firstOrNull { it.id == charId }?.name.orEmpty().ifBlank { "角色" }
+                            statusBanner = "正在生成角色「$charName」声纹试听..."
+                            try {
+                                val res = onAuditionCharacterVoice(charId, "")
+                                statusBanner = res.fold(
+                                    onSuccess = { audioFile ->
+                                        runCatching {
+                                            activeVoicePlayer?.release()
+                                            activeVoicePlayer = MediaPlayer().apply {
+                                                setDataSource(audioFile.absolutePath)
+                                                setOnCompletionListener { mp ->
+                                                    runCatching { mp.release() }
+                                                    if (activeVoicePlayer === mp) {
+                                                        activeVoicePlayer = null
+                                                    }
+                                                }
+                                                prepare()
+                                                start()
+                                            }
+                                        }
+                                        "已生成角色「$charName」声纹试听"
+                                    },
+                                    onFailure = { "声纹试听失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "声纹试听失败：${e.message}"
+                            } finally {
+                                busyAssetActions = busyAssetActions - lockKey
+                            }
+                        }
+                    }
+                },
                 onStatusMessage = { msg -> statusBanner = msg }
             )
 
@@ -721,6 +798,35 @@ fun ProjectStudioScreen(
                                 statusBanner = "红果节奏优化失败：${e.message}"
                             } finally {
                                 isOptimizingPacing = false
+                            }
+                        }
+                    }
+                },
+                isAutoProducingAll = isAutoProducingAll,
+                onAutoProduceAllEpisodes = {
+                    if (!isBatchGenerating && !isAutoProducingAll) {
+                        scope.launch {
+                            isAutoProducingAll = true
+                            statusBanner = "正在启动全剧多集连产..."
+                            try {
+                                val progressCb: (AutoProductionProgress) -> Unit = { prog ->
+                                    scope.launch {
+                                        statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
+                                    }
+                                }
+                                val res = onAutoProduceAllEpisodes(project.id, true, false, progressCb)
+                                statusBanner = res.fold(
+                                    onSuccess = { report ->
+                                        "全剧多集连产完成：成功 ${report.succeededEpisodes}/${report.totalEpisodes} 集，成片 ${report.totalShotsSucceeded} 镜"
+                                    },
+                                    onFailure = { "全剧多集连产失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "全剧多集连产失败：${e.message}"
+                            } finally {
+                                isAutoProducingAll = false
                             }
                         }
                     }
@@ -1166,6 +1272,9 @@ private fun CharacterAssetsTab(
     onGenerateSceneConceptArt: (String) -> Unit,
     onUpdateCharacterOutfitState: (characterId: String, outfitState: String) -> Unit,
     onBindCharacterVoiceRef: (characterId: String, audioFile: File) -> Unit,
+    isBatchGeneratingAssets: Boolean = false,
+    onBatchGenerateCharactersAndScenes: () -> Unit = {},
+    onAuditionCharacterVoice: (String) -> Unit = {},
     onStatusMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1257,6 +1366,19 @@ private fun CharacterAssetsTab(
                         )
                     }
                 )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                ChipButton(
+                    label = if (isBatchGeneratingAssets) "全员定妆+场景生图中..." else "一键全员定妆+场景图",
+                    selected = !isBatchGeneratingAssets,
+                    enabled = !isBatchGeneratingAssets && (characters.isNotEmpty() || scenes.isNotEmpty())
+                ) {
+                    onBatchGenerateCharactersAndScenes()
+                }
             }
         }
 
@@ -1376,6 +1498,14 @@ private fun CharacterAssetsTab(
                         ) {
                             pendingVoiceCharId = char.id
                             voicePicker.launch("audio/*")
+                        }
+                        val auditionBusy = "audition:${char.id}" in busyAssetActions
+                        ChipButton(
+                            label = if (auditionBusy) "生成试听中..." else "试听声纹",
+                            selected = false,
+                            enabled = !auditionBusy
+                        ) {
+                            onAuditionCharacterVoice(char.id)
                         }
                     }
                     if (editingOutfitCharId == char.id) {
@@ -1628,6 +1758,8 @@ private fun StoryboardPipelineTab(
     onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     isOptimizingPacing: Boolean,
     onAutoOptimizePacing: (episodeId: String) -> Unit,
+    isAutoProducingAll: Boolean = false,
+    onAutoProduceAllEpisodes: () -> Unit = {},
     onPreviewShot: (String) -> Unit,
     onSpeakDialogue: (String) -> Unit
 ) {
@@ -1786,24 +1918,39 @@ private fun StoryboardPipelineTab(
                     Spacer(modifier = Modifier.height(6.dp))
                 }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF281E06))
-                        .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                        .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
-                            onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (isBatchGenerating) "全自动导演制片中..." else "一键全自动拍完本集 (配音→首尾帧→出片→质检→成片)",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF281E06))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
+                                onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBatchGenerating) "全自动导演制片中..." else "一键全自动拍完本集 (配音→首尾帧→出片→质检→成片)",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ChipButton(
+                        label = if (isAutoProducingAll) "全剧连产中..." else "全剧多集连产",
+                        selected = !isAutoProducingAll,
+                        enabled = !isBatchGenerating && !isAutoProducingAll && episodes.isNotEmpty()
+                    ) {
+                        onAutoProduceAllEpisodes()
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
@@ -2405,6 +2552,14 @@ private fun AssembleAndPublishTab(
                                 missingFileMessage = "尚未生成可分享的成片 MP4，请先点击「合成导出 MP4」",
                                 onStatusMessage = onStatusMessage
                             )
+                        }
+                        if (hasExportedMp4 && exportedMp4File != null) {
+                            ChipButton(
+                                label = "预览成片 MP4",
+                                selected = true
+                            ) {
+                                onPreviewSequence(listOf(exportedMp4File.absolutePath))
+                            }
                         }
                         ChipButton(
                             label = "分享 SRT 字幕",

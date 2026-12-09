@@ -83,7 +83,12 @@ fun TheaterScreen(
                 item.modelBadge.contains(q, ignoreCase = true) ||
                 item.tags.any { it.contains(q, ignoreCase = true) }
             matchGenre && matchSearch
-        }
+        }.sortedByDescending { it.isUserCreated }
+    }
+
+    val orderedGenres = remember {
+        listOf(DramaGenre.ALL, DramaGenre.MY_WORKS) +
+            DramaGenre.entries.filter { it != DramaGenre.ALL && it != DramaGenre.MY_WORKS }
     }
 
     val heroDramas = remember(dramas) { dramas.take(4) }
@@ -250,7 +255,7 @@ fun TheaterScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(DramaGenre.entries, key = { it.name }) { genre ->
+                items(orderedGenres, key = { it.name }) { genre ->
                     val active = genre == selectedGenre
                     Box(
                         modifier = Modifier
@@ -274,6 +279,35 @@ fun TheaterScreen(
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                         )
                     }
+                }
+            }
+        }
+
+        if (selectedGenre == DramaGenre.MY_WORKS) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF281E06))
+                        .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = HuangguoIcons.AutoAwesome,
+                        contentDescription = null,
+                        tint = HuangguoColors.MangoGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "工作台发布的作品将自动同步至此",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
@@ -405,6 +439,11 @@ fun TheaterScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(HuangguoColors.SurfaceDark)
+                                .border(
+                                    width = if (drama.isUserCreated) 1.dp else 0.dp,
+                                    color = if (drama.isUserCreated) HuangguoColors.MangoGold.copy(alpha = 0.65f) else Color.Transparent,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
                                 .clickable { onPlayDrama(drama) }
                         ) {
                             DramaPosterArtwork(
@@ -423,6 +462,38 @@ fun TheaterScreen(
                                     .aspectRatio(0.75f)
                             )
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                                if (drama.isUserCreated) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(bottom = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = "自制AI成片",
+                                            color = HuangguoColors.MangoGold,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0xFF281E06))
+                                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                        if (drama.updatedEpisodes > 0) {
+                                            Text(
+                                                text = "已出片",
+                                                color = Color(0xFF86EFAC),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFF052E16))
+                                                    .border(1.dp, Color(0xFF22C55E).copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = drama.subtitle,
                                     color = HuangguoColors.TextSecondary,
@@ -547,6 +618,19 @@ private fun HeroFeaturedCarousel(
                                 .background(Color(0x66000000))
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         )
+                        if (item.isUserCreated) {
+                            Text(
+                                text = "自制AI成片",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xCC281E06))
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
                     }
 
                     Column {

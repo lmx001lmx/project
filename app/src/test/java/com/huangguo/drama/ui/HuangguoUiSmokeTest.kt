@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.buildPlayerRoute
+import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.domain.PacingDiagnosticReport
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -1063,5 +1064,131 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         assertEquals(project.id, appliedProjectId)
         composeRule.onNodeWithText("已切换为真人影视级写实画风预设").assertIsDisplayed()
+    }
+
+    @Test
+    fun projectStudioBatchArtVoiceAuditionAndMultiEpisodeWork() {
+        val exportedMp4 = File.createTempFile("smoke_exported_", ".mp4").apply {
+            writeBytes(ByteArray(32) { 5 })
+        }
+        val auditionAudio = File.createTempFile("smoke_voice_", ".wav").apply {
+            writeBytes(ByteArray(32) { 6 })
+        }
+        try {
+            val project = DramaProject(
+                id = "p_batch_multi",
+                title = "批量定妆连产与声纹试听测试",
+                genre = DramaGenre.GOD_OF_WAR,
+                logline = "豪门逆袭"
+            )
+            val lead = CharacterAsset(
+                id = "char_voice_1",
+                projectId = project.id,
+                name = "顾言",
+                roleTag = "男主",
+                appearancePrompt = "冷峻轮廓，黑色大衣",
+                wardrobePrompt = "定制大衣"
+            )
+            val scene = SceneAsset(
+                id = "scene_batch_1",
+                projectId = project.id,
+                name = "霓虹天台",
+                environmentPrompt = "暴雨霓虹天台"
+            )
+            val ep = Episode(
+                id = "ep_batch_1",
+                projectId = project.id,
+                episodeNumber = 1,
+                title = "第1集：天台摊牌",
+                synopsis = "暴雨摊牌",
+                exportedVideoPath = exportedMp4.absolutePath
+            )
+            val shot = StoryboardShot(
+                id = "shot_batch_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "天台特写",
+                dialogue = "这一步棋，我等了三年。"
+            )
+            var batchArtProjectId: String? = null
+            var multiEpCall: Triple<String, Boolean, Boolean>? = null
+            var voiceAuditionCall: Pair<String, String>? = null
+
+            composeRule.setContent {
+                HuangguoTheme {
+                    ProjectStudioScreen(
+                        project = project,
+                        characters = listOf(lead),
+                        scenes = listOf(scene),
+                        episodes = listOf(ep),
+                        allShots = listOf(shot),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        onBack = {},
+                        onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                        onSaveCharacter = {},
+                        onDeleteCharacter = {},
+                        onSaveShot = {},
+                        onDeleteShot = {},
+                        onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                        onBatchGenerateEpisode = { 0 to 0 },
+                        onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                        onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onBatchGenerateCharactersAndScenes = { projId ->
+                            batchArtProjectId = projId
+                            Result.success(1 to 1)
+                        },
+                        onAutoProduceAllEpisodes = { projId, burnSubtitles, enableAutoLipSync, _ ->
+                            multiEpCall = Triple(projId, burnSubtitles, enableAutoLipSync)
+                            Result.success(
+                                MultiEpisodeProductionReport(
+                                    totalEpisodes = 1,
+                                    succeededEpisodes = 1,
+                                    failedEpisodes = 0,
+                                    totalShotsSucceeded = 1,
+                                    totalVideosFailed = 0,
+                                    episodeResults = emptyList()
+                                )
+                            )
+                        },
+                        onAuditionCharacterVoice = { charId, sampleLine ->
+                            voiceAuditionCall = charId to sampleLine
+                            Result.success(auditionAudio)
+                        }
+                    )
+                }
+            }
+
+            // Storyboard tab: trigger multi-episode auto production
+            composeRule.onNodeWithText("全剧多集连产").performClick()
+            composeRule.waitForIdle()
+            assertEquals(Triple(project.id, true, false), multiEpCall)
+            composeRule.onNodeWithText("全剧多集连产完成：成功 1/1 集，成片 1 镜").assertIsDisplayed()
+
+            // Character & Scene tab: batch generate portraits/scenes and audition voice
+            composeRule.onNodeWithText("角色场景").performClick()
+            composeRule.onNodeWithText("一键全员定妆+场景图").performClick()
+            composeRule.waitForIdle()
+            assertEquals(project.id, batchArtProjectId)
+            composeRule.onNodeWithText("已完成批量生图：角色定妆照 1 张、场景概念图 1 张").assertIsDisplayed()
+
+            composeRule.onNodeWithText("试听声纹").performClick()
+            composeRule.waitForIdle()
+            assertEquals(lead.id to "", voiceAuditionCall)
+            composeRule.onNodeWithText("已生成角色「顾言」声纹试听").assertIsDisplayed()
+
+            // Assemble & Publish tab: preview exported MP4
+            composeRule.onNodeWithText("合成发布").performClick()
+            composeRule.onNodeWithText("预览成片 MP4").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("分镜预演 (1 段连播)").assertIsDisplayed()
+            composeRule.onNodeWithText("关闭预演").performClick()
+        } finally {
+            exportedMp4.delete()
+            auditionAudio.delete()
+        }
     }
 }

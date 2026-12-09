@@ -171,10 +171,12 @@ fun VerticalPlayerScreen(
     val pagerState = rememberPagerState(initialPage = initialPageIndex, pageCount = { feedItems.size })
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = true
-        }
+        runCatching {
+            ExoPlayer.Builder(context).build().apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                playWhenReady = true
+            }
+        }.getOrNull()
     }
 
     var isPausedByUser by remember { mutableStateOf(false) }
@@ -194,9 +196,13 @@ fun VerticalPlayerScreen(
     val currentUriValid = remember(currentEpisode.videoUri) {
         isValidPlayableUri(currentEpisode.videoUri)
     }
-    val currentFileReady = remember(currentEpisode.videoUri, readyVideoUris, currentUriValid) {
+    val currentLocalFile = remember(currentEpisode.videoUri) {
+        resolveLocalVideoFile(currentEpisode.videoUri)
+    }
+    val currentFileReady = remember(currentEpisode.videoUri, readyVideoUris, currentUriValid, retryToken) {
         val path = currentEpisode.videoUri.trim()
-        currentUriValid && (!path.startsWith("/") || path in readyVideoUris)
+        val localReady = currentLocalFile != null && currentLocalFile.exists() && currentLocalFile.length() > 0L
+        currentUriValid && (currentLocalFile == null || localReady || path in readyVideoUris)
     }
 
     val latestPausedByUser by rememberUpdatedState(isPausedByUser)
@@ -204,6 +210,11 @@ fun VerticalPlayerScreen(
     val latestPlaybackError by rememberUpdatedState(playbackError)
 
     DisposableEffect(lifecycleOwner, exoPlayer) {
+        val player = exoPlayer
+        if (player == null) {
+            playbackError = "播放器初始化失败，请重试"
+            return@DisposableEffect onDispose {}
+        }
         val playerListener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = error.localizedMessage?.takeIf { it.isNotBlank() }
@@ -218,23 +229,23 @@ fun VerticalPlayerScreen(
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
                 Lifecycle.Event.ON_RESUME -> {
                     if (!latestPausedByUser && latestFileReady && latestPlaybackError == null) {
-                        exoPlayer.play()
+                        player.play()
                     }
                 }
                 else -> Unit
             }
         }
-        exoPlayer.addListener(playerListener)
+        player.addListener(playerListener)
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            exoPlayer.removeListener(playerListener)
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-            exoPlayer.release()
+            player.removeListener(playerListener)
+            player.stop()
+            player.clearMediaItems()
+            player.release()
         }
     }
 
@@ -255,37 +266,57 @@ fun VerticalPlayerScreen(
         currentPosMs = 0L
         totalDurMs = 1L
         onRecordWatch(currentEpisode.dramaId, currentEpisode.episodeNumber)
+        val player = exoPlayer
         if (!currentUriValid) {
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+            player?.stop()
+            player?.clearMediaItems()
             playbackError = "视频地址无效或缺失，请重新生成片源"
+        } else if (currentLocalFile != null && (!currentLocalFile.exists() || currentLocalFile.length() <= 0L) &&
+            (currentEpisode.videoUri.trim() in readyVideoUris || onEnsureEpisodeReady == null)
+        ) {
+            player?.stop()
+            player?.clearMediaItems()
+            playbackError = "本地成片文件不存在或已损坏"
         } else if (currentFileReady) {
-            val trimmed = currentEpisode.videoUri.trim()
-            val localFile = if (trimmed.startsWith("/")) File(trimmed) else null
+            val localFile = currentLocalFile
             if (localFile != null && (!localFile.exists() || localFile.length() <= 0L)) {
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
-                playbackError = "本地视频文件不存在或已损坏"
+                player?.stop()
+                player?.clearMediaItems()
+                playbackError = "本地成片文件不存在或已损坏"
+            } else if (player == null) {
+                playbackError = "播放器初始化失败，请重试"
             } else {
-                playbackError = null
-                val uri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse(trimmed)
-                exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-                exoPlayer.setPlaybackSpeed(playbackSpeed)
-                exoPlayer.prepare()
-                isPausedByUser = false
-                exoPlayer.playWhenReady = true
+                val uri = buildPlayableMediaUri(currentEpisode.videoUri)
+                if (uri == null) {
+                    player.stop()
+                    player.clearMediaItems()
+                    playbackError = "视频地址无效或缺失，请重新生成片源"
+                } else {
+                    runCatching {
+                        playbackError = null
+                        player.setMediaItem(MediaItem.fromUri(uri))
+                        player.setPlaybackSpeed(playbackSpeed)
+                        player.prepare()
+                        isPausedByUser = false
+                        player.playWhenReady = true
+                    }.onFailure { err ->
+                        playbackError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "本地视频加载异常，请重试"
+                    }
+                }
             }
         } else {
             playbackError = null
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+            player?.stop()
+            player?.clearMediaItems()
         }
     }
 
     LaunchedEffect(exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
         while (true) {
-            currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            totalDurMs = exoPlayer.duration.coerceAtLeast(1L)
+            currentPosMs = player.currentPosition.coerceAtLeast(0L)
+            totalDurMs = player.duration.coerceAtLeast(1L)
             delay(250L)
         }
     }
@@ -310,7 +341,11 @@ fun VerticalPlayerScreen(
             val drama = dramaMap[ep.dramaId]
             val isSettled = pagerState.settledPage == pageIdx
             val uriValid = isValidPlayableUri(ep.videoUri)
-            val fileExists = uriValid && (!ep.videoUri.trim().startsWith("/") || ep.videoUri.trim() in readyVideoUris)
+            val localFile = resolveLocalVideoFile(ep.videoUri)
+            val localFileAvailable = localFile == null || (localFile.exists() && localFile.length() > 0L)
+            val fileExists = uriValid && (localFile == null || localFileAvailable || ep.videoUri.trim() in readyVideoUris)
+            val missingLocalImmediate = uriValid && localFile != null && !localFileAvailable &&
+                (ep.videoUri.trim() in readyVideoUris || onEnsureEpisodeReady == null)
 
             Box(
                 modifier = Modifier
@@ -327,7 +362,7 @@ fun VerticalPlayerScreen(
                     .pointerInput(ep.id) {
                         detectTapGestures(
                             onTap = {
-                                if (isSettled) {
+                                if (isSettled && exoPlayer != null) {
                                     isPausedByUser = !isPausedByUser
                                     if (isPausedByUser) exoPlayer.pause() else exoPlayer.play()
                                 }
@@ -341,7 +376,7 @@ fun VerticalPlayerScreen(
                         )
                     }
             ) {
-                if (isSettled && fileExists && playbackError == null) {
+                if (isSettled && fileExists && localFileAvailable && playbackError == null && exoPlayer != null) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
@@ -360,23 +395,37 @@ fun VerticalPlayerScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                } else {
+                } else if (!uriValid || missingLocalImmediate || (isSettled && playbackError != null)) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .padding(horizontal = 24.dp),
+                            .padding(horizontal = 28.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xE6141620))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (!uriValid || (isSettled && playbackError != null)) {
+                        Text(
+                            text = "视频暂无法播放",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = playbackError ?: if (missingLocalImmediate) "本地成片文件不存在或已损坏" else "视频地址无效，无法播放",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = playbackError ?: "视频地址无效，无法播放",
-                                color = Color(0xFFFCA5A5),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "重新加载",
+                                text = "重试",
                                 color = Color(0xFF1A1000),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -386,10 +435,36 @@ fun VerticalPlayerScreen(
                                     .clickable {
                                         playbackError = null
                                         retryToken++
+                                        if (uriValid && !localFileAvailable) {
+                                            onEnsureEpisodeReady?.invoke(ep)
+                                        }
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .padding(horizontal = 18.dp, vertical = 7.dp)
                             )
-                        } else if (!fileExists) {
+                            if (showBackButton) {
+                                Text(
+                                    text = "返回",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFF232738))
+                                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .clickable { onBack() }
+                                        .padding(horizontal = 18.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (!fileExists) {
                             CircularProgressIndicator(color = HuangguoColors.MangoGold, modifier = Modifier.size(34.dp))
                             Spacer(modifier = Modifier.height(10.dp))
                             Text("正在合成竖屏片源...", color = HuangguoColors.TextSecondary, fontSize = 13.sp)
@@ -497,8 +572,11 @@ fun VerticalPlayerScreen(
                         )
                     }
 
+                    val displayModelLabel = ep.modelLabel.ifBlank {
+                        drama?.modelBadge?.takeIf { it.isNotBlank() } ?: "AI短剧 · 9:16"
+                    }
                     Text(
-                        text = ep.modelLabel,
+                        text = displayModelLabel,
                         color = HuangguoColors.MangoGold,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -551,7 +629,7 @@ fun VerticalPlayerScreen(
                             val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
                             val next = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.size]
                             playbackSpeed = next
-                            exoPlayer.setPlaybackSpeed(next)
+                            exoPlayer?.setPlaybackSpeed(next)
                         }
                     )
                     if (drama != null) {
@@ -611,8 +689,18 @@ fun VerticalPlayerScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
+                    val episodeTitleDisplay = if (ep.title.contains("第${ep.episodeNumber}集")) {
+                        ep.title
+                    } else {
+                        "第${ep.episodeNumber}集 · ${ep.title}"
+                    }
+                    val episodeSubtitleLine = if (ep.synopsis.isNotBlank()) {
+                        "$episodeTitleDisplay · ${ep.synopsis}"
+                    } else {
+                        episodeTitleDisplay
+                    }
                     Text(
-                        text = "${ep.title} · ${ep.synopsis}",
+                        text = episodeSubtitleLine,
                         color = Color.White.copy(alpha = 0.88f),
                         fontSize = 12.sp,
                         maxLines = 2,
@@ -675,7 +763,7 @@ fun VerticalPlayerScreen(
                                 value = fraction,
                                 onValueChange = { frac ->
                                     val seekTo = (frac * totalDurMs).toLong()
-                                    exoPlayer.seekTo(seekTo)
+                                    exoPlayer?.seekTo(seekTo)
                                 },
                                 colors = SliderDefaults.colors(
                                     thumbColor = HuangguoColors.MangoGold,
@@ -833,6 +921,28 @@ private fun PlayerActionIcon(
         }
         Spacer(modifier = Modifier.height(3.dp))
         Text(text = label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+internal fun resolveLocalVideoFile(uri: String): File? {
+    val trimmed = uri.trim()
+    return when {
+        trimmed.startsWith("/") && trimmed.length > 1 -> File(trimmed)
+        trimmed.startsWith("file://", ignoreCase = true) -> {
+            runCatching { Uri.parse(trimmed).path?.takeIf { it.isNotBlank() }?.let(::File) }.getOrNull()
+        }
+        else -> null
+    }
+}
+
+internal fun buildPlayableMediaUri(uri: String): Uri? {
+    val trimmed = uri.trim()
+    if (!isValidPlayableUri(trimmed)) return null
+    val localFile = resolveLocalVideoFile(trimmed)
+    return if (localFile != null) {
+        Uri.fromFile(localFile)
+    } else {
+        Uri.parse(trimmed)
     }
 }
 

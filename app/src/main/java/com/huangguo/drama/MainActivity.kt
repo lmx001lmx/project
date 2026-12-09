@@ -444,6 +444,20 @@ fun HuangguoRootApp(
                         },
                         onApplyLiveActionPreset = { projId ->
                             repository.applyLiveActionStylePreset(projId)
+                        },
+                        onBatchGenerateCharactersAndScenes = { projId ->
+                            repository.generateAllProjectCharacterPortraitsAndScenes(projId)
+                        },
+                        onAutoProduceAllEpisodes = { projId, burnSubtitles, enableAutoLipSync, onProg ->
+                            repository.autoProduceAllEpisodes(
+                                projectId = projId,
+                                burnSubtitles = burnSubtitles,
+                                enableAutoLipSync = enableAutoLipSync,
+                                onProgress = onProg
+                            )
+                        },
+                        onAuditionCharacterVoice = { charId, sampleLine ->
+                            repository.auditionCharacterVoice(charId, sampleLine)
                         }
                     )
                 } else {

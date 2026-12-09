@@ -9,6 +9,7 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
+import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.data.remote.CloudTtsService
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.ImageGenerationService
@@ -61,6 +62,8 @@ import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,7 +74,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.min
+import kotlin.math.sin
 import java.util.concurrent.ConcurrentHashMap
 
 class DramaRepository(
@@ -735,6 +744,94 @@ class DramaRepository(
         }
     }
 
+    suspend fun generateAllProjectCharacterPortraitsAndScenes(
+        projectId: String,
+        onProgress: (String) -> Unit = {}
+    ): Result<Pair<Int, Int>> = runSuspendCatching {
+        dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+        val missingCharacters = dao.getCharacters(projectId)
+            .map { it.toDomain() }
+            .filter { it.referenceImageUrl.isBlank() }
+        val missingScenes = dao.getScenes(projectId)
+            .map { it.toDomain() }
+            .filter { it.referenceImageUrl.isBlank() && it.localImagePath.isBlank() }
+
+        val total = missingCharacters.size + missingScenes.size
+        if (total == 0) {
+            onProgress("所有角色定妆与场景概念图已就绪")
+            return@runSuspendCatching 0 to 0
+        }
+
+        var completedSteps = 0
+        var charSuccessCount = 0
+        var sceneSuccessCount = 0
+
+        for (character in missingCharacters) {
+            currentCoroutineContext().ensureActive()
+            completedSteps++
+            val label = character.name.trim().ifBlank { character.id }
+            onProgress("正在生成角色定妆（$completedSteps/$total）：$label")
+            val res = generateCharacterPortrait(character.id)
+            if (res.isSuccess) {
+                charSuccessCount++
+            }
+        }
+
+        for (scene in missingScenes) {
+            currentCoroutineContext().ensureActive()
+            completedSteps++
+            val label = scene.name.trim().ifBlank { scene.id }
+            onProgress("正在生成场景概念（$completedSteps/$total）：$label")
+            val res = generateSceneConceptArt(scene.id)
+            if (res.isSuccess) {
+                sceneSuccessCount++
+            }
+        }
+
+        charSuccessCount to sceneSuccessCount
+    }
+
+    suspend fun auditionCharacterVoice(
+        characterId: String,
+        sampleLine: String = ""
+    ): Result<File> = runSuspendCatching {
+        val allProjects = dao.observeProjects().first()
+        var foundCharacter: CharacterAsset? = null
+        for (projEntity in allProjects) {
+            val matched = dao.getCharacters(projEntity.id).firstOrNull { it.id == characterId }
+            if (matched != null) {
+                foundCharacter = matched.toDomain()
+                break
+            }
+        }
+        val character = foundCharacter ?: error("未找到角色")
+        val line = sampleLine.trim().ifBlank {
+            "我是${character.name.ifBlank { "主角" }}，这一局，该由我来改写规则了。"
+        }
+        val ttsCfg = configStore.getTtsConfig()
+        val voiceId = character.voiceId.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
+        val outputBaseName = "audition_${character.id}_${System.currentTimeMillis()}"
+
+        val audioFile = if (cloudTtsService != null) {
+            cloudTtsService.synthesizeDialogue(
+                config = ttsCfg,
+                text = line,
+                voiceId = voiceId,
+                outputBaseName = outputBaseName,
+                referenceAudioPath = character.voiceReferencePath,
+                referenceAudioUrl = character.voiceReferenceUrl
+            ).audioFile
+        } else {
+            synthesizeLocalAuditionWav(line, outputBaseName)
+        }
+
+        val valid = withContext(Dispatchers.IO) {
+            audioFile.exists() && audioFile.isFile && audioFile.length() > 0L
+        }
+        require(valid) { "角色声纹试听音频生成失败：文件不存在或为空" }
+        audioFile
+    }
+
     suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> = runSuspendCatching {
         val svc = imageService ?: error("文生图服务未初始化")
         val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
@@ -965,6 +1062,63 @@ class DramaRepository(
                 report.passed to report.reason
             },
             onProgress = onProgress
+        )
+    }
+
+    suspend fun autoProduceAllEpisodes(
+        projectId: String,
+        burnSubtitles: Boolean = true,
+        enableAutoLipSync: Boolean = false,
+        onProgress: (AutoProductionProgress) -> Unit = {}
+    ): Result<MultiEpisodeProductionReport> = runSuspendCatching {
+        dao.getProject(projectId) ?: error("项目不存在")
+        val episodes = dao.getProjectEpisodes(projectId)
+            .map { it.toDomain() }
+            .sortedBy { it.episodeNumber }
+        require(episodes.isNotEmpty()) { "当前项目暂无剧集，请先生成剧本" }
+        val episodeById = episodes.associateBy { it.id }
+
+        AutoEpisodeDirector().produceMultipleEpisodesEndToEnd(
+            episodeIds = episodes.map { it.id },
+            burnSubtitles = burnSubtitles,
+            bgmFile = null,
+            enableAutoLipSync = enableAutoLipSync,
+            loadShots = { epId ->
+                dao.getEpisodeShots(epId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            },
+            generateAudio = { id -> generateShotAudio(id) },
+            generateKeyframe = { id -> generateShotKeyframe(id) },
+            extractPrevTailFrame = { id -> extractPreviousTailFrameToShot(id) },
+            generateVideo = { id -> generateShotVideo(id) },
+            applyLipSync = { shotId -> applyLipSyncToShot(shotId) },
+            updateShotDuration = { shotId, sec ->
+                dao.getShot(shotId)?.let {
+                    dao.upsertShot(it.copy(durationSeconds = sec, updatedAt = System.currentTimeMillis()))
+                }
+            },
+            assembleEpisode = { epId, burnSub, bgm, progressCb ->
+                assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSub,
+                    bgmFile = bgm,
+                    onProgress = progressCb
+                )
+            },
+            videoQualityChecker = { file ->
+                val report = VideoQualityInspector.inspect(file)
+                report.passed to report.reason
+            },
+            onProgress = { episodeId, progress ->
+                val epLabel = episodeById[episodeId]?.let { "第${it.episodeNumber}集" } ?: episodeId
+                onProgress(
+                    AutoProductionProgress(
+                        stage = "$epLabel · ${progress.stage}",
+                        currentStep = progress.currentStep,
+                        totalSteps = progress.totalSteps
+                    )
+                )
+            }
         )
     }
 
@@ -1457,6 +1611,69 @@ class DramaRepository(
         return shot.localVideoPath.takeIf { it.isNotBlank() }
             ?.let(::File)
             ?.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    private suspend fun synthesizeLocalAuditionWav(
+        cleanedText: String,
+        outputBaseName: String
+    ): File = withContext(Dispatchers.IO) {
+        if (!audioDir.exists()) {
+            audioDir.mkdirs()
+        }
+        val safeBaseName = outputBaseName.trim()
+            .replace(Regex("[/\\:*?\"<>|]"), "_")
+            .ifBlank { "audition_${System.currentTimeMillis()}" }
+        val outFile = File(audioDir, "$safeBaseName.wav")
+        val durationMs = (cleanedText.length * 260L).coerceIn(1800L, 9000L)
+        val sampleRate = 16_000
+        val channels = 1
+        val bitsPerSample = 16
+        val bytesPerSample = bitsPerSample / 8
+        val numSamples = ((sampleRate * durationMs) / 1000L).toInt().coerceAtLeast(1)
+        val dataSize = numSamples * channels * bytesPerSample
+        val byteRate = sampleRate * channels * bytesPerSample
+        val blockAlign = channels * bytesPerSample
+
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1.toShort())
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign.toShort())
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }.array()
+
+        val pcmBytes = ByteArray(dataSize)
+        val pcmBuffer = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val fadeSamples = min(numSamples / 10, 800).coerceAtLeast(1)
+        val baseAmplitude = 180.0
+        val freqHz = 220.0
+
+        for (i in 0 until numSamples) {
+            val env = when {
+                i < fadeSamples -> i.toDouble() / fadeSamples
+                i > numSamples - fadeSamples -> (numSamples - i).toDouble() / fadeSamples
+                else -> 1.0
+            }
+            val sample = (sin(2.0 * PI * freqHz * i / sampleRate) * baseAmplitude * env)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+            pcmBuffer.putShort(sample)
+        }
+
+        FileOutputStream(outFile).use { fos ->
+            fos.write(header)
+            fos.write(pcmBytes)
+        }
+        outFile
     }
 
     private inline fun <T> runSuspendCatching(block: () -> T): Result<T> {

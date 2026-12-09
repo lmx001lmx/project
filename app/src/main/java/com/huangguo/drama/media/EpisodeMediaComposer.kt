@@ -190,12 +190,11 @@ class EpisodeMediaComposer(private val context: Context) {
 
                         val effectiveAudioFile: File? = when {
                             hasReadableAudio && audio != null -> {
-                                val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && audio.extension.equals("wav", ignoreCase = true)) {
-                                    val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
-                                    applyAudioOffsetToWav(
+                                val normalizedAudio = if (audio.extension.equals("wav", ignoreCase = true)) {
+                                    val normFile = File(gapDir, "norm_${index}_${System.nanoTime()}.wav")
+                                    WavLoudnessNormalizer.normalizeWavRms(
                                         inputWav = audio,
-                                        outputWav = offsetFile,
-                                        offsetMs = segment.audioOffsetMs
+                                        outputWav = normFile
                                     ).also { result ->
                                         if (result != audio) {
                                             generatedGapFiles += result
@@ -203,6 +202,20 @@ class EpisodeMediaComposer(private val context: Context) {
                                     }
                                 } else {
                                     audio
+                                }
+                                val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && normalizedAudio.extension.equals("wav", ignoreCase = true)) {
+                                    val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
+                                    applyAudioOffsetToWav(
+                                        inputWav = normalizedAudio,
+                                        outputWav = offsetFile,
+                                        offsetMs = segment.audioOffsetMs
+                                    ).also { result ->
+                                        if (result != normalizedAudio) {
+                                            generatedGapFiles += result
+                                        }
+                                    }
+                                } else {
+                                    normalizedAudio
                                 }
                                 if (generatedSfxFile != null && offsetAdjustedAudio.extension.equals("wav", ignoreCase = true)) {
                                     val mixedFile = File(gapDir, "sfx_mix_${index}_${System.nanoTime()}.wav")
