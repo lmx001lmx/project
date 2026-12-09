@@ -58,7 +58,7 @@ object PromptCompiler {
 
         val subject = buildString {
             append("主体画面：")
-            append(shot.visualPrompt.trim())
+            append(shot.visualPrompt.trim().ifBlank { "竖屏微短剧核心冲突定格画面" })
             if (shot.emotionMood.isNotBlank()) {
                 append("，情绪氛围：")
                 append(shot.emotionMood.trim())
@@ -114,9 +114,11 @@ object PromptCompiler {
         val lines = mutableListOf<String>()
         lines += "【前情提要与跨集剧情记忆（最近${recentEpisodes.size}集）】"
         recentEpisodes.forEach { ep ->
+            val safeTitle = ep.title.trim().ifBlank { "第${ep.episodeNumber}集" }
+            val safeSynopsis = ep.synopsis.trim().ifBlank { "剧情推进" }
             val line = buildString {
-                append("第${ep.episodeNumber}集《${ep.title.trim()}》：")
-                append(ep.synopsis.trim())
+                append("第${ep.episodeNumber}集《$safeTitle》：")
+                append(safeSynopsis)
                 if (ep.hookEnding.isNotBlank()) {
                     append(" | 伏笔与悬念：")
                     append(ep.hookEnding.trim())
@@ -141,7 +143,7 @@ object PromptCompiler {
 
         val subject = buildString {
             append("Subject & Action: ")
-            append(shot.visualPrompt.trim())
+            append(shot.visualPrompt.trim().ifBlank { "Vertical micro-drama key conflict scene" })
             if (shot.emotionMood.isNotBlank()) {
                 append(" (mood: ")
                 append(shot.emotionMood.trim())
@@ -153,10 +155,10 @@ object PromptCompiler {
         if (characters.isNotEmpty()) {
             val charDesc = characters.joinToString("; ") { char ->
                 buildString {
-                    append(char.name)
+                    append(char.name.trim().ifBlank { "Unnamed character" })
                     if (char.roleTag.isNotBlank()) {
                         append(" [")
-                        append(char.roleTag)
+                        append(char.roleTag.trim())
                         append("]")
                     }
                     if (char.appearancePrompt.isNotBlank()) {
@@ -227,7 +229,7 @@ object PromptCompiler {
         val isLiveAction = isLiveActionProject(project)
 
         val subjectContent = buildString {
-            append(shot.visualPrompt.trim())
+            append(shot.visualPrompt.trim().ifBlank { "竖屏微短剧核心冲突画面" })
             if (shot.emotionMood.isNotBlank()) {
                 append("，情绪氛围：")
                 append(shot.emotionMood.trim())
@@ -296,17 +298,18 @@ object PromptCompiler {
         characters: List<CharacterAsset>
     ): List<CharacterAsset> {
         if (characters.isEmpty()) return emptyList()
-        if (shot.characterIds.isEmpty()) return characters
+        val requestedIds = shot.characterIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (requestedIds.isEmpty()) return characters
         val byId = characters.associateBy { it.id }
-        val matched = shot.characterIds.distinct().mapNotNull { byId[it] }
+        val matched = requestedIds.mapNotNull { byId[it] }
         return matched.ifEmpty { characters }
     }
 
     private fun buildCharacterChineseAnchor(char: CharacterAsset): String = buildString {
-        append(char.name)
+        append(char.name.trim().ifBlank { "未命名角色" })
         if (char.roleTag.isNotBlank()) {
             append("（")
-            append(char.roleTag)
+            append(char.roleTag.trim())
             append("）")
         }
         if (char.appearancePrompt.isNotBlank()) {
@@ -326,7 +329,7 @@ object PromptCompiler {
     private fun buildMultiCharacterIdentityLockChinese(characters: List<CharacterAsset>): String {
         val numbered = characters.mapIndexed { index, char ->
             buildString {
-                append("${index + 1}. ${char.name.trim()}")
+                append("${index + 1}. ${char.name.trim().ifBlank { "角色${index + 1}" }}")
                 if (char.roleTag.isNotBlank()) {
                     append("（${char.roleTag.trim()}）")
                 }
@@ -349,7 +352,7 @@ object PromptCompiler {
     private fun buildMultiCharacterIdentityLockEnglish(characters: List<CharacterAsset>): String {
         val numbered = characters.mapIndexed { index, char ->
             buildString {
-                append("${index + 1}. ${char.name.trim()}")
+                append("${index + 1}. ${char.name.trim().ifBlank { "Character ${index + 1}" }}")
                 if (char.roleTag.isNotBlank()) {
                     append(" [${char.roleTag.trim()}]")
                 }

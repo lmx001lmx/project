@@ -25,10 +25,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -157,7 +160,11 @@ class ImageGenerationService(
         referenceImageUrls: List<String> = emptyList()
     ): GeneratedKeyframeResult {
         keyframesDir.mkdirs()
-        val safeName = outputName.trim().ifBlank { "keyframe_${System.currentTimeMillis()}" }
+        val safeName = outputName.trim()
+            .replace(Regex("""[/\\:*?"<>|]+"""), "_")
+            .replace("..", "_")
+            .trim('_')
+            .ifBlank { "keyframe_${System.currentTimeMillis()}" }
         val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
         val outputFile = File(keyframesDir, fileName)
         val validRefUrls = referenceImageUrls.map { it.trim() }.filter { it.isNotBlank() }
@@ -226,12 +233,23 @@ class ImageGenerationService(
         }.toString()
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-        val resp = support.postJson(endpoint, body, headers)
+        val resp = try {
+            support.postJson(endpoint, body, headers)
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+        }
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
 
-        val imageUrl = JsonPathExtractor.extractString(resp.parsedJson, "data[0].url")
+        val respJson = resp.parsedJson as? JsonObject
+            ?: throw AdapterException(
+                resp.code,
+                "OpenAI 兼容文生图返回非 JSON 对象响应",
+                resp.body
+            )
+
+        val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
         if (imageUrl.isNotBlank()) {
             downloadImageToFile(imageUrl, outputFile)
             return GeneratedKeyframeResult(
@@ -241,7 +259,7 @@ class ImageGenerationService(
             )
         }
 
-        val b64Json = JsonPathExtractor.extractString(resp.parsedJson, "data[0].b64_json")
+        val b64Json = JsonPathExtractor.extractString(respJson, "data[0].b64_json")
         if (b64Json.isNotBlank()) {
             val cleaned = b64Json.substringAfter("base64,", b64Json).trim()
             val decodedBytes = runCatching { Base64.getMimeDecoder().decode(cleaned) }
@@ -253,10 +271,13 @@ class ImageGenerationService(
             }
             withContext(Dispatchers.IO) {
                 outputFile.parentFile?.mkdirs()
-                val tmpFile = File(outputFile.parentFile, "${outputFile.name}.tmp")
+                val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
                 try {
                     tmpFile.writeBytes(decodedBytes)
                     replaceFileAtomically(tmpFile, outputFile)
+                } catch (ce: CancellationException) {
+                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                    throw ce
                 } catch (t: Throwable) {
                     runCatching { if (tmpFile.exists()) tmpFile.delete() }
                     throw t
@@ -310,12 +331,18 @@ class ImageGenerationService(
             "Authorization" to authHeader,
             "X-DashScope-Async" to "enable"
         )
-        val submitResp = support.postJson(submitEndpoint, body, submitHeaders)
+        val submitResp = try {
+            support.postJson(submitEndpoint, body, submitHeaders)
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "通义万相文生图接口地址无效: ${e.message ?: submitEndpoint}")
+        }
         if (!submitResp.isSuccessful) {
             throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
         }
 
-        val taskId = JsonPathExtractor.firstNonBlank(submitResp.parsedJson, "output.task_id", "task_id")
+        val submitJson = submitResp.parsedJson as? JsonObject
+            ?: throw AdapterException(submitResp.code, "通义万相文生图提交返回非 JSON 对象响应", submitResp.body)
+        val taskId = JsonPathExtractor.firstNonBlank(submitJson, "output.task_id", "task_id")
         if (taskId.isBlank()) {
             throw AdapterException(submitResp.code, "通义万相文生图返回缺少 output.task_id", submitResp.body)
         }
@@ -323,12 +350,18 @@ class ImageGenerationService(
         val pollUrl = "$root/api/v1/tasks/$taskId"
         val pollHeaders = mapOf("Authorization" to authHeader)
         repeat(MAX_DASH_POLL_ATTEMPTS) { attempt ->
-            val pollResp = support.get(pollUrl, pollHeaders)
+            val pollResp = try {
+                support.get(pollUrl, pollHeaders)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "通义万相文生图轮询地址无效: ${e.message ?: pollUrl}")
+            }
             if (!pollResp.isSuccessful) {
                 throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
             }
+            val pollJson = pollResp.parsedJson as? JsonObject
+                ?: throw AdapterException(pollResp.code, "通义万相文生图状态查询返回非 JSON 对象响应", pollResp.body)
             val status = JsonPathExtractor.firstNonBlank(
-                pollResp.parsedJson,
+                pollJson,
                 "output.task_status",
                 "task_status"
             ).trim().uppercase()
@@ -339,10 +372,10 @@ class ImageGenerationService(
             when (status) {
                 "SUCCEEDED" -> {
                     val imageUrl = JsonPathExtractor.firstNonBlank(
-                        pollResp.parsedJson,
+                        pollJson,
                         "output.results[0].url",
                         "output.url"
-                    )
+                    ).trim()
                     if (imageUrl.isBlank()) {
                         throw AdapterException(
                             pollResp.code,
@@ -360,7 +393,7 @@ class ImageGenerationService(
 
                 "FAILED", "CANCELED", "CANCELLED", "UNKNOWN" -> {
                     val errMsg = JsonPathExtractor.firstNonBlank(
-                        pollResp.parsedJson,
+                        pollJson,
                         "output.message",
                         "message"
                     ).ifBlank { "通义万相文生图任务失败 ($status)" }
@@ -379,9 +412,17 @@ class ImageGenerationService(
     }
 
     private suspend fun downloadImageToFile(url: String, outputFile: File) = withContext(Dispatchers.IO) {
+        val trimmedUrl = url.trim()
+        if (!isValidPublicHttpUrl(trimmedUrl)) {
+            throw AdapterException(0, "关键帧图片下载地址非法: ${trimmedUrl.take(240)}")
+        }
+        val request = try {
+            Request.Builder().url(trimmedUrl).get().build()
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "关键帧图片下载地址格式无效: ${e.message ?: trimmedUrl}")
+        }
         outputFile.parentFile?.mkdirs()
-        val tmpFile = File(outputFile.parentFile, "${outputFile.name}.tmp")
-        val request = Request.Builder().url(url).get().build()
+        val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
         try {
             support.executeCancellable(request) { resp ->
                 if (!resp.isSuccessful) {
@@ -396,6 +437,9 @@ class ImageGenerationService(
                 tmpFile.writeBytes(bytes)
             }
             replaceFileAtomically(tmpFile, outputFile)
+        } catch (ce: CancellationException) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw ce
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
             throw t
@@ -404,13 +448,19 @@ class ImageGenerationService(
 
     private fun replaceFileAtomically(tmpFile: File, targetFile: File) {
         if (targetFile.exists() && !targetFile.delete()) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
+            try {
+                tmpFile.copyTo(targetFile, overwrite = true)
+            } finally {
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            }
             return
         }
         if (!tmpFile.renameTo(targetFile)) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
+            try {
+                tmpFile.copyTo(targetFile, overwrite = true)
+            } finally {
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            }
         }
     }
 
@@ -559,13 +609,16 @@ class ImageGenerationService(
             canvas.restore()
 
             outputFile.parentFile?.mkdirs()
-            val tmpFile = File(outputFile.parentFile, "${outputFile.name}.tmp")
+            val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
             try {
                 FileOutputStream(tmpFile).use { fos ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
                     fos.flush()
                 }
                 replaceFileAtomically(tmpFile, outputFile)
+            } catch (ce: CancellationException) {
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                throw ce
             } catch (t: Throwable) {
                 runCatching { if (tmpFile.exists()) tmpFile.delete() }
                 throw t
@@ -660,9 +713,10 @@ class ImageHostUploader(
                 )
             }
             val publicUrl = raw.trim()
-            if (!publicUrl.startsWith("http://", ignoreCase = true) &&
-                !publicUrl.startsWith("https://", ignoreCase = true)
-            ) {
+            if (publicUrl.isBlank()) {
+                throw AdapterException(resp.code, "免配置图床返回空响应", raw)
+            }
+            if (!isValidPublicHttpUrl(publicUrl)) {
                 throw AdapterException(
                     resp.code,
                     "免配置图床返回非法 URL: ${raw.take(240)}",
@@ -683,23 +737,28 @@ class ImageHostUploader(
             throw AdapterException(0, "图床上传地址未配置")
         }
 
-        val requestBuilder = try {
-            Request.Builder()
+        val overrideUrl = config.publicUrlOverride.trim()
+        if (overrideUrl.isNotBlank() && !isValidPublicHttpUrl(overrideUrl)) {
+            throw AdapterException(0, "图床公网访问地址覆盖项无效: ${overrideUrl.take(240)}")
+        }
+
+        val request = try {
+            val builder = Request.Builder()
                 .url(uploadUrl)
                 .put(file.asRequestBody(mediaType))
                 .header("Content-Type", mediaType.toString())
+            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
+                builder.header(
+                    config.authHeaderName.trim(),
+                    "${config.authValuePrefix}${config.apiKey.trim()}"
+                )
+            }
+            builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址或鉴权头无效: ${e.message ?: uploadUrl}")
         }
 
-        if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
-            requestBuilder.header(
-                config.authHeaderName.trim(),
-                "${config.authValuePrefix}${config.apiKey.trim()}"
-            )
-        }
-
-        return executeUploadCall(requestBuilder.build()) { resp, raw ->
+        return executeUploadCall(request) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -707,7 +766,7 @@ class ImageHostUploader(
                     raw
                 )
             }
-            config.publicUrlOverride.trim().ifBlank { uploadUrl.substringBefore("?") }
+            overrideUrl.ifBlank { uploadUrl.substringBefore("?") }
         }
     }
 
@@ -731,22 +790,22 @@ class ImageHostUploader(
             )
             .build()
 
-        val requestBuilder = try {
-            Request.Builder()
+        val request = try {
+            val builder = Request.Builder()
                 .url(uploadUrl)
                 .post(multipartBody)
+            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
+                builder.header(
+                    config.authHeaderName.trim(),
+                    "${config.authValuePrefix}${config.apiKey.trim()}"
+                )
+            }
+            builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址或鉴权头无效: ${e.message ?: uploadUrl}")
         }
 
-        if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
-            requestBuilder.header(
-                config.authHeaderName.trim(),
-                "${config.authValuePrefix}${config.apiKey.trim()}"
-            )
-        }
-
-        return executeUploadCall(requestBuilder.build()) { resp, raw ->
+        return executeUploadCall(request) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -754,13 +813,30 @@ class ImageHostUploader(
                     raw
                 )
             }
+            if (raw.isBlank()) {
+                throw AdapterException(resp.code, "图床上传返回空响应", raw)
+            }
             val parsed = JsonPathExtractor.parseOrNull(raw)
+            if (parsed !is JsonObject && parsed !is JsonArray) {
+                throw AdapterException(
+                    resp.code,
+                    "图床上传返回非 JSON 响应: ${raw.take(240)}",
+                    raw
+                )
+            }
             val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
-            val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath)
+            val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath).trim()
             if (publicUrl.isBlank()) {
                 throw AdapterException(
                     resp.code,
                     "图床响应未能按路径 '$jsonPath' 提取公网 URL",
+                    raw
+                )
+            }
+            if (!isValidPublicHttpUrl(publicUrl)) {
+                throw AdapterException(
+                    resp.code,
+                    "图床响应返回的公网 URL 非法: ${publicUrl.take(240)}",
                     raw
                 )
             }
@@ -772,6 +848,9 @@ class ImageHostUploader(
         request: Request,
         onResponse: (okhttp3.Response, String) -> String
     ): String {
+        if (!coroutineContext.isActive) {
+            throw CancellationException("Upload cancelled")
+        }
         val call = httpClient.newCall(request)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) {
@@ -797,4 +876,13 @@ class ImageHostUploader(
         const val DEFAULT_LITTERBOX_UPLOAD_URL =
             "https://litterbox.catbox.moe/resources/internals/api.php"
     }
+}
+
+private fun isValidPublicHttpUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (trimmed.isBlank() || trimmed.any { it.isWhitespace() }) return false
+    val parsed = trimmed.toHttpUrlOrNull() ?: return false
+    return (parsed.scheme.equals("http", ignoreCase = true) ||
+        parsed.scheme.equals("https", ignoreCase = true)) &&
+        parsed.host.isNotBlank()
 }

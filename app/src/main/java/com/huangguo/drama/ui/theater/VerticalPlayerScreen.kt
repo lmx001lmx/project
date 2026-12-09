@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -89,7 +89,9 @@ import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TheaterEpisodeItem
 import com.huangguo.drama.ui.components.DanmakuOverlay
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -111,7 +113,8 @@ fun VerticalPlayerScreen(
     onRecordWatch: (String, Int) -> Unit,
     onRemixToWorkbench: (TheaterDramaItem) -> Unit,
     onEnsureEpisodeReady: ((TheaterEpisodeItem) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialEpisodeIndex: Int? = null
 ) {
     val dramaMap = remember(dramas) { dramas.associateBy { it.id } }
     val feedItems = remember(allEpisodes, dramas, initialDramaId) {
@@ -160,13 +163,13 @@ fun VerticalPlayerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val initialPageIndex = remember(feedItems, initialDramaId, initialEpisodeNumber) {
-        if (initialDramaId != null && initialEpisodeNumber != null && initialEpisodeNumber > 0) {
-            feedItems.indexOfFirst { it.dramaId == initialDramaId && it.episodeNumber == initialEpisodeNumber }
-                .takeIf { it >= 0 } ?: 0
-        } else {
-            0
-        }
+    val initialPageIndex = remember(feedItems, initialDramaId, initialEpisodeNumber, initialEpisodeIndex) {
+        resolveInitialPageIndex(
+            feedItems = feedItems,
+            initialDramaId = initialDramaId,
+            initialEpisodeNumber = initialEpisodeNumber,
+            initialEpisodeIndex = initialEpisodeIndex
+        )
     }
     val pagerState = rememberPagerState(initialPage = initialPageIndex, pageCount = { feedItems.size })
 
@@ -191,7 +194,8 @@ fun VerticalPlayerScreen(
     var retryToken by remember { mutableIntStateOf(0) }
 
     // Track current settled episode & load into ExoPlayer once file is ready
-    val currentEpisode = feedItems.getOrNull(pagerState.settledPage) ?: feedItems.first()
+    val safeSettledPage = pagerState.settledPage.coerceIn(0, feedItems.lastIndex)
+    val currentEpisode = feedItems[safeSettledPage]
     val currentDrama = dramaMap[currentEpisode.dramaId]
     val currentUriValid = remember(currentEpisode.videoUri) {
         isValidPlayableUri(currentEpisode.videoUri)
@@ -201,7 +205,7 @@ fun VerticalPlayerScreen(
     }
     val currentFileReady = remember(currentEpisode.videoUri, readyVideoUris, currentUriValid, retryToken) {
         val path = currentEpisode.videoUri.trim()
-        val localReady = currentLocalFile != null && currentLocalFile.exists() && currentLocalFile.length() > 0L
+        val localReady = isReadableLocalVideoFile(currentLocalFile)
         currentUriValid && (currentLocalFile == null || localReady || path in readyVideoUris)
     }
 
@@ -209,12 +213,23 @@ fun VerticalPlayerScreen(
     val latestFileReady by rememberUpdatedState(currentFileReady)
     val latestPlaybackError by rememberUpdatedState(playbackError)
 
-    DisposableEffect(lifecycleOwner, exoPlayer) {
+    // Release ExoPlayer strictly when VerticalPlayerScreen leaves composition (decoupled from lifecycleOwner churn)
+    DisposableEffect(exoPlayer) {
         val player = exoPlayer
         if (player == null) {
             playbackError = "播放器初始化失败，请重试"
             return@DisposableEffect onDispose {}
         }
+        onDispose {
+            runCatching { player.stop() }
+            runCatching { player.clearMediaItems() }
+            runCatching { player.release() }
+        }
+    }
+
+    // Bind Player.Listener and Lifecycle observer independently from release
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val player = exoPlayer ?: return@DisposableEffect onDispose {}
         val playerListener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = error.localizedMessage?.takeIf { it.isNotBlank() }
@@ -229,34 +244,32 @@ fun VerticalPlayerScreen(
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> runCatching { player.pause() }
                 Lifecycle.Event.ON_RESUME -> {
                     if (!latestPausedByUser && latestFileReady && latestPlaybackError == null) {
-                        player.play()
+                        runCatching { player.play() }
                     }
                 }
                 else -> Unit
             }
         }
-        player.addListener(playerListener)
+        runCatching { player.addListener(playerListener) }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            player.removeListener(playerListener)
-            player.stop()
-            player.clearMediaItems()
-            player.release()
+            runCatching { player.removeListener(playerListener) }
         }
     }
 
     // Trigger on-demand synthesis for current episode and pre-warm next episode
-    LaunchedEffect(pagerState.settledPage, feedItems.size, currentFileReady) {
+    LaunchedEffect(safeSettledPage, feedItems.size, currentFileReady) {
         if (currentUriValid && !currentFileReady) {
             onEnsureEpisodeReady?.invoke(currentEpisode)
         }
-        feedItems.getOrNull(pagerState.settledPage + 1)?.let { nextEp ->
+        feedItems.getOrNull(safeSettledPage + 1)?.let { nextEp ->
             val nextPath = nextEp.videoUri.trim()
-            if (nextPath.startsWith("/") && nextPath !in readyVideoUris) {
+            val nextLocal = resolveLocalVideoFile(nextPath)
+            if (nextLocal != null && !isReadableLocalVideoFile(nextLocal) && nextPath !in readyVideoUris) {
                 onEnsureEpisodeReady?.invoke(nextEp)
             }
         }
@@ -268,38 +281,40 @@ fun VerticalPlayerScreen(
         onRecordWatch(currentEpisode.dramaId, currentEpisode.episodeNumber)
         val player = exoPlayer
         if (!currentUriValid) {
-            player?.stop()
-            player?.clearMediaItems()
+            runCatching { player?.stop() }
+            runCatching { player?.clearMediaItems() }
             playbackError = "视频地址无效或缺失，请重新生成片源"
-        } else if (currentLocalFile != null && (!currentLocalFile.exists() || currentLocalFile.length() <= 0L) &&
+        } else if (currentLocalFile != null && !isReadableLocalVideoFile(currentLocalFile) &&
             (currentEpisode.videoUri.trim() in readyVideoUris || onEnsureEpisodeReady == null)
         ) {
-            player?.stop()
-            player?.clearMediaItems()
+            runCatching { player?.stop() }
+            runCatching { player?.clearMediaItems() }
             playbackError = "本地成片文件不存在或已损坏"
         } else if (currentFileReady) {
             val localFile = currentLocalFile
-            if (localFile != null && (!localFile.exists() || localFile.length() <= 0L)) {
-                player?.stop()
-                player?.clearMediaItems()
+            if (localFile != null && !isReadableLocalVideoFile(localFile)) {
+                runCatching { player?.stop() }
+                runCatching { player?.clearMediaItems() }
                 playbackError = "本地成片文件不存在或已损坏"
             } else if (player == null) {
                 playbackError = "播放器初始化失败，请重试"
             } else {
                 val uri = buildPlayableMediaUri(currentEpisode.videoUri)
                 if (uri == null) {
-                    player.stop()
-                    player.clearMediaItems()
+                    runCatching { player.stop() }
+                    runCatching { player.clearMediaItems() }
                     playbackError = "视频地址无效或缺失，请重新生成片源"
                 } else {
-                    runCatching {
+                    try {
                         playbackError = null
                         player.setMediaItem(MediaItem.fromUri(uri))
                         player.setPlaybackSpeed(playbackSpeed)
                         player.prepare()
                         isPausedByUser = false
                         player.playWhenReady = true
-                    }.onFailure { err ->
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (err: Exception) {
                         playbackError = err.localizedMessage?.takeIf { it.isNotBlank() }
                             ?: "本地视频加载异常，请重试"
                     }
@@ -307,16 +322,22 @@ fun VerticalPlayerScreen(
             }
         } else {
             playbackError = null
-            player?.stop()
-            player?.clearMediaItems()
+            runCatching { player?.stop() }
+            runCatching { player?.clearMediaItems() }
         }
     }
 
     LaunchedEffect(exoPlayer) {
         val player = exoPlayer ?: return@LaunchedEffect
-        while (true) {
-            currentPosMs = player.currentPosition.coerceAtLeast(0L)
-            totalDurMs = player.duration.coerceAtLeast(1L)
+        while (isActive) {
+            try {
+                currentPosMs = player.currentPosition.coerceAtLeast(0L)
+                totalDurMs = player.duration.coerceAtLeast(1L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                break
+            }
             delay(250L)
         }
     }
@@ -339,10 +360,10 @@ fun VerticalPlayerScreen(
         ) { pageIdx ->
             val ep = feedItems.getOrNull(pageIdx) ?: return@VerticalPager
             val drama = dramaMap[ep.dramaId]
-            val isSettled = pagerState.settledPage == pageIdx
+            val isSettled = safeSettledPage == pageIdx
             val uriValid = isValidPlayableUri(ep.videoUri)
             val localFile = resolveLocalVideoFile(ep.videoUri)
-            val localFileAvailable = localFile == null || (localFile.exists() && localFile.length() > 0L)
+            val localFileAvailable = localFile == null || isReadableLocalVideoFile(localFile)
             val fileExists = uriValid && (localFile == null || localFileAvailable || ep.videoUri.trim() in readyVideoUris)
             val missingLocalImmediate = uriValid && localFile != null && !localFileAvailable &&
                 (ep.videoUri.trim() in readyVideoUris || onEnsureEpisodeReady == null)
@@ -364,7 +385,9 @@ fun VerticalPlayerScreen(
                             onTap = {
                                 if (isSettled && exoPlayer != null) {
                                     isPausedByUser = !isPausedByUser
-                                    if (isPausedByUser) exoPlayer.pause() else exoPlayer.play()
+                                    runCatching {
+                                        if (isPausedByUser) exoPlayer.pause() else exoPlayer.play()
+                                    }
                                 }
                             },
                             onDoubleTap = {
@@ -629,7 +652,7 @@ fun VerticalPlayerScreen(
                             val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
                             val next = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.size]
                             playbackSpeed = next
-                            exoPlayer?.setPlaybackSpeed(next)
+                            runCatching { exoPlayer?.setPlaybackSpeed(next) }
                         }
                     )
                     if (drama != null) {
@@ -665,12 +688,14 @@ fun VerticalPlayerScreen(
                         .navigationBarsPadding()
                         .padding(start = 14.dp, end = 78.dp, bottom = 14.dp)
                 ) {
+                    val safeEpNum = ep.episodeNumber.coerceAtLeast(1)
+                    val safeTotalEps = (drama?.totalEpisodes ?: 10).coerceAtLeast(safeEpNum)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "@${drama?.title ?: "黄果剧场"}",
+                            text = "@${drama?.title?.ifBlank { "黄果剧场" } ?: "黄果剧场"}",
                             color = Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -678,7 +703,7 @@ fun VerticalPlayerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "第${ep.episodeNumber}/${drama?.totalEpisodes ?: 10}集",
+                            text = "第${safeEpNum}/${safeTotalEps}集",
                             color = HuangguoColors.MangoGold,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -689,10 +714,10 @@ fun VerticalPlayerScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    val episodeTitleDisplay = if (ep.title.contains("第${ep.episodeNumber}集")) {
-                        ep.title
-                    } else {
-                        "第${ep.episodeNumber}集 · ${ep.title}"
+                    val episodeTitleDisplay = when {
+                        ep.title.isBlank() -> "第${safeEpNum}集"
+                        ep.title.contains("第${safeEpNum}集") -> ep.title
+                        else -> "第${safeEpNum}集 · ${ep.title}"
                     }
                     val episodeSubtitleLine = if (ep.synopsis.isNotBlank()) {
                         "$episodeTitleDisplay · ${ep.synopsis}"
@@ -735,10 +760,13 @@ fun VerticalPlayerScreen(
                         }
                         IconButton(
                             onClick = {
-                                if (danmakuDraft.isNotBlank()) {
-                                    onSendDanmaku(ep, danmakuDraft)
+                                val trimmed = danmakuDraft.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    onSendDanmaku(ep, trimmed)
                                     danmakuDraft = ""
                                     danmakuEnabled = true
+                                } else {
+                                    danmakuDraft = ""
                                 }
                             },
                             modifier = Modifier.size(26.dp)
@@ -746,7 +774,7 @@ fun VerticalPlayerScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "发送弹幕",
-                                tint = HuangguoColors.MangoGold,
+                                tint = if (danmakuDraft.isNotBlank()) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -762,8 +790,8 @@ fun VerticalPlayerScreen(
                             Slider(
                                 value = fraction,
                                 onValueChange = { frac ->
-                                    val seekTo = (frac * totalDurMs).toLong()
-                                    exoPlayer?.seekTo(seekTo)
+                                    val seekTo = (frac.coerceIn(0f, 1f) * totalDurMs).toLong().coerceIn(0L, totalDurMs)
+                                    runCatching { exoPlayer?.seekTo(seekTo) }
                                 },
                                 colors = SliderDefaults.colors(
                                     thumbColor = HuangguoColors.MangoGold,
@@ -840,7 +868,7 @@ fun VerticalPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 28.dp)
                 ) {
-                    items(dramaEpisodes, key = { it.id }) { item ->
+                    itemsIndexed(dramaEpisodes, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
                         val active = item.id == currentEpisode.id
                         Row(
                             modifier = Modifier
@@ -854,8 +882,15 @@ fun VerticalPlayerScreen(
                                 )
                                 .clickable {
                                     val targetIdx = feedItems.indexOfFirst { it.id == item.id }
-                                    if (targetIdx >= 0) {
-                                        scope.launch { pagerState.scrollToPage(targetIdx) }
+                                    if (targetIdx in feedItems.indices) {
+                                        scope.launch {
+                                            try {
+                                                pagerState.scrollToPage(targetIdx.coerceIn(0, feedItems.lastIndex))
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                            }
+                                        }
                                     }
                                     showEpisodeSheet = false
                                 }
@@ -924,6 +959,32 @@ private fun PlayerActionIcon(
     }
 }
 
+internal fun resolveInitialPageIndex(
+    feedItems: List<TheaterEpisodeItem>,
+    initialDramaId: String?,
+    initialEpisodeNumber: Int?,
+    initialEpisodeIndex: Int? = null
+): Int {
+    if (feedItems.isEmpty()) return 0
+    if (initialEpisodeIndex != null) {
+        return initialEpisodeIndex.coerceIn(0, feedItems.lastIndex)
+    }
+    if (initialEpisodeNumber != null && initialEpisodeNumber > 0) {
+        val matched = if (initialDramaId != null) {
+            feedItems.indexOfFirst { it.dramaId == initialDramaId && it.episodeNumber == initialEpisodeNumber }
+        } else {
+            feedItems.indexOfFirst { it.episodeNumber == initialEpisodeNumber }
+        }
+        if (matched >= 0) {
+            return matched.coerceIn(0, feedItems.lastIndex)
+        }
+    }
+    return 0
+}
+
+private fun isReadableLocalVideoFile(file: File?): Boolean =
+    file != null && file.isFile && file.exists() && file.length() > 0L
+
 internal fun resolveLocalVideoFile(uri: String): File? {
     val trimmed = uri.trim()
     return when {
@@ -950,16 +1011,23 @@ internal fun isValidPlayableUri(uri: String): Boolean {
     val trimmed = uri.trim()
     if (trimmed.isEmpty()) return false
     if (trimmed.startsWith("/")) return trimmed.length > 1
-    return trimmed.startsWith("http://", ignoreCase = true) ||
+    if (trimmed.startsWith("file://", ignoreCase = true)) {
+        return resolveLocalVideoFile(trimmed) != null
+    }
+    val hasValidScheme = trimmed.startsWith("http://", ignoreCase = true) ||
         trimmed.startsWith("https://", ignoreCase = true) ||
         trimmed.startsWith("content://", ignoreCase = true) ||
-        trimmed.startsWith("file://", ignoreCase = true) ||
         trimmed.startsWith("android.resource://", ignoreCase = true)
+    if (!hasValidScheme) return false
+    return trimmed.substringAfter("://", "").isNotBlank()
 }
 
-private fun formatCount(count: Int): String = when {
-    count >= 10000 -> String.format(Locale.US, "%.1f万", count / 10000f)
-    else -> count.toString()
+private fun formatCount(count: Int): String {
+    val safe = count.coerceAtLeast(0)
+    return when {
+        safe >= 10000 -> String.format(Locale.US, "%.1f万", safe / 10000f)
+        else -> safe.toString()
+    }
 }
 
 private fun formatTime(ms: Long): String {

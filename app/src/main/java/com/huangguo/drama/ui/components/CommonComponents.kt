@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.components
 
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,10 +15,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,16 +42,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.ui.theme.HuangguoColors
+import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -91,6 +94,34 @@ fun MangoGradientButton(
     }
 }
 
+internal fun resolveValidCoverModel(coverUri: String?): Any? {
+    val trimmed = coverUri?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return when {
+        trimmed.startsWith("/") -> {
+            val file = File(trimmed)
+            if (file.isFile && file.exists() && file.length() > 0L) file else null
+        }
+
+        trimmed.startsWith("file://", ignoreCase = true) -> {
+            val path = runCatching { Uri.parse(trimmed).path }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: return null
+            val file = File(path)
+            if (file.isFile && file.exists() && file.length() > 0L) file else null
+        }
+
+        trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("android.resource://", ignoreCase = true) -> {
+            val remainder = trimmed.substringAfter("://", "")
+            if (remainder.isNotBlank()) trimmed else null
+        }
+
+        else -> null
+    }
+}
+
 @Composable
 fun DramaPosterArtwork(
     title: String,
@@ -103,10 +134,17 @@ fun DramaPosterArtwork(
     isUserCreated: Boolean = false,
     isFollowed: Boolean = false,
     onToggleFollow: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    coverUri: String? = null
 ) {
-    val startCol = Color(colorStart)
-    val endCol = Color(colorEnd)
+    val startCol = if (colorStart == 0L) HuangguoColors.MangoGold else Color(colorStart)
+    val endCol = if (colorEnd == 0L) HuangguoColors.FlameOrange else Color(colorEnd)
+    val validCoverModel = remember(coverUri) { resolveValidCoverModel(coverUri) }
+    val safeTitle = title.ifBlank { "未命名短剧" }
+    val safeModelBadge = modelBadge.ifBlank { "AI短剧" }
+    val safeRating = if (rating.isFinite()) rating.coerceIn(0f, 10f) else 0f
+    val ratingText = String.format(Locale.US, "%.1f分", safeRating)
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
@@ -121,7 +159,7 @@ fun DramaPosterArtwork(
             )
             .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(14.dp))
     ) {
-        // Stylized cinema silhouette & spotlight artwork
+        // Stylized cinema silhouette & spotlight artwork (always serves as fallback backdrop)
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
@@ -146,6 +184,15 @@ fun DramaPosterArtwork(
             )
         }
 
+        if (validCoverModel != null) {
+            AsyncImage(
+                model = validCoverModel,
+                contentDescription = safeTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // Bottom dark scrim
         Box(
             modifier = Modifier
@@ -162,7 +209,7 @@ fun DramaPosterArtwork(
             verticalAlignment = Alignment.CenterVertically
         ) {
             when {
-                rankNumber != null && rankNumber <= 3 -> {
+                rankNumber != null && rankNumber in 1..3 -> {
                     val rankColor = when (rankNumber) {
                         1 -> HuangguoColors.MangoGold
                         2 -> Color(0xFFE2E8F0)
@@ -268,7 +315,7 @@ fun DramaPosterArtwork(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = modelBadge,
+                    text = safeModelBadge,
                     color = HuangguoColors.MangoGold,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -280,7 +327,7 @@ fun DramaPosterArtwork(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
                 Text(
-                    text = "${rating}分",
+                    text = ratingText,
                     color = Color(0xFFFDE68A),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -288,7 +335,7 @@ fun DramaPosterArtwork(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = title,
+                text = safeTitle,
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -301,7 +348,8 @@ fun DramaPosterArtwork(
                 text = episodeLabel,
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.sp,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -309,11 +357,12 @@ fun DramaPosterArtwork(
 
 @Composable
 fun ShotStatusBadge(status: ShotStatus, progressPercent: Int) {
+    val clampedProgress = progressPercent.coerceIn(0, 100)
     val (bg, fg, label) = when (status) {
         ShotStatus.DRAFT -> Triple(Color(0xFF232838), HuangguoColors.TextSecondary, "待生成")
         ShotStatus.QUEUED -> Triple(Color(0xFF1E293B), HuangguoColors.SkyProcessing, "排队中")
         ShotStatus.SUBMITTING -> Triple(Color(0xFF0C4A6E), HuangguoColors.SkyProcessing, "提交任务")
-        ShotStatus.POLLING -> Triple(Color(0xFF0C4A6E), HuangguoColors.SkyProcessing, "渲染中 ${progressPercent}%")
+        ShotStatus.POLLING -> Triple(Color(0xFF0C4A6E), HuangguoColors.SkyProcessing, "渲染中 ${clampedProgress}%")
         ShotStatus.DOWNLOADING -> Triple(Color(0xFF1E3A8A), HuangguoColors.SkyProcessing, "下载成片")
         ShotStatus.COMPLETED -> Triple(Color(0xFF064E3B), HuangguoColors.EmeraldDone, "已成片")
         ShotStatus.FAILED -> Triple(Color(0xFF7F1D1D), Color(0xFFFCA5A5), "失败")
@@ -336,7 +385,10 @@ fun DanmakuOverlay(
     enabled: Boolean,
     modifier: Modifier = Modifier
 ) {
-    if (!enabled || comments.isEmpty()) return
+    val validComments = remember(comments) {
+        comments.filter { it.text.isNotBlank() }.take(8)
+    }
+    if (!enabled || validComments.isEmpty()) return
     val infiniteTransition = rememberInfiniteTransition(label = "danmaku")
     val phase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -349,15 +401,16 @@ fun DanmakuOverlay(
     )
     BoxWithConstraints(modifier = modifier) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        comments.take(8).forEachIndexed { index, item ->
+        validComments.forEachIndexed { index, item ->
             val track = index % 3
             val stagger = (index * 0.19f) % 1f
             val localProgress = (phase + stagger) % 1f
             val xPx = widthPx * (1.05f - localProgress * 1.95f)
             val yDp = (track * 30).dp
+            val textColor = if (item.colorHex == 0L) Color.White else Color(item.colorHex)
             Text(
-                text = item.text,
-                color = Color(item.colorHex),
+                text = item.text.trim(),
+                color = textColor,
                 fontSize = if (item.isHighlight) 13.sp else 12.sp,
                 fontWeight = if (item.isHighlight) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,

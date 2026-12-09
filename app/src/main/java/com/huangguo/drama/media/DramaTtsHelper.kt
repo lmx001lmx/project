@@ -5,6 +5,8 @@ import android.speech.tts.TextToSpeech
 import java.util.Locale
 
 class DramaTtsHelper(context: Context) {
+    private val lock = Any()
+
     @Volatile
     private var tts: TextToSpeech? = null
     @Volatile
@@ -12,38 +14,84 @@ class DramaTtsHelper(context: Context) {
     @Volatile
     private var isReleased = false
 
+    private var pendingInitStatus: Int? = null
+
     init {
+        val appContext = context.applicationContext ?: context
         runCatching {
-            val engine = TextToSpeech(context.applicationContext) { status ->
-                if (isReleased) {
-                    isReady = false
-                    runCatching { tts?.shutdown() }
-                    tts = null
+            val engine = TextToSpeech(appContext) { status ->
+                val instanceToConfigure: TextToSpeech?
+                val instanceToShutdown: TextToSpeech?
+                synchronized(lock) {
+                    if (isReleased) {
+                        isReady = false
+                        instanceToConfigure = null
+                        instanceToShutdown = tts
+                        tts = null
+                    } else {
+                        val current = tts
+                        if (current == null) {
+                            // OnInitListener 在构造返回前同步触发，先缓存状态待赋值后处理
+                            pendingInitStatus = status
+                            instanceToConfigure = null
+                            instanceToShutdown = null
+                        } else {
+                            instanceToConfigure = current
+                            instanceToShutdown = null
+                        }
+                    }
+                }
+                if (instanceToShutdown != null) {
+                    shutdownQuietly(instanceToShutdown)
                     return@TextToSpeech
                 }
-                if (status == TextToSpeech.SUCCESS) {
-                    val instance = tts
-                    if (instance != null) {
-                        var res = instance.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            res = instance.setLanguage(Locale.CHINESE)
-                        }
-                        isReady = !isReleased &&
-                            res != TextToSpeech.LANG_MISSING_DATA &&
-                            res != TextToSpeech.LANG_NOT_SUPPORTED
-                    }
-                } else {
-                    isReady = false
+                if (instanceToConfigure != null) {
+                    applyInitStatus(instanceToConfigure, status)
                 }
             }
-            if (isReleased) {
-                runCatching { engine.shutdown() }
-            } else {
-                tts = engine
+
+            var bufferedStatus: Int? = null
+            var shouldShutdown = false
+            synchronized(lock) {
+                if (isReleased) {
+                    shouldShutdown = true
+                } else {
+                    tts = engine
+                    bufferedStatus = pendingInitStatus
+                    pendingInitStatus = null
+                }
+            }
+            if (shouldShutdown) {
+                shutdownQuietly(engine)
+            } else if (bufferedStatus != null) {
+                applyInitStatus(engine, bufferedStatus!!)
             }
         }.onFailure {
-            isReady = false
-            tts = null
+            synchronized(lock) {
+                isReady = false
+                pendingInitStatus = null
+                tts = null
+            }
+        }
+    }
+
+    private fun applyInitStatus(engine: TextToSpeech, status: Int) {
+        if (status != TextToSpeech.SUCCESS) {
+            synchronized(lock) {
+                isReady = false
+            }
+            return
+        }
+        val languageSupported = runCatching {
+            var res = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                res = engine.setLanguage(Locale.CHINESE)
+            }
+            res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+        }.getOrDefault(false)
+
+        synchronized(lock) {
+            isReady = !isReleased && tts === engine && languageSupported
         }
     }
 
@@ -51,36 +99,59 @@ class DramaTtsHelper(context: Context) {
         if (isReleased || !isReady || text.isBlank()) return
         val cleaned = cleanDialogueText(text)
         if (cleaned.isEmpty()) return
+
+        val instance = synchronized(lock) {
+            if (isReleased || !isReady) null else tts
+        } ?: return
+
         val maxLen = runCatching { TextToSpeech.getMaxSpeechInputLength() }
             .getOrDefault(DEFAULT_MAX_SPEECH_LENGTH)
             .coerceAtLeast(1)
         val safeText = if (cleaned.length > maxLen) cleaned.take(maxLen) else cleaned
         runCatching {
-            tts?.speak(safeText, TextToSpeech.QUEUE_FLUSH, null, "shot_${System.currentTimeMillis()}")
+            instance.speak(safeText, TextToSpeech.QUEUE_FLUSH, null, "shot_${System.currentTimeMillis()}")
         }
     }
 
     fun stop() {
+        val instance = synchronized(lock) {
+            if (isReleased) null else tts
+        } ?: return
         runCatching {
-            tts?.stop()
+            instance.stop()
         }
     }
 
     fun release() {
-        isReleased = true
-        isReady = false
-        val instance = tts
-        tts = null
-        runCatching {
-            instance?.stop()
-            instance?.shutdown()
+        val instance: TextToSpeech?
+        synchronized(lock) {
+            isReleased = true
+            isReady = false
+            pendingInitStatus = null
+            instance = tts
+            tts = null
+        }
+        if (instance != null) {
+            shutdownQuietly(instance)
         }
     }
 
+    private fun shutdownQuietly(instance: TextToSpeech) {
+        runCatching { instance.stop() }
+        runCatching { instance.shutdown() }
+    }
+
     internal fun cleanDialogueText(text: String): String =
-        text.replace("「", "").replace("」", "").trim()
+        text
+            .replace(INVISIBLE_CHARS_REGEX, "")
+            .replace("「", "")
+            .replace("」", "")
+            .replace(UNICODE_WHITESPACE_REGEX, " ")
+            .trim()
 
     companion object {
         private const val DEFAULT_MAX_SPEECH_LENGTH = 4000
+        private val INVISIBLE_CHARS_REGEX = Regex("[\u200B-\u200D\uFEFF]")
+        private val UNICODE_WHITESPACE_REGEX = Regex("[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+")
     }
 }

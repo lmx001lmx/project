@@ -292,7 +292,8 @@ object DramaPacingDoctor {
     }
 
     private fun <T> pickAlternate(candidates: List<T>, avoid: T, seedIndex: Int): T {
-        val start = seedIndex % candidates.size
+        if (candidates.isEmpty()) return avoid
+        val start = Math.floorMod(seedIndex, candidates.size)
         for (offset in candidates.indices) {
             val candidate = candidates[(start + offset) % candidates.size]
             if (candidate != avoid) return candidate

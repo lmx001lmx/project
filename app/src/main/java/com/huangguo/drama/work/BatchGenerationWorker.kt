@@ -24,22 +24,36 @@ class BatchGenerationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val episodeId = inputData.getString(KEY_EPISODE_ID)
-        val repository = runCatching { (applicationContext as? HuangguoApp)?.repository }.getOrNull()
+        val cleanEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim()?.takeIf { it.isNotEmpty() }
             ?: return Result.failure(
-                workDataOf(KEY_ERROR_MESSAGE to "app_not_initialized")
+                workDataOf(KEY_ERROR_MESSAGE to "missing_episode_id")
             )
 
-        val mode = inputData.getString(KEY_MODE)?.trim().orEmpty().ifBlank { MODE_SHOTS_ONLY }
+        val mode = resolveWorkMode(inputData.getString(KEY_MODE))
+            ?: return Result.failure(
+                workDataOf(
+                    KEY_EPISODE_ID to cleanEpisodeId,
+                    KEY_ERROR_MESSAGE to "invalid_work_mode"
+                )
+            )
+
+        val repository = (applicationContext as? HuangguoApp)?.getRepositoryOrNull()
+            ?: return Result.failure(
+                workDataOf(
+                    KEY_EPISODE_ID to cleanEpisodeId,
+                    KEY_ERROR_MESSAGE to "app_not_initialized"
+                )
+            )
+
         if (mode == MODE_AUTO_PRODUCE_EPISODE) {
             val burnSubtitles = inputData.getBoolean(KEY_BURN_SUBTITLES, true)
             val enableLipSync = inputData.getBoolean(KEY_ENABLE_LIP_SYNC, false)
             return executeAutoProduceWork(
-                episodeId = episodeId,
+                episodeId = cleanEpisodeId,
                 burnSubtitles = burnSubtitles,
                 enableLipSync = enableLipSync,
                 runAttemptCount = runAttemptCount,
-                onProgress = { progress -> setProgressAsync(progress) },
+                onProgress = { progress -> setProgress(progress) },
                 producer = { id, burn, lipSync, reportStepProgress ->
                     repository.produceEpisodeAuto(
                         episodeId = id,
@@ -61,7 +75,7 @@ class BatchGenerationWorker(
         }
 
         return executeBatchWork(
-            episodeId = episodeId,
+            episodeId = cleanEpisodeId,
             runAttemptCount = runAttemptCount,
             onProgress = { progress -> setProgress(progress) },
             generator = { id -> repository.generateAllShotsInEpisode(id) }
@@ -85,6 +99,15 @@ class BatchGenerationWorker(
         const val STAGE_COMPLETED = "completed"
         internal const val MAX_RETRY_ATTEMPTS = 2
 
+        internal fun resolveWorkMode(rawMode: String?): String? {
+            val normalized = rawMode?.trim().orEmpty()
+            return when {
+                normalized.isEmpty() || normalized == MODE_SHOTS_ONLY -> MODE_SHOTS_ONLY
+                normalized == MODE_AUTO_PRODUCE_EPISODE -> MODE_AUTO_PRODUCE_EPISODE
+                else -> null
+            }
+        }
+
         internal suspend fun executeBatchWork(
             episodeId: String?,
             runAttemptCount: Int,
@@ -95,6 +118,7 @@ class BatchGenerationWorker(
                 ?: return Result.failure(
                     workDataOf(KEY_ERROR_MESSAGE to "missing_episode_id")
                 )
+            val safeAttemptCount = runAttemptCount.coerceAtLeast(0)
 
             return try {
                 onProgress(
@@ -104,10 +128,12 @@ class BatchGenerationWorker(
                     )
                 )
 
-                val (ok, fail) = generator(cleanEpisodeId)
+                val (rawOk, rawFail) = generator(cleanEpisodeId)
+                val ok = rawOk.coerceAtLeast(0)
+                val fail = rawFail.coerceAtLeast(0)
 
                 if (ok == 0 && fail > 0) {
-                    if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
@@ -132,7 +158,7 @@ class BatchGenerationWorker(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                     Result.retry()
                 } else {
                     Result.failure(
@@ -162,12 +188,19 @@ class BatchGenerationWorker(
                 ?: return Result.failure(
                     workDataOf(KEY_ERROR_MESSAGE to "missing_episode_id")
                 )
+            val safeAttemptCount = runAttemptCount.coerceAtLeast(0)
 
             val progressChannel = Channel<Data>(Channel.UNLIMITED)
             return coroutineScope {
                 val progressJob = launch {
                     for (data in progressChannel) {
-                        onProgress(data)
+                        try {
+                            onProgress(data)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // 进度上报异常不阻断主生产链路
+                        }
                     }
                 }
                 try {
@@ -198,10 +231,10 @@ class BatchGenerationWorker(
 
                     val err = result.exceptionOrNull()
                     if (err != null) {
-                        if (err is CancellationException) {
+                        if (err is CancellationException || err is Error) {
                             throw err
                         }
-                        return@coroutineScope if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
@@ -215,15 +248,17 @@ class BatchGenerationWorker(
 
                     val summary = result.getOrThrow()
                     val exportedPath = summary.exportedVideoPath?.trim().orEmpty()
-                    if (exportedPath.isBlank() || (summary.videosSucceeded == 0 && summary.videosFailed > 0)) {
-                        return@coroutineScope if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val okCount = summary.videosSucceeded.coerceAtLeast(0)
+                    val failCount = summary.videosFailed.coerceAtLeast(0)
+                    if (exportedPath.isBlank() || (okCount == 0 && failCount > 0)) {
+                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
                                 workDataOf(
                                     KEY_EPISODE_ID to cleanEpisodeId,
-                                    KEY_OK_COUNT to summary.videosSucceeded,
-                                    KEY_FAIL_COUNT to summary.videosFailed,
+                                    KEY_OK_COUNT to okCount,
+                                    KEY_FAIL_COUNT to failCount,
                                     KEY_ERROR_MESSAGE to "auto_produce_no_exported_video"
                                 )
                             )
@@ -235,18 +270,19 @@ class BatchGenerationWorker(
                             KEY_EPISODE_ID to cleanEpisodeId,
                             KEY_STAGE to STAGE_COMPLETED,
                             KEY_PROGRESS_PERCENT to 100,
-                            KEY_OK_COUNT to summary.videosSucceeded,
-                            KEY_FAIL_COUNT to summary.videosFailed,
+                            KEY_OK_COUNT to okCount,
+                            KEY_FAIL_COUNT to failCount,
                             KEY_EXPORTED_PATH to exportedPath
                         )
                     )
                 } catch (e: CancellationException) {
                     progressChannel.close()
+                    progressJob.cancel(e)
                     throw e
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
@@ -256,6 +292,8 @@ class BatchGenerationWorker(
                             )
                         )
                     }
+                } finally {
+                    progressChannel.close()
                 }
             }
         }

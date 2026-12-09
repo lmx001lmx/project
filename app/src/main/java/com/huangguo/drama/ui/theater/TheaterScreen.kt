@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,7 +56,9 @@ import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.ui.components.DramaPosterArtwork
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun TheaterScreen(
@@ -93,7 +96,7 @@ fun TheaterScreen(
 
     val heroDramas = remember(dramas) { dramas.take(4) }
     val rankingDramas = remember(dramas) {
-        dramas.filter { it.rankNumber != null }.sortedBy { it.rankNumber }
+        dramas.filter { (it.rankNumber ?: 0) > 0 }.sortedBy { it.rankNumber }
     }
 
     LazyColumn(
@@ -348,7 +351,7 @@ fun TheaterScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(rankingDramas, key = { "rank_${it.id}" }) { drama ->
+                        itemsIndexed(rankingDramas, key = { idx, drama -> "rank_${drama.id}_$idx" }) { _, drama ->
                             Column(
                                 modifier = Modifier
                                     .width(126.dp)
@@ -357,7 +360,7 @@ fun TheaterScreen(
                                 DramaPosterArtwork(
                                     title = drama.title,
                                     modelBadge = drama.modelBadge,
-                                    episodeLabel = drama.hotScoreLabel,
+                                    episodeLabel = drama.hotScoreLabel.ifBlank { "热播中" },
                                     rating = drama.rating,
                                     colorStart = drama.coverPaletteStart,
                                     colorEnd = drama.coverPaletteEnd,
@@ -418,15 +421,37 @@ fun TheaterScreen(
                         fontSize = 12.sp
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    MangoGradientButton(
-                        text = "立即前往工作台",
-                        onClick = onGoToWorkbench
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (searchQuery.isNotBlank() || selectedGenre != DramaGenre.ALL) {
+                            Text(
+                                text = "重置筛选",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        searchQuery = ""
+                                        selectedGenre = DramaGenre.ALL
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                            )
+                        }
+                        MangoGradientButton(
+                            text = "立即前往工作台",
+                            onClick = onGoToWorkbench
+                        )
+                    }
                 }
             }
         } else {
             val rows = filteredDramas.chunked(2)
-            items(rows, key = { pair -> pair.joinToString("_") { it.id } }) { pair ->
+            itemsIndexed(rows, key = { rowIdx, pair -> "row_${rowIdx}_${pair.joinToString("_") { it.id }}" }) { _, pair ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -434,6 +459,8 @@ fun TheaterScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     pair.forEach { drama ->
+                        val safeUpdated = drama.updatedEpisodes.coerceAtLeast(0)
+                        val safeTotal = drama.totalEpisodes.coerceAtLeast(safeUpdated)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -449,7 +476,7 @@ fun TheaterScreen(
                             DramaPosterArtwork(
                                 title = drama.title,
                                 modelBadge = drama.modelBadge,
-                                episodeLabel = "更新至${drama.updatedEpisodes}集 / 共${drama.totalEpisodes}集",
+                                episodeLabel = "更新至${safeUpdated}集 / 共${safeTotal}集",
                                 rating = drama.rating,
                                 colorStart = drama.coverPaletteStart,
                                 colorEnd = drama.coverPaletteEnd,
@@ -479,7 +506,7 @@ fun TheaterScreen(
                                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
-                                        if (drama.updatedEpisodes > 0) {
+                                        if (safeUpdated > 0) {
                                             Text(
                                                 text = "已出片",
                                                 color = Color(0xFF86EFAC),
@@ -495,7 +522,7 @@ fun TheaterScreen(
                                     }
                                 }
                                 Text(
-                                    text = drama.subtitle,
+                                    text = drama.subtitle.ifBlank { drama.genre.label },
                                     color = HuangguoColors.TextSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 2,
@@ -554,13 +581,19 @@ private fun HeroFeaturedCarousel(
     onPlay: (TheaterDramaItem) -> Unit,
     onRemix: (TheaterDramaItem) -> Unit
 ) {
+    if (items.isEmpty()) return
     val pagerState = rememberPagerState(pageCount = { items.size })
     LaunchedEffect(items.size) {
         if (items.size > 1) {
-            while (true) {
+            while (isActive) {
                 delay(4500L)
                 val next = (pagerState.currentPage + 1) % items.size
-                pagerState.animateScrollToPage(next)
+                try {
+                    pagerState.animateScrollToPage(next)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -572,6 +605,12 @@ private fun HeroFeaturedCarousel(
             pageSpacing = 12.dp
         ) { page ->
             val item = items.getOrNull(page) ?: return@HorizontalPager
+            val startCol = if (item.coverPaletteStart == 0L) HuangguoColors.MangoGold else Color(item.coverPaletteStart)
+            val endCol = if (item.coverPaletteEnd == 0L) HuangguoColors.FlameOrange else Color(item.coverPaletteEnd)
+            val heroMetaLabel = listOf(item.modelBadge, item.hotScoreLabel)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+                .ifBlank { "AI短剧" }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -580,8 +619,8 @@ private fun HeroFeaturedCarousel(
                     .background(
                         Brush.linearGradient(
                             colors = listOf(
-                                Color(item.coverPaletteStart).copy(alpha = 0.8f),
-                                Color(item.coverPaletteEnd).copy(alpha = 0.9f),
+                                startCol.copy(alpha = 0.8f),
+                                endCol.copy(alpha = 0.9f),
                                 Color(0xFF0E1018)
                             )
                         )
@@ -609,7 +648,7 @@ private fun HeroFeaturedCarousel(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                         Text(
-                            text = "${item.modelBadge} · ${item.hotScoreLabel}",
+                            text = heroMetaLabel,
                             color = Color(0xFFFDE68A),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -635,7 +674,7 @@ private fun HeroFeaturedCarousel(
 
                     Column {
                         Text(
-                            text = item.title,
+                            text = item.title.ifBlank { "未命名短剧" },
                             color = Color.White,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -644,7 +683,7 @@ private fun HeroFeaturedCarousel(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = item.subtitle,
+                            text = item.subtitle.ifBlank { item.genre.label },
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 12.sp,
                             maxLines = 2,

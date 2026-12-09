@@ -51,6 +51,9 @@ class HuangguoApp : Application() {
     lateinit var ttsHelper: DramaTtsHelper
         private set
 
+    internal fun getRepositoryOrNull(): DramaRepository? =
+        if (::repository.isInitialized) repository else null
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -118,6 +121,9 @@ class HuangguoApp : Application() {
             jianyingExporter = jianyingExporter,
             keyframesDir = keyframesDir
         )
+        if (::ttsHelper.isInitialized) {
+            runCatching { ttsHelper.release() }
+        }
         ttsHelper = DramaTtsHelper(this)
 
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
@@ -126,15 +132,15 @@ class HuangguoApp : Application() {
                     repository.initializeSeedAndMedia()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (t: Throwable) {
-                    Log.e(TAG, "Failed to initialize seed data and media", t)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to initialize seed data and media", e)
                 }
             }
         }
     }
 
     override fun onTerminate() {
-        appScope.cancel()
+        runCatching { appScope.cancel() }
         if (::ttsHelper.isInitialized) {
             runCatching { ttsHelper.release() }
         }

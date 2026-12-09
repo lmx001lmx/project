@@ -23,7 +23,7 @@ class AndroidKeystoreCipher(
     private val keyLock = Any()
 
     override fun encrypt(plainText: String): String {
-        if (plainText.isEmpty()) return ""
+        if (plainText.isBlank()) return ""
         val primaryAttempt = runCatching { encryptWithKeystore(plainText, forceRegenerateKey = false) }
         if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
 
@@ -41,11 +41,14 @@ class AndroidKeystoreCipher(
     }
 
     override fun decrypt(cipherText: String): String {
-        if (cipherText.isEmpty()) return ""
+        if (cipherText.isBlank()) return ""
+        val normalized = cipherText.trim()
         return when {
-            cipherText.startsWith(PREFIX_ENC) -> runCatching {
-                val payload = Base64.decode(cipherText.removePrefix(PREFIX_ENC), Base64.NO_WRAP)
-                if (payload.size <= IV_SIZE) return ""
+            normalized.startsWith(PREFIX_ENC) -> runCatching {
+                val encoded = normalized.removePrefix(PREFIX_ENC)
+                if (encoded.isBlank()) return ""
+                val payload = Base64.decode(encoded, Base64.NO_WRAP)
+                if (payload.size < IV_SIZE + TAG_BYTES) return ""
                 val iv = payload.copyOfRange(0, IV_SIZE)
                 val encrypted = payload.copyOfRange(IV_SIZE, payload.size)
                 val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -53,13 +56,17 @@ class AndroidKeystoreCipher(
                 String(cipher.doFinal(encrypted), Charsets.UTF_8)
             }.getOrDefault("")
 
-            cipherText.startsWith(PREFIX_PLAIN) -> {
+            normalized.startsWith(PREFIX_PLAIN) -> {
                 if (!allowPlaintextFallback) return ""
                 runCatching {
-                    val bytes = Base64.decode(cipherText.removePrefix(PREFIX_PLAIN), Base64.NO_WRAP)
+                    val encoded = normalized.removePrefix(PREFIX_PLAIN)
+                    if (encoded.isBlank()) return ""
+                    val bytes = Base64.decode(encoded, Base64.NO_WRAP)
                     String(bytes, Charsets.UTF_8)
                 }.getOrDefault("")
             }
+
+            UNKNOWN_VERSION_PREFIX_REGEX.matches(normalized) -> ""
 
             else -> cipherText
         }
@@ -70,6 +77,7 @@ class AndroidKeystoreCipher(
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
+        require(iv != null && iv.size == IV_SIZE) { "Invalid AES-GCM IV size: ${iv?.size ?: 0}" }
         val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(iv.size + encrypted.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
@@ -113,8 +121,10 @@ class AndroidKeystoreCipher(
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_SIZE = 12
         private const val TAG_BITS = 128
+        private const val TAG_BYTES = TAG_BITS / 8
         private const val PREFIX_ENC = "enc_v1:"
         private const val PREFIX_PLAIN = "b64_v1:"
+        private val UNKNOWN_VERSION_PREFIX_REGEX = Regex("^(enc|b64)_v\\d+:.*", RegexOption.DOT_MATCHES_ALL)
 
         private fun isRobolectricTestEnv(): Boolean {
             val fp = runCatching { Build.FINGERPRINT }.getOrNull().orEmpty()

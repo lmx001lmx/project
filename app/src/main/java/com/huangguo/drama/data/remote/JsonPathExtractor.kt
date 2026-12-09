@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.util.Locale
 
 object JsonPathExtractor {
 
@@ -13,7 +14,7 @@ object JsonPathExtractor {
     private val placeholderRegex = Regex("\\{\\{([a-zA-Z0-9_]+)\\}\\}")
 
     fun parseOrNull(raw: String): JsonElement? =
-        runCatching { json.parseToJsonElement(raw) }.getOrNull()
+        if (raw.isBlank()) null else runCatching { json.parseToJsonElement(raw) }.getOrNull()
 
     /**
      * Resolves dot & array bracket paths such as:
@@ -26,6 +27,7 @@ object JsonPathExtractor {
     fun extractString(root: JsonElement?, path: String): String {
         if (root == null || path.isBlank()) return ""
         var normalized = path.trim()
+        if (normalized == "$") return ""
         if (normalized.startsWith("$.")) {
             normalized = normalized.removePrefix("$.")
         } else if (normalized.startsWith("$[")) {
@@ -40,16 +42,26 @@ object JsonPathExtractor {
             if (segment.isEmpty()) return ""
             if (current == null) return ""
             val bracketIdx = segment.indexOf('[')
-            if (bracketIdx >= 0 && segment.endsWith(']')) {
-                val field = segment.substring(0, bracketIdx)
-                val indexStr = segment.substring(bracketIdx + 1, segment.length - 1)
-                val index = indexStr.toIntOrNull() ?: return ""
+            if (bracketIdx >= 0) {
+                if (!segment.endsWith(']')) return ""
+                val field = segment.substring(0, bracketIdx).trim()
                 if (field.isNotEmpty()) {
                     current = (current as? JsonObject)?.get(field) ?: return ""
                 }
-                val arr = current as? JsonArray ?: return ""
-                current = arr.getOrNull(index)
+                var pos = bracketIdx
+                while (pos < segment.length) {
+                    if (segment[pos] != '[') return ""
+                    val closeIdx = segment.indexOf(']', pos + 1)
+                    if (closeIdx < 0) return ""
+                    val indexStr = segment.substring(pos + 1, closeIdx).trim()
+                    val index = indexStr.toIntOrNull() ?: return ""
+                    if (index < 0) return ""
+                    val arr = current as? JsonArray ?: return ""
+                    current = arr.getOrNull(index) ?: return ""
+                    pos = closeIdx + 1
+                }
             } else {
+                if (segment.contains(']')) return ""
                 current = (current as? JsonObject)?.get(segment)
             }
         }
@@ -83,7 +95,7 @@ object JsonPathExtractor {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 else -> if (ch.code < 0x20) {
-                    sb.append(String.format("\\u%04x", ch.code))
+                    sb.append(String.format(Locale.US, "\\u%04x", ch.code))
                 } else {
                     sb.append(ch)
                 }

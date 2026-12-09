@@ -13,6 +13,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -39,18 +40,18 @@ data class GeneratedSceneItem(
 data class GeneratedStoryboardBundle(
     val characters: List<GeneratedCharacterItem> = emptyList(),
     val scenes: List<GeneratedSceneItem> = emptyList(),
-    val episodes: List<GeneratedEpisodeItem>,
+    val episodes: List<GeneratedEpisodeItem> = emptyList(),
     val storyMemorySummary: String = ""
 )
 
 @Serializable
 data class GeneratedEpisodeItem(
-    val episodeNumber: Int,
-    val title: String,
-    val synopsis: String,
+    val episodeNumber: Int = 0,
+    val title: String = "",
+    val synopsis: String = "",
     val hookEnding: String = "",
     val storyMemorySummary: String = "",
-    val shots: List<GeneratedShotItem>
+    val shots: List<GeneratedShotItem> = emptyList()
 )
 
 @Serializable
@@ -59,8 +60,8 @@ data class GeneratedShotItem(
     val camera: String = "PUSH_IN",
     val characterName: String = "",
     val sceneName: String = "",
-    val visualPrompt: String,
-    val dialogue: String,
+    val visualPrompt: String = "",
+    val dialogue: String = "",
     val emotionMood: String = "强反转",
     val durationSeconds: Int = 5
 )
@@ -237,12 +238,14 @@ class LlmScriptGenerator(
             } else {
                 "核心创意/梗概：$premise"
             }
+            val safeEpisodeCount = episodeCount.coerceIn(1, 6)
+            val safeShotsPerEpisode = shotsPerEpisode.coerceIn(1, 12)
             val userPrompt = """
                 剧名：《$title》
                 题材：${genre.label}
                 $premiseSection
                 已有角色参考：$charSummary
-                ${memoryBlock}请提取角色库与场景库，并生成 $episodeCount 集，每集 $shotsPerEpisode 个连续镜头分镜（每个镜头务必填写 sceneName 与 characterName）。
+                ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 集，每集 $safeShotsPerEpisode 个连续镜头分镜（每个镜头务必填写 sceneName 与 characterName）。
             """.trimIndent()
 
             val body = buildJsonObject {
@@ -269,23 +272,29 @@ class LlmScriptGenerator(
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
 
+            val respJson = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "LLM 返回非 JSON 对象响应", resp.body)
             val content = JsonPathExtractor.firstNonBlank(
-                resp.parsedJson,
+                respJson,
                 "choices[0].message.content",
                 "output.text"
             )
+            if (content.isBlank()) {
+                throw AdapterException(resp.code, "LLM 返回空文本内容", resp.body)
+            }
             val cleanedJson = extractJsonPayload(content)
             val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(cleanedJson)
-            if (bundle.episodes.isEmpty() || bundle.episodes.all { it.shots.isEmpty() }) {
+            val validEpisodes = bundle.episodes.filter { it.shots.isNotEmpty() }
+            if (validEpisodes.isEmpty()) {
                 throw AdapterException(resp.code, "LLM 返回空分镜列表", resp.body)
             }
             mapBundleToDomain(
                 projectId = projectId,
                 existingCharacters = characters,
                 defaultProviderId = defaultProviderId,
-                bundle = bundle,
+                bundle = bundle.copy(episodes = validEpisodes),
                 usedRemote = true,
-                note = "已通过 ${llmConfig.modelName} 生成 ${bundle.episodes.size} 集 AI 分镜"
+                note = "已通过 ${llmConfig.modelName} 生成 ${validEpisodes.size} 集 AI 分镜"
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -312,7 +321,7 @@ class LlmScriptGenerator(
         scenes: List<SceneAsset>,
         previousLastShot: StoryboardShot? = null
     ): GeneratedScriptResult {
-        val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
+        val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0).coerceAtLeast(0) + 1
         val sortedPrev = previousEpisodes.sortedBy { it.episodeNumber }
         val latestEpisode = sortedPrev.lastOrNull()
         val latestMemorySummary = sortedPrev
@@ -477,18 +486,20 @@ class LlmScriptGenerator(
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
 
+            val respJson = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "LLM 续写返回非 JSON 对象响应", resp.body)
             val content = JsonPathExtractor.firstNonBlank(
-                resp.parsedJson,
+                respJson,
                 "choices[0].message.content",
                 "output.text"
             )
+            if (content.isBlank()) {
+                throw AdapterException(resp.code, "LLM 续写返回空文本内容", resp.body)
+            }
             val cleanedJson = extractJsonPayload(content)
             val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(cleanedJson)
-            val targetEpItem = bundle.episodes.firstOrNull()
-                ?: throw AdapterException(resp.code, "LLM 返回空续集内容", resp.body)
-            if (targetEpItem.shots.isEmpty()) {
-                throw AdapterException(resp.code, "LLM 返回空续集分镜列表", resp.body)
-            }
+            val targetEpItem = bundle.episodes.firstOrNull { it.shots.isNotEmpty() }
+                ?: throw AdapterException(resp.code, "LLM 返回空续集分镜列表", resp.body)
 
             val updatedMemory = bundle.storyMemorySummary.trim()
                 .ifBlank { targetEpItem.storyMemorySummary.trim() }
@@ -660,6 +671,13 @@ class LlmScriptGenerator(
                 }
             """.trimIndent()
 
+            val remoteNovelPayload = if (trimmedNovel.length > MAX_REMOTE_NOVEL_CHARS) {
+                val headLen = MAX_REMOTE_NOVEL_CHARS * 2 / 3
+                val tailLen = MAX_REMOTE_NOVEL_CHARS - headLen
+                "${trimmedNovel.take(headLen)}\n\n……（原文过长，已截取首尾高潮段落）……\n\n${trimmedNovel.takeLast(tailLen)}"
+            } else {
+                trimmedNovel
+            }
             val userPrompt = """
                 剧名：《${project.title}》
                 题材：${project.genre.label}
@@ -670,7 +688,7 @@ class LlmScriptGenerator(
                 已有场景参考：
                 $sceneContext
                 小说/剧本正文（共 ${trimmedNovel.length} 字，请严格按高潮卡点拆分为 $count 集）：
-                $trimmedNovel
+                $remoteNovelPayload
             """.trimIndent()
 
             val body = buildJsonObject {
@@ -697,17 +715,23 @@ class LlmScriptGenerator(
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
 
+            val respJson = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "LLM 拆集返回非 JSON 对象响应", resp.body)
             val content = JsonPathExtractor.firstNonBlank(
-                resp.parsedJson,
+                respJson,
                 "choices[0].message.content",
                 "output.text"
             )
+            if (content.isBlank()) {
+                throw AdapterException(resp.code, "LLM 拆集返回空文本内容", resp.body)
+            }
             val splitBundle = parseSplitNovelBundle(content)
-            if (splitBundle.episodes.isEmpty() || splitBundle.episodes.all { it.shots.isEmpty() }) {
+            val validEpisodes = splitBundle.episodes.filter { it.shots.isNotEmpty() }
+            if (validEpisodes.isEmpty()) {
                 throw AdapterException(resp.code, "LLM 返回空拆集结果", resp.body)
             }
 
-            val targetEpisodes = splitBundle.episodes.take(count)
+            val targetEpisodes = validEpisodes.take(count)
             val results = mutableListOf<GeneratedScriptResult>()
             var accumulatedCharacters = characters
             var accumulatedScenes = scenes
@@ -914,9 +938,19 @@ class LlmScriptGenerator(
 
         if (cleaned.length >= count) {
             return (0 until count).map { idx ->
-                val start = idx * cleaned.length / count
-                val end = (idx + 1) * cleaned.length / count
-                cleaned.substring(start, end).trim().ifBlank { cleaned }
+                var start = idx * cleaned.length / count
+                var end = (idx + 1) * cleaned.length / count
+                if (start > 0 && start < cleaned.length && Character.isLowSurrogate(cleaned[start])) {
+                    start++
+                }
+                if (end > start && end < cleaned.length && Character.isLowSurrogate(cleaned[end])) {
+                    end++
+                }
+                if (start >= end) {
+                    cleaned
+                } else {
+                    cleaned.substring(start, end).trim().ifBlank { cleaned }
+                }
             }
         }
         return List(count) { cleaned }
@@ -1118,7 +1152,7 @@ class LlmScriptGenerator(
 
         val prevHook = latestEpisode?.hookEnding?.trim().orEmpty()
             .ifBlank { previousLastShot?.dialogue?.trim().orEmpty() }
-            .ifBlank { "${project.title}悬念升级" }
+            .ifBlank { "${project.title.trim().ifBlank { "本剧" }}悬念升级" }
         val prevShotVisualHint = previousLastShot?.visualPrompt?.trim()?.take(40).orEmpty()
 
         val epId = "ep_${UUID.randomUUID().toString().take(8)}"
@@ -1257,17 +1291,30 @@ class LlmScriptGenerator(
 
     private fun extractJsonPayload(raw: String): String {
         val trimmed = raw.trim()
-        val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```")
-        val match = fenceRegex.find(trimmed)
-        if (match != null) return match.groupValues[1].trim()
+        if (trimmed.isEmpty()) return ""
+        val fenceRegex = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
+        val fencedBlocks = fenceRegex.findAll(trimmed)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
+        if (preferredFenced != null) return preferredFenced
+        if (fencedBlocks.isNotEmpty()) return fencedBlocks.first()
+
         val firstBracket = trimmed.indexOf('[')
         val lastBracket = trimmed.lastIndexOf(']')
         val firstBrace = trimmed.indexOf('{')
         val lastBrace = trimmed.lastIndexOf('}')
-        if (firstBracket >= 0 && lastBracket > firstBracket && (firstBrace < 0 || firstBracket < firstBrace)) {
-            return trimmed.substring(firstBracket, lastBracket + 1)
+        val hasBracketRange = firstBracket >= 0 && lastBracket > firstBracket
+        val hasBraceRange = firstBrace >= 0 && lastBrace > firstBrace
+
+        if (hasBracketRange && (!hasBraceRange || firstBracket < firstBrace)) {
+            val bracketCandidate = trimmed.substring(firstBracket, lastBracket + 1)
+            if (!hasBraceRange || JsonPathExtractor.parseOrNull(bracketCandidate) != null) {
+                return bracketCandidate
+            }
         }
-        return if (firstBrace >= 0 && lastBrace > firstBrace) {
+        return if (hasBraceRange) {
             trimmed.substring(firstBrace, lastBrace + 1)
         } else {
             trimmed
@@ -1370,9 +1417,9 @@ class LlmScriptGenerator(
                     id = epId,
                     projectId = projectId,
                     episodeNumber = epNum,
-                    title = epItem.title,
-                    synopsis = epItem.synopsis,
-                    hookEnding = epItem.hookEnding,
+                    title = epItem.title.trim().ifBlank { "第${epNum}集" },
+                    synopsis = epItem.synopsis.trim(),
+                    hookEnding = epItem.hookEnding.trim(),
                     storyMemorySummary = epItem.storyMemorySummary.ifBlank { bundle.storyMemorySummary }
                 )
             )
@@ -1693,7 +1740,8 @@ class LlmScriptGenerator(
         val foilName = activeCharacters.getOrNull(1)?.name ?: "对手"
         val leadId = activeCharacters.firstOrNull()?.id
         val foilId = activeCharacters.getOrNull(1)?.id
-        val compactPremise = premise.trim().let { if (it.length > 80) "${it.take(80)}…" else it }
+        val safeTitle = title.trim().ifBlank { "本剧" }
+        val compactPremise = premise.trim().ifBlank { safeTitle }.let { if (it.length > 80) "${it.take(80)}…" else it }
 
         val beatTemplates = if (genre != DramaGenre.AI_COMIC) {
             listOf(
@@ -1712,7 +1760,7 @@ class LlmScriptGenerator(
         }
         val dialogueTemplates = listOf(
             "「记住你刚才说过的每一个字，三分钟后，你会跪着收回去。」",
-            "「凭你？也配在$title 的局里和我谈条件？」",
+            "「凭你？也配在$safeTitle 的局里和我谈条件？」",
             "「系统已确认最高权限——现在，轮到我出牌了。」",
             "「这只是第一份礼物，真正的清算才刚刚开始！」"
         )
@@ -1783,6 +1831,7 @@ class LlmScriptGenerator(
 
     companion object {
         private const val NOVEL_ADAPTATION_MIN_LENGTH = 120
+        private const val MAX_REMOTE_NOVEL_CHARS = 24_000
         private val DEFAULT_CHARACTER_COLORS = listOf(
             0xFFFFB800L,
             0xFFEC4899L,

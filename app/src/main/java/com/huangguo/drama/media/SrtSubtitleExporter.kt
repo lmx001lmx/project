@@ -2,6 +2,7 @@ package com.huangguo.drama.media
 
 import com.huangguo.drama.domain.model.StoryboardShot
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
@@ -25,6 +26,8 @@ object SrtSubtitleExporter {
 
     private val BEAT_SPLIT_PUNCTUATION = setOf('。', '！', '？', '!', '?', '；', ';', '，', ',')
     private val STRONG_PAUSE_REGEX = Regex("[。！？!?；;]")
+    private val INVISIBLE_CHARS_REGEX = Regex("[\u200B-\u200D\uFEFF]")
+    private val UNICODE_WHITESPACE_REGEX = Regex("[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+")
 
     fun exportSrt(
         shots: List<StoryboardShot>,
@@ -39,7 +42,7 @@ object SrtSubtitleExporter {
         for (shot in sortedShots) {
             val durationMs = durationResolverMs(shot).coerceAtLeast(1L)
             val startMs = cursorMs
-            val endMs = cursorMs + durationMs
+            val endMs = safeAddDuration(cursorMs, durationMs)
             cursorMs = endMs
 
             val subtitleText = wrapCjkSubtitle(shot.dialogue)
@@ -73,16 +76,17 @@ object SrtSubtitleExporter {
         for (shot in sortedShots) {
             val durationMs = durationResolverMs(shot).coerceAtLeast(1L)
             val shotStartMs = cursorMs
-            val shotEndMs = cursorMs + durationMs
+            val shotEndMs = safeAddDuration(cursorMs, durationMs)
             cursorMs = shotEndMs
 
-            val beats = splitDialogueForSrt(shot.dialogue, durationMs)
+            val effectiveDurationMs = (shotEndMs - shotStartMs).coerceAtLeast(1L)
+            val beats = splitDialogueForSrt(shot.dialogue, effectiveDurationMs)
             if (beats.isEmpty()) continue
 
-            val speaker = speakerResolver(shot).replace(Regex("\\s+"), " ").trim()
+            val speaker = sanitizeSubtitleText(speakerResolver(shot))
             for ((beatText, startOffsetMs, endOffsetMs) in beats) {
-                val cueStartMs = shotStartMs + startOffsetMs
-                val cueEndMs = shotStartMs + endOffsetMs
+                val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
+                val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs).coerceAtLeast(cueStartMs + 1L)
                 val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
 
                 builder.append(cueIndex)
@@ -105,11 +109,7 @@ object SrtSubtitleExporter {
         durationMs: Long,
         maxCharsPerCue: Int = MAX_BEAT_CHARS
     ): List<Triple<String, Long, Long>> {
-        val cleaned = dialogue
-            .replace("「", "")
-            .replace("」", "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val cleaned = sanitizeSubtitleText(dialogue)
         if (cleaned.isEmpty()) return emptyList()
 
         val safeDurationMs = durationMs.coerceAtLeast(1L)
@@ -182,17 +182,17 @@ object SrtSubtitleExporter {
             merged[merged.lastIndex] = merged.last() + last
         }
 
-        if (merged.size == 1) {
-            return listOf(Triple(merged.first(), 0L, safeDurationMs))
+        if (merged.size == 1 || safeDurationMs < merged.size.toLong()) {
+            return listOf(Triple(if (merged.size == 1) merged.first() else cleaned, 0L, safeDurationMs))
         }
 
-        val minBeatMs = if (safeDurationMs >= merged.size * MIN_BEAT_DURATION_MS) {
+        val minBeatMs = if (safeDurationMs >= merged.size.toLong() * MIN_BEAT_DURATION_MS) {
             MIN_BEAT_DURATION_MS
         } else {
-            0L
+            1L
         }
-        val remainingMs = (safeDurationMs - minBeatMs * merged.size).coerceAtLeast(0L)
-        val totalWeight = merged.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
+        val remainingMs = (safeDurationMs - minBeatMs * merged.size.toLong()).coerceAtLeast(0L)
+        val totalWeight = merged.sumOf { it.length.coerceAtLeast(1).toLong() }.coerceAtLeast(1L)
 
         val result = ArrayList<Triple<String, Long, Long>>(merged.size)
         var cursorMs = 0L
@@ -201,8 +201,9 @@ object SrtSubtitleExporter {
             val endMs = if (i == merged.lastIndex) {
                 safeDurationMs
             } else {
-                val share = (remainingMs * merged[i].length.coerceAtLeast(1)) / totalWeight
-                (startMs + minBeatMs + share).coerceAtMost(safeDurationMs)
+                val share = (remainingMs * merged[i].length.coerceAtLeast(1).toLong()) / totalWeight
+                val maxAllowedEnd = safeDurationMs - (merged.lastIndex - i).toLong()
+                (startMs + minBeatMs + share).coerceIn(startMs + 1L, maxAllowedEnd)
             }
             result += Triple(merged[i], startMs, endMs)
             cursorMs = endMs
@@ -220,11 +221,7 @@ object SrtSubtitleExporter {
     }
 
     fun wrapCjkSubtitle(text: String, maxCharsPerLine: Int = 18): String {
-        val cleaned = text
-            .replace("「", "")
-            .replace("」", "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val cleaned = sanitizeSubtitleText(text)
         if (cleaned.isEmpty()) return ""
 
         val limit = maxCharsPerLine.coerceAtLeast(1)
@@ -247,9 +244,32 @@ object SrtSubtitleExporter {
         return if (secondLine.isEmpty()) firstLine else "$firstLine\n$secondLine"
     }
 
+    private fun sanitizeSubtitleText(raw: String): String =
+        raw
+            .replace(INVISIBLE_CHARS_REGEX, "")
+            .replace("「", "")
+            .replace("」", "")
+            .replace(UNICODE_WHITESPACE_REGEX, " ")
+            .trim()
+
+    private fun safeAddDuration(baseMs: Long, deltaMs: Long): Long {
+        val safeBase = baseMs.coerceAtLeast(0L)
+        val safeDelta = deltaMs.coerceAtLeast(0L)
+        return if (Long.MAX_VALUE - safeBase < safeDelta) Long.MAX_VALUE else safeBase + safeDelta
+    }
+
     private fun writeAtomically(content: String, outputFile: File): File {
+        require(outputFile.name.isNotBlank()) { "Output file name must not be blank" }
+        require(!outputFile.exists() || !outputFile.isDirectory) {
+            "Output path must not be a directory: ${outputFile.path}"
+        }
         val parentDir = outputFile.parentFile
-        parentDir?.mkdirs()
+        require(parentDir == null || !parentDir.exists() || parentDir.isDirectory) {
+            "Output parent path is not a directory: ${parentDir?.path}"
+        }
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+            throw IOException("Failed to create output directory: ${parentDir.path}")
+        }
 
         val tmpFile = File(
             parentDir ?: File("."),
@@ -258,11 +278,12 @@ object SrtSubtitleExporter {
         try {
             tmpFile.writeText(content, Charsets.UTF_8)
             moveAtomically(tmpFile, outputFile)
-        } catch (t: Throwable) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            throw t
+            return outputFile
+        } finally {
+            if (tmpFile.exists()) {
+                runCatching { tmpFile.delete() }
+            }
         }
-        return outputFile
     }
 
     private fun moveAtomically(source: File, target: File) {
@@ -274,8 +295,10 @@ object SrtSubtitleExporter {
                 StandardCopyOption.ATOMIC_MOVE
             )
             return
-        } catch (_: Exception) {
+        } catch (_: IOException) {
             // 某些文件系统不支持 ATOMIC_MOVE，回退到标准覆盖移动
+        } catch (_: UnsupportedOperationException) {
+            // 回退到标准覆盖移动
         }
 
         try {
@@ -285,13 +308,10 @@ object SrtSubtitleExporter {
                 StandardCopyOption.REPLACE_EXISTING
             )
             return
-        } catch (_: Exception) {
+        } catch (_: IOException) {
             // 回退到传统文件重命名 / 拷贝
         }
 
-        if (target.exists()) {
-            target.delete()
-        }
         if (!source.renameTo(target)) {
             source.copyTo(target, overwrite = true)
             runCatching { source.delete() }

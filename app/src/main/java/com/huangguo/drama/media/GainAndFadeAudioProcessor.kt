@@ -4,10 +4,14 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -72,9 +76,12 @@ class GainAndFadeAudioProcessor(
                 val low = inputBuffer.get(sampleOffset).toInt() and 0xFF
                 val high = inputBuffer.get(sampleOffset + 1).toInt()
                 val sample = (high shl 8) or low
-                val scaled = (sample * gain)
-                    .roundToInt()
-                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                val product = sample * gain
+                val scaled = if (product.isFinite()) {
+                    product.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                } else {
+                    0
+                }
                 outputBuffer.put((scaled and 0xFF).toByte())
                 outputBuffer.put(((scaled ushr 8) and 0xFF).toByte())
             }
@@ -88,7 +95,8 @@ class GainAndFadeAudioProcessor(
     internal fun computeGainAtMs(positionMs: Long): Float {
         val pos = positionMs.coerceAtLeast(0L)
         val isDucked = duckingIntervalsMs.any { pos in it }
-        val targetGain = (if (isDucked) duckedGain else baseGain).coerceIn(0f, 2f)
+        val rawGain = if (isDucked) duckedGain else baseGain
+        val targetGain = if (rawGain.isNaN()) 0f else rawGain.coerceIn(0f, 2f)
 
         var fadeFactor = 1f
         if (fadeInMs > 0L && pos < fadeInMs) {
@@ -102,7 +110,8 @@ class GainAndFadeAudioProcessor(
             }
         }
 
-        return (targetGain * fadeFactor).coerceIn(0f, 2f)
+        val combined = targetGain * fadeFactor
+        return if (!combined.isFinite()) 0f else combined.coerceIn(0f, 2f)
     }
 
     override fun onFlush() {
@@ -126,6 +135,7 @@ private const val SOFT_LIMIT_HEADROOM = MAX_PCM_16_AMPLITUDE - SOFT_LIMIT_KNEE
  */
 internal fun softLimitSample(value: Float): Int {
     if (value.isNaN()) return 0
+    if (value.isInfinite()) return if (value > 0f) 32767 else -32767
     val absVal = abs(value)
     if (absVal <= SOFT_LIMIT_KNEE) {
         return value.roundToInt().coerceIn(-32767, 32767)
@@ -133,6 +143,7 @@ internal fun softLimitSample(value: Float): Int {
     val excess = ((absVal - SOFT_LIMIT_KNEE) / SOFT_LIMIT_HEADROOM).toDouble()
     val compressed = SOFT_LIMIT_KNEE + SOFT_LIMIT_HEADROOM * tanh(excess).toFloat()
     val signed = if (value < 0f) -compressed else compressed
+    if (!signed.isFinite()) return if (value < 0f) -32767 else 32767
     return signed.roundToInt().coerceIn(-32767, 32767)
 }
 
@@ -143,6 +154,8 @@ object WavLoudnessNormalizer {
 
     private const val MIN_GAIN = 0.5f
     private const val MAX_GAIN = 3.0f
+    private const val MAX_SUPPORTED_CHANNELS = 8
+    private const val MAX_SUPPORTED_SAMPLE_RATE = 384_000
     private const val SILENCE_RMS_THRESHOLD = 1e-4
     private const val FULL_SCALE_16BIT = 32768.0
     private const val PCM_FORMAT_TAG = 1
@@ -151,8 +164,8 @@ object WavLoudnessNormalizer {
     /**
      * 对 16-bit PCM WAV 文件执行全轨 RMS 响度归一化与防削波软限幅。
      *
-     * 若输入文件不存在、非合法 RIFF/WAVE、非 16-bit PCM 或近似静音（RMS <= 1e-4），
-     * 则安全透传直接返回 [inputWav]。
+     * 若输入文件不存在、非合法 RIFF/WAVE、非 16-bit PCM、声道/采样率异常、
+     * 输出路径非法（如目录）或近似静音（RMS <= 1e-4），则安全透传直接返回 [inputWav]。
      */
     fun normalizeWavRms(
         inputWav: File,
@@ -163,8 +176,18 @@ object WavLoudnessNormalizer {
             return inputWav
         }
         if (!targetRmsDbfs.isFinite()) return inputWav
+        if (outputWav.name.isBlank()) return inputWav
+        if (outputWav.exists() && outputWav.isDirectory) return inputWav
+        val parentDir = outputWav.parentFile
+        if (parentDir != null && parentDir.exists() && !parentDir.isDirectory) return inputWav
 
-        val bytes = inputWav.readBytes()
+        val bytes = try {
+            inputWav.readBytes()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return inputWav
+        }
         if (bytes.size < 44) return inputWav
         if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
             String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE"
@@ -175,6 +198,7 @@ object WavLoudnessNormalizer {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         var isPcmFormat = false
         var channels = 0
+        var sampleRate = 0
         var bitsPerSample = 0
         var dataChunkOffset = -1
         var dataChunkSize = 0
@@ -190,6 +214,7 @@ object WavLoudnessNormalizer {
                     if (chunkSize >= 16 && chunkDataStart + 16 <= bytes.size) {
                         val audioFormat = buf.getShort(chunkDataStart).toInt() and 0xFFFF
                         channels = buf.getShort(chunkDataStart + 2).toInt() and 0xFFFF
+                        sampleRate = buf.getInt(chunkDataStart + 4)
                         bitsPerSample = buf.getShort(chunkDataStart + 14).toInt() and 0xFFFF
                         isPcmFormat = when (audioFormat) {
                             PCM_FORMAT_TAG -> true
@@ -208,19 +233,26 @@ object WavLoudnessNormalizer {
                     break
                 }
             }
-            val paddedSize = chunkSize + (chunkSize and 1)
-            val nextCursor = chunkDataStart.toLong() + paddedSize.toLong()
-            if (nextCursor > bytes.size.toLong()) break
+            val paddedSize = chunkSize.toLong() + (chunkSize.toLong() and 1L)
+            val nextCursor = chunkDataStart.toLong() + paddedSize
+            if (nextCursor <= cursor.toLong() || nextCursor > bytes.size.toLong()) break
             cursor = nextCursor.toInt()
         }
 
-        if (!isPcmFormat || channels <= 0 || bitsPerSample != 16 || dataChunkOffset < 0) {
+        if (!isPcmFormat ||
+            channels !in 1..MAX_SUPPORTED_CHANNELS ||
+            sampleRate !in 1..MAX_SUPPORTED_SAMPLE_RATE ||
+            bitsPerSample != 16 ||
+            dataChunkOffset < 0
+        ) {
             return inputWav
         }
 
         val pcmStart = dataChunkOffset + 8
         val availablePcmBytes = minOf(dataChunkSize, bytes.size - pcmStart).coerceAtLeast(0)
-        val sampleCount = availablePcmBytes / 2
+        val frameBytes = channels * 2
+        val alignedPcmBytes = availablePcmBytes - (availablePcmBytes % frameBytes)
+        val sampleCount = alignedPcmBytes / 2
         if (sampleCount <= 0) return inputWav
 
         var sumSquares = 0.0
@@ -239,11 +271,15 @@ object WavLoudnessNormalizer {
         }
 
         val targetRmsLinear = 10.0.pow(targetRmsDbfs.toDouble() / 20.0)
-        val gain = (targetRmsLinear / rms).toFloat().coerceIn(MIN_GAIN, MAX_GAIN)
+        val rawGain = targetRmsLinear / rms
+        if (!rawGain.isFinite()) return inputWav
+        val gain = rawGain.toFloat().coerceIn(MIN_GAIN, MAX_GAIN)
 
-        outputWav.parentFile?.mkdirs()
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+            return inputWav
+        }
         val tempOut = File(
-            outputWav.parentFile,
+            parentDir ?: File("."),
             ".tmp_norm_${System.nanoTime()}_${outputWav.name}"
         )
         try {
@@ -264,19 +300,52 @@ object WavLoudnessNormalizer {
                 if (processedEnd < bytes.size) {
                     out.write(bytes, processedEnd, bytes.size - processedEnd)
                 }
+                out.flush()
             }
-            if (outputWav.exists()) {
-                outputWav.delete()
+            moveAtomically(tempOut, outputWav)
+            return outputWav
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Error) {
+            throw e
+        } catch (_: Exception) {
+            return inputWav
+        } finally {
+            if (tempOut.exists()) {
+                runCatching { tempOut.delete() }
             }
-            if (!tempOut.renameTo(outputWav)) {
-                tempOut.copyTo(outputWav, overwrite = true)
-                tempOut.delete()
-            }
-        } catch (t: Throwable) {
-            runCatching { if (tempOut.exists()) tempOut.delete() }
-            throw t
+        }
+    }
+
+    private fun moveAtomically(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+            return
+        } catch (_: IOException) {
+            // 部分文件系统不支持 ATOMIC_MOVE，回退到标准覆盖移动
+        } catch (_: UnsupportedOperationException) {
+            // 回退到标准覆盖移动
         }
 
-        return outputWav
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+            return
+        } catch (_: IOException) {
+            // 回退到传统文件重命名 / 拷贝
+        }
+
+        if (!source.renameTo(target)) {
+            source.copyTo(target, overwrite = true)
+            runCatching { source.delete() }
+        }
     }
 }

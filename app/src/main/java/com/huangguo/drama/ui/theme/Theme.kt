@@ -49,7 +49,8 @@ private val HuangguoDarkColorScheme = darkColorScheme(
     surfaceVariant = HuangguoColors.SurfaceCard,
     onSurfaceVariant = HuangguoColors.TextSecondary,
     outline = HuangguoColors.BorderSubtle,
-    error = HuangguoColors.CrimsonHot
+    error = HuangguoColors.CrimsonHot,
+    onError = Color.White
 )
 
 private val HuangguoTypography = Typography(

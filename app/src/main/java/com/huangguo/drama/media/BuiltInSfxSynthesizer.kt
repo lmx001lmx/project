@@ -3,8 +3,11 @@ package com.huangguo.drama.media
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.pow
@@ -46,6 +49,7 @@ object BuiltInSfxSynthesizer {
     private const val BLOCK_ALIGN = CHANNELS * (BITS_PER_SAMPLE / 8)
     private const val BYTE_RATE = SAMPLE_RATE * BLOCK_ALIGN
     private const val WAV_HEADER_SIZE = 44
+    private const val MAX_SUPPORTED_SAMPLE_RATE = 384_000
     private const val TWO_PI = 2.0 * PI
 
     private val SLAP_KEYWORDS = listOf("耳光", "巴掌", "打脸", "扇")
@@ -70,6 +74,7 @@ object BuiltInSfxSynthesizer {
 
     fun generateSfxWav(cue: SfxCueType, outputFile: File): File? {
         if (cue == SfxCueType.NONE) return null
+        validateOutputFile(outputFile)
 
         val samples = when (cue) {
             SfxCueType.SLAP -> synthesizeSlap()
@@ -90,7 +95,7 @@ object BuiltInSfxSynthesizer {
         outputFile: File,
         sfxGain: Float = 0.85f
     ): File {
-        outputFile.parentFile?.mkdirs()
+        validateOutputFile(outputFile)
 
         if (!baseWav.exists() || !baseWav.isFile || !baseWav.canRead()) {
             throw IllegalArgumentException("Base WAV file is not readable: ${baseWav.absolutePath}")
@@ -111,7 +116,7 @@ object BuiltInSfxSynthesizer {
         }
 
         val mixedBytes = baseBytes.copyOf()
-        val gain = sfxGain.coerceIn(0f, 2.0f).toDouble()
+        val gain = if (sfxGain.isNaN()) 0.0 else sfxGain.coerceIn(0f, 2.0f).toDouble()
         val baseFrameCount = baseHeader.dataSize / (baseHeader.channels * 2)
         val sfxFrameCount = sfxHeader.dataSize / (sfxHeader.channels * 2)
 
@@ -124,13 +129,15 @@ object BuiltInSfxSynthesizer {
                 .order(ByteOrder.LITTLE_ENDIAN)
 
             val rateRatio = sfxHeader.sampleRate.toDouble() / baseHeader.sampleRate.toDouble()
-            val mixFrames = minOf(
-                baseFrameCount,
-                ((sfxFrameCount.toDouble() / rateRatio).toInt()).coerceAtLeast(1)
-            )
+            val mappedSfxFrames = (sfxFrameCount.toDouble() / rateRatio)
+                .toLong()
+                .coerceIn(1L, baseFrameCount.toLong())
+            val mixFrames = mappedSfxFrames.toInt()
 
             for (frame in 0 until mixFrames) {
-                val sfxFrameIdx = (frame * rateRatio).toInt().coerceIn(0, sfxFrameCount - 1)
+                val sfxFrameIdx = (frame * rateRatio).toLong()
+                    .coerceIn(0L, (sfxFrameCount - 1).toLong())
+                    .toInt()
                 val sfxByteOffset = sfxFrameIdx * sfxHeader.channels * 2
                 val sfxSample = sfxPcm.getShort(sfxByteOffset).toInt()
                 val scaledSfx = (sfxSample * gain).roundToInt()
@@ -171,7 +178,7 @@ object BuiltInSfxSynthesizer {
         val declaredDataSize = buf.getInt(40)
 
         if (fmtChunkSize != 16 || audioFormat != 1 || bitsPerSample != 16) return null
-        if (channels !in 1..2 || sampleRate <= 0) return null
+        if (channels !in 1..2 || sampleRate !in 1..MAX_SUPPORTED_SAMPLE_RATE) return null
 
         val availableDataSize = (bytes.size - WAV_HEADER_SIZE).coerceAtLeast(0)
         val frameBytes = channels * 2
@@ -382,20 +389,36 @@ object BuiltInSfxSynthesizer {
     }
 
     private fun floatToPcm16(normalized: Double): Short {
+        if (normalized.isNaN()) return 0
+        if (normalized.isInfinite()) return if (normalized > 0.0) Short.MAX_VALUE else Short.MIN_VALUE
         return (normalized * Short.MAX_VALUE.toDouble())
             .roundToInt()
             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             .toShort()
     }
 
+    private fun validateOutputFile(outputFile: File) {
+        require(outputFile.name.isNotBlank()) { "Output file name must not be blank" }
+        require(!outputFile.exists() || !outputFile.isDirectory) {
+            "Output path must not be a directory: ${outputFile.path}"
+        }
+        val parent = outputFile.parentFile
+        require(parent == null || !parent.exists() || parent.isDirectory) {
+            "Output parent path is not a directory: ${parent?.path}"
+        }
+    }
+
     private fun writePcm16WavAtomic(samples: ShortArray, outputFile: File) {
         val dataSize = samples.size * BLOCK_ALIGN
         val riffChunkSize = 36 + dataSize
 
-        outputFile.parentFile?.mkdirs()
+        val parentDir = outputFile.parentFile
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+            throw IOException("Failed to create output directory: ${parentDir.path}")
+        }
         val tmpFile = File(
-            outputFile.parentFile ?: File("."),
-            ".${outputFile.name}.tmp"
+            parentDir ?: File("."),
+            ".${outputFile.name}.${System.nanoTime()}.tmp"
         )
 
         val header = ByteBuffer.allocate(WAV_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -414,7 +437,6 @@ object BuiltInSfxSynthesizer {
             putInt(dataSize)
         }.array()
 
-        var succeeded = false
         try {
             BufferedOutputStream(FileOutputStream(tmpFile), 8_192).use { out ->
                 out.write(header)
@@ -435,39 +457,61 @@ object BuiltInSfxSynthesizer {
                 out.flush()
             }
             replaceAtomically(tmpFile, outputFile)
-            succeeded = true
         } finally {
-            if (!succeeded && tmpFile.exists()) {
+            if (tmpFile.exists()) {
                 runCatching { tmpFile.delete() }
             }
         }
     }
 
     private fun copyBytesAtomic(bytes: ByteArray, outputFile: File) {
-        outputFile.parentFile?.mkdirs()
+        val parentDir = outputFile.parentFile
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+            throw IOException("Failed to create output directory: ${parentDir.path}")
+        }
         val tmpFile = File(
-            outputFile.parentFile ?: File("."),
-            ".${outputFile.name}.tmp"
+            parentDir ?: File("."),
+            ".${outputFile.name}.${System.nanoTime()}.tmp"
         )
-        var succeeded = false
         try {
             FileOutputStream(tmpFile).use { out ->
                 out.write(bytes)
                 out.flush()
             }
             replaceAtomically(tmpFile, outputFile)
-            succeeded = true
         } finally {
-            if (!succeeded && tmpFile.exists()) {
+            if (tmpFile.exists()) {
                 runCatching { tmpFile.delete() }
             }
         }
     }
 
     private fun replaceAtomically(tmpFile: File, outputFile: File) {
-        if (outputFile.exists()) {
-            outputFile.delete()
+        try {
+            Files.move(
+                tmpFile.toPath(),
+                outputFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+            return
+        } catch (_: IOException) {
+            // 部分文件系统不支持 ATOMIC_MOVE，回退到标准覆盖移动
+        } catch (_: UnsupportedOperationException) {
+            // 回退到标准覆盖移动
         }
+
+        try {
+            Files.move(
+                tmpFile.toPath(),
+                outputFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+            return
+        } catch (_: IOException) {
+            // 回退到传统文件重命名 / 拷贝
+        }
+
         if (!tmpFile.renameTo(outputFile)) {
             tmpFile.copyTo(outputFile, overwrite = true)
             runCatching { tmpFile.delete() }

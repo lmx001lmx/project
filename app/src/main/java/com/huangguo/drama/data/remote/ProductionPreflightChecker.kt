@@ -13,10 +13,16 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.net.ConnectException
+import kotlin.coroutines.coroutineContext
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -357,6 +363,16 @@ class ProductionPreflightChecker(
         val isCloudVideo = videoConfig.providerType != VideoProviderType.LOCAL_DEMO
 
         if (config.mode == ImageHostMode.LITTERBOX_FREE) {
+            val customUrl = config.uploadUrl.trim()
+            if (customUrl.isNotBlank() && !isValidHttpUrl(customUrl)) {
+                return PreflightCheckItem(
+                    stage = STAGE_IMAGE_HOST,
+                    providerName = providerName,
+                    status = PreflightStatus.ERROR,
+                    detail = "免配置图床自定义上传 URL 格式无效：$customUrl",
+                    actionHint = "请清空自定义地址以使用默认图床，或填写以 http:// / https:// 开头的有效地址"
+                )
+            }
             return PreflightCheckItem(
                 stage = STAGE_IMAGE_HOST,
                 providerName = providerName,
@@ -478,14 +494,25 @@ class ProductionPreflightChecker(
     ): PreflightCheckItem = withContext(Dispatchers.IO) {
         val probeUrl = "${baseUrl.trim().trimEnd('/')}/models"
         val startMs = System.currentTimeMillis()
-        val result = runCatching {
+        if (!coroutineContext.isActive) {
+            throw CancellationException("Preflight probe cancelled")
+        }
+        var cancelHandle: DisposableHandle? = null
+        val result = try {
             val request = Request.Builder()
                 .url(probeUrl)
                 .get()
                 .header("Authorization", "Bearer ${apiKey.trim()}")
                 .build()
 
-            probeClient.newCall(request).execute().use { response ->
+            val call = probeClient.newCall(request)
+            cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    call.cancel()
+                }
+            }
+
+            Result.success(call.execute().use { response ->
                 val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
                 val code = response.code
                 when {
@@ -536,7 +563,18 @@ class ProductionPreflightChecker(
                         actionHint = "请确认${keyHintTarget} Base URL 路径与服务商文档一致"
                     )
                 }
+            })
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: IOException) {
+            if (!coroutineContext.isActive) {
+                throw CancellationException("Preflight probe cancelled", e)
             }
+            Result.failure(e)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            cancelHandle?.dispose()
         }
 
         result.getOrElse { throwable ->
@@ -620,13 +658,11 @@ class ProductionPreflightChecker(
 
     private fun isValidHttpUrl(url: String): Boolean {
         val trimmed = url.trim()
-        if (!trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            return false
-        }
-        val afterScheme = trimmed.substringAfter("://")
-        return afterScheme.isNotBlank() && !afterScheme.startsWith("/") && !afterScheme.contains(" ")
+        if (trimmed.isBlank() || trimmed.any { it.isWhitespace() }) return false
+        val parsed = trimmed.toHttpUrlOrNull() ?: return false
+        return (parsed.scheme.equals("http", ignoreCase = true) ||
+            parsed.scheme.equals("https", ignoreCase = true)) &&
+            parsed.host.isNotBlank()
     }
 
     companion object {

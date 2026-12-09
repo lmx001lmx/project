@@ -3,8 +3,11 @@ package com.huangguo.drama.media
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -89,15 +92,20 @@ object BuiltInBgmSynthesizer {
         durationMs: Long,
         outputFile: File
     ): File {
+        validateOutputFile(outputFile)
+
         val clampedDurationMs = durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
         val totalSamples = ((SAMPLE_RATE.toLong() * clampedDurationMs) / 1000L).toInt()
         val dataSize = totalSamples * BLOCK_ALIGN
         val riffChunkSize = 36 + dataSize
 
-        outputFile.parentFile?.mkdirs()
+        val parentDir = outputFile.parentFile
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+            throw IOException("Failed to create output directory: ${parentDir.path}")
+        }
         val tmpFile = File(
-            outputFile.parentFile ?: File("."),
-            ".${outputFile.name}.tmp"
+            parentDir ?: File("."),
+            ".${outputFile.name}.${System.nanoTime()}.tmp"
         )
 
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -128,7 +136,6 @@ object BuiltInBgmSynthesizer {
         val fadeInSamples = (SAMPLE_RATE * 0.15).toInt().coerceAtMost(totalSamples / 4)
         val fadeOutSamples = (SAMPLE_RATE * 0.25).toInt().coerceAtMost(totalSamples / 4)
 
-        var succeeded = false
         try {
             BufferedOutputStream(FileOutputStream(tmpFile), 16_384).use { out ->
                 out.write(header)
@@ -150,9 +157,13 @@ object BuiltInBgmSynthesizer {
 
                     // Soft saturation to prevent harsh clipping
                     val limited = tanh(rawSample * edgeEnv * 0.9) * 0.85
-                    val pcm = (limited * Short.MAX_VALUE.toDouble())
-                        .roundToInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    val pcm = if (limited.isFinite()) {
+                        (limited * Short.MAX_VALUE.toDouble())
+                            .roundToInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    } else {
+                        0
+                    }
 
                     chunkBytes[chunkPos++] = (pcm and 0xFF).toByte()
                     chunkBytes[chunkPos++] = ((pcm ushr 8) and 0xFF).toByte()
@@ -167,19 +178,55 @@ object BuiltInBgmSynthesizer {
                 out.flush()
             }
 
-            if (outputFile.exists()) {
-                outputFile.delete()
-            }
-            if (!tmpFile.renameTo(outputFile)) {
-                tmpFile.copyTo(outputFile, overwrite = true)
-                tmpFile.delete()
-            }
-            succeeded = true
+            moveAtomically(tmpFile, outputFile)
             return outputFile
         } finally {
-            if (!succeeded && tmpFile.exists()) {
+            if (tmpFile.exists()) {
                 runCatching { tmpFile.delete() }
             }
+        }
+    }
+
+    private fun validateOutputFile(outputFile: File) {
+        require(outputFile.name.isNotBlank()) { "Output file name must not be blank" }
+        require(!outputFile.exists() || !outputFile.isDirectory) {
+            "Output path must not be a directory: ${outputFile.path}"
+        }
+        val parent = outputFile.parentFile
+        require(parent == null || !parent.exists() || parent.isDirectory) {
+            "Output parent path is not a directory: ${parent?.path}"
+        }
+    }
+
+    private fun moveAtomically(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+            return
+        } catch (_: IOException) {
+            // 部分文件系统不支持 ATOMIC_MOVE，回退到标准覆盖移动
+        } catch (_: UnsupportedOperationException) {
+            // 回退到标准覆盖移动
+        }
+
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+            return
+        } catch (_: IOException) {
+            // 回退到传统文件重命名 / 拷贝
+        }
+
+        if (!source.renameTo(target)) {
+            source.copyTo(target, overwrite = true)
+            runCatching { source.delete() }
         }
     }
 

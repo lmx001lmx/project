@@ -21,12 +21,16 @@ class LocalDemoVideoAdapter(
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         if (!outputDir.exists()) outputDir.mkdirs()
-        val outFile = File(outputDir, "shot_${request.shotId}_${System.currentTimeMillis()}.mp4")
+        val safeShotId = request.shotId.trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .trim('_')
+            .ifBlank { "demo" }
+        val outFile = File(outputDir, "shot_${safeShotId}_${System.currentTimeMillis()}.mp4")
         try {
             synthesizer.synthesizeVerticalClip(
                 outputFile = outFile,
-                titleLabel = request.shotLabel.ifBlank { "黄果短剧 AI 演练" },
-                scenePrompt = request.prompt,
+                titleLabel = request.shotLabel.trim().ifBlank { "黄果短剧 AI 演练" },
+                scenePrompt = request.prompt.trim().ifBlank { "黄果短剧 9:16 竖屏演练画面" },
                 dialogue = request.dialogueOverlay,
                 durationSeconds = request.durationSeconds.coerceIn(3, 8),
                 accentColor = request.accentColor,
@@ -40,8 +44,9 @@ class LocalDemoVideoAdapter(
         }
         val uri = outFile.absolutePath
         val escapedUri = JsonPathExtractor.escapeJsonStringContent(uri)
+        val taskIdSuffix = request.shotId.trim().ifBlank { safeShotId }
         return VideoTaskSubmission(
-            taskId = "local_${request.shotId}",
+            taskId = "local_$taskIdSuffix",
             immediateVideoUrl = uri,
             rawResponse = """{"status":"succeeded","local_file":"$escapedUri"}"""
         )
@@ -50,13 +55,25 @@ class LocalDemoVideoAdapter(
     override suspend fun pollStatus(
         config: VideoModelConfig,
         submission: VideoTaskSubmission
-    ): VideoTaskStatusResult = VideoTaskStatusResult(
-        taskId = submission.taskId,
-        phase = RemoteTaskPhase.SUCCEEDED,
-        progressPercent = 100,
-        videoUrl = submission.immediateVideoUrl,
-        rawResponse = submission.rawResponse
-    )
+    ): VideoTaskStatusResult {
+        val localUrl = submission.immediateVideoUrl.trim()
+        if (localUrl.isBlank()) {
+            return VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.FAILED,
+                progressPercent = 0,
+                errorMessage = "本地演练视频路径为空",
+                rawResponse = submission.rawResponse
+            )
+        }
+        return VideoTaskStatusResult(
+            taskId = submission.taskId,
+            phase = RemoteTaskPhase.SUCCEEDED,
+            progressPercent = 100,
+            videoUrl = localUrl,
+            rawResponse = submission.rawResponse
+        )
+    }
 
     override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
         ConnectionTestResult(
