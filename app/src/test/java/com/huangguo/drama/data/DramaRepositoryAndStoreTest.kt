@@ -554,7 +554,10 @@ class DramaRepositoryAndStoreTest {
 
     @Test
     fun `generateCharacterPortrait creates local portrait fallback and persists referenceImageUrl`() = runTest {
-        val repo = buildRepository()
+        val configStore = SecureConfigStore(context)
+        configStore.saveImageConfig(ImageModelConfig())
+        configStore.saveImageHostConfig(ImageHostConfig())
+        val repo = buildRepository(configStore = configStore)
         val project = repo.createProject("定妆照测试剧", DramaGenre.CYBER_SCI_FI, "雨夜反击", "赛博电影感", "local_demo")
         val character = CharacterAsset(
             id = "char_portrait_1",
@@ -583,7 +586,10 @@ class DramaRepositoryAndStoreTest {
 
     @Test
     fun `generateSceneConceptArt creates local concept image fallback and persists localImagePath`() = runTest {
-        val repo = buildRepository()
+        val configStore = SecureConfigStore(context)
+        configStore.saveImageConfig(ImageModelConfig())
+        configStore.saveImageHostConfig(ImageHostConfig())
+        val repo = buildRepository(configStore = configStore)
         val project = repo.createProject("概念图测试剧", DramaGenre.ANCIENT_MYSTERY, "长安夜雨", "新中式暗调", "local_demo")
         val scene = SceneAsset(
             id = "scene_concept_1",
