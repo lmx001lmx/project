@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.filterToOne
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
@@ -719,7 +721,7 @@ class HuangguoUiSmokeTest {
         }
 
         // Storyboard tab: scroll LazyColumn to shot card then click SFX and transition quick toggle chips
-        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("音效：自动"))
+        composeRule.onAllNodes(hasScrollToNodeAction()).filterToOne(hasAnyDescendant(hasText("音效：自动"))).performScrollToNode(hasText("音效：自动"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("音效：自动").performClick()
         composeRule.waitForIdle()
