@@ -4,14 +4,14 @@
 
 ## 1. 项目概览
 
-* **应用名称**：黄果短剧 · AI 工作台
+* **应用定位**：纯净版 **AI 短剧创作工作台**（已移除 C 端「剧场」「刷剧」Tab，启动直达工作台，聚焦剧本拆解、资产锁定、分镜生成、多轨时间轴微调、成片混剪导出与工程备份）
 * **Package / Application ID**：`com.huangguo.drama`
 * **系统支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)
-* **代码规模**：48 个主源码 `.kt` 文件、41 个单元测试/UI 冒烟测试套件（共 **297 项自动化测试**）
+* **代码规模**：52 个主源码 `.kt` 文件、44 个单元测试/UI 冒烟测试套件（共 **315 项自动化测试**，CI 实测 `315 passed / 0 failed / 0 ignored`）
 * **核心技术栈**：
   * **UI**：Kotlin 2.0.21 + Jetpack Compose (BOM `2024.12.01`) + Material 3 + Navigation Compose + Coil
   * **音视频与渲染引擎**：AndroidX Media3 (`1.5.1`) — `ExoPlayer`、`PlayerView`、`Transformer`（多轨混剪、动态字幕烧录、胶片调色、转场与尾卡）+ 原生 `MediaCodec`/`MediaMuxer` + `TextToSpeech` + 自定义 PCM 响度归一化/软限幅/BGM/SFX 合成器
-  * **数据与安全**：Room (`2.6.1`, Schema `version = 4`, KSP 编译时校验) + DataStore Preferences + `AndroidKeyStore` AES-256-GCM 密钥加密
+  * **数据与安全**：Room (`2.6.1`, Schema `version = 4`, KSP 编译时校验) + DataStore Preferences + `AndroidKeyStore` AES-256-GCM 密钥加密 + 完整工程 JSON 原子备份/导入 (`ProjectBackupManager`)
   * **后台任务与网络**：WorkManager (`BatchGenerationWorker`) + OkHttp (`4.12.0`) + `kotlinx-serialization-json` (`1.7.3`) + Kotlin Coroutines (`1.9.0`)
   * **自动化测试与 CI**：JUnit 4 + OkHttp `MockWebServer` + Robolectric (`4.14.1`) + Compose UI Test + GitHub Actions 云端自动测试与 APK 构建
 
@@ -21,20 +21,22 @@
 
 ```text
 app/src/main/java/com/huangguo/drama/
-├── HuangguoApp.kt                        # 全局应用与手动依赖注入容器（启动初始化预置剧场与演练片源）
-├── MainActivity.kt                       # 顶部导航与 4 大底栏入口（剧场 / 刷剧 / 工作台 / 模型与我）
+├── HuangguoApp.kt                        # 全局应用与手动依赖注入容器（启动初始化预置示范项目与演练片源）
+├── MainActivity.kt                       # 纯工作台 3-Tab 导航（工作台 / 生成队列 / 模型引擎，启动默认进入工作台；实时订阅 WorkManager 队列状态）
 ├── domain/
 │   ├── DramaPacingDoctor.kt              # 红果爆款短剧节奏诊断引擎（黄金3秒钩子、卡点密度、反转尾钩评分与一键优化）
+│   ├── ProductionCostEstimator.kt        # 制片成本与成片时长预估器（分模型单价计算视频/关键帧/TTS/口型费用、待生成统计与中文明细）
 │   └── model/
-│       ├── DramaModels.kt                # 短剧项目、角色卡（含跨集着装/参考干声）、场景卡、剧集、分镜（含裁剪/偏移/音效/转场/尾帧）、抽卡、剧场、弹幕
+│       ├── DramaModels.kt                # 短剧项目、角色卡（含跨集着装/参考干声）、场景卡、剧集、分镜（含裁剪/偏移/音效/转场/尾帧）、抽卡、弹幕
 │       └── VideoModelModels.kt           # 视频/文生图/图床/TTS/口型/LLM 配置模型、多模型容灾策略、任务轮询结果与调用日志
 ├── data/
-│   ├── DramaRepository.kt                # 统一业务仓库：编排 Room、多模型出片、小说拆集、连载续写、一键全集/全剧制片、质检门禁、成片合成、剪映导出、上架剧场与删剧/删集级联清理
+│   ├── DramaRepository.kt                # 统一业务仓库：编排 Room、多模型出片、失败分镜一键重试、成本预估、工程 JSON 备份/导入、小说拆集、连载续写、一键全集/全剧制片、质检门禁、成片合成、剪映导出与级联清理
+│   ├── ProjectBackupManager.kt           # 工程 JSON 备份/导入引擎（schemaVersion = 1，原子 .tmp 落盘，导入自动重映射全套 UUID 防冲突）
 │   ├── local/
 │   │   ├── DramaDatabase.kt              # Room v4 数据库（10 张表）+ MIGRATION_1_2 / 2_3 / 3_4 + 级联删除事务 DAO
 │   │   ├── KeystoreCrypto.kt             # AndroidKeyStore AES-256-GCM 加解密（含截断/非法密文安全降级）
 │   │   ├── SecureConfigStore.kt          # DataStore 加密配置存储（支持视频/图生/图床/TTS/口型/LLM 与损坏 JSON 自愈）
-│   │   └── SeedDataFactory.kt            # 首次启动预置 6 部多集热播短剧 + 1 个可编辑示范项目
+│   │   └── SeedDataFactory.kt            # 首次启动预置可编辑示范项目与基础数据
 │   └── remote/
 │       ├── VideoModelAdapter.kt          # 统一视频模型接口、HTTP 支撑类、连通性探测与适配器注册表
 │       ├── JsonPathExtractor.kt          # 嵌套点号/多维数组下标路径提取与安全模板插值
@@ -73,14 +75,15 @@ app/src/main/java/com/huangguo/drama/
     ├── components/
     │   ├── CommonComponents.kt           # 渐变按钮、海报组件（含封面降级与排行徽章）、分镜状态徽章、滚动弹幕层
     │   └── HuangguoIcons.kt              # 轻量内置矢量图标集
-    ├── theater/
-    │   ├── TheaterScreen.kt              # 黄果剧场发现页（轮播、热播榜、题材筛选、搜索、自制作品标识）
-    │   └── VerticalPlayerScreen.kt       # 9:16 竖屏沉浸刷剧播放器（VerticalPager + 单共享 ExoPlayer + 倍速/选集/弹幕/二创 + 缺失本地片源降级卡片）
+    ├── queue/
+    │   └── GenerationQueueScreen.kt      # 全局生成队列与任务监控中心（进行中/成功/失败 KPI、WorkManager 进度与取消、日志筛选、快捷回工作台/模型体检）
     ├── workbench/
-    │   ├── WorkbenchProjectsScreen.kt    # 工作台项目看板与爆款短剧模板一键立项
-    │   └── ProjectStudioScreen.kt        # 四合一导演工作室（剧本拆解与小说导入 / 角色场景资产与试音换装 / 分镜出片与尾帧音效转场 / 合成调色尾卡质检发布与剪映导出）
-    └── models/
-        └── ModelHubAndProfileScreen.kt   # 全链路模型配置中心（视频/文生图/图床/TTS/口型/LLM + 容灾策略 + 全链路一键体检 + 调用日志 + 追剧与历史）
+    │   ├── WorkbenchProjectsScreen.kt    # 纯工作台项目看板、爆款短剧模板一键立项与工程 JSON 备份导入
+    │   ├── ProjectStudioScreen.kt        # 四合一导演工作室（剧本拆解与小说导入 / 角色场景资产与试音换装 / 分镜出片、制片预算预估与尾帧音效转场 / 多轨时间轴微调、成片混剪质检、剪映 ZIP、海报与工程备份导出）
+    │   └── VisualTimelineEditor.kt       # 四轨可视化时间轴编辑器（V1 视频 / A1 配音偏移 / T1 字幕 / FX 音效与 BGM 同步滚动，支持行内入出点裁剪、音画微调与镜次调序）
+    ├── models/
+    │   └── ModelHubAndProfileScreen.kt   # AI 模型引擎中心（视频/文生图/图床/TTS/口型/LLM 配置 + 容灾策略 + 全链路一键体检 + 调用监控日志）
+    └── theater/                          # 遗留播放组件文件（已从 MainActivity 导航移除，仅保留类定义以维持既有组件级单测兼容）
 ```
 
 ---
@@ -111,28 +114,31 @@ app/src/main/java/com/huangguo/drama/
 
 ---
 
-## 5. 全项目深度测试排查与工程避坑规范
+## 5. 全项目深度排查、工作台升级与工程避坑规范
 
-已完成两轮覆盖全部 48 个源码文件的深度排查，修复并固化以下工程约束：
+已完成两轮全仓深度排查 + 一轮纯工作台专项升级，固化以下工程约束：
 
-1. **端到端参数与级联一致性**：
+1. **纯 AI 短剧工作台导航与能力闭环**：
+   * `MainActivity.kt` 精简为 3-Tab 纯工作台（`工作台` / `生成队列` / `模型引擎`），启动直达 `TopTab.WORKBENCH`，完全移除 C 端「剧场」与「刷剧」入口。
+   * 新增 **全局生成队列 (`GenerationQueueScreen`)**、**四轨可视化时间轴 (`VisualTimelineEditor`)**、**制片成本与时长预估器 (`ProductionCostEstimator`)**、**工程 JSON 原子备份/导入 (`ProjectBackupManager`)** 及 **失败分镜一键重试 (`DramaRepository.retryFailedShotsInEpisode`)**。
+2. **端到端参数与级联一致性**：
    * `ProjectStudioScreen` → `MainActivity` → `DramaRepository.assembleEpisodeVideo` → `EpisodeMediaComposer.composeEpisode` 全链路透传 `includeCliffhangerEndCard` 与 `filmColorGrade`（同时保持旧签名 100% 向后兼容）。
-   * 删剧（`deleteProject`）与删集（`deleteEpisode`）通过 Room 事务原子级联清理关联剧场剧集（含 `sourceProjectId` 映射）及全部本地音视频/关键帧/声纹文件。
-2. **协程取消安全与零临时文件泄漏**：
-   * 全仓排查所有 `catch (e: Exception)` / `catch (t: Throwable)` / `runCatching`：网络、编排、媒体合成、Worker 与 UI 协程均优先重抛 `CancellationException`；半成品清理使用 `NonCancellable` 或 `finally` 块原子回收 `.tmp` 文件。
-3. **宽松 JSON 严格对象校验**：
-   * `HttpAdapterSupport` 开启 `isLenient = true` 时，纯文本（如 `not-json-at-all`）会被解析为 `JsonPrimitive` 而非 `null`；所有远端适配器与服务均显式校验 `resp.parsedJson as? JsonObject`，防止误判为有效响应。
-4. **Robolectric 与 Compose 测试关键避坑点**：
+   * 删剧（`deleteProject`）与删集（`deleteEpisode`）通过 Room 事务原子级联清理关联数据及全部本地音视频/关键帧/声纹文件。
+3. **协程取消安全与零临时文件泄漏**：
+   * 全仓排查所有 `catch (e: Exception)` / `catch (t: Throwable)` / `runCatching`：网络、编排、媒体合成、Worker 与 UI 协程均优先重抛 `CancellationException`；半成品与备份临时文件使用 `NonCancellable` 或 `finally` 块原子回收 `.tmp` 文件。
+4. **宽松 JSON 严格对象校验**：
+   * `HttpAdapterSupport` 开启 `isLenient = true` 时，纯文本会被解析为 `JsonPrimitive` 而非 `null`；所有远端适配器与服务均显式校验 `resp.parsedJson as? JsonObject`，防止误判为有效响应。
+5. **Robolectric 与 Compose 测试关键避坑点**：
    * 任何在 `runTest` 中间接调用 `withContext(Dispatchers.Main)`（如 `EpisodeMediaComposer` / `EpisodeVideoAssembler`）的 Robolectric 测试，**必须在 `@Before` 设置 `Dispatchers.setMain(UnconfinedTestDispatcher())` 并在 `@After` 调用 `Dispatchers.resetMain()`**，否则会在暂停的 `MainLooper` 上永久挂起。
    * **严禁在 Material 3 `AlertDialog` 中嵌套 `verticalScroll` + `OutlinedTextField`**（Robolectric 测量循环会触发 OOM），复杂表单弹窗统一使用自定义 `Box` + `Surface` + `BackHandler` + `imePadding()`。
-   * 在嵌套横向 `ScrollRow` 的 `LazyColumn` 中进行 Compose UI 滚动测试时，使用 `onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(...)`。
+   * 在嵌套横向 `LazyRow`/`ScrollRow` 的 `LazyColumn` 中进行 Compose UI 滚动测试时，先使用 `onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(...)` 滚动外层列表，再对长卡片内的目标子节点调用 `performScrollTo()` 确保命中区完全位于视口内。
 
 ---
 
 ## 6. 自动化测试与 CI/CD 验证
 
 * **测试命令**：`./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain`
-* **当前验证状态**：41 个测试套件共 **297 项自动化测试**（涵盖 Room 真实迁移、加密存储、7 大视频适配器、文生图/图床、TTS/口型、编剧/拆集/续写、自动导演编排、前置体检、Media3 混剪/调色/尾卡/动态字幕/2.5D Ken Burns、BGM/SFX/响度归一化、剪映 ZIP 导出、海报生成、WorkManager 后台队列以及全套 Compose UI 冒烟与边界测试）。
+* **当前验证状态**：44 个测试套件共 **315 项自动化测试全部通过**（`315 passed / 0 failed / 0 ignored`），涵盖 Room 真实迁移、加密存储、工程 JSON 备份/导入与 UUID 重映射、制片成本预估、失败分镜重试、7 大视频适配器、文生图/图床、TTS/口型、编剧/拆集/续写、自动导演编排、前置体检、Media3 混剪/调色/尾卡/动态字幕/2.5D Ken Burns、BGM/SFX/响度归一化、剪映 ZIP 导出、海报生成、WorkManager 后台队列、四轨可视化时间轴、纯工作台 3-Tab 导航与生成队列 UI 测试。
 * **GitHub Actions 工作流** (`.github/workflows/android-build.yml`)：每次推送 `main` 自动运行全量单测与 Debug APK 打包，产出 `huangguo-drama-debug-apk` 与 `unit-test-reports`。
 
 ---
@@ -141,5 +147,5 @@ app/src/main/java/com/huangguo/drama/
 
 1. **立即轮换临时凭证**：请在 GitHub Developer Settings 中撤销此前临时提供的 Personal Access Token，后续仅使用最小权限 Token 或 SSH Key。
 2. **正式发版签名**：当前 CI 产出 Debug APK；正式上架需在 `app/build.gradle.kts` 配置 `signingConfigs.release` 并将 Keystore 密码注入 GitHub Secrets，同时评估开启 R8 混淆并补充 `kotlinx-serialization` / `Media3` / `Room` 的 `proguard-rules.pro` 规则。
-3. **商业化后端托管**：如需面向 C 端公开发布，建议将第三方 AI 模型鉴权与计费收敛至自有后端网关，App 端通过 `CustomRestVideoAdapter` 或统一业务网关接入，避免客户端直连暴露商业 API Key。
-4. **真机全链路回归**：建议在 Android 10–15 真机上对 Media3 `Transformer` 硬编码导出、MediaStore 相册写入、剪映草稿 ZIP 导入剪映 App 以及外部云端模型真实出片进行一次端到端验收。
+3. **商业化后端托管**：如需多人协作或对外分发，建议将第三方 AI 模型鉴权与计费收敛至自有后端网关，App 端通过 `CustomRestVideoAdapter` 或统一业务网关接入，避免客户端直连暴露商业 API Key。
+4. **真机全链路回归**：建议在 Android 10–15 真机上对 Media3 `Transformer` 硬编码导出、MediaStore 相册写入、剪映草稿 ZIP 导入剪映 App、工程 JSON 备份恢复以及外部云端模型真实出片进行一次端到端验收。
