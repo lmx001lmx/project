@@ -112,9 +112,7 @@ object SrtSubtitleExporter {
         durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L }
     ): File {
         val sortedShots = shots.sortedBy { it.shotIndex }
-        val builder = StringBuilder("WEBVTT
-
-")
+        val builder = StringBuilder("WEBVTT\n\n")
         var cursorMs = 0L
 
         for (shot in sortedShots) {
@@ -142,8 +140,7 @@ object SrtSubtitleExporter {
                     val effectiveDurationMs = (endMs - startMs).coerceAtLeast(1L)
                     val narrationFormatted = formatNarrationLine(cleanNarration)
                     if (effectiveDurationMs < 2L) {
-                        val combined = "$narrationFormatted
-$cleanDialogue"
+                        val combined = "$narrationFormatted\n$cleanDialogue"
                         appendVttCue(builder, startMs, endMs, combined)
                     } else {
                         val (narrationMs, _) = splitNarrationAndDialogueDurationMs(
@@ -216,9 +213,7 @@ $cleanDialogue"
             }
         }
 
-        val content = if (lines.isEmpty()) "" else lines.joinToString("
-", postfix = "
-")
+        val content = if (lines.isEmpty()) "" else lines.joinToString("\n", postfix = "\n")
         return writeAtomically(content, outputFile)
     }
 
@@ -227,18 +222,18 @@ $cleanDialogue"
      */
     fun parseSrtEntries(srtContent: String): List<ParsedSrtEntry> {
         val normalized = srtContent
-            .removePrefix("﻿")
+            .removePrefix("\uFEFF")
             .replace("
 ", "
 ")
-            .replace("", "
+            .replace("
+", "
 ")
         if (normalized.isBlank()) return emptyList()
 
         val blocks = mutableListOf<List<String>>()
         val currentBlock = mutableListOf<String>()
-        for (line in normalized.split('
-')) {
+        for (line in normalized.split('\n')) {
             if (line.isBlank()) {
                 if (currentBlock.isNotEmpty()) {
                     blocks.add(currentBlock.toList())
@@ -280,14 +275,13 @@ $cleanDialogue"
             ).coerceAtLeast(startMs)
 
             val parsedIndex = if (timeLineIdx > 0) {
-                block[timeLineIdx - 1].removePrefix("﻿").trim().toIntOrNull()
+                block[timeLineIdx - 1].removePrefix("\uFEFF").trim().toIntOrNull()
             } else {
                 null
             }
             val cueText = if (timeLineIdx + 1 < block.size) {
                 block.subList(timeLineIdx + 1, block.size)
-                    .joinToString("
-") { it.trimEnd() }
+                    .joinToString("\n") { it.trimEnd() }
                     .trim()
             } else {
                 ""
@@ -730,12 +724,9 @@ $cleanDialogue"
         builder.append(formatVttTimestamp(startMs))
             .append(" --> ")
             .append(formatVttTimestamp(endMs))
-            .append('
-')
+            .append('\n')
             .append(text)
-            .append("
-
-")
+            .append("\n\n")
     }
 
     fun wrapCjkSubtitle(text: String, maxCharsPerLine: Int = 18): String {

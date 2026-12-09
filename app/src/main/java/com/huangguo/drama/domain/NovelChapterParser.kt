@@ -311,8 +311,7 @@ object NovelChapterParser {
             )
         }
 
-        val rawLines = normalized.split('
-')
+        val rawLines = normalized.split('\n')
         val headings = mutableListOf<Triple<Int, Int, String>>() // (lineIndex, level, cleanedTitle)
         var inCodeFence = false
         for (idx in rawLines.indices) {
@@ -370,8 +369,7 @@ object NovelChapterParser {
             val preambleRaw = rawLines.subList(0, activeHeadings.first().first)
             val preambleCleaned = cleanMarkdownLines(preambleRaw)
             val preamblePrepared = if (cleanNoise) cleanNovelNoise(preambleCleaned) else preambleCleaned
-            val preambleLines = preamblePrepared.split('
-')
+            val preambleLines = preamblePrepared.split('\n')
             val extractedTitle = extractTitleFromPreamble(preambleLines)
             if (resolvedBookTitle == "未命名小说" && !extractedTitle.isNullOrBlank()) {
                 resolvedBookTitle = extractedTitle
@@ -1066,8 +1064,7 @@ object NovelChapterParser {
                     when (localName) {
                         "p" -> {
                             if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
-                                currentParagraph.append('
-')
+                                currentParagraph.append('\n')
                             }
                             paragraphDepth++
                         }
@@ -1078,8 +1075,7 @@ object NovelChapterParser {
                         }
                         "br", "cr" -> {
                             if (paragraphDepth > 0) {
-                                currentParagraph.append('
-')
+                                currentParagraph.append('\n')
                             }
                         }
                         "tab" -> {
@@ -1117,8 +1113,7 @@ object NovelChapterParser {
         if (currentParagraph.isNotEmpty()) {
             paragraphs.add(currentParagraph.toString())
         }
-        return paragraphs.joinToString("
-")
+        return paragraphs.joinToString("\n")
     }
 
     private fun cleanMarkdownLines(lines: List<String>): String {

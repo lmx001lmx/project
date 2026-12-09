@@ -4073,14 +4073,14 @@ class DramaRepository(
                         appendLine("<div class=\"shot-title\">镜 #${shot.shotIndex} · ${escapeHtml(shot.scale.label)} / ${escapeHtml(shot.cameraMovement.label)}</div>")
                         appendLine("<div class=\"badges\">")
                         appendLine("<span class=\"badge\">${shot.durationSeconds}s</span>")
-                        appendLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { \"常规\" })}</span>")
+                        appendLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
                         appendLine("<span class=\"badge\">场景：${escapeHtml(sceneName)}</span>")
                         appendLine("<span class=\"badge\">角色：${escapeHtml(charNames)}</span>")
                         if (shot.transitionType.isNotBlank()) {
                             appendLine("<span class=\"badge\">转场：${escapeHtml(shot.transitionType)}</span>")
                         }
                         appendLine("</div>")
-                        appendLine("<div class=\"field\"><span class=\"label\">画面描述：</span>${escapeHtml(shot.visualPrompt.ifBlank { \"-\" })}</div>")
+                        appendLine("<div class=\"field\"><span class=\"label\">画面描述：</span>${escapeHtml(shot.visualPrompt.ifBlank { "-" })}</div>")
                         if (shot.narration.isNotBlank()) {
                             appendLine("<div class=\"field\"><span class=\"label\">旁白：</span>${escapeHtml(shot.narration)}</div>")
                         }

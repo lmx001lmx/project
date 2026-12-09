@@ -2948,8 +2948,7 @@ private fun ScriptAndAiSplitTab(
                     ) {
                         val rawSample = currentEp?.sourceNovelText
                             ?.trim()
-                            ?.split('。', '！', '？', '
-')
+                            ?.split('。', '！', '？', '\n')
                             ?.firstOrNull { it.isNotBlank() }
                             ?.trim()
                             ?.take(60)
