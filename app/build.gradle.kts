@@ -52,6 +52,7 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
             all {
+                it.maxHeapSize = "2048m"
                 it.testLogging {
                     events("started", "passed", "failed", "skipped")
                 }

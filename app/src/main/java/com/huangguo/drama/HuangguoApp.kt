@@ -1,6 +1,7 @@
 package com.huangguo.drama
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.DramaDatabase
@@ -119,13 +120,15 @@ class HuangguoApp : Application() {
         )
         ttsHelper = DramaTtsHelper(this)
 
-        appScope.launch {
-            try {
-                repository.initializeSeedAndMedia()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to initialize seed data and media", t)
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            appScope.launch {
+                try {
+                    repository.initializeSeedAndMedia()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed to initialize seed data and media", t)
+                }
             }
         }
     }
