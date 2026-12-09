@@ -411,6 +411,15 @@ fun HuangguoRootApp(
                         },
                         onGenerateBuiltInBgm = { epId, preset ->
                             repository.generateBuiltInBgm(epId, preset)
+                        },
+                        onUpdateCharacterOutfitState = { charId, outfitState ->
+                            repository.updateCharacterOutfitState(projectId, charId, outfitState)
+                        },
+                        onBindCharacterVoiceRef = { charId, audioFile ->
+                            repository.bindCharacterVoiceReference(projectId, charId, audioFile)
+                        },
+                        onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
+                            repository.updateShotSfxAndTransition(shotId, sfxCue, transitionType)
                         }
                     )
                 } else {

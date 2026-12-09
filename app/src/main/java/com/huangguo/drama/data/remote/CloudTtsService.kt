@@ -14,8 +14,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -25,6 +27,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -54,7 +57,9 @@ class CloudTtsService(
         text: String,
         voiceId: String,
         outputBaseName: String,
-        emotion: String = ""
+        emotion: String = "",
+        referenceAudioPath: String = "",
+        referenceAudioUrl: String = ""
     ): TtsSynthesisResult {
         val cleanedText = text.replace("「", "").replace("」", "").trim()
         if (cleanedText.isBlank()) {
@@ -74,15 +79,35 @@ class CloudTtsService(
             }
 
             config.providerType == TtsProviderType.FISH_SPEECH && config.apiKey.isNotBlank() -> {
-                synthesizeFishSpeech(config, cleanedText, resolvedVoice, safeBaseName)
+                synthesizeFishSpeech(
+                    config = config,
+                    cleanedText = cleanedText,
+                    voiceId = resolvedVoice,
+                    outputBaseName = safeBaseName,
+                    referenceAudioPath = referenceAudioPath
+                )
             }
 
             config.providerType == TtsProviderType.MINIMAX_TTS && config.apiKey.isNotBlank() -> {
-                synthesizeMiniMaxTts(config, cleanedText, resolvedVoice, safeBaseName, resolvedEmotion)
+                synthesizeMiniMaxTts(
+                    config = config,
+                    cleanedText = cleanedText,
+                    voiceId = resolvedVoice,
+                    outputBaseName = safeBaseName,
+                    emotion = resolvedEmotion,
+                    referenceAudioUrl = referenceAudioUrl
+                )
             }
 
             config.providerType == TtsProviderType.DASHSCOPE_COSYVOICE && config.apiKey.isNotBlank() -> {
-                synthesizeDashScopeCosyVoice(config, cleanedText, resolvedVoice, safeBaseName, resolvedEmotion)
+                synthesizeDashScopeCosyVoice(
+                    config = config,
+                    cleanedText = cleanedText,
+                    voiceId = resolvedVoice,
+                    outputBaseName = safeBaseName,
+                    emotion = resolvedEmotion,
+                    referenceAudioUrl = referenceAudioUrl
+                )
             }
 
             else -> {
@@ -294,7 +319,8 @@ class CloudTtsService(
         config: TtsModelConfig,
         cleanedText: String,
         voiceId: String,
-        outputBaseName: String
+        outputBaseName: String,
+        referenceAudioPath: String = ""
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
         val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
             TtsProviderType.FISH_SPEECH.defaultBaseUrl
@@ -305,10 +331,25 @@ class CloudTtsService(
             else -> "$base/v1/tts"
         }
 
+        val referenceAudioBase64 = referenceAudioPath.trim()
+            .takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.exists() && it.isFile && it.length() in 1L..MAX_REFERENCE_AUDIO_BYTES }
+            ?.let { Base64.getEncoder().encodeToString(it.readBytes()) }
+            .orEmpty()
+
         val payload = buildJsonObject {
             put("text", cleanedText)
             put("reference_id", voiceId)
             put("format", "mp3")
+            if (referenceAudioBase64.isNotBlank()) {
+                putJsonArray("references") {
+                    addJsonObject {
+                        put("audio", referenceAudioBase64)
+                        put("text", "")
+                    }
+                }
+            }
         }.toString()
 
         val outFile = postAndWriteAudio(
@@ -330,7 +371,8 @@ class CloudTtsService(
         cleanedText: String,
         voiceId: String,
         outputBaseName: String,
-        emotion: String
+        emotion: String,
+        referenceAudioUrl: String = ""
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
         val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
             TtsProviderType.MINIMAX_TTS.defaultBaseUrl
@@ -349,6 +391,10 @@ class CloudTtsService(
                 put("voice_id", voiceId)
                 put("speed", config.speed.coerceIn(0.5f, 2.0f))
                 put("emotion", emotion)
+                val trimmedRefUrl = referenceAudioUrl.trim()
+                if (trimmedRefUrl.isNotBlank()) {
+                    put("reference_audio_url", trimmedRefUrl)
+                }
             }
             putJsonObject("audio_setting") {
                 put("format", "mp3")
@@ -420,7 +466,8 @@ class CloudTtsService(
         cleanedText: String,
         voiceId: String,
         outputBaseName: String,
-        emotion: String
+        emotion: String,
+        referenceAudioUrl: String = ""
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
         val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
             TtsProviderType.DASHSCOPE_COSYVOICE.defaultBaseUrl
@@ -442,6 +489,10 @@ class CloudTtsService(
             putJsonObject("parameters") {
                 put("format", "mp3")
                 put("speech_rate", config.speed.coerceIn(0.5f, 2.0f))
+                val trimmedRefUrl = referenceAudioUrl.trim()
+                if (trimmedRefUrl.isNotBlank()) {
+                    put("reference_audio_url", trimmedRefUrl)
+                }
             }
         }.toString()
 
@@ -739,6 +790,7 @@ class CloudTtsService(
     companion object {
         private const val ANDROID_TTS_TIMEOUT_MS = 8000L
         private const val WAV_HEADER_SIZE_BYTES = 44L
+        private const val MAX_REFERENCE_AUDIO_BYTES = 5_000_000L
         private val ANGRY_KEYWORDS = listOf("滚", "闭嘴", "住手", "放肆", "杀", "愤怒")
         private val SURPRISED_KEYWORDS = listOf("什么", "不可能", "竟然", "怎么会")
         private val SAD_KEYWORDS = listOf("对不起", "哭", "再见", "离开", "原谅", "痛")

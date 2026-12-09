@@ -69,7 +69,10 @@ data class CharacterAsset(
     val referenceImageUrl: String = "",
     val voiceStyle: String = "磁性低沉青年音",
     val accentColor: Long = 0xFFFFB800,
-    val voiceId: String = "zh_male_calm"
+    val voiceId: String = "zh_male_calm",
+    val voiceReferencePath: String = "",
+    val voiceReferenceUrl: String = "",
+    val outfitState: String = ""
 )
 
 @Serializable
@@ -141,7 +144,9 @@ data class StoryboardShot(
     val localAudioPath: String = "",
     val audioDurationMs: Long = 0L,
     val lipSyncedVideoPath: String = "",
-    val remotePollEndpoint: String = ""
+    val remotePollEndpoint: String = "",
+    val sfxCue: String = "",
+    val transitionType: String = "cut"
 )
 
 @Serializable

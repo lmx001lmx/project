@@ -207,13 +207,22 @@ data class LipSyncModelConfig(
 )
 
 @Serializable
+enum class ImageHostMode(val id: String, val displayName: String) {
+    CUSTOM_MULTIPART("custom_multipart", "自定义 Multipart 图床"),
+    PRESIGNED_PUT("presigned_put", "OSS / COS 预签名直传 (PUT)"),
+    LITTERBOX_FREE("litterbox_free", "免配置免费临时图床 (24h)")
+}
+
+@Serializable
 data class ImageHostConfig(
     val uploadUrl: String = "",
     val apiKey: String = "",
     val authHeaderName: String = "Authorization",
     val authValuePrefix: String = "Bearer ",
     val formFieldName: String = "file",
-    val responseUrlJsonPath: String = "data.url"
+    val responseUrlJsonPath: String = "data.url",
+    val mode: ImageHostMode = ImageHostMode.CUSTOM_MULTIPART,
+    val publicUrlOverride: String = ""
 )
 
 @Serializable

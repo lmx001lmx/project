@@ -136,6 +136,10 @@ object PromptCompiler {
                         append(", wardrobe: ")
                         append(char.wardrobePrompt.trim())
                     }
+                    if (char.outfitState.isNotBlank()) {
+                        append(", 当前着装/连续性状态：")
+                        append(char.outfitState.trim())
+                    }
                 }
             }
             segments += "Characters: $charDesc"
@@ -244,6 +248,10 @@ object PromptCompiler {
         if (char.wardrobePrompt.isNotBlank()) {
             append("，服饰：")
             append(char.wardrobePrompt.trim())
+        }
+        if (char.outfitState.isNotBlank()) {
+            append("，当前着装/连续性状态：")
+            append(char.outfitState.trim())
         }
     }
 

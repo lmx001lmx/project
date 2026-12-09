@@ -63,7 +63,10 @@ data class CharacterAssetEntity(
     val referenceImageUrl: String,
     val voiceStyle: String,
     val accentColor: Long,
-    val voiceId: String = "zh_male_calm"
+    val voiceId: String = "zh_male_calm",
+    val voiceReferencePath: String = "",
+    val voiceReferenceUrl: String = "",
+    val outfitState: String = ""
 )
 
 @Entity(tableName = "scene_assets")
@@ -135,7 +138,9 @@ data class StoryboardShotEntity(
     val localAudioPath: String = "",
     val audioDurationMs: Long = 0L,
     val lipSyncedVideoPath: String = "",
-    val remotePollEndpoint: String = ""
+    val remotePollEndpoint: String = "",
+    val sfxCue: String = "",
+    val transitionType: String = "cut"
 )
 
 @Entity(tableName = "theater_dramas")
@@ -495,7 +500,7 @@ interface DramaDao {
         TaskLogEntity::class,
         WatchHistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -568,13 +573,33 @@ abstract class DramaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `character_assets` ADD COLUMN `voiceReferencePath` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `character_assets` ADD COLUMN `voiceReferenceUrl` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `character_assets` ADD COLUMN `outfitState` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `sfxCue` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `transitionType` TEXT NOT NULL DEFAULT 'cut'"
+                )
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DramaDatabase::class.java,
                 "huangguo_drama.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
@@ -624,7 +649,10 @@ fun CharacterAssetEntity.toDomain() = CharacterAsset(
     referenceImageUrl = referenceImageUrl,
     voiceStyle = voiceStyle,
     accentColor = accentColor,
-    voiceId = voiceId
+    voiceId = voiceId,
+    voiceReferencePath = voiceReferencePath,
+    voiceReferenceUrl = voiceReferenceUrl,
+    outfitState = outfitState
 )
 
 fun CharacterAsset.toEntity() = CharacterAssetEntity(
@@ -637,7 +665,10 @@ fun CharacterAsset.toEntity() = CharacterAssetEntity(
     referenceImageUrl = referenceImageUrl,
     voiceStyle = voiceStyle,
     accentColor = accentColor,
-    voiceId = voiceId
+    voiceId = voiceId,
+    voiceReferencePath = voiceReferencePath,
+    voiceReferenceUrl = voiceReferenceUrl,
+    outfitState = outfitState
 )
 
 fun SceneAssetEntity.toDomain() = SceneAsset(
@@ -742,7 +773,9 @@ fun StoryboardShotEntity.toDomain() = StoryboardShot(
     localAudioPath = localAudioPath,
     audioDurationMs = audioDurationMs,
     lipSyncedVideoPath = lipSyncedVideoPath,
-    remotePollEndpoint = remotePollEndpoint
+    remotePollEndpoint = remotePollEndpoint,
+    sfxCue = sfxCue,
+    transitionType = transitionType
 )
 
 fun StoryboardShot.toEntity() = StoryboardShotEntity(
@@ -773,7 +806,9 @@ fun StoryboardShot.toEntity() = StoryboardShotEntity(
     localAudioPath = localAudioPath,
     audioDurationMs = audioDurationMs,
     lipSyncedVideoPath = lipSyncedVideoPath,
-    remotePollEndpoint = remotePollEndpoint
+    remotePollEndpoint = remotePollEndpoint,
+    sfxCue = sfxCue,
+    transitionType = transitionType
 )
 
 fun TheaterDramaEntity.toDomain() = TheaterDramaItem(

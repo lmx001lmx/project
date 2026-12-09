@@ -15,6 +15,7 @@ import android.text.TextPaint
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
@@ -611,15 +612,114 @@ class ImageHostUploader(
         file: File,
         mimeType: String = "application/octet-stream"
     ): String = withContext(Dispatchers.IO) {
-        val uploadUrl = config.uploadUrl.trim()
-        if (uploadUrl.isBlank()) {
-            throw AdapterException(0, "图床上传地址未配置")
-        }
         if (!file.exists() || !file.isFile) {
             throw AdapterException(0, "待上传文件不存在: ${file.absolutePath}")
         }
 
         val mediaType = mimeType.trim().toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+
+        when (config.mode) {
+            ImageHostMode.LITTERBOX_FREE -> uploadToLitterbox(config, file, mediaType)
+            ImageHostMode.PRESIGNED_PUT -> uploadViaPresignedPut(config, file, mediaType)
+            ImageHostMode.CUSTOM_MULTIPART -> uploadViaCustomMultipart(config, file, mediaType)
+        }
+    }
+
+    private suspend fun uploadToLitterbox(
+        config: ImageHostConfig,
+        file: File,
+        mediaType: okhttp3.MediaType
+    ): String {
+        val uploadUrl = config.uploadUrl.trim().ifBlank { DEFAULT_LITTERBOX_UPLOAD_URL }
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("reqtype", "fileupload")
+            .addFormDataPart("time", "24h")
+            .addFormDataPart(
+                "fileToUpload",
+                file.name,
+                file.asRequestBody(mediaType)
+            )
+            .build()
+
+        val request = try {
+            Request.Builder()
+                .url(uploadUrl)
+                .post(multipartBody)
+                .build()
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "图床上传地址无效: ${e.message ?: uploadUrl}")
+        }
+
+        return executeUploadCall(request) { resp, raw ->
+            if (!resp.isSuccessful) {
+                throw AdapterException(
+                    resp.code,
+                    "免配置图床上传失败 HTTP ${resp.code}: ${raw.take(240)}",
+                    raw
+                )
+            }
+            val publicUrl = raw.trim()
+            if (!publicUrl.startsWith("http://", ignoreCase = true) &&
+                !publicUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                throw AdapterException(
+                    resp.code,
+                    "免配置图床返回非法 URL: ${raw.take(240)}",
+                    raw
+                )
+            }
+            publicUrl
+        }
+    }
+
+    private suspend fun uploadViaPresignedPut(
+        config: ImageHostConfig,
+        file: File,
+        mediaType: okhttp3.MediaType
+    ): String {
+        val uploadUrl = config.uploadUrl.trim()
+        if (uploadUrl.isBlank()) {
+            throw AdapterException(0, "图床上传地址未配置")
+        }
+
+        val requestBuilder = try {
+            Request.Builder()
+                .url(uploadUrl)
+                .put(file.asRequestBody(mediaType))
+                .header("Content-Type", mediaType.toString())
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "图床上传地址无效: ${e.message ?: uploadUrl}")
+        }
+
+        if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
+            requestBuilder.header(
+                config.authHeaderName.trim(),
+                "${config.authValuePrefix}${config.apiKey.trim()}"
+            )
+        }
+
+        return executeUploadCall(requestBuilder.build()) { resp, raw ->
+            if (!resp.isSuccessful) {
+                throw AdapterException(
+                    resp.code,
+                    "预签名直传失败 HTTP ${resp.code}: ${raw.take(240)}",
+                    raw
+                )
+            }
+            config.publicUrlOverride.trim().ifBlank { uploadUrl.substringBefore("?") }
+        }
+    }
+
+    private suspend fun uploadViaCustomMultipart(
+        config: ImageHostConfig,
+        file: File,
+        mediaType: okhttp3.MediaType
+    ): String {
+        val uploadUrl = config.uploadUrl.trim()
+        if (uploadUrl.isBlank()) {
+            throw AdapterException(0, "图床上传地址未配置")
+        }
 
         val fieldName = config.formFieldName.trim().ifBlank { "file" }
         val multipartBody = MultipartBody.Builder()
@@ -646,33 +746,42 @@ class ImageHostUploader(
             )
         }
 
-        val call = httpClient.newCall(requestBuilder.build())
+        return executeUploadCall(requestBuilder.build()) { resp, raw ->
+            if (!resp.isSuccessful) {
+                throw AdapterException(
+                    resp.code,
+                    "图床上传失败 HTTP ${resp.code}: ${raw.take(240)}",
+                    raw
+                )
+            }
+            val parsed = JsonPathExtractor.parseOrNull(raw)
+            val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
+            val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath)
+            if (publicUrl.isBlank()) {
+                throw AdapterException(
+                    resp.code,
+                    "图床响应未能按路径 '$jsonPath' 提取公网 URL",
+                    raw
+                )
+            }
+            publicUrl
+        }
+    }
+
+    private suspend fun executeUploadCall(
+        request: Request,
+        onResponse: (okhttp3.Response, String) -> String
+    ): String {
+        val call = httpClient.newCall(request)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) {
                 call.cancel()
             }
         }
-        try {
+        return try {
             call.execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw AdapterException(
-                        resp.code,
-                        "图床上传失败 HTTP ${resp.code}: ${raw.take(240)}",
-                        raw
-                    )
-                }
-                val parsed = JsonPathExtractor.parseOrNull(raw)
-                val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
-                val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath)
-                if (publicUrl.isBlank()) {
-                    throw AdapterException(
-                        resp.code,
-                        "图床响应未能按路径 '$jsonPath' 提取公网 URL",
-                        raw
-                    )
-                }
-                publicUrl
+                onResponse(resp, raw)
             }
         } catch (e: IOException) {
             if (!coroutineContext.isActive) {
@@ -682,5 +791,10 @@ class ImageHostUploader(
         } finally {
             cancelHandle?.dispose()
         }
+    }
+
+    companion object {
+        const val DEFAULT_LITTERBOX_UPLOAD_URL =
+            "https://litterbox.catbox.moe/resources/internals/api.php"
     }
 }

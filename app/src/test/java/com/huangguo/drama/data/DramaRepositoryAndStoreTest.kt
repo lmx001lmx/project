@@ -909,4 +909,126 @@ class DramaRepositoryAndStoreTest {
         }
         assertTrue("Expected non-empty breakdown in ProductionCostEstimate", breakdownNotEmpty)
     }
+
+    @Test
+    fun `updateCharacterOutfitState persists trimmed outfit state and returns null for missing character`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("服装状态测试", DramaGenre.DOMINEERING_CEO, "宴会反转", "写实", "local_demo")
+        val character = CharacterAsset(
+            id = "char_outfit_1",
+            projectId = project.id,
+            name = "苏晚",
+            roleTag = "女主",
+            appearancePrompt = "清冷精致五官",
+            wardrobePrompt = "香槟色高定晚礼服"
+        )
+        repo.saveCharacter(character)
+
+        val updated = repo.updateCharacterOutfitState(
+            projectId = project.id,
+            characterId = character.id,
+            outfitState = "  香槟礼服裙摆沾红酒渍、右肩披黑西装  "
+        )
+        assertNotNull(updated)
+        assertEquals("香槟礼服裙摆沾红酒渍、右肩披黑西装", updated?.outfitState)
+
+        val persisted = dao.getCharacters(project.id).firstOrNull { it.id == character.id }?.toDomain()
+        assertNotNull(persisted)
+        assertEquals("香槟礼服裙摆沾红酒渍、右肩披黑西装", persisted?.outfitState)
+
+        val missing = repo.updateCharacterOutfitState(project.id, "char_does_not_exist", "战损风衣")
+        assertNull(missing)
+    }
+
+    @Test
+    fun `bindCharacterVoiceReference copies audio locally persists path and rejects invalid inputs`() = runTest {
+        val configStore = SecureConfigStore(context)
+        configStore.saveImageHostConfig(ImageHostConfig())
+        val repo = buildRepository(configStore = configStore)
+        val dao = db.dramaDao()
+
+        val project = repo.createProject("声音克隆测试", DramaGenre.GOD_OF_WAR, "雨夜亮牌", "电影感", "local_demo")
+        val character = CharacterAsset(
+            id = "char_voice_1",
+            projectId = project.id,
+            name = "陆沉",
+            roleTag = "男主",
+            appearancePrompt = "深邃冷峻",
+            wardrobePrompt = "黑色大衣"
+        )
+        repo.saveCharacter(character)
+
+        val sourceWav = File(testRootDir, "sample_voice.wav").apply {
+            writeBytes("RIFF_VOICE_SAMPLE_DATA_123456".toByteArray())
+        }
+        val bindRes = repo.bindCharacterVoiceReference(project.id, character.id, sourceWav)
+        assertTrue("Expected bindCharacterVoiceReference to succeed: ${bindRes.exceptionOrNull()}", bindRes.isSuccess)
+
+        val updated = bindRes.getOrThrow()
+        assertTrue(updated.voiceReferencePath.isNotBlank())
+        assertEquals("", updated.voiceReferenceUrl)
+        val copiedFile = File(updated.voiceReferencePath)
+        assertTrue("Expected copied voice reference file to exist", copiedFile.exists() && copiedFile.length() > 0L)
+        assertEquals("voice_ref_${character.id}.wav", copiedFile.name)
+        assertEquals(sourceWav.readText(), copiedFile.readText())
+
+        val persisted = dao.getCharacters(project.id).firstOrNull { it.id == character.id }?.toDomain()
+        assertNotNull(persisted)
+        assertEquals(updated.voiceReferencePath, persisted?.voiceReferencePath)
+        assertEquals("", persisted?.voiceReferenceUrl)
+
+        // Missing file, empty file, and unknown character should fail cleanly
+        val missingFileRes = repo.bindCharacterVoiceReference(project.id, character.id, File(testRootDir, "missing.wav"))
+        assertTrue(missingFileRes.isFailure)
+
+        val emptyFile = File(testRootDir, "empty.wav").apply { writeBytes(ByteArray(0)) }
+        val emptyFileRes = repo.bindCharacterVoiceReference(project.id, character.id, emptyFile)
+        assertTrue(emptyFileRes.isFailure)
+
+        val missingCharRes = repo.bindCharacterVoiceReference(project.id, "char_unknown", sourceWav)
+        assertTrue(missingCharRes.isFailure)
+    }
+
+    @Test
+    fun `updateShotSfxAndTransition persists sfx cue and transition type with cut default`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("音效转场测试", DramaGenre.CYBER_SCI_FI, "高能打脸", "赛博", "local_demo")
+        val ep = Episode("ep_sfx_1", project.id, 1, "第1集", "对峙现场")
+        dao.upsertEpisode(ep.toEntity())
+
+        val shot = StoryboardShot(
+            id = "shot_sfx_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "反派被当众甩出证据，全场哗然",
+            dialogue = "「这一巴掌，是替三年前的我打的！」"
+        )
+        repo.saveShot(shot)
+
+        val updated = repo.updateShotSfxAndTransition(
+            shotId = shot.id,
+            sfxCue = "slap",
+            transitionType = "flash_white"
+        )
+        assertNotNull(updated)
+        assertEquals("slap", updated?.sfxCue)
+        assertEquals("flash_white", updated?.transitionType)
+
+        val persisted = dao.getShot(shot.id)?.toDomain()
+        assertNotNull(persisted)
+        assertEquals("slap", persisted?.sfxCue)
+        assertEquals("flash_white", persisted?.transitionType)
+
+        // Blank transitionType falls back to "cut"
+        val reset = repo.updateShotSfxAndTransition(shot.id, "reversal_boom", "   ")
+        assertNotNull(reset)
+        assertEquals("reversal_boom", reset?.sfxCue)
+        assertEquals("cut", reset?.transitionType)
+
+        val missing = repo.updateShotSfxAndTransition("shot_does_not_exist", "whoosh", "fade_black")
+        assertNull(missing)
+    }
 }

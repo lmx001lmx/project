@@ -26,6 +26,7 @@ import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LipSyncModelConfig
@@ -43,6 +44,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.BuiltInBgmSynthesizer
+import com.huangguo.drama.media.BuiltInSfxSynthesizer
 import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.FrameExtractorHelper
@@ -83,7 +85,8 @@ class DramaRepository(
     private val lipSyncService: LipSyncService? = null,
     private val mediaComposer: EpisodeMediaComposer? = null,
     private val jianyingExporter: JianyingDraftExporter = JianyingDraftExporter(),
-    private val keyframesDir: File = File(exportsDir.parentFile ?: exportsDir, "keyframes")
+    private val keyframesDir: File = File(exportsDir.parentFile ?: exportsDir, "keyframes"),
+    private val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio")
 ) {
     private val _readyVideoUris = MutableStateFlow<Set<String>>(emptySet())
     val readyVideoUris: StateFlow<Set<String>> = _readyVideoUris
@@ -285,6 +288,75 @@ class DramaRepository(
         dao.deleteCharacter(characterId)
     }
 
+    suspend fun updateCharacterOutfitState(
+        projectId: String,
+        characterId: String,
+        outfitState: String
+    ): CharacterAsset? {
+        val character = dao.getCharacters(projectId)
+            .firstOrNull { it.id == characterId }
+            ?.toDomain()
+            ?: return null
+        val updated = character.copy(outfitState = outfitState.trim())
+        dao.upsertCharacter(updated.toEntity())
+        return updated
+    }
+
+    suspend fun bindCharacterVoiceReference(
+        projectId: String,
+        characterId: String,
+        localAudioFile: File
+    ): Result<CharacterAsset> = runSuspendCatching {
+        val sourceValid = withContext(Dispatchers.IO) {
+            localAudioFile.exists() && localAudioFile.isFile && localAudioFile.length() > 0L
+        }
+        require(sourceValid) { "参考干声音频文件不存在或为空" }
+
+        val character = dao.getCharacters(projectId)
+            .firstOrNull { it.id == characterId }
+            ?.toDomain()
+            ?: error("未找到角色")
+
+        val ext = localAudioFile.extension.lowercase().ifBlank { "wav" }
+        val destFile = withContext(Dispatchers.IO) {
+            if (!audioDir.exists()) audioDir.mkdirs()
+            val target = File(audioDir, "voice_ref_${characterId}.$ext")
+            if (localAudioFile.canonicalFile != target.canonicalFile) {
+                localAudioFile.copyTo(target, overwrite = true)
+            }
+            target
+        }
+
+        val mime = when (ext) {
+            "wav" -> "audio/wav"
+            "mp3" -> "audio/mpeg"
+            "m4a", "mp4", "aac" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            else -> "audio/wav"
+        }
+
+        var voiceReferenceUrl = ""
+        val hostCfg = configStore.getImageHostConfig()
+        val uploader = imageHostUploader
+        if (isImageHostReady(hostCfg) && uploader != null) {
+            voiceReferenceUrl = runSuspendCatching {
+                uploader.uploadFile(hostCfg, destFile, mime)
+            }.getOrDefault("")
+        }
+
+        val latestCharacter = dao.getCharacters(projectId)
+            .firstOrNull { it.id == characterId }
+            ?.toDomain()
+            ?: character
+        val updated = latestCharacter.copy(
+            voiceReferencePath = destFile.absolutePath,
+            voiceReferenceUrl = voiceReferenceUrl
+        )
+        dao.upsertCharacter(updated.toEntity())
+        updated
+    }
+
     suspend fun saveScene(scene: SceneAsset) {
         dao.upsertScene(scene.toEntity())
     }
@@ -302,6 +374,21 @@ class DramaRepository(
 
     suspend fun saveShot(shot: StoryboardShot) {
         dao.upsertShot(shot.copy(updatedAt = System.currentTimeMillis()).toEntity())
+    }
+
+    suspend fun updateShotSfxAndTransition(
+        shotId: String,
+        sfxCue: String,
+        transitionType: String
+    ): StoryboardShot? {
+        val shot = dao.getShot(shotId)?.toDomain() ?: return null
+        val updated = shot.copy(
+            sfxCue = sfxCue.trim(),
+            transitionType = transitionType.trim().ifBlank { "cut" },
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(updated.toEntity())
+        return updated
     }
 
     suspend fun reorderShot(episodeId: String, shotId: String, moveUp: Boolean): Boolean {
@@ -505,7 +592,7 @@ class DramaRepository(
             if (publicUrl.isBlank()) {
                 val hostCfg = configStore.getImageHostConfig()
                 val uploader = imageHostUploader
-                if (hostCfg.uploadUrl.isNotBlank() && uploader != null) {
+                if (isImageHostReady(hostCfg) && uploader != null) {
                     publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
                 }
             }
@@ -536,7 +623,7 @@ class DramaRepository(
             if (publicUrl.isBlank()) {
                 val hostCfg = configStore.getImageHostConfig()
                 val uploader = imageHostUploader
-                if (hostCfg.uploadUrl.isNotBlank() && uploader != null) {
+                if (isImageHostReady(hostCfg) && uploader != null) {
                     publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
                 }
             }
@@ -576,7 +663,7 @@ class DramaRepository(
         if (publicUrl.isBlank()) {
             val hostCfg = configStore.getImageHostConfig()
             val uploader = imageHostUploader
-            if (hostCfg.uploadUrl.isNotBlank() && uploader != null) {
+            if (isImageHostReady(hostCfg) && uploader != null) {
                 publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, generated.localFile) }.getOrDefault("")
             }
         }
@@ -611,7 +698,7 @@ class DramaRepository(
         var publicUrl = ""
         val hostCfg = configStore.getImageHostConfig()
         val uploader = imageHostUploader
-        if (hostCfg.uploadUrl.isNotBlank() && uploader != null) {
+        if (isImageHostReady(hostCfg) && uploader != null) {
             publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, extracted) }.getOrDefault("")
         }
         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
@@ -629,14 +716,18 @@ class DramaRepository(
         val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
         require(shot.dialogue.isNotBlank()) { "当前分镜没有台词，无法生成配音" }
         val chars = dao.getCharacters(shot.projectId).map { it.toDomain() }
-        val speaker = chars.firstOrNull { it.id in shot.characterIds }
+        val speaker = shot.characterIds
+            .firstNotNullOfOrNull { cid -> chars.firstOrNull { it.id == cid } }
+            ?: chars.firstOrNull()
         val ttsCfg = configStore.getTtsConfig()
         val voiceId = speaker?.voiceId?.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
         val result = tts.synthesizeDialogue(
             config = ttsCfg,
             text = shot.dialogue,
             voiceId = voiceId,
-            outputBaseName = "tts_${shot.id}_${System.currentTimeMillis()}"
+            outputBaseName = "tts_${shot.id}_${System.currentTimeMillis()}",
+            referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
+            referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
         )
         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
         val updated = latestShot.copy(
@@ -655,7 +746,7 @@ class DramaRepository(
         }
         require(fileValid) { "本地图片文件不存在或为空" }
         val hostCfg = configStore.getImageHostConfig()
-        require(hostCfg.uploadUrl.isNotBlank()) { "请先在「模型与我」中配置图床上传 URL" }
+        require(isImageHostReady(hostCfg)) { "请先在「模型与我」中配置图床上传 URL 或切换至免配置免费图床" }
         uploader.uploadImage(hostCfg, imageFile)
     }
 
@@ -670,7 +761,7 @@ class DramaRepository(
             val uploader = imageHostUploader
             if (hasAudio && uploader != null) {
                 val hostCfg = configStore.getImageHostConfig()
-                if (hostCfg.uploadUrl.isNotBlank()) {
+                if (isImageHostReady(hostCfg)) {
                     resolvedAudioUrl = uploader.uploadFile(
                         config = hostCfg,
                         file = audioFile,
@@ -838,7 +929,11 @@ class DramaRepository(
                             audioFile = audioFile,
                             dialogue = shot.dialogue,
                             durationMs = shot.audioDurationMs.takeIf { it > 0L }
-                                ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L)
+                                ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L),
+                            sfxCue = shot.sfxCue.ifBlank {
+                                BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
+                            },
+                            transitionType = shot.transitionType.ifBlank { "cut" }
                         )
                     }
                 }
@@ -1145,6 +1240,9 @@ class DramaRepository(
     suspend fun clearTaskLogs() {
         dao.clearTaskLogs()
     }
+
+    private fun isImageHostReady(hostCfg: ImageHostConfig): Boolean =
+        hostCfg.mode == ImageHostMode.LITTERBOX_FREE || hostCfg.uploadUrl.isNotBlank()
 
     private fun resolveShotVideoFile(shot: StoryboardShot): File? {
         val lipFile = shot.lipSyncedVideoPath.takeIf { it.isNotBlank() }

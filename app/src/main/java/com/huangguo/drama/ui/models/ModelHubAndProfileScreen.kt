@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LipSyncModelConfig
@@ -412,8 +413,10 @@ private fun LlmAndLogsTab(
     var ttsKey by remember(ttsConfig) { mutableStateOf(ttsConfig.apiKey) }
     var ttsVoice by remember(ttsConfig) { mutableStateOf(ttsConfig.defaultVoiceId) }
 
+    var hostMode by remember(imageHostConfig) { mutableStateOf(imageHostConfig.mode) }
     var hostUploadUrl by remember(imageHostConfig) { mutableStateOf(imageHostConfig.uploadUrl) }
     var hostKey by remember(imageHostConfig) { mutableStateOf(imageHostConfig.apiKey) }
+    var hostPublicUrlOverride by remember(imageHostConfig) { mutableStateOf(imageHostConfig.publicUrlOverride) }
 
     var lipProvider by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.providerType) }
     var lipBaseUrl by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.baseUrl) }
@@ -594,7 +597,7 @@ private fun LlmAndLogsTab(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("对口型 (Lip-Sync) & 图床上传网关", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("对口型 (Lip-Sync)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LipSyncProviderType.entries.forEach { p ->
                         val active = p == lipProvider
@@ -622,21 +625,153 @@ private fun LlmAndLogsTab(
                     OutlinedTextField(value = lipBaseUrl, onValueChange = { lipBaseUrl = it }, label = { Text("对口型 Base URL") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = lipKey, onValueChange = { lipKey = it }, label = { Text("对口型 API Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
                 }
-                OutlinedTextField(value = hostUploadUrl, onValueChange = { hostUploadUrl = it }, label = { Text("图床上传 URL (用于本地首尾帧转公网URL)") }, singleLine = true, colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = hostKey, onValueChange = { hostKey = it }, label = { Text("图床 API Key (选填)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
                 MangoGradientButton(
-                    text = "保存对口型与图床配置",
+                    text = "保存对口型配置",
                     onClick = {
                         val trimmedLipUrl = lipBaseUrl.trim()
-                        val trimmedHostUrl = hostUploadUrl.trim()
                         if (lipProvider != LipSyncProviderType.DISABLED && !isValidHttpUrl(trimmedLipUrl)) {
                             onNotice("对口型 Base URL 必须以 http:// 或 https:// 开头")
-                        } else if (trimmedHostUrl.isNotBlank() && !isValidHttpUrl(trimmedHostUrl)) {
-                            onNotice("图床上传 URL 必须以 http:// 或 https:// 开头")
                         } else {
                             onSaveLipSync(lipSyncConfig.copy(providerType = lipProvider, baseUrl = trimmedLipUrl, apiKey = lipKey.trim()))
-                            onSaveImageHost(imageHostConfig.copy(uploadUrl = trimmedHostUrl, apiKey = hostKey.trim()))
-                            onNotice("对口型与图床配置已保存")
+                            onNotice("对口型配置已保存")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("图床上传网关 (本地首尾帧 / 干声公网直传)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        ImageHostMode.LITTERBOX_FREE to "免配置免费图床(24h)",
+                        ImageHostMode.PRESIGNED_PUT to "OSS·COS预签名PUT",
+                        ImageHostMode.CUSTOM_MULTIPART to "自定义Multipart"
+                    ).forEach { (mode, label) ->
+                        val active = mode == hostMode
+                        Text(
+                            text = label,
+                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                .clickable { hostMode = mode }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                when (hostMode) {
+                    ImageHostMode.LITTERBOX_FREE -> {
+                        Text(
+                            text = "免 Key 开箱即用：自动上传本地首尾帧/参考图与干声至免费临时图床（24小时有效），无需填写 URL 或 API Key，直接点击下方保存即可启用。",
+                            color = Color(0xFFFDE68A),
+                            fontSize = 11.sp
+                        )
+                    }
+                    ImageHostMode.PRESIGNED_PUT -> {
+                        OutlinedTextField(
+                            value = hostUploadUrl,
+                            onValueChange = { hostUploadUrl = it },
+                            label = { Text("预签名 PUT URL") },
+                            singleLine = true,
+                            colors = hubFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = hostPublicUrlOverride,
+                            onValueChange = { hostPublicUrlOverride = it },
+                            label = { Text("公网访问 URL（留空自动去参）") },
+                            singleLine = true,
+                            colors = hubFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    ImageHostMode.CUSTOM_MULTIPART -> {
+                        OutlinedTextField(
+                            value = hostUploadUrl,
+                            onValueChange = { hostUploadUrl = it },
+                            label = { Text("图床上传 URL (用于本地首尾帧转公网URL)") },
+                            singleLine = true,
+                            colors = hubFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = hostKey,
+                            onValueChange = { hostKey = it },
+                            label = { Text("图床 API Key (选填)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = hubFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                MangoGradientButton(
+                    text = "保存图床配置",
+                    onClick = {
+                        val trimmedHostUrl = hostUploadUrl.trim()
+                        val trimmedPublicUrl = hostPublicUrlOverride.trim()
+                        when (hostMode) {
+                            ImageHostMode.LITTERBOX_FREE -> {
+                                onSaveImageHost(
+                                    imageHostConfig.copy(
+                                        mode = ImageHostMode.LITTERBOX_FREE,
+                                        uploadUrl = trimmedHostUrl,
+                                        apiKey = hostKey.trim(),
+                                        publicUrlOverride = trimmedPublicUrl
+                                    )
+                                )
+                                onNotice("图床配置已保存（免配置免费临时图床 24h）")
+                            }
+                            ImageHostMode.PRESIGNED_PUT -> {
+                                if (!isValidHttpUrl(trimmedHostUrl)) {
+                                    onNotice("预签名 PUT URL 必须以 http:// 或 https:// 开头")
+                                } else if (trimmedPublicUrl.isNotBlank() && !isValidHttpUrl(trimmedPublicUrl)) {
+                                    onNotice("公网访问 URL 必须以 http:// 或 https:// 开头")
+                                } else {
+                                    onSaveImageHost(
+                                        imageHostConfig.copy(
+                                            mode = ImageHostMode.PRESIGNED_PUT,
+                                            uploadUrl = trimmedHostUrl,
+                                            apiKey = hostKey.trim(),
+                                            publicUrlOverride = trimmedPublicUrl
+                                        )
+                                    )
+                                    onNotice("图床配置已保存（OSS / COS 预签名直传）")
+                                }
+                            }
+                            ImageHostMode.CUSTOM_MULTIPART -> {
+                                if (trimmedHostUrl.isNotBlank() && !isValidHttpUrl(trimmedHostUrl)) {
+                                    onNotice("图床上传 URL 必须以 http:// 或 https:// 开头")
+                                } else {
+                                    onSaveImageHost(
+                                        imageHostConfig.copy(
+                                            mode = ImageHostMode.CUSTOM_MULTIPART,
+                                            uploadUrl = trimmedHostUrl,
+                                            apiKey = hostKey.trim(),
+                                            publicUrlOverride = trimmedPublicUrl
+                                        )
+                                    )
+                                    onNotice("图床配置已保存")
+                                }
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth()

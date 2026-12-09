@@ -50,7 +50,9 @@ data class ShotRenderSegment(
     val videoFile: File,
     val audioFile: File? = null,
     val dialogue: String = "",
-    val durationMs: Long = 5000L
+    val durationMs: Long = 5000L,
+    val sfxCue: String = "",
+    val transitionType: String = "cut"
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -80,15 +82,20 @@ class EpisodeMediaComposer(private val context: Context) {
 
         outputFile.parentFile?.mkdirs()
 
-        val hasAudioTrack = validSegments.any { seg ->
+        val hasVoiceoverTrack = validSegments.any { seg ->
             val audio = seg.audioFile
             audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
         }
+        val hasSfx = validSegments.any { SfxCueType.fromId(it.sfxCue) != SfxCueType.NONE }
+        val hasTransition = validSegments.any {
+            ShotTransitionType.fromId(it.transitionType) != ShotTransitionType.CUT
+        }
+        val hasAudioTrack = hasVoiceoverTrack || hasSfx
         val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() }
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -138,11 +145,46 @@ class EpisodeMediaComposer(private val context: Context) {
                     validSegments.forEachIndexed { index, segment ->
                         val videoDurMs = probes[index].durationMs
                         val audio = segment.audioFile
-                        if (audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L) {
-                            val audioDurMs = probeMediaInfo(audio, fallbackMs = videoDurMs).durationMs
+                        val hasReadableAudio = audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
+                        val sfxCue = SfxCueType.fromId(segment.sfxCue)
+                        val generatedSfxFile = if (sfxCue != SfxCueType.NONE) {
+                            val rawSfxFile = File(gapDir, "sfx_${index}_${sfxCue.id}_${System.nanoTime()}.wav")
+                            BuiltInSfxSynthesizer.generateSfxWav(sfxCue, rawSfxFile)?.also {
+                                generatedGapFiles += it
+                            }
+                        } else {
+                            null
+                        }
+
+                        val effectiveAudioFile: File? = when {
+                            hasReadableAudio && audio != null -> {
+                                if (generatedSfxFile != null && audio.extension.equals("wav", ignoreCase = true)) {
+                                    val mixedFile = File(gapDir, "sfx_mix_${index}_${System.nanoTime()}.wav")
+                                    BuiltInSfxSynthesizer.mixSfxIntoWav(
+                                        baseWav = audio,
+                                        sfxWav = generatedSfxFile,
+                                        outputFile = mixedFile
+                                    )
+                                    generatedGapFiles += mixedFile
+                                    mixedFile
+                                } else {
+                                    audio
+                                }
+                            }
+                            generatedSfxFile != null -> generatedSfxFile
+                            else -> null
+                        }
+
+                        if (effectiveAudioFile != null) {
+                            val fallbackAudioMs = if (effectiveAudioFile == generatedSfxFile) {
+                                ((effectiveAudioFile.length() - 44L).coerceAtLeast(32L) * 1000L) / 32_000L
+                            } else {
+                                videoDurMs
+                            }
+                            val audioDurMs = probeMediaInfo(effectiveAudioFile, fallbackMs = fallbackAudioMs).durationMs
                             val audioMediaItem = if (audioDurMs > videoDurMs) {
                                 MediaItem.Builder()
-                                    .setUri(Uri.fromFile(audio))
+                                    .setUri(Uri.fromFile(effectiveAudioFile))
                                     .setClippingConfiguration(
                                         MediaItem.ClippingConfiguration.Builder()
                                             .setEndPositionMs(videoDurMs)
@@ -150,7 +192,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                     )
                                     .build()
                             } else {
-                                MediaItem.fromUri(Uri.fromFile(audio))
+                                MediaItem.fromUri(Uri.fromFile(effectiveAudioFile))
                             }
                             audioItems += EditedMediaItem.Builder(audioMediaItem)
                                 .setRemoveVideo(true)
@@ -207,6 +249,9 @@ class EpisodeMediaComposer(private val context: Context) {
                 .setBackgroundFrameAnchor(-0.92f, 0.92f)
                 .setScale(overlayScale, overlayScale)
                 .build()
+            val transitionOverlaySettings = OverlaySettings.Builder()
+                .setScale(40f, 40f)
+                .build()
 
             val videoEditedItems = validSegments.mapIndexed { index, segment ->
                 val itemBuilder = EditedMediaItem.Builder(
@@ -241,6 +286,38 @@ class EpisodeMediaComposer(private val context: Context) {
                         badgeBitmap,
                         badgeOverlaySettings
                     )
+                }
+                val transitionType = ShotTransitionType.fromId(segment.transitionType)
+                if (index > 0 && transitionType != ShotTransitionType.CUT) {
+                    val flashFrames = List(TRANSITION_ALPHA_STEPS) { step ->
+                        val alpha = (((TRANSITION_ALPHA_STEPS - step).toFloat() / TRANSITION_ALPHA_STEPS.toFloat()) * 245f)
+                            .toInt()
+                            .coerceIn(1, 255)
+                        renderTransitionFlashBitmap(transitionType, alpha)
+                    }
+                    val transparentBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(Color.TRANSPARENT)
+                    }
+                    subtitleBitmaps += flashFrames
+                    subtitleBitmaps += transparentBitmap
+
+                    overlays += object : BitmapOverlay() {
+                        override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                            if (presentationTimeUs < 0L || presentationTimeUs >= TRANSITION_DURATION_US) {
+                                return transparentBitmap
+                            }
+                            val progress = (presentationTimeUs.toFloat() / TRANSITION_DURATION_US.toFloat())
+                                .coerceIn(0f, 0.9999f)
+                            val frameIdx = (progress * flashFrames.size)
+                                .toInt()
+                                .coerceIn(0, flashFrames.lastIndex)
+                            return flashFrames[frameIdx]
+                        }
+
+                        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                            return transitionOverlaySettings
+                        }
+                    }
                 }
                 if (overlays.isNotEmpty()) {
                     videoEffects += OverlayEffect(overlays)
@@ -742,8 +819,27 @@ class EpisodeMediaComposer(private val context: Context) {
         return bitmap
     }
 
+    internal fun renderTransitionFlashBitmap(type: ShotTransitionType, alpha: Int): Bitmap {
+        val clampedAlpha = alpha.coerceIn(0, 255)
+        val color = when (type) {
+            ShotTransitionType.FLASH_WHITE -> Color.argb(clampedAlpha, 255, 255, 255)
+            ShotTransitionType.FADE_BLACK -> Color.argb(clampedAlpha, 0, 0, 0)
+            ShotTransitionType.CUT -> Color.TRANSPARENT
+        }
+        return Bitmap.createBitmap(
+            TRANSITION_BITMAP_SIZE,
+            TRANSITION_BITMAP_SIZE,
+            Bitmap.Config.ARGB_8888
+        ).apply {
+            eraseColor(color)
+        }
+    }
+
     companion object {
         private const val SUBTITLE_CANVAS_WIDTH = 1080
+        private const val TRANSITION_BITMAP_SIZE = 64
+        private const val TRANSITION_DURATION_US = 220_000L
+        private const val TRANSITION_ALPHA_STEPS = 8
         private const val SUBTITLE_CANVAS_HEIGHT = 260
         private const val NORMALIZED_VIDEO_WIDTH = 1080
         private const val NORMALIZED_VIDEO_HEIGHT = 1920

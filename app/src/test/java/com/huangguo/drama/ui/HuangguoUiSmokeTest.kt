@@ -9,6 +9,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.buildStudioRoute
@@ -629,5 +632,107 @@ class HuangguoUiSmokeTest {
         } finally {
             tempBgm.delete()
         }
+    }
+
+    @Test
+    fun projectStudioSfxTransitionAndCharacterOutfitWork() {
+        val project = DramaProject(
+            id = "p_sfx_outfit",
+            title = "音效转场与着装测试",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "豪门反转打脸"
+        )
+        val ep = Episode(
+            id = "ep_sfx_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集 宴会打脸",
+            synopsis = "宴会厅高能反转"
+        )
+        var charsState by mutableStateOf(
+            listOf(
+                CharacterAsset(
+                    id = "char_outfit_1",
+                    projectId = project.id,
+                    name = "林晚",
+                    roleTag = "女主",
+                    appearancePrompt = "清冷眉眼，长卷发",
+                    wardrobePrompt = "黑色礼服"
+                )
+            )
+        )
+        var shotsState by mutableStateOf(
+            listOf(
+                StoryboardShot(
+                    id = "shot_sfx_1",
+                    episodeId = ep.id,
+                    projectId = project.id,
+                    shotIndex = 1,
+                    visualPrompt = "宴会厅近景反转特写",
+                    dialogue = "你以为我还是三年前的我吗？"
+                )
+            )
+        )
+        val sfxTransitionCalls = mutableListOf<Triple<String, String, String>>()
+        var outfitUpdateCall: Pair<String, String>? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = charsState,
+                    episodes = listOf(ep),
+                    allShots = shotsState,
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onUpdateCharacterOutfitState = { charId, outfitState ->
+                        outfitUpdateCall = charId to outfitState
+                        charsState = charsState.map {
+                            if (it.id == charId) it.copy(outfitState = outfitState) else it
+                        }
+                    },
+                    onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
+                        sfxTransitionCalls += Triple(shotId, sfxCue, transitionType)
+                        shotsState = shotsState.map {
+                            if (it.id == shotId) it.copy(sfxCue = sfxCue, transitionType = transitionType) else it
+                        }
+                    }
+                )
+            }
+        }
+
+        // Storyboard tab: click SFX and transition quick toggle chips
+        composeRule.onNodeWithText("音效：自动").performClick()
+        composeRule.waitForIdle()
+        assertEquals(Triple("shot_sfx_1", "slap", "cut"), sfxTransitionCalls.last())
+        composeRule.onNodeWithText("音效：耳光脆响").assertIsDisplayed()
+
+        composeRule.onNodeWithText("转场：硬切").performClick()
+        composeRule.waitForIdle()
+        assertEquals(Triple("shot_sfx_1", "slap", "flash_white"), sfxTransitionCalls.last())
+        composeRule.onNodeWithText("转场：闪白冲击").assertIsDisplayed()
+
+        // Character & Scene tab: inline outfit state editing without AlertDialog
+        composeRule.onNodeWithText("角色场景").performClick()
+        composeRule.onNodeWithText("本集着装/状态：默认造型").assertIsDisplayed()
+        composeRule.onNodeWithText("未绑定参考干声").assertIsDisplayed()
+        composeRule.onNodeWithText("更新着装状态").performClick()
+        composeRule.onNodeWithText("本集服装/状态").performTextInput("雨夜湿透黑风衣")
+        composeRule.onNodeWithText("保存").performClick()
+        composeRule.waitForIdle()
+        assertEquals("char_outfit_1" to "雨夜湿透黑风衣", outfitUpdateCall)
+        composeRule.onNodeWithText("本集着装/状态：雨夜湿透黑风衣").assertIsDisplayed()
     }
 }

@@ -105,6 +105,8 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
+import com.huangguo.drama.media.SfxCueType
+import com.huangguo.drama.media.ShotTransitionType
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -156,6 +158,9 @@ fun ProjectStudioScreen(
     onAssembleEpisodeWithBgmVolume: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置内置情绪BGM")) },
+    onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
+    onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
+    onUpdateShotSfxTransition: suspend (shotId: String, sfxCue: String, transitionType: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -370,7 +375,48 @@ fun ProjectStudioScreen(
                             }
                         }
                     }
-                }
+                },
+                onUpdateCharacterOutfitState = { charId, outfitState ->
+                    val lockKey = "outfit:$charId"
+                    if (lockKey !in busyAssetActions) {
+                        scope.launch {
+                            busyAssetActions = busyAssetActions + lockKey
+                            try {
+                                onUpdateCharacterOutfitState(charId, outfitState)
+                                statusBanner = "角色本集着装/状态已更新"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "更新着装状态失败：${e.message}"
+                            } finally {
+                                busyAssetActions = busyAssetActions - lockKey
+                            }
+                        }
+                    }
+                },
+                onBindCharacterVoiceRef = { charId, audioFile ->
+                    val lockKey = "voice:$charId"
+                    if (lockKey !in busyAssetActions) {
+                        scope.launch {
+                            busyAssetActions = busyAssetActions + lockKey
+                            statusBanner = "正在绑定角色参考干声..."
+                            try {
+                                val res = onBindCharacterVoiceRef(charId, audioFile)
+                                statusBanner = res.fold(
+                                    onSuccess = { "角色「${it.name}」参考干声已绑定！" },
+                                    onFailure = { "参考干声绑定失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "参考干声绑定失败：${e.message}"
+                            } finally {
+                                busyAssetActions = busyAssetActions - lockKey
+                            }
+                        }
+                    }
+                },
+                onStatusMessage = { msg -> statusBanner = msg }
             )
 
             2 -> StoryboardPipelineTab(
@@ -568,6 +614,20 @@ fun ProjectStudioScreen(
                             } finally {
                                 isReorderingShots = false
                             }
+                        }
+                    }
+                },
+                onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
+                    scope.launch {
+                        try {
+                            onUpdateShotSfxTransition(shotId, sfxCue, transitionType)
+                            val sfxLabel = if (sfxCue.isBlank()) "自动" else SfxCueType.fromId(sfxCue).label
+                            val transLabel = ShotTransitionType.fromId(transitionType).label
+                            statusBanner = "已更新分镜音效($sfxLabel)与转场($transLabel)"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            statusBanner = "更新音效/转场失败：${e.message}"
                         }
                     }
                 },
@@ -864,6 +924,7 @@ private fun ScriptAndAiSplitTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterAssetsTab(
     projectId: String,
@@ -875,10 +936,63 @@ private fun CharacterAssetsTab(
     onSaveScene: (SceneAsset) -> Unit,
     onDeleteScene: (String) -> Unit,
     onGenerateCharacterPortrait: (String) -> Unit,
-    onGenerateSceneConceptArt: (String) -> Unit
+    onGenerateSceneConceptArt: (String) -> Unit,
+    onUpdateCharacterOutfitState: (characterId: String, outfitState: String) -> Unit,
+    onBindCharacterVoiceRef: (characterId: String, audioFile: File) -> Unit,
+    onStatusMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showAddDialog by remember { mutableStateOf(false) }
     var showAddSceneDialog by remember { mutableStateOf(false) }
+    var editingOutfitCharId by remember { mutableStateOf<String?>(null) }
+    var outfitDraft by remember { mutableStateOf("") }
+    var pendingVoiceCharId by remember { mutableStateOf<String?>(null) }
+    var isCopyingVoice by remember { mutableStateOf(false) }
+
+    val voicePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val targetCharId = pendingVoiceCharId
+        pendingVoiceCharId = null
+        if (uri != null && targetCharId != null && !isCopyingVoice) {
+            scope.launch {
+                isCopyingVoice = true
+                try {
+                    val copied = withContext(Dispatchers.IO) {
+                        val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+                        val ext = when {
+                            mime.contains("wav") -> "wav"
+                            mime.contains("mp3") || mime.contains("mpeg") -> "mp3"
+                            mime.contains("ogg") -> "ogg"
+                            else -> "m4a"
+                        }
+                        val dest = File(context.cacheDir, "voice_ref_${targetCharId}_${System.currentTimeMillis()}.$ext")
+                        val ok = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                dest.outputStream().use { out -> input.copyTo(out) }
+                            } != null
+                        }.getOrDefault(false)
+                        if (ok && dest.exists() && dest.length() > 0L) {
+                            dest
+                        } else {
+                            runCatching { dest.delete() }
+                            null
+                        }
+                    }
+                    if (copied != null) {
+                        onBindCharacterVoiceRef(targetCharId, copied)
+                    } else {
+                        onStatusMessage("读取本地参考干声失败")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onStatusMessage("读取本地参考干声失败：${e.message}")
+                } finally {
+                    isCopyingVoice = false
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -988,21 +1102,94 @@ private fun CharacterAssetsTab(
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
+                    val outfitBusy = "outfit:${char.id}" in busyAssetActions
+                    val voiceBusy = "voice:${char.id}" in busyAssetActions
+                    val hasVoiceRef = char.voiceReferencePath.isNotBlank() || char.voiceReferenceUrl.isNotBlank()
                     Text("外貌锚点：${char.appearancePrompt}", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                     Text("服饰造型：${char.wardrobePrompt} · 音色ID：${char.voiceId}", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                    Text(
+                        text = "本集着装/状态：${char.outfitState.ifBlank { "默认造型" }}",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = if (hasVoiceRef) "已绑定参考干声" else "未绑定参考干声",
+                        color = if (hasVoiceRef) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
                     if (char.referenceImageUrl.isNotBlank()) {
                         Text("参考图：${char.referenceImageUrl}", color = HuangguoColors.SkyProcessing, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Row(
+                    FlowRow(
                         modifier = Modifier.padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ChipButton(
                             label = if (portraitBusy) "生成定妆照中..." else "一键定妆照",
                             selected = portraitModel != null,
                             enabled = !portraitBusy
                         ) { onGenerateCharacterPortrait(char.id) }
+                        ChipButton(
+                            label = if (outfitBusy) "更新着装中..." else "更新着装状态",
+                            selected = editingOutfitCharId == char.id,
+                            enabled = !outfitBusy
+                        ) {
+                            if (editingOutfitCharId == char.id) {
+                                editingOutfitCharId = null
+                            } else {
+                                editingOutfitCharId = char.id
+                                outfitDraft = char.outfitState
+                            }
+                        }
+                        ChipButton(
+                            label = if (voiceBusy) "绑定干声中..." else "绑定参考干声 (5-10s)",
+                            selected = hasVoiceRef,
+                            enabled = !voiceBusy && !isCopyingVoice
+                        ) {
+                            pendingVoiceCharId = char.id
+                            voicePicker.launch("audio/*")
+                        }
+                    }
+                    if (editingOutfitCharId == char.id) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.SurfaceDark)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = outfitDraft,
+                                onValueChange = { outfitDraft = it },
+                                label = { Text("本集服装/状态") },
+                                singleLine = true,
+                                colors = studioFieldColors(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = { editingOutfitCharId = null }) {
+                                    Text("取消", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                TextButton(
+                                    enabled = !outfitBusy,
+                                    onClick = {
+                                        val nextOutfit = outfitDraft.trim()
+                                        editingOutfitCharId = null
+                                        onUpdateCharacterOutfitState(char.id, nextOutfit)
+                                    }
+                                ) {
+                                    Text("保存", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
                 IconButton(onClick = { onDeleteCharacter(char.id) }) {
@@ -1210,6 +1397,7 @@ private fun StoryboardPipelineTab(
     onEnqueueBackgroundBatch: (String) -> Unit,
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
+    onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     onPreviewShot: (String) -> Unit,
     onSpeakDialogue: (String) -> Unit
 ) {
@@ -1618,6 +1806,34 @@ private fun StoryboardPipelineTab(
                                 enabled = !lipBusy
                             ) { onApplyLipSync(shot.id) }
                         }
+                    }
+                }
+
+                // SFX & Transition quick toggle row
+                val currentSfxLabel = if (shot.sfxCue.isBlank()) "自动" else SfxCueType.fromId(shot.sfxCue).label
+                val currentTransitionLabel = ShotTransitionType.fromId(shot.transitionType).label
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChipButton(
+                        label = "音效：$currentSfxLabel",
+                        selected = shot.sfxCue.isNotBlank() && shot.sfxCue != "none"
+                    ) {
+                        val curIdx = SFX_CUE_CYCLE.indexOf(shot.sfxCue.lowercase(Locale.US))
+                        val nextSfx = SFX_CUE_CYCLE[(curIdx + 1) % SFX_CUE_CYCLE.size]
+                        onUpdateShotSfxTransition(shot.id, nextSfx, shot.transitionType)
+                    }
+                    ChipButton(
+                        label = "转场：$currentTransitionLabel",
+                        selected = shot.transitionType.lowercase(Locale.US) != "cut"
+                    ) {
+                        val curIdx = TRANSITION_TYPE_CYCLE.indexOf(shot.transitionType.lowercase(Locale.US))
+                        val nextTrans = TRANSITION_TYPE_CYCLE[(curIdx + 1) % TRANSITION_TYPE_CYCLE.size]
+                        onUpdateShotSfxTransition(shot.id, shot.sfxCue, nextTrans)
                     }
                 }
 
@@ -2389,3 +2605,6 @@ private fun shareFileWithSystem(
         onStatusMessage("系统分享失败或暂无可用分享目标：${err.message ?: "未知错误"}")
     }
 }
+
+private val SFX_CUE_CYCLE = listOf("", "slap", "boom", "heartbeat", "shatter", "whoosh", "none")
+private val TRANSITION_TYPE_CYCLE = listOf("cut", "flash_white", "fade_black")
