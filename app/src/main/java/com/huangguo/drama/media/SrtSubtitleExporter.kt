@@ -223,12 +223,8 @@ object SrtSubtitleExporter {
     fun parseSrtEntries(srtContent: String): List<ParsedSrtEntry> {
         val normalized = srtContent
             .removePrefix("\uFEFF")
-            .replace("
-", "
-")
-            .replace("
-", "
-")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
         if (normalized.isBlank()) return emptyList()
 
         val blocks = mutableListOf<List<String>>()
