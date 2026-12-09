@@ -8,8 +8,16 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class JianyingDraftExporter {
 
@@ -19,7 +27,8 @@ class JianyingDraftExporter {
         project: DramaProject,
         episode: Episode,
         shots: List<StoryboardShot>,
-        outputDir: File
+        outputDir: File,
+        bgmFile: File? = null
     ): File {
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         val draftDir = File(outputDir, "jianying_$safeEpisodeId").apply { mkdirs() }
@@ -38,6 +47,8 @@ class JianyingDraftExporter {
         val videoSegments = mutableListOf<JsonObject>()
         val audioSegments = mutableListOf<JsonObject>()
         val textSegments = mutableListOf<JsonObject>()
+        val bgmSegments = mutableListOf<JsonObject>()
+        val sfxSegments = mutableListOf<JsonObject>()
 
         val exportedMediaNames = mutableSetOf<String>()
         val usedShotKeys = mutableSetOf<String>()
@@ -115,6 +126,40 @@ class JianyingDraftExporter {
                 }
             }
 
+            val cue = SfxCueType.fromId(
+                shot.sfxCue.ifBlank {
+                    BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
+                }
+            )
+            if (cue != SfxCueType.NONE) {
+                val sfxFileName = "sfx_${index + 1}_$uniqueShotKey.wav"
+                val destSfx = File(mediaDir, sfxFileName)
+                val generatedSfx = BuiltInSfxSynthesizer.generateSfxWav(cue, destSfx)
+                if (generatedSfx != null && generatedSfx.exists() && generatedSfx.length() > 0L) {
+                    exportedMediaNames += sfxFileName
+                    val sfxDurationUs = resolveWavDurationUs(
+                        wavFile = generatedSfx,
+                        fallbackUs = minOf(shotDurationUs, 1_000_000L)
+                    )
+                    val sfxMaterialId = "sfx_$uniqueShotKey"
+                    audioMaterials += buildJsonObject {
+                        put("id", sfxMaterialId)
+                        put("type", "sound")
+                        put("name", sfxFileName)
+                        put("path", "media/$sfxFileName")
+                        put("duration", sfxDurationUs)
+                        put("cue", cue.id)
+                    }
+                    sfxSegments += buildTimelineSegment(
+                        segmentId = "seg_sfx_$uniqueShotKey",
+                        materialId = sfxMaterialId,
+                        startUs = segmentStartUs,
+                        durationUs = sfxDurationUs.coerceAtMost(shotDurationUs),
+                        includeSourceRange = true
+                    )
+                }
+            }
+
             if (shot.dialogue.isNotBlank()) {
                 val textMaterialId = "txt_$uniqueShotKey"
                 textMaterials += buildJsonObject {
@@ -136,6 +181,31 @@ class JianyingDraftExporter {
             }
 
             timelineCursorUs += shotDurationUs
+        }
+
+        if (bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.length() > 0L) {
+            val bgmExt = sanitizeExtension(bgmFile.extension, fallback = "wav")
+            val bgmFileName = "bgm_track.$bgmExt"
+            val destBgm = File(mediaDir, bgmFileName)
+            if (copyFileSafely(bgmFile, destBgm)) {
+                exportedMediaNames += bgmFileName
+                val bgmDurationUs = timelineCursorUs
+                val bgmMaterialId = "bgm_$safeEpisodeId"
+                audioMaterials += buildJsonObject {
+                    put("id", bgmMaterialId)
+                    put("type", "music")
+                    put("name", bgmFileName)
+                    put("path", "media/$bgmFileName")
+                    put("duration", bgmDurationUs)
+                }
+                bgmSegments += buildTimelineSegment(
+                    segmentId = "seg_bgm_$safeEpisodeId",
+                    materialId = bgmMaterialId,
+                    startUs = 0L,
+                    durationUs = bgmDurationUs,
+                    includeSourceRange = true
+                )
+            }
         }
 
         // Remove stale media files left behind by previous exports of the same episode
@@ -186,6 +256,24 @@ class JianyingDraftExporter {
                     put("flag", 0)
                     put("segments", buildJsonArray { textSegments.forEach { add(it) } })
                 })
+                if (bgmSegments.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("id", "track_bgm_0")
+                        put("type", "audio")
+                        put("attribute", 0)
+                        put("flag", 0)
+                        put("segments", buildJsonArray { bgmSegments.forEach { add(it) } })
+                    })
+                }
+                if (sfxSegments.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("id", "track_sfx_0")
+                        put("type", "audio")
+                        put("attribute", 0)
+                        put("flag", 0)
+                        put("segments", buildJsonArray { sfxSegments.forEach { add(it) } })
+                    })
+                }
             })
         }
 
@@ -214,6 +302,88 @@ class JianyingDraftExporter {
         )
 
         return draftDir
+    }
+
+    fun exportDraftZip(
+        project: DramaProject,
+        episode: Episode,
+        shots: List<StoryboardShot>,
+        outputDir: File,
+        bgmFile: File? = null
+    ): File {
+        val draftDir = exportDraftBundle(
+            project = project,
+            episode = episode,
+            shots = shots,
+            outputDir = outputDir,
+            bgmFile = bgmFile
+        )
+        val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
+        outputDir.mkdirs()
+        val targetZip = File(outputDir, "jianying_$safeEpisodeId.zip")
+        val tmpZip = File(outputDir, ".jianying_$safeEpisodeId.zip.${System.nanoTime()}.tmp")
+
+        var succeeded = false
+        try {
+            val filesToZip = draftDir.walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".tmp") }
+                .sortedBy { it.relativeTo(draftDir).invariantSeparatorsPath }
+                .toList()
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 16_384)).use { zos ->
+                val buffer = ByteArray(8_192)
+                for (file in filesToZip) {
+                    val entryName = file.relativeTo(draftDir).invariantSeparatorsPath
+                    zos.putNextEntry(ZipEntry(entryName))
+                    BufferedInputStream(FileInputStream(file), 8_192).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zos.write(buffer, 0, read)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+                zos.flush()
+            }
+
+            if (targetZip.exists()) {
+                targetZip.delete()
+            }
+            if (!tmpZip.renameTo(targetZip)) {
+                tmpZip.copyTo(targetZip, overwrite = true)
+                runCatching { tmpZip.delete() }
+            }
+            succeeded = true
+            return targetZip
+        } finally {
+            if (!succeeded && tmpZip.exists()) {
+                runCatching { tmpZip.delete() }
+            }
+        }
+    }
+
+    private fun resolveWavDurationUs(wavFile: File, fallbackUs: Long): Long {
+        return runCatching {
+            if (wavFile.length() < 44L) return@runCatching fallbackUs
+            val header = ByteArray(44)
+            FileInputStream(wavFile).use { input ->
+                if (input.read(header) < 44) return@runCatching fallbackUs
+            }
+            if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(header, 8, 4, Charsets.US_ASCII) != "WAVE"
+            ) {
+                return@runCatching fallbackUs
+            }
+            val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val byteRate = buf.getInt(28).toLong()
+            val dataSize = buf.getInt(40).toLong()
+            if (byteRate <= 0L || dataSize <= 0L) {
+                fallbackUs
+            } else {
+                (dataSize * 1_000_000L) / byteRate
+            }
+        }.getOrDefault(fallbackUs)
     }
 
     private fun buildTimelineSegment(

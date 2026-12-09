@@ -420,6 +420,15 @@ fun HuangguoRootApp(
                         },
                         onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
                             repository.updateShotSfxAndTransition(shotId, sfxCue, transitionType)
+                        },
+                        onAutoOptimizePacing = { epId ->
+                            repository.autoOptimizeEpisodePacing(epId)
+                        },
+                        onGenerateCoverPoster = { epId ->
+                            repository.generateEpisodeCoverPoster(epId)
+                        },
+                        onExportJianyingZip = { epId, bgmFile ->
+                            repository.exportJianyingDraftZip(epId, bgmFile)
                         }
                     )
                 } else {

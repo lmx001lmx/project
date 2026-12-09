@@ -72,6 +72,7 @@ class EpisodeMediaComposer(private val context: Context) {
         bgmVolume: Float = 0.25f,
         episodeBadgeText: String = "",
         normalizeResolution: Boolean = false,
+        hookBannerText: String = "",
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -94,8 +95,9 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() }
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
+        val hasHookBanner = hookBannerText.isNotBlank()
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -249,6 +251,11 @@ class EpisodeMediaComposer(private val context: Context) {
                 .setBackgroundFrameAnchor(-0.92f, 0.92f)
                 .setScale(overlayScale, overlayScale)
                 .build()
+            val hookBannerOverlaySettings = OverlaySettings.Builder()
+                .setOverlayFrameAnchor(0f, -1f)
+                .setBackgroundFrameAnchor(0f, -0.52f)
+                .setScale(overlayScale, overlayScale)
+                .build()
             val transitionOverlaySettings = OverlaySettings.Builder()
                 .setScale(40f, 40f)
                 .build()
@@ -285,6 +292,14 @@ class EpisodeMediaComposer(private val context: Context) {
                     overlays += BitmapOverlay.createStaticBitmapOverlay(
                         badgeBitmap,
                         badgeOverlaySettings
+                    )
+                }
+                if (hasHookBanner && index == validSegments.lastIndex) {
+                    val hookBitmap = renderHookBannerBitmap(hookBannerText.trim())
+                    subtitleBitmaps += hookBitmap
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(
+                        hookBitmap,
+                        hookBannerOverlaySettings
                     )
                 }
                 val transitionType = ShotTransitionType.fromId(segment.transitionType)
@@ -819,6 +834,132 @@ class EpisodeMediaComposer(private val context: Context) {
         return bitmap
     }
 
+    internal fun renderHookBannerBitmap(hookText: String): Bitmap {
+        val canvasWidth = HOOK_BANNER_WIDTH
+        val canvasHeight = HOOK_BANNER_HEIGHT
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
+        val normalized = hookText.replace(Regex("\\s+"), " ").trim()
+        val displayText = normalized.ifEmpty { "精彩继续，下集更高能！" }
+
+        val inset = 4f
+        val cardRect = RectF(inset, inset, canvasWidth - inset, canvasHeight - inset)
+        val cardRadius = 28f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                cardRect.left,
+                cardRect.top,
+                cardRect.right,
+                cardRect.bottom,
+                intArrayOf(
+                    Color.argb(238, 108, 18, 28),
+                    Color.argb(238, 56, 20, 18),
+                    Color.argb(238, 44, 30, 12)
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = Color.parseColor("#F5C451")
+        }
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, bgPaint)
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, borderPaint)
+
+        // Left golden capsule tag: 「下集预告」
+        val pillLeft = 22f
+        val pillTop = 24f
+        val pillRight = 204f
+        val pillBottom = canvasHeight - 24f
+        val pillRect = RectF(pillLeft, pillTop, pillRight, pillBottom)
+        val pillRadius = (pillBottom - pillTop) / 2f
+
+        val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                pillRect.left,
+                pillRect.top,
+                pillRect.right,
+                pillRect.bottom,
+                Color.parseColor("#FFE082"),
+                Color.parseColor("#F59E0B"),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(pillRect, pillRadius, pillRadius, pillBgPaint)
+
+        val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#241206")
+            textSize = 30f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val pillFm = pillTextPaint.fontMetrics
+        val pillBaseline = pillRect.centerY() - (pillFm.ascent + pillFm.descent) / 2f
+        canvas.drawText("下集预告", pillRect.centerX(), pillBaseline, pillTextPaint)
+
+        // Right white bold suspense hook copy with adaptive sizing & ellipsize
+        val textLeft = pillRight + 22f
+        val textRightPadding = 26f
+        val maxTextWidth = (canvasWidth - textLeft - textRightPadding).toInt().coerceAtLeast(120)
+        val maxTextHeight = (canvasHeight - 24f).toInt()
+
+        lateinit var fillPaint: TextPaint
+        lateinit var strokePaint: TextPaint
+        lateinit var fillLayout: StaticLayout
+        lateinit var strokeLayout: StaticLayout
+
+        val candidateSizes = floatArrayOf(34f, 28f, 24f)
+        for (size in candidateSizes) {
+            fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = size
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isSubpixelText = true
+            }
+            strokePaint = TextPaint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+                strokeJoin = Paint.Join.ROUND
+                color = Color.parseColor("#2A0B0E")
+            }
+            fillLayout = StaticLayout.Builder
+                .obtain(displayText, 0, displayText.length, fillPaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(4f, 1.0f)
+                .setIncludePad(false)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            strokeLayout = StaticLayout.Builder
+                .obtain(displayText, 0, displayText.length, strokePaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(4f, 1.0f)
+                .setIncludePad(false)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            if (fillLayout.height <= maxTextHeight && (fillLayout.lineCount == 1 || size <= 28f)) {
+                break
+            }
+        }
+
+        val textTop = ((canvasHeight - fillLayout.height) / 2f).coerceAtLeast(10f)
+        canvas.save()
+        canvas.translate(textLeft, textTop)
+        strokeLayout.draw(canvas)
+        fillLayout.draw(canvas)
+        canvas.restore()
+
+        return bitmap
+    }
+
     internal fun renderTransitionFlashBitmap(type: ShotTransitionType, alpha: Int): Bitmap {
         val clampedAlpha = alpha.coerceIn(0, 255)
         val color = when (type) {
@@ -845,6 +986,8 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val NORMALIZED_VIDEO_HEIGHT = 1920
         private const val BADGE_CANVAS_WIDTH = 420
         private const val BADGE_CANVAS_HEIGHT = 92
+        private const val HOOK_BANNER_WIDTH = 920
+        private const val HOOK_BANNER_HEIGHT = 112
         private const val MAX_SILENCE_DURATION_MS = 600_000L
         private const val MAX_BGM_LOOP_SEGMENTS = 120
         private const val MIN_EXPORT_TIMEOUT_MS = 180_000L

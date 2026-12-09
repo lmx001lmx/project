@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.buildStudioRoute
+import com.huangguo.drama.domain.PacingDiagnosticReport
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -735,5 +736,109 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         assertEquals("char_outfit_1" to "雨夜湿透黑风衣", outfitUpdateCall)
         composeRule.onNodeWithText("本集着装/状态：雨夜湿透黑风衣").assertIsDisplayed()
+    }
+
+    @Test
+    fun projectStudioPacingDoctorCoverAndZipWork() {
+        val tempCover = File.createTempFile("smoke_cover_", ".png").apply {
+            writeBytes(ByteArray(32) { 3 })
+        }
+        val tempZip = File.createTempFile("smoke_jianying_", ".zip").apply {
+            writeBytes(ByteArray(32) { 4 })
+        }
+        try {
+            val project = DramaProject(
+                id = "p_pacing_zip",
+                title = "红果体检封面与打包测试",
+                genre = DramaGenre.GOD_OF_WAR,
+                logline = "豪门逆袭"
+            )
+            val ep = Episode(
+                id = "ep_pacing_1",
+                projectId = project.id,
+                episodeNumber = 1,
+                title = "第1集 逆风翻盘",
+                synopsis = "三秒开篇高能反转"
+            )
+            val shot = StoryboardShot(
+                id = "shot_pacing_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "霓虹雨夜特写，男主冷峻回眸",
+                dialogue = "这一局，该换我发牌了。"
+            )
+            var optimizedEpId: String? = null
+            var coverEpId: String? = null
+            var zipCall: Pair<String, File?>? = null
+
+            composeRule.setContent {
+                HuangguoTheme {
+                    ProjectStudioScreen(
+                        project = project,
+                        characters = emptyList(),
+                        episodes = listOf(ep),
+                        allShots = listOf(shot),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        onBack = {},
+                        onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                        onSaveCharacter = {},
+                        onDeleteCharacter = {},
+                        onSaveShot = {},
+                        onDeleteShot = {},
+                        onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                        onBatchGenerateEpisode = { 0 to 0 },
+                        onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                        onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onAutoOptimizePacing = { epId ->
+                            optimizedEpId = epId
+                            Result.success(
+                                PacingDiagnosticReport(
+                                    score = 92,
+                                    grade = "S级爆款节奏",
+                                    suggestions = emptyList(),
+                                    highlightSummary = "黄金3秒钩子与卡点反转均达标"
+                                )
+                            )
+                        },
+                        onGenerateCoverPoster = { epId ->
+                            coverEpId = epId
+                            Result.success(tempCover)
+                        },
+                        onExportJianyingZip = { epId, bgmFile ->
+                            zipCall = epId to bgmFile
+                            Result.success(tempZip)
+                        }
+                    )
+                }
+            }
+
+            // Storyboard tab: pacing diagnostic card + one-click optimize
+            composeRule.onNodeWithText("节奏评分：", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("一键优化节奏").performClick()
+            composeRule.waitForIdle()
+            assertEquals(ep.id, optimizedEpId)
+            composeRule.onNodeWithText("已完成红果节奏优化：最新评分 92 分").assertIsDisplayed()
+
+            // Assemble & Publish tab: cover poster generation + Jianying draft ZIP packaging
+            composeRule.onNodeWithText("合成发布").performClick()
+            composeRule.onNodeWithText("生成 9:16 封面海报").performClick()
+            composeRule.waitForIdle()
+            assertEquals(ep.id, coverEpId)
+            composeRule.onNodeWithText("9:16 封面海报已生成：${tempCover.absolutePath}").assertIsDisplayed()
+            composeRule.onNodeWithText("分享封面海报").assertIsDisplayed()
+
+            composeRule.onNodeWithText("打包剪映草稿 ZIP").performClick()
+            composeRule.waitForIdle()
+            assertEquals(ep.id to null, zipCall)
+            composeRule.onNodeWithText("剪映草稿 ZIP 已打包：${tempZip.name}").assertIsDisplayed()
+            composeRule.onNodeWithText("分享草稿 ZIP").assertIsDisplayed()
+        } finally {
+            tempCover.delete()
+            tempZip.delete()
+        }
     }
 }

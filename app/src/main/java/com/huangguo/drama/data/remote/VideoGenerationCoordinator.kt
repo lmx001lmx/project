@@ -13,6 +13,7 @@ import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.VideoGenerationRequest
+import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.coroutines.CancellationException
@@ -60,7 +61,11 @@ class VideoGenerationCoordinator(
         )
     }
 
-    suspend fun generateShot(shotId: String, forceNewSubmit: Boolean = false): Result<StoryboardShot> {
+    suspend fun generateShot(
+        shotId: String,
+        forceNewSubmit: Boolean = false,
+        enableFailover: Boolean = true
+    ): Result<StoryboardShot> {
         val shotEntity = dao.getShot(shotId)
             ?: return Result.failure(IllegalArgumentException("未找到分镜 $shotId"))
         val shot = shotEntity.toDomain()
@@ -69,16 +74,15 @@ class VideoGenerationCoordinator(
         val characters = dao.getCharacters(project.id).map { it.toDomain() }
         val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
 
-        val config = configStore.getProviderConfig(shot.providerId)
-        if (!config.isReadyForRemote()) {
-            val errMsg = "${config.providerType.displayName} 未配置 API Key，请前往「模型与我」填写或切换为本地演练引擎"
+        val primaryConfig = configStore.getProviderConfig(shot.providerId)
+        if (!primaryConfig.isReadyForRemote()) {
+            val errMsg = "${primaryConfig.providerType.displayName} 未配置 API Key，请前往「模型与我」填写或切换为本地演练引擎"
             val failed = shot.copy(status = ShotStatus.FAILED, errorMessage = errMsg, updatedAt = System.currentTimeMillis())
             dao.upsertShot(failed.toEntity())
-            logEvent(config.providerType.displayName, shotId, "VALIDATE", 0, false, errMsg)
+            logEvent(primaryConfig.providerType.displayName, shotId, "VALIDATE", 0, false, errMsg)
             return Result.failure(IllegalStateException(errMsg))
         }
 
-        val adapter = adapterRegistry.get(config.providerType)
         val firstFrame = shot.firstFrameUrl.ifBlank {
             characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl
                 ?: scene?.referenceImageUrl.orEmpty()
@@ -88,6 +92,108 @@ class VideoGenerationCoordinator(
         } else {
             shot
         }
+
+        return try {
+            val done = executeWithConfig(
+                project = project,
+                shot = shot,
+                shotForPrompt = shotForPrompt,
+                characters = characters,
+                scene = scene,
+                firstFrame = firstFrame,
+                config = primaryConfig,
+                forceNewSubmit = forceNewSubmit
+            )
+            Result.success(done)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (primaryError: Exception) {
+            val httpCode = (primaryError as? AdapterException)?.httpCode ?: 0
+            val raw = (primaryError as? AdapterException)?.rawBody.orEmpty()
+            val msg = primaryError.message ?: "视频生成异常"
+            logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
+
+            val fallbackConfig = if (enableFailover && primaryConfig.providerType != VideoProviderType.LOCAL_DEMO) {
+                selectFallbackConfig(primaryConfig)
+            } else {
+                null
+            }
+
+            if (fallbackConfig != null) {
+                logEvent(
+                    providerName = fallbackConfig.providerType.displayName,
+                    shotId = shotId,
+                    action = "FAILOVER",
+                    httpCode = 0,
+                    success = true,
+                    message = "主引擎 ${primaryConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
+                )
+                return try {
+                    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                    val fallbackDone = executeWithConfig(
+                        project = project,
+                        shot = latestShot,
+                        shotForPrompt = shotForPrompt,
+                        characters = characters,
+                        scene = scene,
+                        firstFrame = firstFrame,
+                        config = fallbackConfig,
+                        forceNewSubmit = true
+                    )
+                    Result.success(fallbackDone)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (fallbackError: Exception) {
+                    val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
+                    val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
+                    val fbMsg = fallbackError.message ?: "备用引擎视频生成异常"
+                    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                    val failed = latestShot.copy(
+                        status = ShotStatus.FAILED,
+                        progressPercent = 0,
+                        errorMessage = fbMsg,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    dao.upsertShot(failed.toEntity())
+                    logEvent(fallbackConfig.providerType.displayName, shotId, "ERROR", fbHttpCode, false, fbMsg, fbRaw)
+                    Result.failure(fallbackError)
+                }
+            }
+
+            val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+            val failed = latestShot.copy(
+                status = ShotStatus.FAILED,
+                progressPercent = 0,
+                errorMessage = msg,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertShot(failed.toEntity())
+            Result.failure(primaryError)
+        }
+    }
+
+    private suspend fun selectFallbackConfig(primaryConfig: VideoModelConfig): VideoModelConfig? {
+        return configStore.getVideoConfigs().firstOrNull { candidate ->
+            candidate.enabled &&
+                candidate.isReadyForRemote() &&
+                candidate.providerType != VideoProviderType.LOCAL_DEMO &&
+                candidate.providerType != primaryConfig.providerType &&
+                runCatching { adapterRegistry.get(candidate.providerType) }.isSuccess
+        }
+    }
+
+    private suspend fun executeWithConfig(
+        project: DramaProject,
+        shot: StoryboardShot,
+        shotForPrompt: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset?,
+        firstFrame: String,
+        config: VideoModelConfig,
+        forceNewSubmit: Boolean
+    ): StoryboardShot {
+        val shotId = shot.id
+        val adapter = adapterRegistry.get(config.providerType)
         val compiledPrompt = composeConsistencyPrompt(
             project = project,
             shot = shotForPrompt,
@@ -119,12 +225,15 @@ class VideoGenerationCoordinator(
             status = if (canResumePolling) ShotStatus.POLLING else ShotStatus.SUBMITTING,
             progressPercent = if (canResumePolling) shot.progressPercent.coerceAtLeast(25) else 10,
             errorMessage = "",
+            providerId = config.providerType.id,
             modelName = config.modelName,
+            remoteTaskId = if (canResumePolling) shot.remoteTaskId else "",
+            remotePollEndpoint = if (canResumePolling) shot.remotePollEndpoint else "",
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertShot(current.toEntity())
 
-        return try {
+        try {
             val submission = if (canResumePolling) {
                 logEvent(
                     providerName = config.providerType.displayName,
@@ -262,7 +371,7 @@ class VideoGenerationCoordinator(
                 success = true,
                 message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB)"
             )
-            Result.success(done)
+            return done
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 when (current.status) {
@@ -300,19 +409,6 @@ class VideoGenerationCoordinator(
                 }
             }
             throw e
-        } catch (e: Exception) {
-            val httpCode = (e as? AdapterException)?.httpCode ?: 0
-            val raw = (e as? AdapterException)?.rawBody.orEmpty()
-            val msg = e.message ?: "视频生成异常"
-            val failed = current.copy(
-                status = ShotStatus.FAILED,
-                progressPercent = 0,
-                errorMessage = msg,
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.upsertShot(failed.toEntity())
-            logEvent(config.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
-            Result.failure(e)
         }
     }
 

@@ -20,6 +20,8 @@ import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
+import com.huangguo.drama.domain.DramaPacingDoctor
+import com.huangguo.drama.domain.PacingDiagnosticReport
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.DramaGenre
@@ -45,6 +47,7 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.BuiltInBgmSynthesizer
 import com.huangguo.drama.media.BuiltInSfxSynthesizer
+import com.huangguo.drama.media.DramaCoverPosterGenerator
 import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.FrameExtractorHelper
@@ -945,6 +948,7 @@ class DramaRepository(
                     bgmVolume = bgmVolume,
                     episodeBadgeText = episodeBadgeText,
                     normalizeResolution = true,
+                    hookBannerText = episode.hookEnding.trim(),
                     onProgress = onProgress
                 )
             } else {
@@ -979,15 +983,76 @@ class DramaRepository(
         outFile.absolutePath
     }
 
-    suspend fun exportJianyingDraft(episodeId: String): Result<String> = runSuspendCatching {
+    suspend fun diagnoseEpisodePacing(episodeId: String): PacingDiagnosticReport? {
+        val episode = dao.getEpisode(episodeId)?.toDomain() ?: return null
+        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+        return DramaPacingDoctor.diagnose(episode, shots)
+    }
+
+    suspend fun autoOptimizeEpisodePacing(episodeId: String): Result<PacingDiagnosticReport> =
+        runSuspendCatching {
+            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            require(shots.isNotEmpty()) { "当前剧集暂无分镜，无法优化节奏" }
+            val optimized = DramaPacingDoctor.autoOptimizePacing(episode, shots)
+            if (optimized.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                dao.upsertShots(optimized.map { it.copy(updatedAt = now).toEntity() })
+            }
+            DramaPacingDoctor.diagnose(episode, optimized)
+        }
+
+    suspend fun generateEpisodeCoverPoster(episodeId: String): Result<File> = runSuspendCatching {
+        withContext(Dispatchers.IO) {
+            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+            val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
+            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            val characters = dao.getCharacters(project.id).map { it.toDomain() }
+            val scenes = dao.getScenes(project.id).map { it.toDomain() }
+            val backdrop = resolveBestCoverBackdrop(shots, characters, scenes)
+            if (!exportsDir.exists()) exportsDir.mkdirs()
+            val outputFile = File(exportsDir, "cover_${project.id}_ep${episode.episodeNumber}.png")
+            DramaCoverPosterGenerator.generateCoverPoster(
+                project = project,
+                episode = episode,
+                outputFile = outputFile,
+                backdropImageFile = backdrop
+            )
+        }
+    }
+
+    suspend fun exportJianyingDraft(episodeId: String, bgmFile: File? = null): Result<String> = runSuspendCatching {
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
         val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
         val draftDir = withContext(Dispatchers.IO) {
-            jianyingExporter.exportDraftBundle(project, episode, shots, File(exportsDir, "jianying"))
+            jianyingExporter.exportDraftBundle(
+                project = project,
+                episode = episode,
+                shots = shots,
+                outputDir = File(exportsDir, "jianying"),
+                bgmFile = bgmFile
+            )
         }
         draftDir.absolutePath
     }
+
+    suspend fun exportJianyingDraftZip(episodeId: String, bgmFile: File? = null): Result<File> =
+        runSuspendCatching {
+            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+            val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
+            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            withContext(Dispatchers.IO) {
+                if (!exportsDir.exists()) exportsDir.mkdirs()
+                jianyingExporter.exportDraftZip(
+                    project = project,
+                    episode = episode,
+                    shots = shots,
+                    outputDir = exportsDir,
+                    bgmFile = bgmFile
+                )
+            }
+        }
 
     suspend fun exportEpisodeSrt(episodeId: String): Result<File> = runSuspendCatching {
         withContext(Dispatchers.IO) {
@@ -1243,6 +1308,29 @@ class DramaRepository(
 
     private fun isImageHostReady(hostCfg: ImageHostConfig): Boolean =
         hostCfg.mode == ImageHostMode.LITTERBOX_FREE || hostCfg.uploadUrl.isNotBlank()
+
+    private fun resolveBestCoverBackdrop(
+        shots: List<StoryboardShot>,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>
+    ): File? {
+        shots.firstNotNullOfOrNull { resolveExistingLocalFile(it.keyframeLocalPath) }?.let { return it }
+        characters.firstNotNullOfOrNull { resolveExistingLocalFile(it.referenceImageUrl) }?.let { return it }
+        scenes.firstNotNullOfOrNull {
+            resolveExistingLocalFile(it.localImagePath) ?: resolveExistingLocalFile(it.referenceImageUrl)
+        }?.let { return it }
+        return null
+    }
+
+    private fun resolveExistingLocalFile(path: String): File? {
+        val trimmed = path.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return null
+        }
+        val normalized = trimmed.removePrefix("file://")
+        return File(normalized).takeIf { it.exists() && it.isFile && it.length() > 0L }
+    }
 
     private fun resolveShotVideoFile(shot: StoryboardShot): File? {
         val lipFile = shot.lipSyncedVideoPath.takeIf { it.isNotBlank() }

@@ -93,6 +93,8 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
+import com.huangguo.drama.domain.DramaPacingDoctor
+import com.huangguo.drama.domain.PacingDiagnosticReport
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
@@ -161,6 +163,9 @@ fun ProjectStudioScreen(
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
     onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Result<CharacterAsset> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹绑定")) },
     onUpdateShotSfxTransition: suspend (shotId: String, sfxCue: String, transitionType: String) -> Unit = { _, _, _ -> },
+    onAutoOptimizePacing: suspend (episodeId: String) -> Result<PacingDiagnosticReport> = { Result.failure(UnsupportedOperationException("未配置一键节奏优化")) },
+    onGenerateCoverPoster: suspend (episodeId: String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置封面海报生成")) },
+    onExportJianyingZip: suspend (episodeId: String, bgmFile: File?) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置剪映草稿打包")) },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -185,7 +190,12 @@ fun ProjectStudioScreen(
     var isExportingSrt by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
     var isReorderingShots by remember { mutableStateOf(false) }
+    var isOptimizingPacing by remember { mutableStateOf(false) }
+    var isGeneratingCover by remember { mutableStateOf(false) }
+    var isExportingZip by remember { mutableStateOf(false) }
     var lastExportedSrtFile by remember(selectedEpisodeId) { mutableStateOf<File?>(null) }
+    var lastCoverPosterFile by remember(selectedEpisodeId) { mutableStateOf<File?>(null) }
+    var lastJianyingZipFile by remember(selectedEpisodeId) { mutableStateOf<File?>(null) }
     var busyShotActions by remember { mutableStateOf(emptySet<String>()) }
     var busyAssetActions by remember { mutableStateOf(emptySet<String>()) }
     var mergeProgress by remember { mutableIntStateOf(0) }
@@ -631,6 +641,30 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                isOptimizingPacing = isOptimizingPacing,
+                onAutoOptimizePacing = { epId ->
+                    if (!isOptimizingPacing) {
+                        scope.launch {
+                            isOptimizingPacing = true
+                            statusBanner = "正在执行红果节奏体检与优化..."
+                            try {
+                                val res = onAutoOptimizePacing(epId)
+                                statusBanner = res.fold(
+                                    onSuccess = { report ->
+                                        "已完成红果节奏优化：最新评分 ${report.score} 分"
+                                    },
+                                    onFailure = { "红果节奏优化失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "红果节奏优化失败：${e.message}"
+                            } finally {
+                                isOptimizingPacing = false
+                            }
+                        }
+                    }
+                },
                 onPreviewShot = { path -> previewClipFiles = listOf(path) },
                 onSpeakDialogue = onSpeakDialogue
             )
@@ -643,6 +677,8 @@ fun ProjectStudioScreen(
                 isMerging = isAssembling,
                 isExportingJianying = isExportingJianying,
                 isExportingSrt = isExportingSrt,
+                isGeneratingCover = isGeneratingCover,
+                isExportingZip = isExportingZip,
                 isPublishing = isPublishing,
                 mergeProgress = mergeProgress,
                 onPreviewSequence = { paths -> previewClipFiles = paths },
@@ -676,6 +712,8 @@ fun ProjectStudioScreen(
                     }
                 },
                 lastExportedSrtFile = lastExportedSrtFile,
+                lastCoverPosterFile = lastCoverPosterFile,
+                lastJianyingZipFile = lastJianyingZipFile,
                 onGenerateBuiltInBgm = onGenerateBuiltInBgm,
                 onStatusMessage = { msg -> statusBanner = msg },
                 onExportSrt = { epId ->
@@ -741,6 +779,58 @@ fun ProjectStudioScreen(
                                 statusBanner = "发布失败：${e.message}"
                             } finally {
                                 isPublishing = false
+                            }
+                        }
+                    }
+                },
+                onGenerateCoverPoster = { epId ->
+                    if (!isGeneratingCover) {
+                        scope.launch {
+                            isGeneratingCover = true
+                            statusBanner = "正在生成 9:16 封面海报..."
+                            try {
+                                val res = onGenerateCoverPoster(epId)
+                                statusBanner = res.fold(
+                                    onSuccess = { file ->
+                                        if (selectedEpisodeId == epId) {
+                                            lastCoverPosterFile = file
+                                        }
+                                        "9:16 封面海报已生成：${file.absolutePath}"
+                                    },
+                                    onFailure = { "封面海报生成失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "封面海报生成失败：${e.message}"
+                            } finally {
+                                isGeneratingCover = false
+                            }
+                        }
+                    }
+                },
+                onExportJianyingZip = { epId, bgmFile ->
+                    if (!isExportingZip) {
+                        scope.launch {
+                            isExportingZip = true
+                            statusBanner = "正在打包剪映草稿 ZIP..."
+                            try {
+                                val res = onExportJianyingZip(epId, bgmFile)
+                                statusBanner = res.fold(
+                                    onSuccess = { file ->
+                                        if (selectedEpisodeId == epId) {
+                                            lastJianyingZipFile = file
+                                        }
+                                        "剪映草稿 ZIP 已打包：${file.name}"
+                                    },
+                                    onFailure = { "剪映草稿 ZIP 打包失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "剪映草稿 ZIP 打包失败：${e.message}"
+                            } finally {
+                                isExportingZip = false
                             }
                         }
                     }
@@ -1398,9 +1488,12 @@ private fun StoryboardPipelineTab(
     isReorderingShots: Boolean,
     onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
     onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
+    isOptimizingPacing: Boolean,
+    onAutoOptimizePacing: (episodeId: String) -> Unit,
     onPreviewShot: (String) -> Unit,
     onSpeakDialogue: (String) -> Unit
 ) {
+    val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     var editingShot by remember { mutableStateOf<StoryboardShot?>(null) }
     var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
 
@@ -1506,7 +1599,53 @@ private fun StoryboardPipelineTab(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+                if (currentEp != null && shots.isNotEmpty()) {
+                    val pacingReport = remember(currentEp, shots) {
+                        DramaPacingDoctor.diagnose(currentEp, shots)
+                    }
+                    val pacingTip = pacingReport.suggestions.firstOrNull()?.takeIf { it.isNotBlank() }
+                        ?: pacingReport.highlightSummary
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF171923))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "红果节奏体检 · 节奏评分：${pacingReport.score}分 · ${pacingReport.grade}",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (pacingTip.isNotBlank()) {
+                                Text(
+                                    text = pacingTip,
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        ChipButton(
+                            label = if (isOptimizingPacing) "优化中..." else "一键优化节奏",
+                            selected = !isOptimizingPacing,
+                            enabled = !isOptimizingPacing
+                        ) { onAutoOptimizePacing(currentEp.id) }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
                 Row(
                     modifier = Modifier
@@ -1943,16 +2082,22 @@ private fun AssembleAndPublishTab(
     isMerging: Boolean,
     isExportingJianying: Boolean,
     isExportingSrt: Boolean,
+    isGeneratingCover: Boolean,
+    isExportingZip: Boolean,
     isPublishing: Boolean,
     mergeProgress: Int,
     onPreviewSequence: (List<String>) -> Unit,
     lastExportedSrtFile: File?,
+    lastCoverPosterFile: File?,
+    lastJianyingZipFile: File?,
     onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File>,
     onStatusMessage: (String) -> Unit,
     onAssemble: (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float) -> Unit,
     onExportSrt: (episodeId: String) -> Unit,
     onExportJianying: (episodeId: String) -> Unit,
     onPublish: (episodeId: String) -> Unit,
+    onGenerateCoverPoster: (episodeId: String) -> Unit,
+    onExportJianyingZip: (episodeId: String, bgmFile: File?) -> Unit,
     onOpenTheater: () -> Unit
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
@@ -2081,6 +2226,44 @@ private fun AssembleAndPublishTab(
                                 mimeType = "application/x-subrip",
                                 chooserTitle = "分享 SRT 字幕",
                                 missingFileMessage = "尚未导出 SRT 字幕，请先点击「导出 SRT 字幕」",
+                                onStatusMessage = onStatusMessage
+                            )
+                        }
+                        val hasCoverPoster = lastCoverPosterFile != null && lastCoverPosterFile.exists() && lastCoverPosterFile.length() > 0L
+                        val hasJianyingZip = lastJianyingZipFile != null && lastJianyingZipFile.exists() && lastJianyingZipFile.length() > 0L
+                        ChipButton(
+                            label = if (isGeneratingCover) "生成海报中..." else "生成 9:16 封面海报",
+                            selected = false,
+                            enabled = !isGeneratingCover
+                        ) { onGenerateCoverPoster(currentEp.id) }
+                        ChipButton(
+                            label = "分享封面海报",
+                            selected = hasCoverPoster
+                        ) {
+                            shareFileWithSystem(
+                                context = context,
+                                file = lastCoverPosterFile,
+                                mimeType = "image/png",
+                                chooserTitle = "分享 9:16 封面海报",
+                                missingFileMessage = "尚未生成 9:16 封面海报，请先点击「生成 9:16 封面海报」",
+                                onStatusMessage = onStatusMessage
+                            )
+                        }
+                        ChipButton(
+                            label = if (isExportingZip) "打包ZIP中..." else "打包剪映草稿 ZIP",
+                            selected = false,
+                            enabled = shots.isNotEmpty() && !isExportingZip
+                        ) { onExportJianyingZip(currentEp.id, selectedBgmFile) }
+                        ChipButton(
+                            label = "分享草稿 ZIP",
+                            selected = hasJianyingZip
+                        ) {
+                            shareFileWithSystem(
+                                context = context,
+                                file = lastJianyingZipFile,
+                                mimeType = "application/zip",
+                                chooserTitle = "分享剪映草稿 ZIP",
+                                missingFileMessage = "尚未打包剪映草稿 ZIP，请先点击「打包剪映草稿 ZIP」",
                                 onStatusMessage = onStatusMessage
                             )
                         }

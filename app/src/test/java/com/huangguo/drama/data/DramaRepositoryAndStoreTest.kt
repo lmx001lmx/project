@@ -15,12 +15,15 @@ import com.huangguo.drama.data.local.TheaterDramaEntity
 import com.huangguo.drama.data.local.TheaterEpisodeEntity
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.AdapterException
+import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.LocalDemoVideoAdapter
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
+import com.huangguo.drama.data.remote.VideoModelAdapter
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -41,7 +44,11 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoModelConfig
+import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskStatusResult
+import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
@@ -62,6 +69,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipFile
 
 @RunWith(RobolectricTestRunner::class)
 class DramaRepositoryAndStoreTest {
@@ -1030,5 +1038,323 @@ class DramaRepositoryAndStoreTest {
 
         val missing = repo.updateShotSfxAndTransition("shot_does_not_exist", "whoosh", "fade_black")
         assertNull(missing)
+    }
+
+    @Test
+    fun `diagnoseEpisodePacing and autoOptimizeEpisodePacing persist optimized shots and improve score`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("节奏诊断测试剧", DramaGenre.GOD_OF_WAR, "雨夜反转打脸", "电影感", "local_demo")
+        val ep = Episode(
+            id = "ep_pacing_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集",
+            synopsis = "主角在雨夜被羞辱后亮出身份",
+            hookEnding = ""
+        )
+        dao.upsertEpisode(ep.toEntity())
+
+        // Intentionally slow, repetitive shots (long fixed wide shots without SFX/transitions/hook)
+        val initialShots = listOf(
+            StoryboardShot(
+                id = "shot_p_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                scale = ShotScale.WS,
+                cameraMovement = CameraMovement.FIXED,
+                visualPrompt = "远景慢镜头，人群安静站立",
+                dialogue = "",
+                durationSeconds = 10,
+                sfxCue = "",
+                transitionType = "cut"
+            ),
+            StoryboardShot(
+                id = "shot_p_2",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 2,
+                scale = ShotScale.WS,
+                cameraMovement = CameraMovement.FIXED,
+                visualPrompt = "远景继续对话",
+                dialogue = "你先等一下。",
+                durationSeconds = 10,
+                sfxCue = "",
+                transitionType = "cut"
+            ),
+            StoryboardShot(
+                id = "shot_p_3",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 3,
+                scale = ShotScale.WS,
+                cameraMovement = CameraMovement.FIXED,
+                visualPrompt = "远景站立不动",
+                dialogue = "我知道了。",
+                durationSeconds = 10,
+                sfxCue = "",
+                transitionType = "cut"
+            ),
+            StoryboardShot(
+                id = "shot_p_4",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 4,
+                scale = ShotScale.WS,
+                cameraMovement = CameraMovement.FIXED,
+                visualPrompt = "远景收尾",
+                dialogue = "",
+                durationSeconds = 10,
+                sfxCue = "",
+                transitionType = "cut"
+            )
+        )
+        initialShots.forEach { repo.saveShot(it) }
+
+        assertNull(repo.diagnoseEpisodePacing("ep_missing"))
+
+        val before = repo.diagnoseEpisodePacing(ep.id)
+        assertNotNull(before)
+        assertTrue("Expected pacing score in 0..100, got ${before!!.score}", before.score in 0..100)
+        assertTrue(before.grade.isNotBlank())
+
+        val optimizedRes = repo.autoOptimizeEpisodePacing(ep.id)
+        assertTrue("Expected autoOptimizeEpisodePacing to succeed: ${optimizedRes.exceptionOrNull()}", optimizedRes.isSuccess)
+        val after = optimizedRes.getOrThrow()
+        assertTrue(
+            "Expected optimized pacing score (${after.score}) to improve over initial score (${before.score})",
+            after.score > before.score
+        )
+
+        val persistedShots = dao.getEpisodeShots(ep.id).map { it.toDomain() }.sortedBy { it.shotIndex }
+        assertEquals(initialShots.size, persistedShots.size)
+        val changed = persistedShots.zip(initialShots).any { (updated, orig) ->
+            updated.durationSeconds != orig.durationSeconds ||
+                updated.scale != orig.scale ||
+                updated.cameraMovement != orig.cameraMovement ||
+                updated.sfxCue != orig.sfxCue ||
+                updated.transitionType != orig.transitionType
+        }
+        assertTrue("Expected optimized shots to be persisted to DAO", changed)
+
+        assertTrue(repo.autoOptimizeEpisodePacing("ep_missing").isFailure)
+    }
+
+    @Test
+    fun `generateEpisodeCoverPoster writes non-empty png file and fails for missing episode`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("爆款封面测试剧", DramaGenre.DOMINEERING_CEO, "豪门契约反转", "暖金高级感", "local_demo")
+        val ep = Episode(
+            id = "ep_cover_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集：天价婚约",
+            synopsis = "雨夜签下婚约却暗藏复仇布局",
+            hookEnding = "他掀开面具的那一刻，全场鸦雀无声！"
+        )
+        dao.upsertEpisode(ep.toEntity())
+        repo.saveShot(
+            StoryboardShot(
+                id = "shot_cover_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "霓虹雨夜豪门宴会厅特写",
+                dialogue = "「这场游戏，现在由我定规矩。」"
+            )
+        )
+
+        val res = repo.generateEpisodeCoverPoster(ep.id)
+        assertTrue("Expected generateEpisodeCoverPoster to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        val posterFile = res.getOrThrow()
+        assertEquals("cover_${project.id}_ep${ep.episodeNumber}.png", posterFile.name)
+        assertTrue("Expected non-empty PNG file", posterFile.exists() && posterFile.length() > 8L)
+
+        val pngHeader = posterFile.inputStream().use { input ->
+            ByteArray(8).also { buf -> assertEquals(8, input.read(buf)) }
+        }
+        val expectedPngMagic = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
+        )
+        assertTrue("Expected valid PNG signature", pngHeader.contentEquals(expectedPngMagic))
+
+        assertTrue(repo.generateEpisodeCoverPoster("ep_missing_cover").isFailure)
+    }
+
+    @Test
+    fun `exportJianyingDraftZip produces valid zip archive containing draft content`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("剪映导出压缩测试", DramaGenre.ANCIENT_MYSTERY, "长安迷案", "新中式", "local_demo")
+        val ep = Episode("ep_jy_zip_1", project.id, 1, "第1集：雨夜惊变", "朱雀大街暗潮涌动")
+        dao.upsertEpisode(ep.toEntity())
+
+        val mockShotVideo = File(testRootDir, "mock_shot_1.mp4").apply {
+            writeBytes("FAKE_MP4_STREAM_BYTES_FOR_ZIP".toByteArray())
+        }
+        val mockBgm = File(testRootDir, "mock_bgm.wav").apply {
+            writeBytes("RIFF_FAKE_BGM_WAV_DATA".toByteArray())
+        }
+        repo.saveShot(
+            StoryboardShot(
+                id = "shot_jy_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "雨夜灯笼摇曳，黑衣人现身",
+                dialogue = "「今夜子时，真相大白。」",
+                durationSeconds = 5,
+                localVideoPath = mockShotVideo.absolutePath,
+                status = ShotStatus.COMPLETED
+            )
+        )
+
+        val zipRes = repo.exportJianyingDraftZip(ep.id, bgmFile = mockBgm)
+        assertTrue("Expected exportJianyingDraftZip to succeed: ${zipRes.exceptionOrNull()}", zipRes.isSuccess)
+        val zipFile = zipRes.getOrThrow()
+        assertTrue("Expected .zip file", zipFile.name.endsWith(".zip", ignoreCase = true))
+        assertTrue("Expected non-empty zip file", zipFile.exists() && zipFile.length() > 0L)
+
+        ZipFile(zipFile).use { zf ->
+            val entryNames = zf.entries().toList().map { it.name }
+            assertTrue("Expected zip to contain entries", entryNames.isNotEmpty())
+            assertTrue(
+                "Expected draft_content.json inside zip, found: $entryNames",
+                entryNames.any { it.endsWith("draft_content.json") }
+            )
+        }
+
+        assertTrue(repo.exportJianyingDraftZip("ep_missing_zip").isFailure)
+    }
+
+    @Test
+    fun `videoGenerationCoordinator fails over from primary 429 cloud provider to backup cloud provider`() = runTest {
+        val configStore = SecureConfigStore(context)
+        configStore.saveProviderConfig(
+            VideoModelConfig(
+                providerType = VideoProviderType.SEEDANCE,
+                enabled = true,
+                apiKey = "sk-seedance-primary",
+                pollIntervalMs = 10L,
+                maxPollAttempts = 2
+            )
+        )
+        configStore.saveProviderConfig(
+            VideoModelConfig(
+                providerType = VideoProviderType.KLING,
+                enabled = true,
+                apiKey = "sk-kling-backup",
+                pollIntervalMs = 10L,
+                maxPollAttempts = 2
+            )
+        )
+
+        val shotsDir = File(testRootDir, "failover_shots").apply { mkdirs() }
+        val backupMp4 = File(shotsDir, "kling_backup_result.mp4").apply {
+            writeBytes("BACKUP_KLING_MP4_PAYLOAD_123456".toByteArray())
+        }
+
+        val failingPrimaryAdapter = object : VideoModelAdapter {
+            override val providerType: VideoProviderType = VideoProviderType.SEEDANCE
+
+            override suspend fun submitTask(
+                config: VideoModelConfig,
+                request: VideoGenerationRequest
+            ): VideoTaskSubmission {
+                throw AdapterException(429, "HTTP 429: Rate limit exceeded", "{"code":429}")
+            }
+
+            override suspend fun pollStatus(
+                config: VideoModelConfig,
+                submission: VideoTaskSubmission
+            ): VideoTaskStatusResult {
+                error("Should not poll failed submission")
+            }
+
+            override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
+                ConnectionTestResult(false, 429, "Rate limited", 10L)
+        }
+
+        val succeedingBackupAdapter = object : VideoModelAdapter {
+            override val providerType: VideoProviderType = VideoProviderType.KLING
+
+            override suspend fun submitTask(
+                config: VideoModelConfig,
+                request: VideoGenerationRequest
+            ): VideoTaskSubmission = VideoTaskSubmission(
+                taskId = "kling_failover_task_1",
+                immediateVideoUrl = backupMp4.absolutePath
+            )
+
+            override suspend fun pollStatus(
+                config: VideoModelConfig,
+                submission: VideoTaskSubmission
+            ): VideoTaskStatusResult = VideoTaskStatusResult(
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
+                progressPercent = 100,
+                videoUrl = backupMp4.absolutePath
+            )
+
+            override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
+                ConnectionTestResult(true, 200, "OK", 10L)
+        }
+
+        val registry = VideoModelAdapterRegistry(listOf(failingPrimaryAdapter, succeedingBackupAdapter))
+        val coordinator = VideoGenerationCoordinator(
+            dao = db.dramaDao(),
+            configStore = configStore,
+            adapterRegistry = registry,
+            httpClient = OkHttpClient(),
+            shotsDir = shotsDir
+        )
+
+        val dao = db.dramaDao()
+        val project = DramaProject(
+            id = "proj_failover_1",
+            title = "容灾测试剧",
+            genre = DramaGenre.CYBER_SCI_FI,
+            logline = "多模型自动切换",
+            defaultProviderId = VideoProviderType.SEEDANCE.id
+        )
+        dao.upsertProject(project.toEntity())
+        val ep = Episode("ep_failover_1", project.id, 1, "第1集", "主引擎限流")
+        dao.upsertEpisode(ep.toEntity())
+        val shot = StoryboardShot(
+            id = "shot_failover_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "赛博雨夜特写，霓虹反射",
+            dialogue = "「备用链路已接管。」",
+            providerId = VideoProviderType.SEEDANCE.id
+        )
+        dao.upsertShot(shot.toEntity())
+
+        // 1) With failover disabled -> fails directly with 429
+        val noFailoverRes = coordinator.generateShot(shot.id, enableFailover = false)
+        assertTrue(noFailoverRes.isFailure)
+        assertEquals(ShotStatus.FAILED, dao.getShot(shot.id)?.toDomain()?.status)
+
+        // Reset shot back to primary provider and trigger automatic failover
+        dao.upsertShot(shot.copy(status = ShotStatus.DRAFT, errorMessage = "").toEntity())
+        val failoverRes = coordinator.generateShot(shot.id, enableFailover = true)
+        assertTrue("Expected failover to succeed: ${failoverRes.exceptionOrNull()}", failoverRes.isSuccess)
+
+        val completed = failoverRes.getOrThrow()
+        assertEquals(ShotStatus.COMPLETED, completed.status)
+        assertEquals(VideoProviderType.KLING.id, completed.providerId)
+        assertEquals(backupMp4.absolutePath, completed.localVideoPath)
+
+        val takes = dao.getShotTakes(shot.id).map { it.toDomain() }
+        assertEquals(1, takes.size)
+        assertEquals(VideoProviderType.KLING.id, takes.first().providerId)
+        assertTrue(takes.first().isSelected)
+
+        val logs = dao.observeTaskLogs().first().map { it.toDomain() }
+        assertTrue("Expected FAILOVER task log", logs.any { it.shotId == shot.id && it.action == "FAILOVER" && it.success })
+        assertTrue("Expected COMPLETE task log from backup provider", logs.any { it.shotId == shot.id && it.action == "COMPLETE" && it.providerName == VideoProviderType.KLING.displayName })
     }
 }
