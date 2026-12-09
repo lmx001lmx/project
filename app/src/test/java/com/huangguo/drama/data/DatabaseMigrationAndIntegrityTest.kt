@@ -51,7 +51,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,6 +71,7 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class DatabaseMigrationAndIntegrityTest {
 
@@ -76,6 +82,7 @@ class DatabaseMigrationAndIntegrityTest {
 
     @Before
     fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
         context = ApplicationProvider.getApplicationContext()
         db = Room.inMemoryDatabaseBuilder(context, DramaDatabase::class.java)
             .allowMainThreadQueries()
@@ -87,6 +94,7 @@ class DatabaseMigrationAndIntegrityTest {
 
     @After
     fun tearDown() {
+        Dispatchers.resetMain()
         db.close()
         createdDbNames.forEach { context.deleteDatabase(it) }
         createdDbNames.clear()
