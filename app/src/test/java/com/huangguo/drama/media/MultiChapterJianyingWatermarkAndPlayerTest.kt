@@ -20,7 +20,12 @@ import com.huangguo.drama.ui.workbench.VisualTimelineCard
 import com.huangguo.drama.ui.workbench.formatPlayerTimeMmSs
 import com.huangguo.drama.ui.workbench.formatTimelineDurationMmSs
 import com.huangguo.drama.ui.workbench.shotBlockWidth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -54,6 +59,7 @@ class MultiChapterJianyingWatermarkAndPlayerTest {
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun exportQualityPresetAndComposerWatermarkAndBackwardCompatWork() = runTest {
         assertEquals("720p", ExportQualityPreset.DRAFT_720P.id)
@@ -121,16 +127,21 @@ class MultiChapterJianyingWatermarkAndPlayerTest {
         }
         val outputMp4 = File(tempFolder.newFolder("short_path_out"), "composed.mp4")
         val progressValues = mutableListOf<Int>()
-        val result = composer.composeEpisode(
-            segments = listOf(ShotRenderSegment(videoFile = sourceMp4, durationMs = 4000L)),
-            outputFile = outputMp4,
-            burnSubtitles = false,
-            watermarkText = "",
-            qualityPreset = ExportQualityPreset.CINEMA_1080P,
-            introVideoFile = null,
-            outroVideoFile = null,
-            onProgress = { progressValues += it }
-        )
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val result = try {
+            composer.composeEpisode(
+                segments = listOf(ShotRenderSegment(videoFile = sourceMp4, durationMs = 4000L)),
+                outputFile = outputMp4,
+                burnSubtitles = false,
+                watermarkText = "",
+                qualityPreset = ExportQualityPreset.CINEMA_1080P,
+                introVideoFile = null,
+                outroVideoFile = null,
+                onProgress = { progressValues += it }
+            )
+        } finally {
+            Dispatchers.resetMain()
+        }
         assertEquals(outputMp4.canonicalFile, result.canonicalFile)
         assertTrue(outputMp4.exists() && outputMp4.length() == sourceMp4.length())
         assertEquals(100, progressValues.lastOrNull())

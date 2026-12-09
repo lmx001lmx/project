@@ -68,7 +68,6 @@ android {
             isReturnDefaultValues = true
             all {
                 it.maxHeapSize = "2048m"
-                it.forkEvery = 15L
                 it.timeout.set(Duration.ofMinutes(8))
                 it.testLogging {
                     events("started", "passed", "failed", "skipped")
