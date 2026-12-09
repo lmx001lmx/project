@@ -761,9 +761,9 @@ class DramaRepositoryAndStoreTest {
         val ep = Episode("ep_reorder_1", project.id, 1, "第1集", "开场")
         dao.upsertEpisode(ep.toEntity())
 
-        val s1 = StoryboardShot(id = "shot_r_1", episodeId = ep.id, projectId = project.id, shotIndex = 1, visualPrompt = "镜1")
-        val s2 = StoryboardShot(id = "shot_r_2", episodeId = ep.id, projectId = project.id, shotIndex = 2, visualPrompt = "镜2")
-        val s3 = StoryboardShot(id = "shot_r_3", episodeId = ep.id, projectId = project.id, shotIndex = 3, visualPrompt = "镜3")
+        val s1 = StoryboardShot(id = "shot_r_1", episodeId = ep.id, projectId = project.id, shotIndex = 1, visualPrompt = "镜1", dialogue = "台词1")
+        val s2 = StoryboardShot(id = "shot_r_2", episodeId = ep.id, projectId = project.id, shotIndex = 2, visualPrompt = "镜2", dialogue = "台词2")
+        val s3 = StoryboardShot(id = "shot_r_3", episodeId = ep.id, projectId = project.id, shotIndex = 3, visualPrompt = "镜3", dialogue = "台词3")
         repo.saveShot(s1)
         repo.saveShot(s2)
         repo.saveShot(s3)
@@ -802,6 +802,7 @@ class DramaRepositoryAndStoreTest {
                 projectId = project.id,
                 shotIndex = 1,
                 visualPrompt = "霓虹雨夜",
+                dialogue = "雨夜追击",
                 durationSeconds = 4
             )
         )
@@ -812,6 +813,7 @@ class DramaRepositoryAndStoreTest {
                 projectId = project.id,
                 shotIndex = 2,
                 visualPrompt = "天台对峙",
+                dialogue = "到此为止",
                 durationSeconds = 3
             )
         )
