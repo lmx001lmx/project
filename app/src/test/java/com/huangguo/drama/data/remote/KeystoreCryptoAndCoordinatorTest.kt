@@ -176,6 +176,7 @@ class KeystoreCryptoAndCoordinatorTest {
             projectId = "p_empty",
             shotIndex = 1,
             visualPrompt = "测试镜头",
+            dialogue = "空URL测试台词",
             providerId = "seedance"
         )
         dao.upsertProject(proj.toEntity())
@@ -228,6 +229,7 @@ class KeystoreCryptoAndCoordinatorTest {
             projectId = "p_cancel",
             shotIndex = 1,
             visualPrompt = "测试取消",
+            dialogue = "取消测试台词",
             providerId = "seedance",
             status = ShotStatus.DRAFT
         )

@@ -132,7 +132,7 @@ class JianyingDraftExporterTest {
         val project = DramaProject(
             id = "proj_002",
             title = "测试剧",
-            genre = DramaGenre.SUSPENSE,
+            genre = DramaGenre.ANCIENT_MYSTERY,
             logline = "悬疑测试"
         )
         val episode = Episode(
@@ -192,7 +192,7 @@ class JianyingDraftExporterTest {
         val project = DramaProject(
             id = "proj_16_9",
             title = "横屏测试",
-            genre = DramaGenre.URBAN_COUNTERATTACK,
+            genre = DramaGenre.GOD_OF_WAR,
             logline = "横屏",
             aspectRatio = "16:9"
         )
