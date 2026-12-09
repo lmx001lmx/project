@@ -141,7 +141,7 @@ class BatchArtAndMultiEpisodeTest {
         val repo = buildRepository()
         val project = repo.createProject(
             title = "风起云涌",
-            genre = DramaGenre.URBAN_REVENGE,
+            genre = DramaGenre.GOD_OF_WAR,
             logline = "全员定妆与场景概念批量生成测试",
             visualStyle = "电影级暖金冷青对比",
             providerId = VideoProviderType.LOCAL_DEMO.id
@@ -303,7 +303,7 @@ class BatchArtAndMultiEpisodeTest {
         val repoWithTts = buildRepository(includeCloudTts = true)
         val project = repoWithTts.createProject(
             title = "声纹试听测试",
-            genre = DramaGenre.ROMANCE_CEO,
+            genre = DramaGenre.DOMINEERING_CEO,
             logline = "角色声纹试听",
             visualStyle = "暖金",
             providerId = VideoProviderType.LOCAL_DEMO.id
