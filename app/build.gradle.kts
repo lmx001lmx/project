@@ -1,3 +1,4 @@
+import java.time.Duration
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -68,7 +69,7 @@ android {
             all {
                 it.maxHeapSize = "2048m"
                 it.forkEvery = 15L
-                it.timeout.set(java.time.Duration.ofMinutes(8))
+                it.timeout.set(Duration.ofMinutes(8))
                 it.testLogging {
                     events("started", "passed", "failed", "skipped")
                 }
