@@ -12,6 +12,8 @@ import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.runtime.getValue
@@ -1289,12 +1291,15 @@ class HuangguoUiSmokeTest {
         assertEquals(ep1.id, bgProdEpId)
         composeRule.onNodeWithText("已加入后台制片队列", substring = true).assertIsDisplayed()
 
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(4)
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("衔接上一镜尾帧").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(shot2.id, extractTailShotId)
         composeRule.onNodeWithText("已提取上一镜尾帧作为镜 #2 首帧！").assertIsDisplayed()
 
-        composeRule.onNodeWithText("镜 #1").performScrollTo()
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(3)
+        composeRule.waitForIdle()
         composeRule.onAllNodesWithText("锁定尾帧").onFirst().performClick()
         composeRule.onNodeWithText("尾帧参考图 URL").performTextInput("https://cdn.example.com/end_frame.jpg")
         composeRule.onNodeWithText("保存尾帧").performClick()
