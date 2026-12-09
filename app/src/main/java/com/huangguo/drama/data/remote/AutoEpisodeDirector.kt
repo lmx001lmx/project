@@ -2,6 +2,8 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 
 data class AutoProductionProgress(
@@ -54,6 +56,7 @@ class AutoEpisodeDirector {
         var prevShotHasValidVideo = false
 
         orderedShots.forEachIndexed { index, initialShot ->
+            currentCoroutineContext().ensureActive()
             var currentShot = initialShot
             val shotLabel = "第 ${index + 1}/${orderedShots.size} 镜"
 
@@ -71,6 +74,7 @@ class AutoEpisodeDirector {
             }
 
             // 2) Keyframe preparation: prefer tail-frame continuation from previous valid video
+            currentCoroutineContext().ensureActive()
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：首帧图准备", currentStep, totalSteps))
             if (hasValidKeyframe(currentShot)) {
@@ -99,25 +103,30 @@ class AutoEpisodeDirector {
             }
 
             // 3) & 4) Video generation with automated quality check and 1 retry on failure
+            currentCoroutineContext().ensureActive()
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：视频生成与质检", currentStep, totalSteps))
-            if (isVideoValid(currentShot.localVideoPath)) {
+            val existingVideoPath = currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }
+            if (isVideoValid(existingVideoPath)) {
                 videosSucceeded++
                 prevShotHasValidVideo = true
             } else {
                 val firstAttempt = safeCall { generateVideo(currentShot.id, false) }
                 val firstShot = firstAttempt.getOrNull()
-                if (firstShot != null && isVideoValid(firstShot.localVideoPath)) {
+                val firstVideoPath = firstShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
+                if (firstShot != null && isVideoValid(firstVideoPath)) {
                     currentShot = firstShot
                     videosSucceeded++
                     prevShotHasValidVideo = true
                 } else {
+                    currentCoroutineContext().ensureActive()
                     onProgress(
                         AutoProductionProgress("$shotLabel：视频质检未通过，自动重试", currentStep, totalSteps)
                     )
                     val retryAttempt = safeCall { generateVideo(currentShot.id, true) }
                     val retryShot = retryAttempt.getOrNull()
-                    if (retryShot != null && isVideoValid(retryShot.localVideoPath)) {
+                    val retryVideoPath = retryShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
+                    if (retryShot != null && isVideoValid(retryVideoPath)) {
                         currentShot = retryShot
                         videosSucceeded++
                         prevShotHasValidVideo = true
@@ -135,11 +144,14 @@ class AutoEpisodeDirector {
         }
 
         // Assemble final episode if at least one shot produced a valid video
+        currentCoroutineContext().ensureActive()
         val exportedVideoPath = if (videosSucceeded > 0) {
             currentStep++
             onProgress(AutoProductionProgress("合成多轨带字幕单集 MP4", currentStep, totalSteps))
             safeCall { assembleEpisode() }.getOrNull()?.takeIf { it.isNotBlank() }
         } else {
+            currentStep++
+            onProgress(AutoProductionProgress("无可用分镜视频，跳过成片合成", currentStep, totalSteps))
             null
         }
 
@@ -170,11 +182,16 @@ class AutoEpisodeDirector {
 
     private suspend inline fun <T> safeCall(block: suspend () -> Result<T>): Result<T> {
         return try {
-            block()
+            val result = block()
+            val failure = result.exceptionOrNull()
+            if (failure is CancellationException) {
+                throw failure
+            }
+            result
         } catch (ce: CancellationException) {
             throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

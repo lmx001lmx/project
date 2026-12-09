@@ -10,6 +10,9 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DanmakuComment
@@ -28,7 +31,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private val dbJson = Json { ignoreUnknownKeys = true }
+private val dbJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+}
 
 @Entity(tableName = "drama_projects")
 data class DramaProjectEntity(
@@ -214,6 +221,9 @@ interface DramaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCharacter(character: CharacterAssetEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCharacters(characters: List<CharacterAssetEntity>)
+
     @Query("DELETE FROM character_assets WHERE id = :characterId")
     suspend fun deleteCharacter(characterId: String)
 
@@ -238,6 +248,9 @@ interface DramaDao {
 
     @Query("DELETE FROM scene_assets WHERE projectId = :projectId")
     suspend fun deleteScenesByProject(projectId: String)
+
+    @Query("UPDATE storyboard_shots SET sceneId = '' WHERE sceneId = :sceneId")
+    suspend fun clearSceneReferences(sceneId: String)
 
     // Shot Takes (Multi-version Gacha Pool)
     @Query("SELECT * FROM shot_takes WHERE shotId = :shotId ORDER BY createdAt DESC")
@@ -324,17 +337,26 @@ interface DramaDao {
     @Query("SELECT COUNT(*) FROM theater_dramas")
     suspend fun countTheaterDramas(): Int
 
+    @Query("SELECT COUNT(*) FROM theater_episodes")
+    suspend fun countTheaterEpisodes(): Int
+
     @Query("SELECT * FROM theater_dramas WHERE id = :dramaId")
     suspend fun getTheaterDrama(dramaId: String): TheaterDramaEntity?
 
     @Query("SELECT * FROM theater_episodes WHERE id = :episodeId")
     suspend fun getTheaterEpisode(episodeId: String): TheaterEpisodeEntity?
 
+    @Query("SELECT * FROM theater_episodes WHERE dramaId = :dramaId ORDER BY episodeNumber ASC")
+    suspend fun getTheaterEpisodesByDrama(dramaId: String): List<TheaterEpisodeEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTheaterDrama(drama: TheaterDramaEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTheaterDramas(dramas: List<TheaterDramaEntity>)
+
+    @Query("DELETE FROM theater_dramas WHERE id = :dramaId")
+    suspend fun deleteTheaterDrama(dramaId: String)
 
     @Query("UPDATE theater_dramas SET isFollowed = :followed WHERE id = :dramaId")
     suspend fun updateDramaFollow(dramaId: String, followed: Boolean)
@@ -345,7 +367,7 @@ interface DramaDao {
     @Query("SELECT * FROM theater_episodes WHERE dramaId = :dramaId ORDER BY episodeNumber ASC")
     fun observeDramaEpisodes(dramaId: String): Flow<List<TheaterEpisodeEntity>>
 
-    @Query("SELECT * FROM theater_episodes")
+    @Query("SELECT * FROM theater_episodes ORDER BY dramaId, episodeNumber ASC")
     suspend fun getAllTheaterEpisodes(): List<TheaterEpisodeEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -353,6 +375,9 @@ interface DramaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTheaterEpisodes(eps: List<TheaterEpisodeEntity>)
+
+    @Query("DELETE FROM theater_episodes WHERE dramaId = :dramaId")
+    suspend fun deleteTheaterEpisodesByDrama(dramaId: String)
 
     @Query("UPDATE theater_episodes SET isLiked = :liked, likesCount = :likesCount WHERE id = :episodeId")
     suspend fun updateEpisodeLike(episodeId: String, liked: Boolean, likesCount: Int)
@@ -373,6 +398,88 @@ interface DramaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWatchHistory(history: WatchHistoryEntity)
+
+    @Query("DELETE FROM watch_history WHERE dramaId = :dramaId")
+    suspend fun deleteWatchHistory(dramaId: String)
+
+    // Atomic transactional helpers
+    @Transaction
+    suspend fun deleteProjectCascade(projectId: String, publishedDramaId: String?) {
+        deleteTakesByProject(projectId)
+        deleteShotsByProject(projectId)
+        deleteEpisodesByProject(projectId)
+        deleteScenesByProject(projectId)
+        deleteCharactersByProject(projectId)
+        deleteProject(projectId)
+        if (!publishedDramaId.isNullOrBlank()) {
+            deleteTheaterEpisodesByDrama(publishedDramaId)
+            deleteTheaterDrama(publishedDramaId)
+            deleteWatchHistory(publishedDramaId)
+        }
+    }
+
+    @Transaction
+    suspend fun deleteShotCascade(shotId: String) {
+        deleteTakesByShot(shotId)
+        deleteShot(shotId)
+    }
+
+    @Transaction
+    suspend fun deleteSceneCascade(sceneId: String) {
+        clearSceneReferences(sceneId)
+        deleteScene(sceneId)
+    }
+
+    @Transaction
+    suspend fun selectShotTakeAtomic(
+        shotId: String,
+        takeId: String,
+        updatedShot: StoryboardShotEntity
+    ) {
+        clearSelectedTakes(shotId)
+        markTakeSelected(takeId)
+        upsertShot(updatedShot)
+    }
+
+    @Transaction
+    suspend fun saveGeneratedScriptAtomic(
+        episodes: List<EpisodeEntity>,
+        shots: List<StoryboardShotEntity>,
+        project: DramaProjectEntity
+    ) {
+        upsertEpisodes(episodes)
+        upsertShots(shots)
+        upsertProject(project)
+    }
+
+    @Transaction
+    suspend fun publishEpisodeToTheaterAtomic(
+        drama: TheaterDramaEntity,
+        project: DramaProjectEntity,
+        theaterEpisode: TheaterEpisodeEntity
+    ) {
+        upsertTheaterDrama(drama)
+        upsertProject(project)
+        upsertTheaterEpisode(theaterEpisode)
+    }
+
+    @Transaction
+    suspend fun seedInitialDataAtomic(
+        project: DramaProjectEntity,
+        characters: List<CharacterAssetEntity>,
+        episodes: List<EpisodeEntity>,
+        shots: List<StoryboardShotEntity>,
+        dramas: List<TheaterDramaEntity>,
+        theaterEpisodes: List<TheaterEpisodeEntity>
+    ) {
+        if (countTheaterDramas() > 0 && countTheaterEpisodes() > 0) return
+        upsertProject(project)
+        upsertCharacters(characters)
+        upsertEpisodes(episodes)
+        upsertShots(shots)
+        upsertTheaterDramas(dramas)
+        upsertTheaterEpisodes(theaterEpisodes)
+    }
 }
 
 @Database(
@@ -395,13 +502,87 @@ abstract class DramaDatabase : RoomDatabase() {
     abstract fun dramaDao(): DramaDao
 
     companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `character_assets` ADD COLUMN `voiceId` TEXT NOT NULL DEFAULT 'zh_male_calm'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `episodes` ADD COLUMN `bgmStyle` TEXT NOT NULL DEFAULT '悬疑燃向'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `episodes` ADD COLUMN `burnSubtitles` INTEGER NOT NULL DEFAULT 1"
+                )
+                db.execSQL(
+                    "ALTER TABLE `episodes` ADD COLUMN `storyMemorySummary` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `sceneId` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `keyframeLocalPath` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `localAudioPath` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `audioDurationMs` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `lipSyncedVideoPath` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `remotePollEndpoint` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scene_assets` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `environmentPrompt` TEXT NOT NULL,
+                        `lightingStyle` TEXT NOT NULL,
+                        `referenceImageUrl` TEXT NOT NULL,
+                        `localImagePath` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `shot_takes` (
+                        `id` TEXT NOT NULL,
+                        `shotId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `modelName` TEXT NOT NULL,
+                        `remoteVideoUrl` TEXT NOT NULL,
+                        `localVideoPath` TEXT NOT NULL,
+                        `isSelected` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `note` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DramaDatabase::class.java,
                 "huangguo_drama.db"
-            ).fallbackToDestructiveMigration().build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .fallbackToDestructiveMigrationOnDowngrade()
+                .build()
     }
+}
+
+private inline fun <reified T> decodeListSafe(rawJson: String): List<T> {
+    if (rawJson.isBlank()) return emptyList()
+    return runCatching { dbJson.decodeFromString<List<T>>(rawJson) }.getOrDefault(emptyList())
 }
 
 // Mapping helpers
@@ -540,7 +721,7 @@ fun StoryboardShotEntity.toDomain() = StoryboardShot(
     shotIndex = shotIndex,
     scale = runCatching { ShotScale.valueOf(scaleName) }.getOrDefault(ShotScale.MS),
     cameraMovement = runCatching { CameraMovement.valueOf(cameraMovementName) }.getOrDefault(CameraMovement.PUSH_IN),
-    characterIds = runCatching { dbJson.decodeFromString<List<String>>(characterIdsJson) }.getOrDefault(emptyList()),
+    characterIds = decodeListSafe(characterIdsJson),
     visualPrompt = visualPrompt,
     dialogue = dialogue,
     emotionMood = emotionMood,
@@ -611,7 +792,7 @@ fun TheaterDramaEntity.toDomain() = TheaterDramaItem(
     sourceProjectId = sourceProjectId,
     coverPaletteStart = coverPaletteStart,
     coverPaletteEnd = coverPaletteEnd,
-    tags = runCatching { dbJson.decodeFromString<List<String>>(tagsJson) }.getOrDefault(emptyList())
+    tags = decodeListSafe(tagsJson)
 )
 
 fun TheaterDramaItem.toEntity() = TheaterDramaEntity(
@@ -644,7 +825,7 @@ fun TheaterEpisodeEntity.toDomain() = TheaterEpisodeItem(
     likesCount = likesCount,
     isLiked = isLiked,
     modelLabel = modelLabel,
-    danmakuList = runCatching { dbJson.decodeFromString<List<DanmakuComment>>(danmakuJson) }.getOrDefault(emptyList())
+    danmakuList = decodeListSafe(danmakuJson)
 )
 
 fun TheaterEpisodeItem.toEntity() = TheaterEpisodeEntity(

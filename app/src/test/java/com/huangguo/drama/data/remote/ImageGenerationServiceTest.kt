@@ -13,6 +13,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -277,6 +278,70 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun `dashscope wanx fails fast when poll response misses task_status`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"output":{"task_id":"wanx_bad_poll"}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"output":{}}""")
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.DASHSCOPE_WANX_IMG,
+            baseUrl = server.url("").toString(),
+            apiKey = "sk-dashscope-img-key"
+        )
+
+        try {
+            service.generateKeyframe(
+                config = config,
+                prompt = "测试空状态",
+                shotLabel = "镜1",
+                outputName = "bad_poll"
+            )
+            fail("Expected AdapterException when task_status is missing")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("task_status"))
+        }
+    }
+
+    @Test
+    fun `openai compat cleans up temp file when image download returns empty body`() = runTest {
+        val imageDownloadUrl = server.url("/cdn/empty.png").toString()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"data":[{"url":"$imageDownloadUrl"}]}""")
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(""))
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            apiKey = "sk-test"
+        )
+
+        try {
+            service.generateKeyframe(
+                config = config,
+                prompt = "测试空图片",
+                shotLabel = "镜1",
+                outputName = "empty_img"
+            )
+            fail("Expected AdapterException on empty image bytes")
+        } catch (_: AdapterException) {
+            assertFalse(File(tempDir, "empty_img.png").exists())
+            assertFalse(File(tempDir, "empty_img.png.tmp").exists())
+        }
+    }
+
+    @Test
     fun `image host uploader uploads multipart form and extracts public url via json path`() = runTest {
         val sampleFile = File(tempDir, "frame_upload.png").apply {
             writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x7F))
@@ -343,6 +408,20 @@ class ImageGenerationServiceTest {
         assertTrue(multipartRaw.contains("name=\"file\""))
         assertTrue(multipartRaw.contains("filename=\"dialogue_ep1_s1.wav\""))
         assertTrue(multipartRaw.contains("Content-Type: audio/wav"))
+    }
+
+    @Test
+    fun `image host uploader throws AdapterException on invalid uploadUrl`() = runTest {
+        val sampleFile = File(tempDir, "frame_invalid_url.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val uploader = ImageHostUploader(httpClient)
+        val hostConfig = ImageHostConfig(uploadUrl = "invalid-url-without-scheme")
+
+        try {
+            uploader.uploadImage(hostConfig, sampleFile)
+            fail("Expected AdapterException on invalid uploadUrl")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("图床上传地址无效"))
+        }
     }
 
     @Test

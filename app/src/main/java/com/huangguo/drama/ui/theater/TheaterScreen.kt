@@ -250,7 +250,7 @@ fun TheaterScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(DramaGenre.entries) { genre ->
+                items(DramaGenre.entries, key = { it.name }) { genre ->
                     val active = genre == selectedGenre
                     Box(
                         modifier = Modifier
@@ -392,7 +392,7 @@ fun TheaterScreen(
             }
         } else {
             val rows = filteredDramas.chunked(2)
-            items(rows) { pair ->
+            items(rows, key = { pair -> pair.joinToString("_") { it.id } }) { pair ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -500,7 +500,7 @@ private fun HeroFeaturedCarousel(
             contentPadding = PaddingValues(horizontal = 16.dp),
             pageSpacing = 12.dp
         ) { page ->
-            val item = items[page]
+            val item = items.getOrNull(page) ?: return@HorizontalPager
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

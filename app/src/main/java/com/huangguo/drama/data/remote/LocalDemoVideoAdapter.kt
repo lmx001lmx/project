@@ -22,20 +22,26 @@ class LocalDemoVideoAdapter(
     ): VideoTaskSubmission {
         if (!outputDir.exists()) outputDir.mkdirs()
         val outFile = File(outputDir, "shot_${request.shotId}_${System.currentTimeMillis()}.mp4")
-        synthesizer.synthesizeVerticalClip(
-            outputFile = outFile,
-            titleLabel = request.shotLabel.ifBlank { "黄果短剧 AI 演练" },
-            scenePrompt = request.prompt,
-            dialogue = request.dialogueOverlay,
-            durationSeconds = request.durationSeconds.coerceIn(3, 8),
-            accentColor = request.accentColor,
-            secondaryColor = request.secondaryColor
-        )
+        try {
+            synthesizer.synthesizeVerticalClip(
+                outputFile = outFile,
+                titleLabel = request.shotLabel.ifBlank { "黄果短剧 AI 演练" },
+                scenePrompt = request.prompt,
+                dialogue = request.dialogueOverlay,
+                durationSeconds = request.durationSeconds.coerceIn(3, 8),
+                accentColor = request.accentColor,
+                secondaryColor = request.secondaryColor
+            )
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
+        }
         val uri = outFile.absolutePath
+        val escapedUri = JsonPathExtractor.escapeJsonStringContent(uri)
         return VideoTaskSubmission(
             taskId = "local_${request.shotId}",
             immediateVideoUrl = uri,
-            rawResponse = """{"status":"succeeded","local_file":"$uri"}"""
+            rawResponse = """{"status":"succeeded","local_file":"$escapedUri"}"""
         )
     }
 

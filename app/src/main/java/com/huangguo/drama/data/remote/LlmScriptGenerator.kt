@@ -8,8 +8,7 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -83,9 +82,13 @@ class LlmScriptGenerator(
             )
         }
 
-        return runCatching {
+        return try {
             val base = support.normalizeBaseUrl(llmConfig.baseUrl)
-            val endpoint = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
+                base
+            } else {
+                "$base/chat/completions"
+            }
             val charSummary = if (characters.isEmpty()) {
                 "主角（青年）、反派（豪门/对手）"
             } else {
@@ -147,13 +150,11 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            val resp = withContext(Dispatchers.IO) {
-                support.postJson(
-                    url = endpoint,
-                    bodyJson = body,
-                    headers = mapOf("Authorization" to "Bearer ${llmConfig.apiKey.trim()}")
-                )
-            }
+            val resp = support.postJson(
+                url = endpoint,
+                bodyJson = body,
+                headers = mapOf("Authorization" to "Bearer ${llmConfig.apiKey.trim()}")
+            )
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
@@ -165,6 +166,9 @@ class LlmScriptGenerator(
             )
             val cleanedJson = extractJsonPayload(content)
             val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(cleanedJson)
+            if (bundle.episodes.isEmpty() || bundle.episodes.all { it.shots.isEmpty() }) {
+                throw AdapterException(resp.code, "LLM 返回空分镜列表", resp.body)
+            }
             mapBundleToDomain(
                 projectId = projectId,
                 characters = characters,
@@ -173,7 +177,9 @@ class LlmScriptGenerator(
                 usedRemote = true,
                 note = "已通过 ${llmConfig.modelName} 生成 ${bundle.episodes.size} 集 AI 分镜"
             )
-        }.getOrElse { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
             buildStructuredOfflineScript(
                 projectId = projectId,
                 title = title,
@@ -227,7 +233,8 @@ class LlmScriptGenerator(
             )
             epItem.shots.forEachIndexed { sIdx, sItem ->
                 val matchedCharIds = characters.filter {
-                    sItem.characterName.contains(it.name) || sItem.visualPrompt.contains(it.name)
+                    it.name.isNotBlank() &&
+                        (sItem.characterName.contains(it.name) || sItem.visualPrompt.contains(it.name))
                 }.map { it.id }
                 shots.add(
                     StoryboardShot(
@@ -235,8 +242,10 @@ class LlmScriptGenerator(
                         episodeId = epId,
                         projectId = projectId,
                         shotIndex = sIdx + 1,
-                        scale = runCatching { ShotScale.valueOf(sItem.scale.uppercase()) }.getOrDefault(ShotScale.MS),
-                        cameraMovement = runCatching { CameraMovement.valueOf(sItem.camera.uppercase()) }.getOrDefault(CameraMovement.PUSH_IN),
+                        scale = runCatching { ShotScale.valueOf(sItem.scale.trim().uppercase()) }
+                            .getOrDefault(ShotScale.MS),
+                        cameraMovement = runCatching { CameraMovement.valueOf(sItem.camera.trim().uppercase()) }
+                            .getOrDefault(CameraMovement.PUSH_IN),
                         characterIds = matchedCharIds,
                         visualPrompt = sItem.visualPrompt,
                         dialogue = sItem.dialogue,

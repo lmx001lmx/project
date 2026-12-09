@@ -34,8 +34,9 @@ object PromptCompiler {
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val parts = mutableListOf<String>()
+        val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
 
-        parts += "静态电影剧照，${project.aspectRatio}竖屏微短剧首帧构图，${shot.scale.label}人物构图，画面定格清晰"
+        parts += "静态电影剧照，${ratio}竖屏微短剧首帧构图，${shot.scale.label}人物构图，画面定格清晰"
 
         val subject = buildString {
             append("主体画面：")
@@ -55,7 +56,14 @@ object PromptCompiler {
         }
 
         if (scene != null) {
-            parts += "场景与光线：${scene.name}，${scene.environmentPrompt}，布光风格：${scene.lightingStyle}"
+            val sceneParts = buildList {
+                if (scene.name.isNotBlank()) add(scene.name.trim())
+                if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
+                if (scene.lightingStyle.isNotBlank()) add("布光风格：${scene.lightingStyle.trim()}")
+            }
+            if (sceneParts.isNotEmpty()) {
+                parts += "场景与光线：${sceneParts.joinToString("，")}"
+            }
         }
 
         if (project.visualStyle.isNotBlank()) {
@@ -96,8 +104,9 @@ object PromptCompiler {
         scene: SceneAsset?
     ): String {
         val segments = mutableListOf<String>()
+        val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
 
-        segments += "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio ${project.aspectRatio}"
+        segments += "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
 
         val subject = buildString {
             append("Subject & Action: ")
@@ -133,7 +142,16 @@ object PromptCompiler {
         }
 
         val lightingSegment = if (scene != null) {
-            "Environment & Lighting: ${scene.name}, ${scene.environmentPrompt}, lighting: ${scene.lightingStyle}"
+            val sceneParts = buildList {
+                if (scene.name.isNotBlank()) add(scene.name.trim())
+                if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
+                if (scene.lightingStyle.isNotBlank()) add("lighting: ${scene.lightingStyle.trim()}")
+            }
+            if (sceneParts.isNotEmpty()) {
+                "Environment & Lighting: ${sceneParts.joinToString(", ")}"
+            } else {
+                "Lighting: high-contrast cinematic dramatic lighting"
+            }
         } else {
             "Lighting: high-contrast cinematic dramatic lighting"
         }
@@ -158,6 +176,7 @@ object PromptCompiler {
         scene: SceneAsset?
     ): String {
         val sections = mutableListOf<String>()
+        val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
 
         val subjectContent = buildString {
             append(shot.visualPrompt.trim())
@@ -176,13 +195,18 @@ object PromptCompiler {
         sections += "【角色一致性锁定】$characterContent"
 
         val sceneContent = if (scene != null) {
-            "${scene.name}，${scene.environmentPrompt}，布光：${scene.lightingStyle}"
+            val sceneParts = buildList {
+                if (scene.name.isNotBlank()) add(scene.name.trim())
+                if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
+                if (scene.lightingStyle.isNotBlank()) add("布光：${scene.lightingStyle.trim()}")
+            }
+            sceneParts.joinToString("，").ifBlank { "契合剧情张力的电影级实景与戏剧布光" }
         } else {
             "契合剧情张力的电影级实景与戏剧布光"
         }
         sections += "【场景与布光】$sceneContent"
 
-        sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${project.aspectRatio}，时长${shot.durationSeconds}秒"
+        sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${ratio}，时长${shot.durationSeconds.coerceAtLeast(1)}秒"
 
         val styleContent = project.visualStyle.trim().ifBlank { "电影级写实竖屏微短剧质感" }
         sections += "【风格】$styleContent"

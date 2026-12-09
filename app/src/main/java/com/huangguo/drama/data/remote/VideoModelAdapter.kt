@@ -5,7 +5,10 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -13,7 +16,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.coroutineContext
 
 data class HttpCallResult(
     val code: Int,
@@ -63,7 +68,11 @@ class HttpAdapterSupport(
             .url(url)
             .post(bodyJson.toRequestBody(jsonMediaType))
             .header("Content-Type", "application/json")
-        headers.forEach { (k, v) -> builder.header(k, v) }
+        headers.forEach { (k, v) ->
+            if (k.isNotBlank()) {
+                builder.header(k.trim(), v.trim())
+            }
+        }
         executeCall(builder.build())
     }
 
@@ -72,14 +81,41 @@ class HttpAdapterSupport(
         headers: Map<String, String> = emptyMap()
     ): HttpCallResult = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
-        headers.forEach { (k, v) -> builder.header(k, v) }
+        headers.forEach { (k, v) ->
+            if (k.isNotBlank()) {
+                builder.header(k.trim(), v.trim())
+            }
+        }
         executeCall(builder.build())
     }
 
-    private fun executeCall(request: Request): HttpCallResult {
-        httpClient.newCall(request).execute().use { resp ->
+    internal suspend fun <T> executeCancellable(
+        request: Request,
+        client: OkHttpClient = httpClient,
+        block: (Response) -> T
+    ): T {
+        val call = client.newCall(request)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                call.cancel()
+            }
+        }
+        return try {
+            call.execute().use(block)
+        } catch (e: IOException) {
+            if (!coroutineContext.isActive) {
+                throw CancellationException("HTTP request cancelled", e)
+            }
+            throw e
+        } finally {
+            cancelHandle?.dispose()
+        }
+    }
+
+    private suspend fun executeCall(request: Request): HttpCallResult {
+        return executeCancellable(request) { resp ->
             val raw = resp.body?.string().orEmpty()
-            return HttpCallResult(
+            HttpCallResult(
                 code = resp.code,
                 isSuccessful = resp.isSuccessful,
                 body = raw,
@@ -89,6 +125,16 @@ class HttpAdapterSupport(
     }
 
     fun normalizeBaseUrl(baseUrl: String): String = baseUrl.trim().trimEnd('/')
+
+    internal fun stripPathSuffix(baseUrl: String, suffix: String): String {
+        val clean = normalizeBaseUrl(baseUrl)
+        val cleanSuffix = suffix.trimEnd('/')
+        return if (cleanSuffix.isNotEmpty() && clean.endsWith(cleanSuffix, ignoreCase = true)) {
+            clean.dropLast(cleanSuffix.length).trimEnd('/')
+        } else {
+            clean
+        }
+    }
 
     fun extractErrorMessage(result: HttpCallResult): String {
         val fromJson = JsonPathExtractor.firstNonBlank(
@@ -114,11 +160,15 @@ class HttpAdapterSupport(
         val start = System.currentTimeMillis()
         try {
             val builder = Request.Builder().url(url).get()
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            httpClient.newCall(builder.build()).execute().use { resp ->
+            headers.forEach { (k, v) ->
+                if (k.isNotBlank()) {
+                    builder.header(k.trim(), v.trim())
+                }
+            }
+            executeCancellable(builder.build()) { resp ->
                 val latency = System.currentTimeMillis() - start
                 val body = resp.body?.string().orEmpty()
-                // 200..299 or 400/404/405 with valid JSON (for task status probe) indicates reachable endpoint + valid auth if not 401/403
+                // 200..299 or 400/404/405/422 indicates reachable endpoint + valid auth if not 401/403
                 val authOk = resp.code != 401 && resp.code != 403
                 val reachable = resp.isSuccessful || (authOk && resp.code in listOf(400, 404, 405, 422))
                 val msg = when {
@@ -134,7 +184,19 @@ class HttpAdapterSupport(
                     latencyMs = latency
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: IllegalArgumentException) {
+            ConnectionTestResult(
+                success = false,
+                httpCode = 0,
+                message = "无效的端点配置: ${e.message ?: "IllegalArgumentException"}",
+                latencyMs = System.currentTimeMillis() - start
+            )
         } catch (e: IOException) {
+            if (!coroutineContext.isActive) {
+                throw CancellationException("Probe cancelled", e)
+            }
             ConnectionTestResult(
                 success = false,
                 httpCode = 0,

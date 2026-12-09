@@ -1,6 +1,7 @@
 package com.huangguo.drama
 
 import android.app.Application
+import android.util.Log
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -24,9 +25,12 @@ import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.JianyingDraftExporter
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
@@ -34,7 +38,10 @@ import java.util.concurrent.TimeUnit
 
 class HuangguoApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Uncaught exception in appScope", throwable)
+    }
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
 
     lateinit var database: DramaDatabase
         private set
@@ -113,16 +120,30 @@ class HuangguoApp : Application() {
         ttsHelper = DramaTtsHelper(this)
 
         appScope.launch {
-            repository.initializeSeedAndMedia()
+            try {
+                repository.initializeSeedAndMedia()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to initialize seed data and media", t)
+            }
         }
     }
 
     override fun onTerminate() {
-        ttsHelper.release()
+        appScope.cancel()
+        if (::ttsHelper.isInitialized) {
+            runCatching { ttsHelper.release() }
+        }
+        if (::database.isInitialized) {
+            runCatching { database.close() }
+        }
         super.onTerminate()
     }
 
     companion object {
+        private const val TAG = "HuangguoApp"
+
         @Volatile
         lateinit var instance: HuangguoApp
             private set

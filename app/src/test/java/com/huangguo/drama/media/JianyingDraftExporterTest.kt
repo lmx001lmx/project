@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -121,5 +122,130 @@ class JianyingDraftExporterTest {
         val exportedMediaDir = File(draftDir, "media")
         assertTrue(exportedMediaDir.exists())
         assertEquals(4, exportedMediaDir.listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun exportDraftBundle_skipsMissingVideoMaterialWhilePreservingTimeline() {
+        val mediaSourceDir = tempFolder.newFolder("sources_missing")
+        val video2 = File(mediaSourceDir, "shot2.mp4").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+        val project = DramaProject(
+            id = "proj_002",
+            title = "测试剧",
+            genre = DramaGenre.SUSPENSE,
+            logline = "悬疑测试"
+        )
+        val episode = Episode(
+            id = "ep_002",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集",
+            synopsis = "测试缺失视频"
+        )
+        val shots = listOf(
+            StoryboardShot(
+                id = "shot_missing",
+                episodeId = episode.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "缺失视频分镜",
+                dialogue = "这句台词还在。",
+                durationSeconds = 3,
+                localVideoPath = File(mediaSourceDir, "does_not_exist.mp4").absolutePath
+            ),
+            StoryboardShot(
+                id = "shot_valid",
+                episodeId = episode.id,
+                projectId = project.id,
+                shotIndex = 2,
+                visualPrompt = "有效视频分镜",
+                dialogue = "第二句台词。",
+                durationSeconds = 4,
+                localVideoPath = video2.absolutePath
+            )
+        )
+
+        val outputDir = tempFolder.newFolder("export_missing")
+        val draftDir = JianyingDraftExporter().exportDraftBundle(project, episode, shots, outputDir)
+        val contentJson = Json.parseToJsonElement(
+            File(draftDir, "draft_content.json").readText(Charsets.UTF_8)
+        ).jsonObject
+
+        val videos = contentJson["materials"]!!.jsonObject["videos"]!!.jsonArray
+        assertEquals(1, videos.size)
+        assertTrue(videos[0].jsonObject["path"]!!.jsonPrimitive.content.startsWith("media/"))
+
+        val videoSegments = contentJson["tracks"]!!.jsonArray[0].jsonObject["segments"]!!.jsonArray
+        assertEquals(1, videoSegments.size)
+        assertEquals(3_000_000L, videoSegments[0].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
+
+        // Total duration still accounts for both shots (3s + 4s = 7s)
+        assertEquals(7_000_000L, contentJson["duration"]!!.jsonPrimitive.long)
+    }
+
+    @Test
+    fun exportDraftBundle_sanitizesPathTokensCleansStaleMediaAndAdaptsAspectRatio() {
+        val mediaSourceDir = tempFolder.newFolder("sources_sanitize")
+        val video1 = File(mediaSourceDir, "v1.mp4").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+        val video2 = File(mediaSourceDir, "v2.mp4").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+
+        val project = DramaProject(
+            id = "proj_16_9",
+            title = "横屏测试",
+            genre = DramaGenre.URBAN_COUNTERATTACK,
+            logline = "横屏",
+            aspectRatio = "16:9"
+        )
+        val episode = Episode(
+            id = "../ep/unsafe",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "安全路径",
+            synopsis = "路径转义测试"
+        )
+        val shot1 = StoryboardShot(
+            id = "dup/id",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "镜头1",
+            dialogue = "A",
+            durationSeconds = 2,
+            localVideoPath = video1.absolutePath
+        )
+        val shot2 = StoryboardShot(
+            id = "dup/id",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 2,
+            visualPrompt = "镜头2",
+            dialogue = "B",
+            durationSeconds = 2,
+            localVideoPath = video2.absolutePath
+        )
+
+        val outputDir = tempFolder.newFolder("export_sanitize")
+        val exporter = JianyingDraftExporter()
+
+        // First export with 2 shots (duplicate unsafe IDs)
+        val draftDir = exporter.exportDraftBundle(project, episode, listOf(shot1, shot2), outputDir)
+        assertEquals(outputDir.canonicalFile, draftDir.parentFile.canonicalFile)
+        assertFalse(draftDir.name.contains(".."))
+
+        val content1 = Json.parseToJsonElement(
+            File(draftDir, "draft_content.json").readText(Charsets.UTF_8)
+        ).jsonObject
+        val canvas = content1["canvas_config"]!!.jsonObject
+        assertEquals(1920L, canvas["width"]!!.jsonPrimitive.long)
+        assertEquals(1080L, canvas["height"]!!.jsonPrimitive.long)
+
+        val videoIds = content1["materials"]!!.jsonObject["videos"]!!.jsonArray
+            .map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertEquals(2, videoIds.toSet().size)
+        assertEquals(2, File(draftDir, "media").listFiles()?.size ?: 0)
+
+        // Second export with only 1 shot must prune the stale second media file
+        exporter.exportDraftBundle(project, episode, listOf(shot1), outputDir)
+        assertEquals(1, File(draftDir, "media").listFiles()?.size ?: 0)
     }
 }

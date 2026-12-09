@@ -5,13 +5,16 @@ import com.huangguo.drama.domain.model.RemoteTaskPhase
 import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -113,6 +116,28 @@ class VideoModelAdaptersTest {
     }
 
     @Test
+    fun `kling pollStatus throws AdapterException on non-zero business error code`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"code":1004,"message":"invalid jwt token"}"""
+            )
+        )
+        val adapter = KlingVideoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.KLING,
+            baseUrl = server.url("").toString(),
+            apiKey = "ak_test",
+            secondaryKey = "sk_secret_test"
+        )
+        try {
+            adapter.pollStatus(cfg, VideoTaskSubmission(taskId = "kling_err"))
+            fail("Expected AdapterException on non-zero business code")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("invalid jwt token"))
+        }
+    }
+
+    @Test
     fun `minimax hailuo retrieves download url via file_id fallback`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"task_id":"mm_55","base_resp":{"status_code":0}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"task_id":"mm_55","status":"Success","file_id":"f_900"}"""))
@@ -129,6 +154,37 @@ class VideoModelAdaptersTest {
 
         assertEquals(RemoteTaskPhase.SUCCEEDED, res.phase)
         assertEquals("https://mm.example.com/dl.mp4", res.videoUrl)
+    }
+
+    @Test
+    fun `minimax hailuo pollStatus throws on business error code and file retrieve failure`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"base_resp":{"status_code":1004,"status_msg":"login fail"}}"""
+            )
+        )
+        val adapter = MiniMaxHailuoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.HAILUO,
+            baseUrl = server.url("").toString(),
+            apiKey = "mm_key"
+        )
+        try {
+            adapter.pollStatus(cfg, VideoTaskSubmission(taskId = "mm_err"))
+            fail("Expected AdapterException on non-zero base_resp.status_code")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("login fail"))
+        }
+
+        // File retrieve HTTP 500 should throw instead of returning SUCCEEDED with empty URL
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"task_id":"mm_56","status":"Success","file_id":"f_901"}"""))
+        server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":{"message":"file service down"}}"""))
+        try {
+            adapter.pollStatus(cfg, VideoTaskSubmission(taskId = "mm_56"))
+            fail("Expected AdapterException when file retrieve fails")
+        } catch (e: AdapterException) {
+            assertEquals(500, e.httpCode)
+        }
     }
 
     @Test
@@ -150,6 +206,23 @@ class VideoModelAdaptersTest {
         val res = adapter.pollStatus(cfg, sub)
         assertEquals(RemoteTaskPhase.SUCCEEDED, res.phase)
         assertEquals("https://oss.example.com/wan.mp4", res.videoUrl)
+    }
+
+    @Test
+    fun `dashscope wanx throws when poll response is missing task_status`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"output":{}}"""))
+        val adapter = DashScopeWanxAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.WANX,
+            baseUrl = server.url("").toString(),
+            apiKey = "sk-dash"
+        )
+        try {
+            adapter.pollStatus(cfg, VideoTaskSubmission(taskId = "wan_empty"))
+            fail("Expected AdapterException on missing task_status")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("task_status"))
+        }
     }
 
     @Test
@@ -226,7 +299,35 @@ class VideoModelAdaptersTest {
             baseUrl = server.url("").toString(),
             apiKey = "relay_key"
         )
-        val res = custom.pollStatus(cfg, com.huangguo.drama.domain.model.VideoTaskSubmission(taskId = "job_1"))
+        val res = custom.pollStatus(cfg, VideoTaskSubmission(taskId = "job_1"))
         assertEquals(RemoteTaskPhase.PROCESSING, res.phase)
+    }
+
+    @Test
+    fun `custom rest adapter safely ignores non-primitive extraHeadersJson and trims path`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"job_safe"}"""))
+        val custom = CustomRestVideoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.CUSTOM_REST,
+            baseUrl = server.url("").toString() + "///",
+            apiKey = "relay_key",
+            customTemplate = CustomApiTemplate(
+                submitPath = "  //v1/custom/submit ",
+                extraHeadersJson = """{"X-Valid":"ok","X-Nested":{"a":1},"X-Arr":[1,2]}"""
+            )
+        )
+        val sub = custom.submitTask(cfg, VideoGenerationRequest(shotId = "s8", prompt = "测试"))
+        assertEquals("job_safe", sub.taskId)
+        val req = server.takeRequest()
+        assertEquals("/v1/custom/submit", req.path)
+        assertEquals("ok", req.getHeader("X-Valid"))
+    }
+
+    @Test
+    fun `probeEndpoint returns failure result on malformed url without throwing`() = runTest {
+        val result = support.probeEndpoint("not-a-valid-url", emptyMap())
+        assertFalse(result.success)
+        assertEquals(0, result.httpCode)
+        assertTrue(result.message.contains("无效的端点配置"))
     }
 }

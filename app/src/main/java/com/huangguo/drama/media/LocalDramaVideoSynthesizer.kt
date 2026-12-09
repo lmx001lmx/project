@@ -16,6 +16,8 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -36,63 +38,80 @@ class LocalDramaVideoSynthesizer {
         height: Int = 960,
         fps: Int = 24
     ): File = withContext(Dispatchers.Default) {
+        require(width > 0 && height > 0) { "视频宽高必须为正整数: ${width}x${height}" }
+        require(fps > 0) { "帧率必须为正整数: $fps" }
+
+        val safeWidth = (width.coerceAtLeast(16) and 1.inv())
+        val safeHeight = (height.coerceAtLeast(16) and 1.inv())
+        val safeFps = fps.coerceIn(1, 60)
+
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
 
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        val caps = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        val supportedColors = caps.colorFormats.toSet()
-
-        val useFlexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible in supportedColors
-        val useSemiPlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar in supportedColors
-        val usePlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar in supportedColors
-        val chosenColorFormat = when {
-            useSemiPlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-            usePlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
-            useFlexible -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-            else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-        }
-
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, chosenColorFormat)
-            setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-
+        var codec: MediaCodec? = null
+        var codecStarted = false
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var trackIndex = -1
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val argbPixels = IntArray(width * height)
+        var bitmap: Bitmap? = null
+        var completedSuccessfully = false
 
         try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            codec.start()
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec = encoder
+            val caps = encoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val supportedColors = caps.colorFormats.toSet()
+
+            val useFlexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible in supportedColors
+            val useSemiPlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar in supportedColors
+            val usePlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar in supportedColors
+            val chosenColorFormat = when {
+                useSemiPlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                usePlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                useFlexible -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+            }
+
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, safeWidth, safeHeight).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, chosenColorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+
+            val frameBitmap = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
+            bitmap = frameBitmap
+            val canvas = Canvas(frameBitmap)
+            val argbPixels = IntArray(safeWidth * safeHeight)
+
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            codecStarted = true
 
             // Respect hardware encoder stride and sliceHeight alignment when using raw YUV buffers
-            val inputFormat = runCatching { codec.inputFormat }.getOrNull()
+            val inputFormat = runCatching { encoder.inputFormat }.getOrNull()
             val stride = inputFormat
                 ?.takeIf { it.containsKey(MediaFormat.KEY_STRIDE) }
                 ?.getInteger(MediaFormat.KEY_STRIDE)
-                ?.coerceAtLeast(width)
-                ?: width
+                ?.coerceAtLeast(safeWidth)
+                ?: safeWidth
             val sliceHeight = inputFormat
                 ?.takeIf { it.containsKey(MediaFormat.KEY_SLICE_HEIGHT) }
                 ?.getInteger(MediaFormat.KEY_SLICE_HEIGHT)
-                ?.coerceAtLeast(height)
-                ?: height
+                ?.coerceAtLeast(safeHeight)
+                ?: safeHeight
             val yuvBuffer = ByteArray(stride * sliceHeight * 3 / 2)
+            var tightYuvBuffer: ByteArray? = null
 
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outputMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = outputMuxer
             val bufferInfo = MediaCodec.BufferInfo()
-            val totalFrames = (durationSeconds.coerceIn(2, 10)) * fps
-            val frameDurationUs = 1_000_000L / fps
+            val totalFrames = (durationSeconds.coerceIn(2, 10)) * safeFps
+            val frameDurationUs = 1_000_000L / safeFps
 
             val painter = DramaticFramePainter(
-                width = width,
-                height = height,
+                width = safeWidth,
+                height = safeHeight,
                 titleLabel = titleLabel,
                 scenePrompt = scenePrompt,
                 dialogue = dialogue,
@@ -101,19 +120,22 @@ class LocalDramaVideoSynthesizer {
             )
 
             for (frameIdx in 0 until totalFrames) {
+                currentCoroutineContext().ensureActive()
+
                 val progress = frameIdx.toFloat() / totalFrames.coerceAtLeast(1)
                 painter.drawFrame(canvas, progress, frameIdx)
-                bitmap.getPixels(argbPixels, 0, width, 0, 0, width, height)
+                frameBitmap.getPixels(argbPixels, 0, safeWidth, 0, 0, safeWidth, safeHeight)
 
                 // Retry dequeue while draining output buffers so frames are neither dropped nor deadlocked
                 var inputIdx = -1
                 var dequeueAttempts = 0
                 while (inputIdx < 0 && dequeueAttempts < MAX_DEQUEUE_ATTEMPTS) {
-                    inputIdx = codec.dequeueInputBuffer(10_000L)
+                    currentCoroutineContext().ensureActive()
+                    inputIdx = encoder.dequeueInputBuffer(10_000L)
                     if (inputIdx < 0) {
                         drainEncoder(
-                            codec = codec,
-                            muxer = muxer,
+                            codec = encoder,
+                            muxer = outputMuxer,
                             bufferInfo = bufferInfo,
                             endOfStream = false,
                             trackIndexState = { idx, started ->
@@ -131,27 +153,27 @@ class LocalDramaVideoSynthesizer {
                     val ptsUs = frameIdx * frameDurationUs
                     if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
                         // Do NOT call getInputBuffer() when using getInputImage(), as it invalidates the Image
-                        val image = codec.getInputImage(inputIdx)
+                        val image = encoder.getInputImage(inputIdx)
                         if (image != null) {
                             try {
-                                fillImageFromArgb(argbPixels, width, height, image)
+                                fillImageFromArgb(argbPixels, safeWidth, safeHeight, image)
                             } finally {
                                 runCatching { image.close() }
                             }
-                            codec.queueInputBuffer(inputIdx, 0, width * height * 3 / 2, ptsUs, 0)
+                            encoder.queueInputBuffer(inputIdx, 0, safeWidth * safeHeight * 3 / 2, ptsUs, 0)
                         } else {
-                            codec.queueInputBuffer(inputIdx, 0, 0, ptsUs, 0)
+                            encoder.queueInputBuffer(inputIdx, 0, 0, ptsUs, 0)
                         }
                     } else {
-                        val inputBuf: ByteBuffer? = codec.getInputBuffer(inputIdx)
+                        val inputBuf: ByteBuffer? = encoder.getInputBuffer(inputIdx)
                         if (inputBuf != null) {
                             inputBuf.clear()
                             val useAligned = inputBuf.remaining() >= yuvBuffer.size
                             val targetBuf = if (useAligned) {
                                 encodeArgbToYuv420(
                                     argb = argbPixels,
-                                    width = width,
-                                    height = height,
+                                    width = safeWidth,
+                                    height = safeHeight,
                                     stride = stride,
                                     sliceHeight = sliceHeight,
                                     out = yuvBuffer,
@@ -159,13 +181,15 @@ class LocalDramaVideoSynthesizer {
                                 )
                                 yuvBuffer
                             } else {
-                                val tight = ByteArray(width * height * 3 / 2)
+                                val tight = tightYuvBuffer ?: ByteArray(safeWidth * safeHeight * 3 / 2).also {
+                                    tightYuvBuffer = it
+                                }
                                 encodeArgbToYuv420(
                                     argb = argbPixels,
-                                    width = width,
-                                    height = height,
-                                    stride = width,
-                                    sliceHeight = height,
+                                    width = safeWidth,
+                                    height = safeHeight,
+                                    stride = safeWidth,
+                                    sliceHeight = safeHeight,
                                     out = tight,
                                     semiPlanar = useSemiPlanar
                                 )
@@ -173,14 +197,16 @@ class LocalDramaVideoSynthesizer {
                             }
                             val copyLen = targetBuf.size.coerceAtMost(inputBuf.remaining())
                             inputBuf.put(targetBuf, 0, copyLen)
-                            codec.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
+                            encoder.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
+                        } else {
+                            encoder.queueInputBuffer(inputIdx, 0, 0, ptsUs, 0)
                         }
                     }
                 }
 
                 drainEncoder(
-                    codec = codec,
-                    muxer = muxer,
+                    codec = encoder,
+                    muxer = outputMuxer,
                     bufferInfo = bufferInfo,
                     endOfStream = false,
                     trackIndexState = { idx, started ->
@@ -196,9 +222,10 @@ class LocalDramaVideoSynthesizer {
             var eosSent = false
             var eosAttempts = 0
             while (!eosSent && eosAttempts < MAX_EOS_ATTEMPTS) {
-                val inputIdx = codec.dequeueInputBuffer(10_000L)
+                currentCoroutineContext().ensureActive()
+                val inputIdx = encoder.dequeueInputBuffer(10_000L)
                 if (inputIdx >= 0) {
-                    codec.queueInputBuffer(
+                    encoder.queueInputBuffer(
                         inputIdx,
                         0,
                         0,
@@ -208,8 +235,8 @@ class LocalDramaVideoSynthesizer {
                     eosSent = true
                 } else {
                     drainEncoder(
-                        codec = codec,
-                        muxer = muxer,
+                        codec = encoder,
+                        muxer = outputMuxer,
                         bufferInfo = bufferInfo,
                         endOfStream = false,
                         trackIndexState = { idx, started ->
@@ -224,8 +251,8 @@ class LocalDramaVideoSynthesizer {
             }
 
             drainEncoder(
-                codec = codec,
-                muxer = muxer,
+                codec = encoder,
+                muxer = outputMuxer,
                 bufferInfo = bufferInfo,
                 endOfStream = true,
                 trackIndexState = { idx, started ->
@@ -235,19 +262,29 @@ class LocalDramaVideoSynthesizer {
                 currentTrackIndex = trackIndex,
                 isMuxerStarted = muxerStarted
             )
+
+            check(muxerStarted) { "本地视频合成失败：编码器未输出有效视频轨" }
+            completedSuccessfully = true
         } finally {
-            bitmap.recycle()
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            bitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            if (codecStarted) {
+                runCatching { codec?.stop() }
+            }
+            runCatching { codec?.release() }
             if (muxerStarted) {
                 runCatching { muxer?.stop() }
             }
             runCatching { muxer?.release() }
+            if (!completedSuccessfully) {
+                runCatching { if (outputFile.exists()) outputFile.delete() }
+            }
         }
         outputFile
     }
 
-    private fun encodeArgbToYuv420(
+    internal fun encodeArgbToYuv420(
         argb: IntArray,
         width: Int,
         height: Int,
@@ -270,7 +307,9 @@ class LocalDramaVideoSynthesizer {
                 val b = px and 0xFF
 
                 val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
-                out[yRowOffset + i] = y.toByte()
+                if (yRowOffset + i < out.size) {
+                    out[yRowOffset + i] = y.toByte()
+                }
 
                 if ((j and 1) == 0 && (i and 1) == 0) {
                     val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
@@ -301,9 +340,12 @@ class LocalDramaVideoSynthesizer {
         height: Int,
         image: android.media.Image
     ) {
-        val yPlane = image.planes[0]
-        val uPlane = image.planes[1]
-        val vPlane = image.planes[2]
+        val planes = image.planes
+        if (planes.size < 3) return
+
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
 
         val yBuf = yPlane.buffer
         val uBuf = uPlane.buffer
@@ -316,6 +358,10 @@ class LocalDramaVideoSynthesizer {
         val vRowStride = vPlane.rowStride
         val vPixelStride = vPlane.pixelStride
 
+        val yLimit = yBuf.limit()
+        val uLimit = uBuf.limit()
+        val vLimit = vBuf.limit()
+
         for (j in 0 until height) {
             for (i in 0 until width) {
                 val px = argb[j * width + i]
@@ -323,15 +369,24 @@ class LocalDramaVideoSynthesizer {
                 val g = (px shr 8) and 0xFF
                 val b = px and 0xFF
                 val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
-                yBuf.put(j * yRowStride + i * yPixelStride, y.toByte())
+                val yPos = j * yRowStride + i * yPixelStride
+                if (yPos in 0 until yLimit) {
+                    yBuf.put(yPos, y.toByte())
+                }
 
                 if ((j and 1) == 0 && (i and 1) == 0) {
                     val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
                     val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
                     val cj = j / 2
                     val ci = i / 2
-                    uBuf.put(cj * uRowStride + ci * uPixelStride, u.toByte())
-                    vBuf.put(cj * vRowStride + ci * vPixelStride, v.toByte())
+                    val uPos = cj * uRowStride + ci * uPixelStride
+                    val vPos = cj * vRowStride + ci * vPixelStride
+                    if (uPos in 0 until uLimit) {
+                        uBuf.put(uPos, u.toByte())
+                    }
+                    if (vPos in 0 until vLimit) {
+                        vBuf.put(vPos, v.toByte())
+                    }
                 }
             }
         }
@@ -369,16 +424,20 @@ class LocalDramaVideoSynthesizer {
 
                 outputIndex >= 0 -> {
                     emptyRetries = 0
-                    val encodedData = codec.getOutputBuffer(outputIndex)
-                    if (encodedData != null && bufferInfo.size > 0 && started &&
-                        (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                    ) {
-                        encodedData.position(bufferInfo.offset)
-                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                        muxer.writeSampleData(trackIdx, encodedData, bufferInfo)
+                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    try {
+                        val encodedData = codec.getOutputBuffer(outputIndex)
+                        if (encodedData != null && bufferInfo.size > 0 && started &&
+                            (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                        ) {
+                            encodedData.position(bufferInfo.offset)
+                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(trackIdx, encodedData, bufferInfo)
+                        }
+                    } finally {
+                        codec.releaseOutputBuffer(outputIndex, false)
                     }
-                    codec.releaseOutputBuffer(outputIndex, false)
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    if (isEos) {
                         break
                     }
                 }
@@ -412,6 +471,9 @@ class LocalDramaVideoSynthesizer {
         }
         private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(230, 255, 184, 0)
+        }
+        private val progressBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 255, 184, 0)
         }
         private val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(18, 16, 12)
@@ -459,7 +521,7 @@ class LocalDramaVideoSynthesizer {
             val cx = cos(progress * 3.14f).toFloat() * 60f
             val cy = sin(progress * 3.14f).toFloat() * 40f
             glowPaint.shader = RadialGradient(
-                cx, cy, width * 0.65f,
+                cx, cy, (width * 0.65f).coerceAtLeast(1f),
                 intArrayOf(
                     Color.argb(130, Color.red(accentInt), Color.green(accentInt), Color.blue(accentInt)),
                     Color.TRANSPARENT
@@ -503,7 +565,7 @@ class LocalDramaVideoSynthesizer {
             canvas.drawRoundRect(28f, height * 0.59f, width - 28f, height * 0.73f, 20f, 20f, cardPaint)
             val snippet = scenePrompt.take(72)
             val promptLayout = StaticLayout.Builder.obtain(
-                snippet, 0, snippet.length, promptTextPaint, width - 96
+                snippet, 0, snippet.length, promptTextPaint, (width - 96).coerceAtLeast(1)
             ).setAlignment(Layout.Alignment.ALIGN_NORMAL).setMaxLines(3).build()
             canvas.save()
             canvas.translate(48f, height * 0.61f)
@@ -512,11 +574,12 @@ class LocalDramaVideoSynthesizer {
 
             if (dialogue.isNotBlank()) {
                 val cleanSub = dialogue.take(40)
+                val subMaxWidth = (width - 64).coerceAtLeast(1)
                 val subStroke = StaticLayout.Builder.obtain(
-                    cleanSub, 0, cleanSub.length, subtitleStrokePaint, width - 64
+                    cleanSub, 0, cleanSub.length, subtitleStrokePaint, subMaxWidth
                 ).setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).build()
                 val subFill = StaticLayout.Builder.obtain(
-                    cleanSub, 0, cleanSub.length, subtitleFillPaint, width - 64
+                    cleanSub, 0, cleanSub.length, subtitleFillPaint, subMaxWidth
                 ).setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).build()
                 canvas.save()
                 canvas.translate(32f, height * 0.78f)
@@ -525,9 +588,16 @@ class LocalDramaVideoSynthesizer {
                 canvas.restore()
             }
 
-            val barWidth = (width - 56f) * progress
-            badgePaint.alpha = 200
-            canvas.drawRoundRect(28f, height - 38f, 28f + barWidth.coerceAtLeast(12f), height - 30f, 4f, 4f, badgePaint)
+            val barWidth = ((width - 56f).coerceAtLeast(12f)) * progress
+            canvas.drawRoundRect(
+                28f,
+                height - 38f,
+                28f + barWidth.coerceAtLeast(12f),
+                height - 30f,
+                4f,
+                4f,
+                progressBarPaint
+            )
         }
 
         private fun blendDark(c: Int): Int {

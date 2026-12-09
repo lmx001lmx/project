@@ -16,7 +16,7 @@ class RunwayVideoAdapter(
     override val providerType = VideoProviderType.RUNWAY
 
     private fun rootUrl(baseUrl: String): String =
-        support.normalizeBaseUrl(baseUrl).removeSuffix("/v1")
+        support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/v1")
 
     private fun authHeaders(config: VideoModelConfig): Map<String, String> = mapOf(
         "Authorization" to "Bearer ${config.apiKey.trim()}",
@@ -72,7 +72,10 @@ class RunwayVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").uppercase()
+        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").trim().uppercase()
+        if (status.isBlank()) {
+            throw AdapterException(resp.code, "Runway 状态查询返回缺少 status", resp.body)
+        }
         val videoUrl = JsonPathExtractor.firstNonBlank(resp.parsedJson, "output[0]", "output.url")
         return when (status) {
             "SUCCEEDED" -> VideoTaskStatusResult(
@@ -83,7 +86,7 @@ class RunwayVideoAdapter(
                 rawResponse = resp.body
             )
 
-            "FAILED", "CANCELLED" -> VideoTaskStatusResult(
+            "FAILED", "CANCELLED", "CANCELED" -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
                 errorMessage = JsonPathExtractor.firstNonBlank(
@@ -103,8 +106,9 @@ class RunwayVideoAdapter(
             )
 
             else -> {
-                val pct = (JsonPathExtractor.extractString(resp.parsedJson, "progress").toFloatOrNull()
-                    ?.times(100f)?.toInt() ?: 55).coerceIn(10, 95)
+                val rawProgress = JsonPathExtractor.extractString(resp.parsedJson, "progress").toFloatOrNull()
+                val pct = (rawProgress?.let { if (it <= 1f) (it * 100f).toInt() else it.toInt() } ?: 55)
+                    .coerceIn(10, 95)
                 VideoTaskStatusResult(
                     taskId = submission.taskId,
                     phase = RemoteTaskPhase.PROCESSING,

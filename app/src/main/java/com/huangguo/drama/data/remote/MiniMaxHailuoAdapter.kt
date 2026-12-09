@@ -8,6 +8,7 @@ import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.net.URLEncoder
 
 class MiniMaxHailuoAdapter(
     private val support: HttpAdapterSupport
@@ -16,11 +17,14 @@ class MiniMaxHailuoAdapter(
     override val providerType = VideoProviderType.HAILUO
 
     private fun rootUrl(baseUrl: String): String =
-        support.normalizeBaseUrl(baseUrl).removeSuffix("/v1")
+        support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/v1")
 
     private fun authHeaders(config: VideoModelConfig): Map<String, String> = mapOf(
         "Authorization" to "Bearer ${config.apiKey.trim()}"
     )
+
+    private fun encodeQueryParam(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name())
 
     override suspend fun submitTask(
         config: VideoModelConfig,
@@ -55,7 +59,7 @@ class MiniMaxHailuoAdapter(
         }
         return VideoTaskSubmission(
             taskId = taskId,
-            pollEndpointHint = "$root/v1/query/video_generation?task_id=$taskId",
+            pollEndpointHint = "$root/v1/query/video_generation?task_id=${encodeQueryParam(taskId)}",
             rawResponse = resp.body
         )
     }
@@ -66,28 +70,52 @@ class MiniMaxHailuoAdapter(
     ): VideoTaskStatusResult {
         val root = rootUrl(config.baseUrl)
         val url = submission.pollEndpointHint.ifBlank {
-            "$root/v1/query/video_generation?task_id=${submission.taskId}"
+            "$root/v1/query/video_generation?task_id=${encodeQueryParam(submission.taskId)}"
         }
         val resp = support.get(url, authHeaders(config))
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
+        val statusCode = JsonPathExtractor.extractString(resp.parsedJson, "base_resp.status_code").toIntOrNull() ?: 0
+        if (statusCode != 0) {
+            val msg = JsonPathExtractor.extractString(resp.parsedJson, "base_resp.status_msg")
+            throw AdapterException(resp.code, msg.ifBlank { "海螺错误码 $statusCode" }, resp.body)
+        }
 
-        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").lowercase()
+        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").trim().lowercase()
+        if (status.isBlank()) {
+            throw AdapterException(resp.code, "海螺状态查询返回缺少 status", resp.body)
+        }
         var videoUrl = JsonPathExtractor.firstNonBlank(resp.parsedJson, "video_url", "file.download_url")
         val fileId = JsonPathExtractor.extractString(resp.parsedJson, "file_id")
 
         return when (status) {
             "success", "completed", "succeeded" -> {
                 if (videoUrl.isBlank() && fileId.isNotBlank()) {
-                    val fileResp = support.get("$root/v1/files/retrieve?file_id=$fileId", authHeaders(config))
-                    if (fileResp.isSuccessful) {
-                        videoUrl = JsonPathExtractor.firstNonBlank(
-                            fileResp.parsedJson,
-                            "file.download_url",
-                            "download_url"
+                    val fileResp = support.get(
+                        "$root/v1/files/retrieve?file_id=${encodeQueryParam(fileId)}",
+                        authHeaders(config)
+                    )
+                    if (!fileResp.isSuccessful) {
+                        throw AdapterException(fileResp.code, support.extractErrorMessage(fileResp), fileResp.body)
+                    }
+                    val fileStatusCode = JsonPathExtractor.extractString(
+                        fileResp.parsedJson,
+                        "base_resp.status_code"
+                    ).toIntOrNull() ?: 0
+                    if (fileStatusCode != 0) {
+                        val fileErr = JsonPathExtractor.extractString(fileResp.parsedJson, "base_resp.status_msg")
+                        throw AdapterException(
+                            fileResp.code,
+                            fileErr.ifBlank { "海螺文件查询错误码 $fileStatusCode" },
+                            fileResp.body
                         )
                     }
+                    videoUrl = JsonPathExtractor.firstNonBlank(
+                        fileResp.parsedJson,
+                        "file.download_url",
+                        "download_url"
+                    )
                 }
                 VideoTaskStatusResult(
                     taskId = submission.taskId,
@@ -98,7 +126,7 @@ class MiniMaxHailuoAdapter(
                 )
             }
 
-            "fail", "failed", "error" -> VideoTaskStatusResult(
+            "fail", "failed", "error", "canceled", "cancelled" -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
                 errorMessage = JsonPathExtractor.firstNonBlank(

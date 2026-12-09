@@ -74,6 +74,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -93,7 +96,10 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -136,7 +142,7 @@ fun ProjectStudioScreen(
     var selectedTab by remember { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
     val tabs = listOf("剧本拆解", "角色场景", "分镜出片", "合成发布")
 
-    var selectedEpisodeId by remember(episodes) {
+    var selectedEpisodeId by remember(project.id) {
         mutableStateOf(episodes.firstOrNull()?.id.orEmpty())
     }
     LaunchedEffect(episodes) {
@@ -150,6 +156,9 @@ fun ProjectStudioScreen(
     var isGeneratingScript by remember { mutableStateOf(false) }
     var isBatchGenerating by remember { mutableStateOf(false) }
     var isAssembling by remember { mutableStateOf(false) }
+    var isExportingJianying by remember { mutableStateOf(false) }
+    var isPublishing by remember { mutableStateOf(false) }
+    var busyShotActions by remember { mutableStateOf(emptySet<String>()) }
     var mergeProgress by remember { mutableIntStateOf(0) }
 
     Column(
@@ -232,10 +241,12 @@ fun ProjectStudioScreen(
             containerColor = HuangguoColors.SurfaceDark,
             contentColor = HuangguoColors.MangoGold,
             indicator = { positions ->
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
-                    color = HuangguoColors.MangoGold
-                )
+                if (selectedTab < positions.size) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
+                        color = HuangguoColors.MangoGold
+                    )
+                }
             }
         ) {
             tabs.forEachIndexed { idx, label ->
@@ -267,6 +278,8 @@ fun ProjectStudioScreen(
                                 val out = onGenerateScript(premise, epCount, shotsPerEp)
                                 statusBanner = out.note
                                 out.episodes.firstOrNull()?.let { selectedEpisodeId = it.id }
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 statusBanner = "剧本生成失败：${e.message}"
                             } finally {
@@ -299,15 +312,28 @@ fun ProjectStudioScreen(
                 shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
                 characters = characters,
                 videoConfigs = videoConfigs,
+                busyShotActions = busyShotActions,
                 onSaveShot = onSaveShot,
                 onDeleteShot = onDeleteShot,
                 onGenerateShot = { shotId ->
-                    scope.launch {
-                        val res = onGenerateShotVideo(shotId)
-                        statusBanner = res.fold(
-                            onSuccess = { "镜 #${it.shotIndex} 视频生成成功！" },
-                            onFailure = { "生成失败：${it.message}" }
-                        )
+                    val lockKey = "video:$shotId"
+                    if (lockKey !in busyShotActions) {
+                        scope.launch {
+                            busyShotActions = busyShotActions + lockKey
+                            try {
+                                val res = onGenerateShotVideo(shotId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "镜 #${it.shotIndex} 视频生成成功！" },
+                                    onFailure = { "生成失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "生成失败：${e.message}"
+                            } finally {
+                                busyShotActions = busyShotActions - lockKey
+                            }
+                        }
                     }
                 },
                 isBatchGenerating = isBatchGenerating,
@@ -319,6 +345,10 @@ fun ProjectStudioScreen(
                             try {
                                 val (ok, fail) = onBatchGenerateEpisode(epId)
                                 statusBanner = "批量生成结束：成功 $ok 镜，失败 $fail 镜"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "批量生成失败：${e.message}"
                             } finally {
                                 isBatchGenerating = false
                             }
@@ -327,44 +357,92 @@ fun ProjectStudioScreen(
                 },
                 takes = takes,
                 onGenerateKeyframe = { shotId ->
-                    scope.launch {
-                        statusBanner = "正在生成分镜关键帧首图..."
-                        val res = onGenerateKeyframe(shotId)
-                        statusBanner = res.fold(
-                            onSuccess = { "镜 #${it.shotIndex} 首帧图已就绪！" },
-                            onFailure = { "生图失败：${it.message}" }
-                        )
+                    val lockKey = "keyframe:$shotId"
+                    if (lockKey !in busyShotActions) {
+                        scope.launch {
+                            busyShotActions = busyShotActions + lockKey
+                            statusBanner = "正在生成分镜关键帧首图..."
+                            try {
+                                val res = onGenerateKeyframe(shotId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "镜 #${it.shotIndex} 首帧图已就绪！" },
+                                    onFailure = { "生图失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "生图失败：${e.message}"
+                            } finally {
+                                busyShotActions = busyShotActions - lockKey
+                            }
+                        }
                     }
                 },
                 onExtractPrevTailFrame = { shotId ->
-                    scope.launch {
-                        val res = onExtractPrevTailFrame(shotId)
-                        statusBanner = res.fold(
-                            onSuccess = { "已提取上一镜尾帧作为镜 #${it.shotIndex} 首帧！" },
-                            onFailure = { "尾帧提取失败：${it.message}" }
-                        )
+                    val lockKey = "tail:$shotId"
+                    if (lockKey !in busyShotActions) {
+                        scope.launch {
+                            busyShotActions = busyShotActions + lockKey
+                            try {
+                                val res = onExtractPrevTailFrame(shotId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "已提取上一镜尾帧作为镜 #${it.shotIndex} 首帧！" },
+                                    onFailure = { "尾帧提取失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "尾帧提取失败：${e.message}"
+                            } finally {
+                                busyShotActions = busyShotActions - lockKey
+                            }
+                        }
                     }
                 },
                 onGenerateShotAudio = { shotId ->
-                    scope.launch {
-                        statusBanner = "正在合成角色情感配音..."
-                        val res = onGenerateShotAudio(shotId)
-                        statusBanner = res.fold(
-                            onSuccess = { "镜 #${it.shotIndex} 配音已生成 (${it.audioDurationMs}ms)！" },
-                            onFailure = { "配音失败：${it.message}" }
-                        )
+                    val lockKey = "audio:$shotId"
+                    if (lockKey !in busyShotActions) {
+                        scope.launch {
+                            busyShotActions = busyShotActions + lockKey
+                            statusBanner = "正在合成角色情感配音..."
+                            try {
+                                val res = onGenerateShotAudio(shotId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "镜 #${it.shotIndex} 配音已生成 (${it.audioDurationMs}ms)！" },
+                                    onFailure = { "配音失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "配音失败：${e.message}"
+                            } finally {
+                                busyShotActions = busyShotActions - lockKey
+                            }
+                        }
                     }
                 },
                 onSelectTake = onSelectShotTake,
                 scenes = scenes,
                 onApplyLipSync = { shotId ->
-                    scope.launch {
-                        statusBanner = "正在提交对口型任务 (Lip-Sync)..."
-                        val res = onApplyLipSync(shotId)
-                        statusBanner = res.fold(
-                            onSuccess = { "镜 #${it.shotIndex} 对口型视频已生成！" },
-                            onFailure = { "对口型失败：${it.message}" }
-                        )
+                    val lockKey = "lipsync:$shotId"
+                    if (lockKey !in busyShotActions) {
+                        scope.launch {
+                            busyShotActions = busyShotActions + lockKey
+                            statusBanner = "正在提交对口型任务 (Lip-Sync)..."
+                            try {
+                                val res = onApplyLipSync(shotId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "镜 #${it.shotIndex} 对口型视频已生成！" },
+                                    onFailure = { "对口型失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "对口型失败：${e.message}"
+                            } finally {
+                                busyShotActions = busyShotActions - lockKey
+                            }
+                        }
                     }
                 },
                 onUploadLocalImage = onUploadLocalImage,
@@ -374,7 +452,9 @@ fun ProjectStudioScreen(
                             isBatchGenerating = true
                             try {
                                 val res = onAutoProduceEpisode(epId) { prog ->
-                                    statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
+                                    scope.launch {
+                                        statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
+                                    }
                                 }
                                 statusBanner = res.fold(
                                     onSuccess = { s ->
@@ -383,6 +463,10 @@ fun ProjectStudioScreen(
                                     },
                                     onFailure = { "全自动制片失败：${it.message}" }
                                 )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "全自动制片失败：${e.message}"
                             } finally {
                                 isBatchGenerating = false
                             }
@@ -403,6 +487,8 @@ fun ProjectStudioScreen(
                 onSelectEpisode = { selectedEpisodeId = it },
                 shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
                 isMerging = isAssembling,
+                isExportingJianying = isExportingJianying,
+                isPublishing = isPublishing,
                 mergeProgress = mergeProgress,
                 onPreviewSequence = { paths -> previewClipFiles = paths },
                 onAssemble = { epId, burnSubtitles, bgmFile ->
@@ -411,33 +497,63 @@ fun ProjectStudioScreen(
                             isAssembling = true
                             mergeProgress = 0
                             try {
-                                val res = onAssembleEpisode(epId, burnSubtitles, bgmFile) { pct -> mergeProgress = pct }
+                                val res = onAssembleEpisode(epId, burnSubtitles, bgmFile) { pct ->
+                                    scope.launch { mergeProgress = pct }
+                                }
                                 statusBanner = res.fold(
                                     onSuccess = { "单集多轨 MP4（音画+字幕）已合成并保存到 Movies/HuangguoDrama！" },
                                     onFailure = { "合成失败：${it.message}" }
                                 )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "合成失败：${e.message}"
                             } finally {
                                 isAssembling = false
+                                mergeProgress = 0
                             }
                         }
                     }
                 },
                 onExportJianying = { epId ->
-                    scope.launch {
-                        val res = onExportJianyingDraft(epId)
-                        statusBanner = res.fold(
-                            onSuccess = { "剪映草稿包已导出：$it" },
-                            onFailure = { "草稿导出失败：${it.message}" }
-                        )
+                    if (!isExportingJianying) {
+                        scope.launch {
+                            isExportingJianying = true
+                            statusBanner = "正在导出剪映草稿包..."
+                            try {
+                                val res = onExportJianyingDraft(epId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "剪映草稿包已导出：$it" },
+                                    onFailure = { "草稿导出失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "草稿导出失败：${e.message}"
+                            } finally {
+                                isExportingJianying = false
+                            }
+                        }
                     }
                 },
                 onPublish = { epId ->
-                    scope.launch {
-                        val res = onPublishToTheater(epId)
-                        statusBanner = res.fold(
-                            onSuccess = { "已发布到「黄果剧场」，现在即可全屏刷剧观看！" },
-                            onFailure = { "发布失败：${it.message}" }
-                        )
+                    if (!isPublishing) {
+                        scope.launch {
+                            isPublishing = true
+                            try {
+                                val res = onPublishToTheater(epId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "已发布到「黄果剧场」，现在即可全屏刷剧观看！" },
+                                    onFailure = { "发布失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "发布失败：${e.message}"
+                            } finally {
+                                isPublishing = false
+                            }
+                        }
                     }
                 },
                 onOpenTheater = onOpenTheater
@@ -641,6 +757,16 @@ private fun CharacterAssetsTab(
             }
         }
 
+        if (characters.isEmpty()) {
+            item(key = "empty_characters") {
+                Text(
+                    text = "暂无角色资产，点击「添加角色」锁定主角外貌与音色",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
         items(characters, key = { it.id }) { char ->
             Row(
                 modifier = Modifier
@@ -715,6 +841,16 @@ private fun CharacterAssetsTab(
             }
         }
 
+        if (scenes.isEmpty()) {
+            item(key = "empty_scenes") {
+                Text(
+                    text = "暂无场景资产，点击「+ 添加场景」固定背景与布光",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
         items(scenes, key = { it.id }) { sc ->
             Row(
                 modifier = Modifier
@@ -738,10 +874,10 @@ private fun CharacterAssetsTab(
     }
 
     if (showAddSceneDialog) {
-        var sceneName by remember { mutableStateOf("") }
-        var envPrompt by remember { mutableStateOf("") }
-        var lighting by remember { mutableStateOf("霓虹冷青与暖金强对比") }
-        var sceneRefUrl by remember { mutableStateOf("") }
+        var sceneName by remember(projectId) { mutableStateOf("") }
+        var envPrompt by remember(projectId) { mutableStateOf("") }
+        var lighting by remember(projectId) { mutableStateOf("霓虹冷青与暖金强对比") }
+        var sceneRefUrl by remember(projectId) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddSceneDialog = false },
             containerColor = HuangguoColors.SurfaceDark,
@@ -778,12 +914,12 @@ private fun CharacterAssetsTab(
     }
 
     if (showAddDialog) {
-        var name by remember { mutableStateOf("") }
-        var roleTag by remember { mutableStateOf("主角") }
-        var appearance by remember { mutableStateOf("") }
-        var wardrobe by remember { mutableStateOf("") }
-        var refUrl by remember { mutableStateOf("") }
-        var voiceId by remember { mutableStateOf("zh_male_calm") }
+        var name by remember(projectId) { mutableStateOf("") }
+        var roleTag by remember(projectId) { mutableStateOf("主角") }
+        var appearance by remember(projectId) { mutableStateOf("") }
+        var wardrobe by remember(projectId) { mutableStateOf("") }
+        var refUrl by remember(projectId) { mutableStateOf("") }
+        var voiceId by remember(projectId) { mutableStateOf("zh_male_calm") }
 
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
@@ -836,6 +972,7 @@ private fun StoryboardPipelineTab(
     shots: List<StoryboardShot>,
     characters: List<CharacterAsset>,
     videoConfigs: List<VideoModelConfig>,
+    busyShotActions: Set<String>,
     onSaveShot: (StoryboardShot) -> Unit,
     onDeleteShot: (String) -> Unit,
     onGenerateShot: (String) -> Unit,
@@ -945,8 +1082,8 @@ private fun StoryboardPipelineTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF0C2B42))
-                        .clickable { onEnqueueBackgroundBatch(selectedEpisodeId) }
+                        .background(if (shots.isNotEmpty()) Color(0xFF0C2B42) else HuangguoColors.SurfaceElevated)
+                        .clickable(enabled = shots.isNotEmpty()) { onEnqueueBackgroundBatch(selectedEpisodeId) }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -961,10 +1098,31 @@ private fun StoryboardPipelineTab(
             }
         }
 
+        if (episodes.isEmpty()) {
+            item(key = "empty_episodes_sb") {
+                Text(
+                    text = "暂无剧集，请先前往「剧本拆解」生成分集与分镜",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            }
+        } else if (shots.isEmpty()) {
+            item(key = "empty_shots_sb") {
+                Text(
+                    text = "本集暂无分镜，点击上方「加镜头」添加分镜脚本",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            }
+        }
+
         items(shots, key = { it.id }) { shot ->
             val providerCfg = videoConfigs.firstOrNull { it.providerType.id == shot.providerId }
             val providerBadge = providerCfg?.providerType?.shortBadge ?: shot.providerId
-            val isBusy = shot.status in listOf(ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING)
+            val isBusy = shot.status in listOf(ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING) ||
+                "video:${shot.id}" in busyShotActions
 
             Column(
                 modifier = Modifier
@@ -1065,7 +1223,7 @@ private fun StoryboardPipelineTab(
 
                 // Inline provider selector row
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(VideoProviderType.entries) { p ->
+                    items(VideoProviderType.entries, key = { it.id }) { p ->
                         val active = shot.providerId == p.id
                         val cfg = videoConfigs.firstOrNull { it.providerType == p }
                         val ready = cfg?.isReadyForRemote() == true
@@ -1098,16 +1256,29 @@ private fun StoryboardPipelineTab(
                 // Two-stage T2I Keyframe + Tail-frame continuity + Voiceover Audio pipeline row
                 val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
                 val hasAudio = shot.localAudioPath.isNotBlank() && File(shot.localAudioPath).exists()
+                val kfBusy = "keyframe:${shot.id}" in busyShotActions
+                val tailBusy = "tail:${shot.id}" in busyShotActions
+                val audioBusy = "audio:${shot.id}" in busyShotActions
+                val lipBusy = "lipsync:${shot.id}" in busyShotActions
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
                         ChipButton(
-                            label = if (hasKeyframe) "首帧图✓(重绘)" else "1.出首帧图",
-                            selected = hasKeyframe
+                            label = when {
+                                kfBusy -> "生图中..."
+                                hasKeyframe -> "首帧图✓(重绘)"
+                                else -> "1.出首帧图"
+                            },
+                            selected = hasKeyframe,
+                            enabled = !kfBusy
                         ) { onGenerateKeyframe(shot.id) }
                     }
                     if (shot.shotIndex > 1) {
                         item {
-                            ChipButton(label = "接上镜尾帧", selected = false) {
+                            ChipButton(
+                                label = if (tailBusy) "提取中..." else "接上镜尾帧",
+                                selected = false,
+                                enabled = !tailBusy
+                            ) {
                                 onExtractPrevTailFrame(shot.id)
                             }
                         }
@@ -1115,16 +1286,26 @@ private fun StoryboardPipelineTab(
                     if (shot.dialogue.isNotBlank()) {
                         item {
                             ChipButton(
-                                label = if (hasAudio) "配音✓(${shot.audioDurationMs / 1000}s)" else "2.生成配音",
-                                selected = hasAudio
+                                label = when {
+                                    audioBusy -> "配音中..."
+                                    hasAudio -> "配音✓(${shot.audioDurationMs / 1000}s)"
+                                    else -> "2.生成配音"
+                                },
+                                selected = hasAudio,
+                                enabled = !audioBusy
                             ) { onGenerateShotAudio(shot.id) }
                         }
                     }
                     if (hasAudio && shot.remoteVideoUrl.isNotBlank()) {
                         item {
                             ChipButton(
-                                label = if (shot.lipSyncedVideoPath.isNotBlank()) "口型✓" else "3.对口型",
-                                selected = shot.lipSyncedVideoPath.isNotBlank()
+                                label = when {
+                                    lipBusy -> "对口型中..."
+                                    shot.lipSyncedVideoPath.isNotBlank() -> "口型✓"
+                                    else -> "3.对口型"
+                                },
+                                selected = shot.lipSyncedVideoPath.isNotBlank(),
+                                enabled = !lipBusy
                             ) { onApplyLipSync(shot.id) }
                         }
                     }
@@ -1232,6 +1413,8 @@ private fun AssembleAndPublishTab(
     onSelectEpisode: (String) -> Unit,
     shots: List<StoryboardShot>,
     isMerging: Boolean,
+    isExportingJianying: Boolean,
+    isPublishing: Boolean,
     mergeProgress: Int,
     onPreviewSequence: (List<String>) -> Unit,
     onAssemble: (episodeId: String, burnSubtitles: Boolean, bgmFile: File?) -> Unit,
@@ -1245,14 +1428,31 @@ private fun AssembleAndPublishTab(
     var burnSubtitles by remember(currentEp?.id) { mutableStateOf(currentEp?.burnSubtitles ?: true) }
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            runCatching {
-                val dest = File(context.cacheDir, "bgm_${System.currentTimeMillis()}.mp3")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { out -> input.copyTo(out) }
+        if (uri != null && !isCopyingBgm) {
+            scope.launch {
+                isCopyingBgm = true
+                try {
+                    val copied = withContext(Dispatchers.IO) {
+                        val dest = File(context.cacheDir, "bgm_${System.currentTimeMillis()}.mp3")
+                        val ok = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                dest.outputStream().use { out -> input.copyTo(out) }
+                            } != null
+                        }.getOrDefault(false)
+                        if (ok && dest.exists() && dest.length() > 0L) {
+                            dest
+                        } else {
+                            runCatching { dest.delete() }
+                            null
+                        }
+                    }
+                    if (copied != null) selectedBgmFile = copied
+                } finally {
+                    isCopyingBgm = false
                 }
-                if (dest.exists() && dest.length() > 0L) selectedBgmFile = dest
             }
         }
     }
@@ -1293,12 +1493,18 @@ private fun AssembleAndPublishTab(
                             selected = burnSubtitles
                         ) { burnSubtitles = !burnSubtitles }
                         ChipButton(
-                            label = if (selectedBgmFile != null) "BGM已选✓" else "选本地BGM",
-                            selected = selectedBgmFile != null
+                            label = when {
+                                isCopyingBgm -> "导入BGM中..."
+                                selectedBgmFile != null -> "BGM已选✓"
+                                else -> "选本地BGM"
+                            },
+                            selected = selectedBgmFile != null,
+                            enabled = !isCopyingBgm
                         ) { bgmPicker.launch("audio/*") }
                         ChipButton(
-                            label = "导出剪映草稿包",
-                            selected = false
+                            label = if (isExportingJianying) "导出中..." else "导出剪映草稿包",
+                            selected = false,
+                            enabled = shots.isNotEmpty() && !isExportingJianying
                         ) { onExportJianying(currentEp.id) }
                     }
 
@@ -1357,8 +1563,8 @@ private fun AssembleAndPublishTab(
                     }
 
                     MangoGradientButton(
-                        text = "发布到黄果剧场（立即刷剧观看）",
-                        enabled = readyClips.isNotEmpty(),
+                        text = if (isPublishing) "正在发布到剧场..." else "发布到黄果剧场（立即刷剧观看）",
+                        enabled = readyClips.isNotEmpty() && !isPublishing,
                         onClick = { onPublish(currentEp.id) },
                         icon = {
                             Icon(HuangguoIcons.Publish, contentDescription = null, tint = Color(0xFF1A1000), modifier = Modifier.size(18.dp))
@@ -1370,6 +1576,15 @@ private fun AssembleAndPublishTab(
                         Text("前往黄果剧场查看作品 >", color = HuangguoColors.MangoGold)
                     }
                 }
+            }
+        } else {
+            item(key = "empty_assemble_ep") {
+                Text(
+                    text = "暂无可合成剧集，请先在「剧本拆解」生成分集并出片",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
             }
         }
     }
@@ -1387,38 +1602,58 @@ private fun EditShotDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var visualPrompt by remember { mutableStateOf(shot.visualPrompt) }
-    var dialogue by remember { mutableStateOf(shot.dialogue) }
-    var firstFrameUrl by remember { mutableStateOf(shot.firstFrameUrl) }
-    var keyframeLocalPath by remember { mutableStateOf(shot.keyframeLocalPath) }
-    var uploadNotice by remember { mutableStateOf<String?>(null) }
-    var camera by remember { mutableStateOf(shot.cameraMovement) }
-    var scale by remember { mutableStateOf(shot.scale) }
-    var duration by remember { mutableIntStateOf(shot.durationSeconds) }
-    var selectedCharIds by remember { mutableStateOf(shot.characterIds.toSet()) }
-    var selectedSceneId by remember { mutableStateOf(shot.sceneId) }
+    var visualPrompt by remember(shot.id) { mutableStateOf(shot.visualPrompt) }
+    var dialogue by remember(shot.id) { mutableStateOf(shot.dialogue) }
+    var firstFrameUrl by remember(shot.id) { mutableStateOf(shot.firstFrameUrl) }
+    var keyframeLocalPath by remember(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
+    var uploadNotice by remember(shot.id) { mutableStateOf<String?>(null) }
+    var isUploadingImage by remember(shot.id) { mutableStateOf(false) }
+    var camera by remember(shot.id) { mutableStateOf(shot.cameraMovement) }
+    var scale by remember(shot.id) { mutableStateOf(shot.scale) }
+    var duration by remember(shot.id) { mutableIntStateOf(shot.durationSeconds) }
+    var selectedCharIds by remember(shot.id) { mutableStateOf(shot.characterIds.toSet()) }
+    var selectedSceneId by remember(shot.id) { mutableStateOf(shot.sceneId) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
+        if (uri != null && !isUploadingImage) {
             scope.launch {
-                val copied = runCatching {
-                    val dest = File(context.cacheDir, "picked_frame_${System.currentTimeMillis()}.jpg")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { out -> input.copyTo(out) }
+                isUploadingImage = true
+                uploadNotice = "正在读取相册图片..."
+                try {
+                    val copied = withContext(Dispatchers.IO) {
+                        val dest = File(context.cacheDir, "picked_frame_${System.currentTimeMillis()}.jpg")
+                        val ok = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                dest.outputStream().use { out -> input.copyTo(out) }
+                            } != null
+                        }.getOrDefault(false)
+                        if (ok && dest.exists() && dest.length() > 0L) {
+                            dest
+                        } else {
+                            runCatching { dest.delete() }
+                            null
+                        }
                     }
-                    dest
-                }.getOrNull()
-                if (copied != null && copied.exists()) {
-                    keyframeLocalPath = copied.absolutePath
-                    uploadNotice = "已选相册图片，正在上传图床..."
-                    val up = onUploadLocalImage(copied)
-                    uploadNotice = up.fold(
-                        onSuccess = { url ->
-                            firstFrameUrl = url
-                            "图床上传成功，已填入首帧 URL"
-                        },
-                        onFailure = { "已保存本地预览（${it.message}）" }
-                    )
+                    if (copied != null) {
+                        keyframeLocalPath = copied.absolutePath
+                        uploadNotice = "已选相册图片，正在上传图床..."
+                        val up = onUploadLocalImage(copied)
+                        uploadNotice = up.fold(
+                            onSuccess = { url ->
+                                firstFrameUrl = url
+                                "图床上传成功，已填入首帧 URL"
+                            },
+                            onFailure = { "已保存本地预览（${it.message}）" }
+                        )
+                    } else {
+                        uploadNotice = "读取相册图片失败"
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    uploadNotice = "图片处理失败：${e.message}"
+                } finally {
+                    isUploadingImage = false
                 }
             }
         }
@@ -1437,7 +1672,11 @@ private fun EditShotDialog(
                 OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("字幕台词") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ChipButton(label = "从相册选首帧图并上传", selected = false) {
+                    ChipButton(
+                        label = if (isUploadingImage) "上传中..." else "从相册选首帧图并上传",
+                        selected = false,
+                        enabled = !isUploadingImage
+                    ) {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     if (!uploadNotice.isNullOrBlank()) {
@@ -1530,16 +1769,9 @@ private fun VideoSequencePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val player = remember(videoPaths) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItems(videoPaths.map { MediaItem.fromUri(Uri.fromFile(File(it))) })
-            repeatMode = Player.REPEAT_MODE_ALL
-            prepare()
-            playWhenReady = true
-        }
-    }
-    DisposableEffect(player) {
-        onDispose { player.release() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val validFiles = remember(videoPaths) {
+        videoPaths.map { File(it) }.filter { it.exists() && it.length() > 0L }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -1552,24 +1784,61 @@ private fun VideoSequencePreviewDialog(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "分镜预演 (${videoPaths.size} 段连播)",
+                text = "分镜预演 (${validFiles.size} 段连播)",
                 color = HuangguoColors.MangoGold,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(10.dp))
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = true
+            if (validFiles.isEmpty()) {
+                Text(
+                    text = "没有可播放的本地分镜视频文件",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 32.dp)
+                )
+            } else {
+                val player = remember(validFiles) {
+                    ExoPlayer.Builder(context).build().apply {
+                        setMediaItems(validFiles.map { MediaItem.fromUri(Uri.fromFile(it)) })
+                        repeatMode = Player.REPEAT_MODE_ALL
+                        prepare()
+                        playWhenReady = true
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(9f / 16f)
-                    .clip(RoundedCornerShape(12.dp))
-            )
+                }
+                DisposableEffect(lifecycleOwner, player) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                            player.pause()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                        player.stop()
+                        player.clearMediaItems()
+                        player.release()
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== player) view.player = player
+                    },
+                    onRelease = { view ->
+                        view.player = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(9f / 16f)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             TextButton(onClick = onDismiss) {
                 Text("关闭预演", color = HuangguoColors.TextPrimary)
@@ -1579,16 +1848,25 @@ private fun VideoSequencePreviewDialog(
 }
 
 @Composable
-private fun ChipButton(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChipButton(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     Text(
         text = label,
-        color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+        color = when {
+            !enabled -> HuangguoColors.TextMuted
+            selected -> Color(0xFF1A1000)
+            else -> HuangguoColors.TextSecondary
+        },
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-            .clickable { onClick() }
+            .background(if (selected && enabled) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+            .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 10.dp, vertical = 5.dp)
     )
 }

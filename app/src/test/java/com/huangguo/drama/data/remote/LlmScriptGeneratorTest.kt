@@ -3,6 +3,9 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.LlmModelConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -11,8 +14,10 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class LlmScriptGeneratorTest {
 
@@ -101,7 +106,8 @@ class LlmScriptGeneratorTest {
             genre = DramaGenre.CYBER_SCI_FI,
             premise = "觉醒算力密钥",
             characters = listOf(
-                CharacterAsset("c_ly", "p2", "林渊", "男主", "俊朗冷峻", "黑金风衣")
+                CharacterAsset("c_ly", "p2", "林渊", "男主", "俊朗冷峻", "黑金风衣"),
+                CharacterAsset("c_blank", "p2", "", "空名角色", "", "")
             ),
             episodeCount = 1,
             shotsPerEpisode = 1,
@@ -118,5 +124,79 @@ class LlmScriptGeneratorTest {
         assertEquals("第1集：总裁门口亮黑卡", out.episodes.first().title)
         assertEquals(1, out.shots.size)
         assertEquals(listOf("c_ly"), out.shots.first().characterIds)
+    }
+
+    @Test
+    fun `falls back to offline engine when remote llm returns empty episodes list`() = runTest {
+        val emptyBundleJson = """{"episodes":[]}"""
+        val wrappedChatResponse = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "content": ${kotlinx.serialization.json.JsonPrimitive(emptyBundleJson)}
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(wrappedChatResponse))
+
+        val out = generator.generateEpisodesAndShots(
+            projectId = "p3",
+            title = "空集回退测试",
+            genre = DramaGenre.DOMINEERING_CEO,
+            premise = "反转开局",
+            characters = emptyList(),
+            episodeCount = 1,
+            shotsPerEpisode = 2,
+            defaultProviderId = "local_demo",
+            llmConfig = LlmModelConfig(
+                baseUrl = server.url("/v1").toString(),
+                modelName = "deepseek-chat",
+                apiKey = "sk-test-llm"
+            )
+        )
+
+        assertFalse(out.usedRemoteLlm)
+        assertEquals(1, out.episodes.size)
+        assertEquals(2, out.shots.size)
+    }
+
+    @Test
+    fun `propagates CancellationException instead of falling back to offline script`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBodyDelay(5, TimeUnit.SECONDS)
+                .setBody("""{"choices":[{"message":{"content":"{}"}}]}""")
+        )
+
+        val deferred = async {
+            generator.generateEpisodesAndShots(
+                projectId = "p4",
+                title = "取消传播测试",
+                genre = DramaGenre.ANCIENT_MYSTERY,
+                premise = "测试协程取消",
+                characters = emptyList(),
+                episodeCount = 1,
+                shotsPerEpisode = 2,
+                defaultProviderId = "local_demo",
+                llmConfig = LlmModelConfig(
+                    baseUrl = server.url("/v1").toString(),
+                    modelName = "deepseek-chat",
+                    apiKey = "sk-test-llm"
+                )
+            )
+        }
+
+        delay(50)
+        deferred.cancel()
+        try {
+            deferred.await()
+            fail("Expected CancellationException to be propagated")
+        } catch (_: CancellationException) {
+            // Expected
+        }
     }
 }

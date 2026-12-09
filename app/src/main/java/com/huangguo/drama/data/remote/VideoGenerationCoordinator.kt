@@ -17,14 +17,19 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 class VideoGenerationCoordinator(
     private val dao: DramaDao,
@@ -78,9 +83,14 @@ class VideoGenerationCoordinator(
             characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl
                 ?: scene?.referenceImageUrl.orEmpty()
         }
+        val shotForPrompt = if (firstFrame != shot.firstFrameUrl) {
+            shot.copy(firstFrameUrl = firstFrame)
+        } else {
+            shot
+        }
         val compiledPrompt = composeConsistencyPrompt(
             project = project,
-            shot = shot,
+            shot = shotForPrompt,
             characters = characters,
             scene = scene,
             providerType = config.providerType
@@ -152,12 +162,20 @@ class VideoGenerationCoordinator(
 
             var finalVideoUrl = submission.immediateVideoUrl
             if (finalVideoUrl.isBlank()) {
+                val maxAttempts = config.maxPollAttempts.coerceAtLeast(1)
                 var attempt = 0
-                while (attempt < config.maxPollAttempts) {
+                while (attempt < maxAttempts) {
                     attempt++
                     val pollResult = adapter.pollStatus(config, submission)
                     when (pollResult.phase) {
                         RemoteTaskPhase.SUCCEEDED -> {
+                            if (pollResult.videoUrl.isBlank()) {
+                                throw AdapterException(
+                                    200,
+                                    "云端渲染完成但未返回视频下载地址",
+                                    pollResult.rawResponse
+                                )
+                            }
                             finalVideoUrl = pollResult.videoUrl
                             logEvent(
                                 providerName = config.providerType.displayName,
@@ -181,7 +199,9 @@ class VideoGenerationCoordinator(
                                 updatedAt = System.currentTimeMillis()
                             )
                             dao.upsertShot(current.toEntity())
-                            delay(config.pollIntervalMs.coerceAtLeast(800L))
+                            if (attempt < maxAttempts) {
+                                delay(config.pollIntervalMs.coerceAtLeast(800L))
+                            }
                         }
                     }
                 }
@@ -191,7 +211,10 @@ class VideoGenerationCoordinator(
                 throw IllegalStateException("轮询超时或未返回视频地址")
             }
 
-            val localFile = if (config.providerType == VideoProviderType.LOCAL_DEMO || finalVideoUrl.startsWith("/")) {
+            val isLocalUri = config.providerType == VideoProviderType.LOCAL_DEMO ||
+                finalVideoUrl.startsWith("/") ||
+                finalVideoUrl.startsWith("file://")
+            val localFile = if (isLocalUri) {
                 File(finalVideoUrl.removePrefix("file://"))
             } else {
                 current = current.copy(
@@ -241,6 +264,41 @@ class VideoGenerationCoordinator(
             )
             Result.success(done)
         } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                when (current.status) {
+                    ShotStatus.SUBMITTING -> {
+                        val restoredStatus = if (shot.status == ShotStatus.COMPLETED) {
+                            ShotStatus.COMPLETED
+                        } else {
+                            ShotStatus.DRAFT
+                        }
+                        dao.upsertShot(
+                            current.copy(
+                                status = restoredStatus,
+                                progressPercent = if (restoredStatus == ShotStatus.COMPLETED) 100 else 0,
+                                updatedAt = System.currentTimeMillis()
+                            ).toEntity()
+                        )
+                    }
+
+                    ShotStatus.DOWNLOADING -> {
+                        val fallbackStatus = if (current.remoteTaskId.isNotBlank()) {
+                            ShotStatus.POLLING
+                        } else {
+                            ShotStatus.DRAFT
+                        }
+                        dao.upsertShot(
+                            current.copy(
+                                status = fallbackStatus,
+                                progressPercent = if (fallbackStatus == ShotStatus.POLLING) 90 else 0,
+                                updatedAt = System.currentTimeMillis()
+                            ).toEntity()
+                        )
+                    }
+
+                    else -> Unit
+                }
+            }
             throw e
         } catch (e: Exception) {
             val httpCode = (e as? AdapterException)?.httpCode ?: 0
@@ -261,9 +319,15 @@ class VideoGenerationCoordinator(
     private suspend fun downloadMp4ToLocal(url: String, shotId: String): File = withContext(Dispatchers.IO) {
         if (!shotsDir.exists()) shotsDir.mkdirs()
         val dest = File(shotsDir, "shot_${shotId}_${System.currentTimeMillis()}.mp4")
+        val req = Request.Builder().url(url).get().build()
+        val call = downloadClient.newCall(req)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                call.cancel()
+            }
+        }
         try {
-            val req = Request.Builder().url(url).get().build()
-            downloadClient.newCall(req).execute().use { resp ->
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     throw AdapterException(resp.code, "下载视频失败 HTTP ${resp.code}")
                 }
@@ -278,9 +342,17 @@ class VideoGenerationCoordinator(
                 throw IllegalStateException("下载的视频文件为空")
             }
             dest
+        } catch (e: IOException) {
+            runCatching { if (dest.exists()) dest.delete() }
+            if (!coroutineContext.isActive) {
+                throw CancellationException("Video download cancelled", e)
+            }
+            throw e
         } catch (t: Throwable) {
             runCatching { if (dest.exists()) dest.delete() }
             throw t
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 

@@ -16,7 +16,7 @@ class DashScopeWanxAdapter(
     override val providerType = VideoProviderType.WANX
 
     private fun rootUrl(baseUrl: String): String =
-        support.normalizeBaseUrl(baseUrl).removeSuffix("/api/v1")
+        support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/api/v1")
 
     private fun authHeaders(config: VideoModelConfig, asyncSubmit: Boolean = false): Map<String, String> =
         buildMap {
@@ -94,7 +94,10 @@ class DashScopeWanxAdapter(
             resp.parsedJson,
             "output.task_status",
             "task_status"
-        ).uppercase()
+        ).trim().uppercase()
+        if (status.isBlank()) {
+            throw AdapterException(resp.code, "通义万相状态查询返回缺少 output.task_status", resp.body)
+        }
         val videoUrl = JsonPathExtractor.firstNonBlank(
             resp.parsedJson,
             "output.video_url",
@@ -109,7 +112,7 @@ class DashScopeWanxAdapter(
                 rawResponse = resp.body
             )
 
-            "FAILED", "CANCELED", "UNKNOWN" -> VideoTaskStatusResult(
+            "FAILED", "CANCELED", "CANCELLED", "UNKNOWN" -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
                 errorMessage = JsonPathExtractor.firstNonBlank(

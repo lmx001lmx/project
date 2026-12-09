@@ -14,6 +14,7 @@ import android.os.Looper
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -31,10 +32,12 @@ import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -47,6 +50,12 @@ data class ShotRenderSegment(
 
 class EpisodeMediaComposer(private val context: Context) {
 
+    private data class MediaProbeInfo(
+        val durationMs: Long,
+        val displayWidth: Int,
+        val hasVideo: Boolean?
+    )
+
     @OptIn(UnstableApi::class)
     suspend fun composeEpisode(
         segments: List<ShotRenderSegment>,
@@ -55,67 +64,103 @@ class EpisodeMediaComposer(private val context: Context) {
         bgmFile: File? = null,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
-        val validSegments = segments.filter { it.videoFile.exists() && it.videoFile.length() > 0L }
+        val validSegments = segments.filter { seg ->
+            val f = seg.videoFile
+            f.exists() && f.isFile && f.canRead() && f.length() > 0L
+        }
         require(validSegments.isNotEmpty()) { "没有可用的分镜视频文件，请先生成至少一个镜头" }
 
         outputFile.parentFile?.mkdirs()
-        if (outputFile.exists()) {
-            outputFile.delete()
-        }
 
         val hasAudioTrack = validSegments.any { seg ->
             val audio = seg.audioFile
-            audio != null && audio.exists() && audio.length() > 0L
+            audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
         }
         val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() }
-        val hasBgmTrack = bgmFile != null && bgmFile.exists() && bgmFile.length() > 0L
+        val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmTrack) {
-            withContext(Dispatchers.IO) {
-                validSegments.first().videoFile.copyTo(outputFile, overwrite = true)
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate) {
+            val singleSource = validSegments.first().videoFile
+            val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
+            if (!sameFile) {
+                withContext(Dispatchers.IO) {
+                    singleSource.copyTo(outputFile, overwrite = true)
+                }
             }
             onProgress(100)
             return@withContext outputFile
         }
 
         val generatedGapFiles = mutableListOf<File>()
+        val subtitleBitmaps = mutableListOf<Bitmap>()
+        val workingOutputFile = File(
+            outputFile.parentFile ?: context.cacheDir,
+            ".tmp_compose_${System.nanoTime()}_${outputFile.name}"
+        )
 
-        val (segmentDurationsMs, audioEditedItems) = withContext(Dispatchers.IO) {
-            val durations = validSegments.map { segment ->
-                readMediaDurationMs(
-                    file = segment.videoFile,
-                    fallbackMs = segment.durationMs.coerceAtLeast(1000L)
-                )
+        fun cleanupResources(deleteWorkingOutput: Boolean) {
+            generatedGapFiles.forEach { file -> runCatching { if (file.exists()) file.delete() } }
+            generatedGapFiles.clear()
+            subtitleBitmaps.forEach { bmp ->
+                runCatching {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
             }
+            subtitleBitmaps.clear()
+            if (deleteWorkingOutput) {
+                runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+            }
+        }
 
-            val audioItems = mutableListOf<EditedMediaItem>()
-            if (hasAudioTrack) {
-                val gapDir = File(context.cacheDir, "composer_gaps").apply { mkdirs() }
-                validSegments.forEachIndexed { index, segment ->
-                    val videoDurMs = durations[index]
-                    val audio = segment.audioFile
-                    if (audio != null && audio.exists() && audio.length() > 0L) {
-                        val audioDurMs = readMediaDurationMs(audio, fallbackMs = videoDurMs)
-                        val audioMediaItem = if (audioDurMs > videoDurMs) {
-                            MediaItem.Builder()
-                                .setUri(Uri.fromFile(audio))
-                                .setClippingConfiguration(
-                                    MediaItem.ClippingConfiguration.Builder()
-                                        .setEndPositionMs(videoDurMs)
-                                        .build()
-                                )
+        val composition: Composition
+        val totalVideoDurationMs: Long
+        try {
+            val (probeResults, audioEditedItems, bgmDurationMs) = withContext(Dispatchers.IO) {
+                val probes = validSegments.map { segment ->
+                    probeMediaInfo(
+                        file = segment.videoFile,
+                        fallbackMs = segment.durationMs.coerceAtLeast(1000L)
+                    )
+                }
+
+                val audioItems = mutableListOf<EditedMediaItem>()
+                if (hasAudioTrack) {
+                    val gapDir = File(context.cacheDir, "composer_gaps").apply { mkdirs() }
+                    validSegments.forEachIndexed { index, segment ->
+                        val videoDurMs = probes[index].durationMs
+                        val audio = segment.audioFile
+                        if (audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L) {
+                            val audioDurMs = probeMediaInfo(audio, fallbackMs = videoDurMs).durationMs
+                            val audioMediaItem = if (audioDurMs > videoDurMs) {
+                                MediaItem.Builder()
+                                    .setUri(Uri.fromFile(audio))
+                                    .setClippingConfiguration(
+                                        MediaItem.ClippingConfiguration.Builder()
+                                            .setEndPositionMs(videoDurMs)
+                                            .build()
+                                    )
+                                    .build()
+                            } else {
+                                MediaItem.fromUri(Uri.fromFile(audio))
+                            }
+                            audioItems += EditedMediaItem.Builder(audioMediaItem)
+                                .setRemoveVideo(true)
                                 .build()
-                        } else {
-                            MediaItem.fromUri(Uri.fromFile(audio))
-                        }
-                        audioItems += EditedMediaItem.Builder(audioMediaItem)
-                            .setRemoveVideo(true)
-                            .build()
 
-                        if (videoDurMs > audioDurMs + 80L) {
-                            val gapMs = videoDurMs - audioDurMs
-                            val gapFile = File(gapDir, "gap_${index}_tail_${System.nanoTime()}.wav")
-                            writeSilenceWav(gapFile, gapMs)
+                            if (videoDurMs > audioDurMs + 80L) {
+                                val gapMs = videoDurMs - audioDurMs
+                                val gapFile = File(gapDir, "gap_${index}_tail_${System.nanoTime()}.wav")
+                                writeSilenceWav(gapFile, gapMs)
+                                generatedGapFiles += gapFile
+                                audioItems += EditedMediaItem.Builder(
+                                    MediaItem.fromUri(Uri.fromFile(gapFile))
+                                )
+                                    .setRemoveVideo(true)
+                                    .build()
+                            }
+                        } else {
+                            val gapFile = File(gapDir, "gap_${index}_full_${System.nanoTime()}.wav")
+                            writeSilenceWav(gapFile, videoDurMs)
                             generatedGapFiles += gapFile
                             audioItems += EditedMediaItem.Builder(
                                 MediaItem.fromUri(Uri.fromFile(gapFile))
@@ -123,99 +168,133 @@ class EpisodeMediaComposer(private val context: Context) {
                                 .setRemoveVideo(true)
                                 .build()
                         }
-                    } else {
-                        val gapFile = File(gapDir, "gap_${index}_full_${System.nanoTime()}.wav")
-                        writeSilenceWav(gapFile, videoDurMs)
-                        generatedGapFiles += gapFile
-                        audioItems += EditedMediaItem.Builder(
-                            MediaItem.fromUri(Uri.fromFile(gapFile))
-                        )
+                    }
+                }
+
+                val probedBgmDurationMs = if (hasBgmCandidate && bgmFile != null) {
+                    probeMediaInfo(bgmFile, fallbackMs = 0L).durationMs
+                } else {
+                    0L
+                }
+
+                Triple(probes, audioItems, probedBgmDurationMs)
+            }
+
+            totalVideoDurationMs = probeResults.sumOf { it.durationMs }.coerceAtLeast(1000L)
+
+            val referenceWidth = probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: SUBTITLE_CANVAS_WIDTH
+            val overlayScale = computeSubtitleOverlayScale(referenceWidth)
+            val subtitleOverlaySettings = OverlaySettings.Builder()
+                .setOverlayFrameAnchor(0f, -1f)
+                .setBackgroundFrameAnchor(0f, -0.78f)
+                .setScale(overlayScale, overlayScale)
+                .build()
+
+            val videoEditedItems = validSegments.map { segment ->
+                val itemBuilder = EditedMediaItem.Builder(
+                    MediaItem.fromUri(Uri.fromFile(segment.videoFile))
+                )
+                if (hasAudioTrack) {
+                    itemBuilder.setRemoveAudio(true)
+                }
+                if (burnSubtitles && segment.dialogue.isNotBlank()) {
+                    val subtitleBitmap = renderSubtitleBitmap(segment.dialogue.trim())
+                    subtitleBitmaps += subtitleBitmap
+                    val overlay = BitmapOverlay.createStaticBitmapOverlay(
+                        subtitleBitmap,
+                        subtitleOverlaySettings
+                    )
+                    val overlayEffect = OverlayEffect(listOf(overlay))
+                    itemBuilder.setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                }
+                itemBuilder.build()
+            }
+
+            val sequences = mutableListOf<EditedMediaItemSequence>()
+            sequences += EditedMediaItemSequence.Builder(videoEditedItems).build()
+
+            if (hasAudioTrack && audioEditedItems.isNotEmpty()) {
+                sequences += EditedMediaItemSequence.Builder(audioEditedItems).build()
+            }
+
+            if (hasBgmCandidate && bgmFile != null) {
+                val bgmClips = buildBgmClipDurationsMs(
+                    bgmDurationMs = bgmDurationMs,
+                    totalVideoDurationMs = totalVideoDurationMs
+                )
+                if (bgmClips.isNotEmpty()) {
+                    val bgmEditedItems = bgmClips.map { clipMs ->
+                        val bgmMediaItem = if (clipMs < bgmDurationMs) {
+                            MediaItem.Builder()
+                                .setUri(Uri.fromFile(bgmFile))
+                                .setClippingConfiguration(
+                                    MediaItem.ClippingConfiguration.Builder()
+                                        .setEndPositionMs(clipMs)
+                                        .build()
+                                )
+                                .build()
+                        } else {
+                            MediaItem.fromUri(Uri.fromFile(bgmFile))
+                        }
+                        EditedMediaItem.Builder(bgmMediaItem)
                             .setRemoveVideo(true)
                             .build()
                     }
+                    sequences += EditedMediaItemSequence.Builder(bgmEditedItems).build()
                 }
             }
-            durations to audioItems
+
+            composition = Composition.Builder(sequences).build()
+        } catch (t: Throwable) {
+            cleanupResources(deleteWorkingOutput = true)
+            throw t
         }
 
-        val totalVideoDurationMs = segmentDurationsMs.sum().coerceAtLeast(1000L)
+        val timeoutMs = (totalVideoDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
+        val resultFile = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<File> { cont ->
+                val handler = Handler(Looper.getMainLooper())
+                val progressHolder = ProgressHolder()
+                val settled = AtomicBoolean(false)
+                lateinit var transformer: Transformer
+                lateinit var listener: Transformer.Listener
 
-        val subtitleOverlaySettings = OverlaySettings.Builder()
-            .setOverlayFrameAnchor(0f, -1f)
-            .setBackgroundFrameAnchor(0f, -0.78f)
-            .build()
-
-        val videoEditedItems = validSegments.map { segment ->
-            val itemBuilder = EditedMediaItem.Builder(
-                MediaItem.fromUri(Uri.fromFile(segment.videoFile))
-            )
-            if (hasAudioTrack) {
-                itemBuilder.setRemoveAudio(true)
-            }
-            if (burnSubtitles && segment.dialogue.isNotBlank()) {
-                val subtitleBitmap = renderSubtitleBitmap(segment.dialogue.trim())
-                val overlay = BitmapOverlay.createStaticBitmapOverlay(
-                    subtitleBitmap,
-                    subtitleOverlaySettings
-                )
-                val overlayEffect = OverlayEffect(listOf(overlay))
-                itemBuilder.setEffects(Effects(emptyList(), listOf(overlayEffect)))
-            }
-            itemBuilder.build()
-        }
-
-        val sequences = mutableListOf<EditedMediaItemSequence>()
-        sequences += EditedMediaItemSequence.Builder(videoEditedItems).build()
-
-        if (hasAudioTrack) {
-            sequences += EditedMediaItemSequence.Builder(audioEditedItems).build()
-        }
-
-        if (hasBgmTrack) {
-            val bgmMediaItem = MediaItem.Builder()
-                .setUri(Uri.fromFile(bgmFile!!))
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setEndPositionMs(totalVideoDurationMs)
-                        .build()
-                )
-                .build()
-            val bgmEditedItem = EditedMediaItem.Builder(bgmMediaItem)
-                .setRemoveVideo(true)
-                .build()
-            sequences += EditedMediaItemSequence.Builder(listOf(bgmEditedItem)).build()
-        }
-
-        val composition = Composition.Builder(sequences).build()
-
-        val cleanupGaps = {
-            generatedGapFiles.forEach { file -> runCatching { file.delete() } }
-        }
-
-        suspendCancellableCoroutine<File> { cont ->
-            val handler = Handler(Looper.getMainLooper())
-            val progressHolder = ProgressHolder()
-            lateinit var transformer: Transformer
-
-            val progressPoller = object : Runnable {
-                override fun run() {
-                    if (!cont.isActive) return
-                    val state = transformer.getProgress(progressHolder)
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                        onProgress(progressHolder.progress.coerceIn(5, 99))
+                val progressPoller = object : Runnable {
+                    override fun run() {
+                        if (!cont.isActive || settled.get()) return
+                        val state = runCatching { transformer.getProgress(progressHolder) }
+                            .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress(progressHolder.progress.coerceIn(5, 99))
+                        }
+                        handler.postDelayed(this, 250L)
                     }
-                    handler.postDelayed(this, 250L)
                 }
-            }
 
-            transformer = Transformer.Builder(context)
-                .setLooper(Looper.getMainLooper())
-                .addListener(object : Transformer.Listener {
+                fun finalizeOnMain(deleteWorkingOutput: Boolean) {
+                    handler.removeCallbacks(progressPoller)
+                    runCatching { transformer.removeListener(listener) }
+                    cleanupResources(deleteWorkingOutput = deleteWorkingOutput)
+                }
+
+                listener = object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        handler.removeCallbacks(progressPoller)
-                        cleanupGaps()
-                        onProgress(100)
-                        if (cont.isActive) cont.resume(outputFile)
+                        if (!settled.compareAndSet(false, true)) return
+                        finalizeOnMain(deleteWorkingOutput = false)
+                        try {
+                            if (outputFile.exists()) {
+                                outputFile.delete()
+                            }
+                            if (!workingOutputFile.renameTo(outputFile)) {
+                                workingOutputFile.copyTo(outputFile, overwrite = true)
+                                runCatching { workingOutputFile.delete() }
+                            }
+                            onProgress(100)
+                            if (cont.isActive) cont.resume(outputFile)
+                        } catch (e: Exception) {
+                            runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
                     }
 
                     override fun onError(
@@ -223,35 +302,104 @@ class EpisodeMediaComposer(private val context: Context) {
                         exportResult: ExportResult,
                         exportException: ExportException
                     ) {
-                        handler.removeCallbacks(progressPoller)
-                        cleanupGaps()
+                        if (!settled.compareAndSet(false, true)) return
+                        finalizeOnMain(deleteWorkingOutput = true)
                         if (cont.isActive) cont.resumeWithException(exportException)
                     }
-                })
-                .build()
+                }
 
-            cont.invokeOnCancellation {
-                handler.removeCallbacks(progressPoller)
-                transformer.cancel()
-                cleanupGaps()
+                transformer = Transformer.Builder(context)
+                    .setLooper(Looper.getMainLooper())
+                    .addListener(listener)
+                    .build()
+
+                cont.invokeOnCancellation {
+                    if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
+                    handler.removeCallbacks(progressPoller)
+                    val cancelAction = Runnable {
+                        runCatching { transformer.removeListener(listener) }
+                        runCatching { transformer.cancel() }
+                        cleanupResources(deleteWorkingOutput = true)
+                    }
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        cancelAction.run()
+                    } else {
+                        handler.post(cancelAction)
+                    }
+                }
+
+                try {
+                    transformer.start(composition, workingOutputFile.absolutePath)
+                    handler.postDelayed(progressPoller, 200L)
+                } catch (t: Throwable) {
+                    if (settled.compareAndSet(false, true)) {
+                        finalizeOnMain(deleteWorkingOutput = true)
+                    }
+                    if (cont.isActive) cont.resumeWithException(t)
+                }
             }
-
-            transformer.start(composition, outputFile.absolutePath)
-            handler.postDelayed(progressPoller, 200L)
         }
+
+        resultFile ?: throw IllegalStateException("视频合成超时（超过 ${timeoutMs / 1000L} 秒）")
     }
 
-    private fun readMediaDurationMs(file: File, fallbackMs: Long): Long {
+    private fun probeMediaInfo(file: File, fallbackMs: Long): MediaProbeInfo {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
-            val raw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            raw?.toLongOrNull()?.takeIf { it > 0L } ?: fallbackMs
+            val durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.takeIf { it > 0L }
+                ?: fallbackMs
+            val rawWidth = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull()
+                ?: 0
+            val rawHeight = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull()
+                ?: 0
+            val rotation = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull()
+                ?: 0
+            val displayWidth = if (rotation == 90 || rotation == 270) rawHeight else rawWidth
+            val hasVideo = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                ?.equals("yes", ignoreCase = true)
+            MediaProbeInfo(
+                durationMs = durationMs,
+                displayWidth = displayWidth,
+                hasVideo = hasVideo
+            )
         } catch (_: Exception) {
-            fallbackMs
+            MediaProbeInfo(durationMs = fallbackMs, displayWidth = 0, hasVideo = null)
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    internal fun buildBgmClipDurationsMs(
+        bgmDurationMs: Long,
+        totalVideoDurationMs: Long
+    ): List<Long> {
+        if (bgmDurationMs <= 0L || totalVideoDurationMs <= 0L) return emptyList()
+        if (bgmDurationMs >= totalVideoDurationMs) return listOf(totalVideoDurationMs)
+
+        val clips = mutableListOf<Long>()
+        var remaining = totalVideoDurationMs
+        while (remaining > 0L && clips.size < MAX_BGM_LOOP_SEGMENTS) {
+            val clip = minOf(bgmDurationMs, remaining)
+            clips += clip
+            remaining -= clip
+        }
+        return clips
+    }
+
+    internal fun computeSubtitleOverlayScale(videoWidthPx: Int): Float {
+        if (videoWidthPx <= 0 || videoWidthPx >= SUBTITLE_CANVAS_WIDTH) return 1.0f
+        return (videoWidthPx.toFloat() / SUBTITLE_CANVAS_WIDTH.toFloat()).coerceIn(0.35f, 1.0f)
     }
 
     internal fun writeSilenceWav(file: File, durationMs: Long) {
@@ -260,9 +408,10 @@ class EpisodeMediaComposer(private val context: Context) {
         val bitsPerSample = 16
         val blockAlign = channels * (bitsPerSample / 8)
         val byteRate = sampleRate * blockAlign
-        val safeDurationMs = durationMs.coerceAtLeast(1L)
+        val safeDurationMs = durationMs.coerceIn(1L, MAX_SILENCE_DURATION_MS)
         val numSamples = ((sampleRate.toLong() * safeDurationMs) / 1000L).coerceAtLeast(1L)
-        val dataSize = (numSamples * blockAlign).toInt()
+        val dataSizeLong = numSamples * blockAlign.toLong()
+        val dataSize = dataSizeLong.coerceAtMost(Int.MAX_VALUE.toLong() - 36L).toInt()
         val riffChunkSize = 36 + dataSize
 
         file.parentFile?.mkdirs()
@@ -296,44 +445,59 @@ class EpisodeMediaComposer(private val context: Context) {
     }
 
     internal fun renderSubtitleBitmap(dialogue: String): Bitmap {
-        val canvasWidth = 1080
-        val canvasHeight = 260
+        val canvasWidth = SUBTITLE_CANVAS_WIDTH
+        val canvasHeight = SUBTITLE_CANVAS_HEIGHT
         val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
 
-        val text = dialogue.trim().ifEmpty { " " }
+        val normalized = dialogue.replace(Regex("\\s+"), " ").trim()
+        val text = normalized.ifEmpty { " " }
         val maxTextWidth = (canvasWidth * 0.82f).toInt()
+        val verticalPadding = 22f
+        val maxContentHeight = canvasHeight - 16f - verticalPadding * 2f
 
-        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFD54F")
-            textSize = 54f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            isSubpixelText = true
+        var chosenTextSize = 54f
+        lateinit var fillPaint: TextPaint
+        lateinit var strokePaint: TextPaint
+        lateinit var fillLayout: StaticLayout
+        lateinit var strokeLayout: StaticLayout
+
+        val candidateSizes = floatArrayOf(54f, 46f, 40f)
+        for (size in candidateSizes) {
+            chosenTextSize = size
+            fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#FFD54F")
+                textSize = chosenTextSize
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isSubpixelText = true
+            }
+            strokePaint = TextPaint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 8f
+                strokeJoin = Paint.Join.ROUND
+                color = Color.parseColor("#141210")
+            }
+            fillLayout = StaticLayout.Builder
+                .obtain(text, 0, text.length, fillPaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(10f, 1.0f)
+                .setIncludePad(false)
+                .setMaxLines(3)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            strokeLayout = StaticLayout.Builder
+                .obtain(text, 0, text.length, strokePaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(10f, 1.0f)
+                .setIncludePad(false)
+                .setMaxLines(3)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            if (fillLayout.height <= maxContentHeight) {
+                break
+            }
         }
-
-        val strokePaint = TextPaint(fillPaint).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 8f
-            strokeJoin = Paint.Join.ROUND
-            color = Color.parseColor("#141210")
-        }
-
-        val fillLayout = StaticLayout.Builder
-            .obtain(text, 0, text.length, fillPaint, maxTextWidth)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(10f, 1.0f)
-            .setIncludePad(false)
-            .setMaxLines(3)
-            .build()
-
-        val strokeLayout = StaticLayout.Builder
-            .obtain(text, 0, text.length, strokePaint, maxTextWidth)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(10f, 1.0f)
-            .setIncludePad(false)
-            .setMaxLines(3)
-            .build()
 
         var maxLineWidth = 0f
         for (i in 0 until fillLayout.lineCount) {
@@ -341,9 +505,10 @@ class EpisodeMediaComposer(private val context: Context) {
         }
 
         val horizontalPadding = 44f
-        val verticalPadding = 22f
-        val pillWidth = (maxLineWidth + horizontalPadding * 2f).coerceIn(220f, canvasWidth - 64f)
-        val pillHeight = (fillLayout.height + verticalPadding * 2f).coerceAtMost(canvasHeight - 16f)
+        val pillWidth = (maxLineWidth + strokePaint.strokeWidth + horizontalPadding * 2f)
+            .coerceIn(220f, canvasWidth - 64f)
+        val pillHeight = (fillLayout.height + verticalPadding * 2f)
+            .coerceAtMost(canvasHeight - 16f)
 
         val pillLeft = (canvasWidth - pillWidth) / 2f
         val pillBottom = canvasHeight - 8f
@@ -374,5 +539,14 @@ class EpisodeMediaComposer(private val context: Context) {
         canvas.restore()
 
         return bitmap
+    }
+
+    companion object {
+        private const val SUBTITLE_CANVAS_WIDTH = 1080
+        private const val SUBTITLE_CANVAS_HEIGHT = 260
+        private const val MAX_SILENCE_DURATION_MS = 600_000L
+        private const val MAX_BGM_LOOP_SEGMENTS = 120
+        private const val MIN_EXPORT_TIMEOUT_MS = 180_000L
+        private const val MAX_EXPORT_TIMEOUT_MS = 900_000L
     }
 }

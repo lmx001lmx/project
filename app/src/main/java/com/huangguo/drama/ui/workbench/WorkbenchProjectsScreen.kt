@@ -153,7 +153,10 @@ fun WorkbenchProjectsScreen(
                         text = "新建短剧",
                         onClick = {
                             draftTitle = ""
+                            draftGenre = DramaGenre.GOD_OF_WAR
                             draftLogline = ""
+                            draftStyle = "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图"
+                            draftProviderId = activeDefaultProviderId
                             showCreateDialog = true
                         },
                         icon = {
@@ -245,7 +248,7 @@ fun WorkbenchProjectsScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(QUICK_TROPES) { tpl ->
+                    items(QUICK_TROPES, key = { it.title }) { tpl ->
                         Column(
                             modifier = Modifier
                                 .width(205.dp)
@@ -315,6 +318,34 @@ fun WorkbenchProjectsScreen(
                     color = HuangguoColors.TextMuted,
                     fontSize = 11.sp
                 )
+            }
+        }
+
+        if (projects.isEmpty()) {
+            item(key = "empty_projects") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 20.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "还没有短剧项目",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "点击右上角「新建短剧」或上方爆款模板即可一键开拍",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
             }
         }
 
@@ -533,7 +564,13 @@ fun WorkbenchProjectsScreen(
                         }
                         TextButton(
                             onClick = {
-                                onCreateProject(draftTitle, draftGenre, draftLogline, draftStyle, draftProviderId)
+                                onCreateProject(
+                                    draftTitle.trim(),
+                                    draftGenre,
+                                    draftLogline.trim(),
+                                    draftStyle.trim(),
+                                    draftProviderId
+                                )
                                 showCreateDialog = false
                             }
                         ) {

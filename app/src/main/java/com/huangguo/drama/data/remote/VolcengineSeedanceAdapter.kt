@@ -17,8 +17,8 @@ class VolcengineSeedanceAdapter(
     override val providerType = VideoProviderType.SEEDANCE
 
     private fun apiRoot(baseUrl: String): String {
-        val clean = support.normalizeBaseUrl(baseUrl)
-        return if (clean.endsWith("/api/v3")) clean else "$clean/api/v3"
+        val clean = support.normalizeBaseUrl(baseUrl.ifBlank { providerType.defaultBaseUrl })
+        return if (clean.endsWith("/api/v3", ignoreCase = true)) clean else "$clean/api/v3"
     }
 
     private fun authHeaders(config: VideoModelConfig): Map<String, String> = mapOf(
@@ -59,7 +59,7 @@ class VolcengineSeedanceAdapter(
             put("content", contentArray)
             put("ratio", request.aspectRatio.ifBlank { "9:16" })
             put("duration", request.durationSeconds.coerceIn(4, 10))
-            put("resolution", request.resolution.ifBlank { config.defaultResolution })
+            put("resolution", request.resolution.ifBlank { config.defaultResolution.ifBlank { "720p" } })
             if (request.generateAudio) {
                 put("generate_audio", true)
             }
@@ -91,7 +91,10 @@ class VolcengineSeedanceAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").lowercase()
+        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").trim().lowercase()
+        if (status.isBlank()) {
+            throw AdapterException(resp.code, "Seedance 状态查询返回缺少 status", resp.body)
+        }
         val videoUrl = JsonPathExtractor.firstNonBlank(
             resp.parsedJson,
             "content.video_url",
@@ -107,7 +110,7 @@ class VolcengineSeedanceAdapter(
                 rawResponse = resp.body
             )
 
-            "failed", "cancelled", "error" -> VideoTaskStatusResult(
+            "failed", "cancelled", "canceled", "expired", "error" -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
                 errorMessage = JsonPathExtractor.firstNonBlank(

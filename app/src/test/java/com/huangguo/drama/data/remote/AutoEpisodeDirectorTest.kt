@@ -2,11 +2,13 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class AutoEpisodeDirectorTest {
@@ -176,11 +178,12 @@ class AutoEpisodeDirectorTest {
     }
 
     @Test
-    fun produceEpisodeEndToEnd_skipsAssembleWhenAllVideosFail() = runTest {
+    fun produceEpisodeEndToEnd_skipsAssembleWhenAllVideosFail_andCompletesProgress() = runTest {
         val director = AutoEpisodeDirector()
         val shot1 = createShot(id = "shot_1", shotIndex = 1)
         var assembleCalled = false
         val videoCalls = mutableListOf<Pair<String, Boolean>>()
+        val progressEvents = mutableListOf<AutoProductionProgress>()
 
         val summary = director.produceEpisodeEndToEnd(
             shots = listOf(shot1),
@@ -195,7 +198,8 @@ class AutoEpisodeDirectorTest {
                 assembleCalled = true
                 Result.success("/mock/should_not_exist.mp4")
             },
-            isVideoValid = { false }
+            isVideoValid = { false },
+            onProgress = { progressEvents.add(it) }
         )
 
         assertEquals(listOf("shot_1" to false, "shot_1" to true), videoCalls)
@@ -203,5 +207,70 @@ class AutoEpisodeDirectorTest {
         assertEquals(0, summary.videosSucceeded)
         assertEquals(1, summary.videosFailed)
         assertNull(summary.exportedVideoPath)
+        assertTrue(progressEvents.isNotEmpty())
+        assertEquals(progressEvents.last().totalSteps, progressEvents.last().currentStep)
+    }
+
+    @Test
+    fun produceEpisodeEndToEnd_rethrowsCancellationWrappedInResultFailure() = runTest {
+        val director = AutoEpisodeDirector()
+        val shot1 = createShot(id = "shot_1", shotIndex = 1)
+        var videoCalled = false
+
+        try {
+            director.produceEpisodeEndToEnd(
+                shots = listOf(shot1),
+                generateAudio = { Result.failure(CancellationException("cancelled in repo runCatching")) },
+                generateKeyframe = { Result.success(shot1.copy(keyframeLocalPath = "/mock/k.png")) },
+                extractPrevTailFrame = { Result.failure(UnsupportedOperationException()) },
+                generateVideo = { _, _ ->
+                    videoCalled = true
+                    Result.success(shot1.copy(localVideoPath = "/mock/v.mp4"))
+                },
+                assembleEpisode = { Result.success("/mock/ep.mp4") },
+                isVideoValid = { true }
+            )
+            fail("Expected CancellationException to be rethrown")
+        } catch (_: CancellationException) {
+            assertFalse(videoCalled)
+        }
+    }
+
+    @Test
+    fun produceEpisodeEndToEnd_skipsTailExtractForNextShotWhenPrevShotFailed() = runTest {
+        val director = AutoEpisodeDirector()
+        val shot1 = createShot(id = "shot_1", shotIndex = 1, dialogue = "")
+        val shot2 = createShot(id = "shot_2", shotIndex = 2, dialogue = "")
+        val tailCalls = mutableListOf<String>()
+        val keyframeCalls = mutableListOf<String>()
+
+        val summary = director.produceEpisodeEndToEnd(
+            shots = listOf(shot1, shot2),
+            generateAudio = { Result.success(shot1) },
+            generateKeyframe = { id ->
+                keyframeCalls.add(id)
+                val target = if (id == "shot_1") shot1 else shot2
+                Result.success(target.copy(keyframeLocalPath = "/mock/$id.png"))
+            },
+            extractPrevTailFrame = { id ->
+                tailCalls.add(id)
+                Result.success(shot2.copy(keyframeLocalPath = "/mock/tail.png"))
+            },
+            generateVideo = { id, _ ->
+                if (id == "shot_1") {
+                    Result.failure(RuntimeException("shot 1 failed"))
+                } else {
+                    Result.success(shot2.copy(localVideoPath = "/mock/shot_2.mp4"))
+                }
+            },
+            assembleEpisode = { Result.success("/mock/partial_ep.mp4") },
+            isVideoValid = { it == "/mock/shot_2.mp4" }
+        )
+
+        assertTrue(tailCalls.isEmpty())
+        assertEquals(listOf("shot_1", "shot_2"), keyframeCalls)
+        assertEquals(1, summary.videosSucceeded)
+        assertEquals(1, summary.videosFailed)
+        assertEquals("/mock/partial_ep.mp4", summary.exportedVideoPath)
     }
 }

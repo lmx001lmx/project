@@ -7,8 +7,8 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 class CustomRestVideoAdapter(
     private val support: HttpAdapterSupport
@@ -24,14 +24,24 @@ class CustomRestVideoAdapter(
         }
         val extra = JsonPathExtractor.parseOrNull(tpl.extraHeadersJson) as? JsonObject
         extra?.forEach { (k, v) ->
-            v.jsonPrimitive.contentOrNull?.let { headers[k] = it }
+            val key = k.trim()
+            val value = (v as? JsonPrimitive)?.contentOrNull?.trim()
+            if (key.isNotEmpty() && !value.isNullOrEmpty()) {
+                headers[key] = value
+            }
         }
         return headers
     }
 
     private fun joinUrl(baseUrl: String, path: String): String {
-        val cleanBase = support.normalizeBaseUrl(baseUrl)
-        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val trimmedPath = path.trim()
+        if (trimmedPath.startsWith("http://", ignoreCase = true) ||
+            trimmedPath.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmedPath
+        }
+        val cleanBase = support.normalizeBaseUrl(baseUrl.ifBlank { providerType.defaultBaseUrl })
+        val cleanPath = "/" + trimmedPath.trimStart('/')
         return "$cleanBase$cleanPath"
     }
 

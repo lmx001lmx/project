@@ -7,8 +7,13 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -19,9 +24,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.PI
 import kotlin.math.min
@@ -40,6 +49,7 @@ class CloudTtsService(
 ) {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val androidTtsMutex = Mutex()
 
     suspend fun synthesizeDialogue(
         config: TtsModelConfig,
@@ -52,23 +62,26 @@ class CloudTtsService(
             throw IllegalArgumentException("配音台词不能为空")
         }
 
+        val safeBaseName = outputBaseName.trim()
+            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            .ifBlank { "tts_${System.currentTimeMillis()}" }
         val resolvedVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
 
         return when {
             config.providerType == TtsProviderType.OPENAI_COMPAT_TTS && config.apiKey.isNotBlank() -> {
-                synthesizeOpenAiCompat(config, cleanedText, resolvedVoice, outputBaseName)
+                synthesizeOpenAiCompat(config, cleanedText, resolvedVoice, safeBaseName)
             }
 
             config.providerType == TtsProviderType.FISH_SPEECH && config.apiKey.isNotBlank() -> {
-                synthesizeFishSpeech(config, cleanedText, resolvedVoice, outputBaseName)
+                synthesizeFishSpeech(config, cleanedText, resolvedVoice, safeBaseName)
             }
 
             else -> {
                 if (canUseAndroidDeviceTts()) {
-                    synthesizeWithAndroidTts(cleanedText, outputBaseName, config.speed)
-                        ?: synthesizeLocalWav(cleanedText, outputBaseName)
+                    synthesizeWithAndroidTts(cleanedText, safeBaseName, config.speed)
+                        ?: synthesizeLocalWav(cleanedText, safeBaseName)
                 } else {
-                    synthesizeLocalWav(cleanedText, outputBaseName)
+                    synthesizeLocalWav(cleanedText, safeBaseName)
                 }
             }
         }
@@ -84,91 +97,136 @@ class CloudTtsService(
         cleanedText: String,
         outputBaseName: String,
         speed: Float
-    ): TtsSynthesisResult? = withContext(Dispatchers.IO) {
-        val appContext = context?.applicationContext ?: context ?: return@withContext null
-        if (!audioDir.exists()) {
-            audioDir.mkdirs()
-        }
-        val wavFile = File(audioDir, "$outputBaseName.wav")
-        if (wavFile.exists()) {
-            wavFile.delete()
-        }
+    ): TtsSynthesisResult? = androidTtsMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val appContext = context?.applicationContext ?: context ?: return@withContext null
+            if (!audioDir.exists()) {
+                audioDir.mkdirs()
+            }
+            val wavFile = File(audioDir, "$outputBaseName.wav")
+            if (wavFile.exists()) {
+                wavFile.delete()
+            }
 
-        val utteranceId = "huangguo_tts_${System.currentTimeMillis()}_${outputBaseName.hashCode()}"
-        val synthesized = withTimeoutOrNull(ANDROID_TTS_TIMEOUT_MS) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                var tts: TextToSpeech? = null
-                fun finish(success: Boolean) {
-                    runCatching { tts?.stop() }
-                    runCatching { tts?.shutdown() }
-                    if (cont.isActive) {
-                        cont.resume(success)
+            val utteranceId = "huangguo_tts_${System.currentTimeMillis()}_${outputBaseName.hashCode()}"
+            val synthesized = try {
+                withTimeoutOrNull(ANDROID_TTS_TIMEOUT_MS) {
+                    suspendCancellableCoroutine<Boolean> { cont ->
+                        val stateLock = Any()
+                        val ttsRef = AtomicReference<TextToSpeech?>(null)
+                        val isDisposed = AtomicBoolean(false)
+                        val isResumed = AtomicBoolean(false)
+
+                        fun shutdownOnce() {
+                            val engineToRelease = synchronized(stateLock) {
+                                isDisposed.set(true)
+                                ttsRef.getAndSet(null)
+                            }
+                            if (engineToRelease != null) {
+                                runCatching { engineToRelease.stop() }
+                                runCatching { engineToRelease.shutdown() }
+                            }
+                        }
+
+                        fun finish(success: Boolean) {
+                            shutdownOnce()
+                            if (isResumed.compareAndSet(false, true) && cont.isActive) {
+                                cont.resume(success)
+                            }
+                        }
+
+                        cont.invokeOnCancellation {
+                            isResumed.set(true)
+                            shutdownOnce()
+                        }
+
+                        try {
+                            val created = TextToSpeech(appContext) { status ->
+                                val engine = synchronized(stateLock) {
+                                    if (isDisposed.get()) null else ttsRef.get()
+                                }
+                                if (status != TextToSpeech.SUCCESS || engine == null) {
+                                    finish(false)
+                                    return@TextToSpeech
+                                }
+                                runCatching {
+                                    val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                                    if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                                    ) {
+                                        engine.setLanguage(Locale.CHINESE)
+                                    }
+                                    engine.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
+                                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                        override fun onStart(id: String?) = Unit
+
+                                        override fun onDone(id: String?) {
+                                            if (id == utteranceId) {
+                                                finish(true)
+                                            }
+                                        }
+
+                                        @Deprecated("Deprecated in Java")
+                                        override fun onError(id: String?) {
+                                            if (id == utteranceId) {
+                                                finish(false)
+                                            }
+                                        }
+
+                                        override fun onError(id: String?, errorCode: Int) {
+                                            if (id == utteranceId) {
+                                                finish(false)
+                                            }
+                                        }
+
+                                        override fun onStop(id: String?, interrupted: Boolean) {
+                                            if (id == utteranceId) {
+                                                finish(false)
+                                            }
+                                        }
+                                    })
+                                    val synthCode = engine.synthesizeToFile(cleanedText, null, wavFile, utteranceId)
+                                    if (synthCode != TextToSpeech.SUCCESS) {
+                                        finish(false)
+                                    }
+                                }.onFailure {
+                                    finish(false)
+                                }
+                            }
+                            val disposedDuringInit = synchronized(stateLock) {
+                                if (isDisposed.get()) {
+                                    true
+                                } else {
+                                    ttsRef.set(created)
+                                    false
+                                }
+                            }
+                            if (disposedDuringInit) {
+                                runCatching { created.stop() }
+                                runCatching { created.shutdown() }
+                            }
+                        } catch (e: Exception) {
+                            finish(false)
+                        }
                     }
                 }
+            } catch (ce: CancellationException) {
+                runCatching { if (wavFile.exists()) wavFile.delete() }
+                throw ce
+            }
 
-                cont.invokeOnCancellation {
-                    runCatching { tts?.stop() }
-                    runCatching { tts?.shutdown() }
-                }
-
+            if (synthesized == true && wavFile.exists() && wavFile.length() > WAV_HEADER_SIZE_BYTES) {
+                TtsSynthesisResult(
+                    audioFile = wavFile,
+                    durationMs = resolveAudioDurationMs(wavFile, cleanedText),
+                    usedRemote = false
+                )
+            } else {
                 runCatching {
-                    tts = TextToSpeech(appContext) { status ->
-                        val engine = tts
-                        if (status != TextToSpeech.SUCCESS || engine == null) {
-                            finish(false)
-                            return@TextToSpeech
-                        }
-                        val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                            langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                        ) {
-                            engine.setLanguage(Locale.CHINESE)
-                        }
-                        engine.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
-                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(id: String?) = Unit
-
-                            override fun onDone(id: String?) {
-                                if (id == utteranceId) {
-                                    finish(true)
-                                }
-                            }
-
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(id: String?) {
-                                if (id == utteranceId) {
-                                    finish(false)
-                                }
-                            }
-
-                            override fun onError(id: String?, errorCode: Int) {
-                                if (id == utteranceId) {
-                                    finish(false)
-                                }
-                            }
-                        })
-                        val synthCode = engine.synthesizeToFile(cleanedText, null, wavFile, utteranceId)
-                        if (synthCode != TextToSpeech.SUCCESS) {
-                            finish(false)
-                        }
-                    }
-                }.onFailure {
-                    finish(false)
+                    if (wavFile.exists()) wavFile.delete()
                 }
+                null
             }
-        }
-
-        if (synthesized == true && wavFile.exists() && wavFile.length() > WAV_HEADER_SIZE_BYTES) {
-            TtsSynthesisResult(
-                audioFile = wavFile,
-                durationMs = resolveAudioDurationMs(wavFile, cleanedText),
-                usedRemote = false
-            )
-        } else {
-            runCatching {
-                if (wavFile.exists()) wavFile.delete()
-            }
-            null
         }
     }
 
@@ -181,13 +239,17 @@ class CloudTtsService(
         val base = config.baseUrl.trim().trimEnd('/').ifBlank {
             TtsProviderType.OPENAI_COMPAT_TTS.defaultBaseUrl
         }
-        val endpoint = if (base.endsWith("/audio/speech")) base else "$base/audio/speech"
+        val endpoint = if (base.endsWith("/audio/speech", ignoreCase = true)) {
+            base
+        } else {
+            "$base/audio/speech"
+        }
 
         val payload = buildJsonObject {
             put("model", config.modelName.ifBlank { TtsProviderType.OPENAI_COMPAT_TTS.defaultModel })
             put("input", cleanedText)
             put("voice", voiceId)
-            put("speed", config.speed)
+            put("speed", config.speed.coerceIn(0.25f, 4.0f))
             put("response_format", "mp3")
         }.toString()
 
@@ -214,7 +276,11 @@ class CloudTtsService(
         val base = config.baseUrl.trim().trimEnd('/').ifBlank {
             TtsProviderType.FISH_SPEECH.defaultBaseUrl
         }
-        val endpoint = if (base.endsWith("/v1/tts")) base else "$base/v1/tts"
+        val endpoint = when {
+            base.endsWith("/v1/tts", ignoreCase = true) -> base
+            base.endsWith("/v1", ignoreCase = true) -> "$base/tts"
+            else -> "$base/v1/tts"
+        }
 
         val payload = buildJsonObject {
             put("text", cleanedText)
@@ -236,7 +302,7 @@ class CloudTtsService(
         )
     }
 
-    private fun postAndWriteAudio(
+    private suspend fun postAndWriteAudio(
         endpoint: String,
         payload: String,
         apiKey: String,
@@ -254,25 +320,54 @@ class CloudTtsService(
             .build()
 
         val outFile = File(audioDir, "$outputBaseName.$extension")
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val errBody = response.body?.string().orEmpty()
-                throw AdapterException(
-                    httpCode = response.code,
-                    message = "TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
-                    rawBody = errBody
-                )
-            }
-            val body = response.body
-                ?: throw AdapterException(response.code, "TTS 响应体为空")
-            FileOutputStream(outFile).use { fos ->
-                body.byteStream().copyTo(fos)
+        val tmpFile = File(audioDir, "$outputBaseName.$extension.tmp")
+        val call = httpClient.newCall(request)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                call.cancel()
             }
         }
-        if (outFile.length() == 0L) {
-            throw AdapterException(200, "TTS 返回音频数据为空")
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errBody = response.body?.string().orEmpty()
+                    throw AdapterException(
+                        httpCode = response.code,
+                        message = "TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
+                        rawBody = errBody
+                    )
+                }
+                val body = response.body
+                    ?: throw AdapterException(response.code, "TTS 响应体为空")
+                FileOutputStream(tmpFile).use { fos ->
+                    body.byteStream().use { input ->
+                        input.copyTo(fos)
+                    }
+                }
+            }
+            if (!tmpFile.exists() || tmpFile.length() == 0L) {
+                throw AdapterException(200, "TTS 返回音频数据为空")
+            }
+            if (outFile.exists() && !outFile.delete()) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            } else if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
+            return outFile
+        } catch (e: IOException) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            if (!coroutineContext.isActive) {
+                throw CancellationException("TTS request cancelled", e)
+            }
+            throw e
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw t
+        } finally {
+            cancelHandle?.dispose()
         }
-        return outFile
     }
 
     private suspend fun synthesizeLocalWav(

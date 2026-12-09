@@ -1,6 +1,5 @@
 package com.huangguo.drama.data.remote
 
-import android.util.Base64
 import com.huangguo.drama.domain.model.RemoteTaskPhase
 import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
@@ -9,6 +8,7 @@ import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -19,7 +19,7 @@ class KlingVideoAdapter(
     override val providerType = VideoProviderType.KLING
 
     private fun rootUrl(baseUrl: String): String =
-        support.normalizeBaseUrl(baseUrl).removeSuffix("/v1")
+        support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/v1")
 
     private fun buildAuthToken(config: VideoModelConfig): String {
         val rawKey = config.apiKey.trim()
@@ -96,11 +96,19 @@ class KlingVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
+        val code = JsonPathExtractor.extractString(resp.parsedJson, "code").toIntOrNull() ?: 0
+        if (code != 0) {
+            val msg = JsonPathExtractor.extractString(resp.parsedJson, "message").ifBlank { "可灵错误码 $code" }
+            throw AdapterException(resp.code, msg, resp.body)
+        }
         val status = JsonPathExtractor.firstNonBlank(
             resp.parsedJson,
             "data.task_status",
             "task_status"
-        ).lowercase()
+        ).trim().lowercase()
+        if (status.isBlank()) {
+            throw AdapterException(resp.code, "可灵状态查询返回缺少 data.task_status", resp.body)
+        }
         val videoUrl = JsonPathExtractor.firstNonBlank(
             resp.parsedJson,
             "data.task_result.videos[0].url",
@@ -115,7 +123,7 @@ class KlingVideoAdapter(
                 rawResponse = resp.body
             )
 
-            "failed", "error" -> VideoTaskStatusResult(
+            "failed", "error", "canceled", "cancelled" -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
                 errorMessage = JsonPathExtractor.firstNonBlank(
@@ -151,13 +159,13 @@ class KlingVideoAdapter(
         fun signJwtHs256(accessKey: String, secretKey: String, nowSeconds: Long = System.currentTimeMillis() / 1000L): String {
             val headerJson = """{"alg":"HS256","typ":"JWT"}"""
             val payloadJson = """{"iss":"${JsonPathExtractor.escapeJsonStringContent(accessKey)}","exp":${nowSeconds + 1800},"nbf":${nowSeconds - 5}}"""
-            val encoderFlags = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
-            val headerB64 = Base64.encodeToString(headerJson.toByteArray(Charsets.UTF_8), encoderFlags)
-            val payloadB64 = Base64.encodeToString(payloadJson.toByteArray(Charsets.UTF_8), encoderFlags)
+            val urlEncoder = Base64.getUrlEncoder().withoutPadding()
+            val headerB64 = urlEncoder.encodeToString(headerJson.toByteArray(Charsets.UTF_8))
+            val payloadB64 = urlEncoder.encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
             val signingInput = "$headerB64.$payloadB64"
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(secretKey.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-            val sigB64 = Base64.encodeToString(mac.doFinal(signingInput.toByteArray(Charsets.UTF_8)), encoderFlags)
+            val sigB64 = urlEncoder.encodeToString(mac.doFinal(signingInput.toByteArray(Charsets.UTF_8)))
             return "$signingInput.$sigB64"
         }
     }

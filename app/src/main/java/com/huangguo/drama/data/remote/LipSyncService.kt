@@ -55,9 +55,10 @@ class LipSyncService(
         pollIntervalMs: Long,
         maxAttempts: Int
     ): File {
-        val root = support.normalizeBaseUrl(
-            config.baseUrl.ifBlank { LipSyncProviderType.KLING_LIPSYNC.defaultBaseUrl }
-        ).removeSuffix("/v1")
+        val root = support.stripPathSuffix(
+            config.baseUrl.ifBlank { LipSyncProviderType.KLING_LIPSYNC.defaultBaseUrl },
+            "/v1"
+        )
         val endpoint = "$root/v1/videos/lip-sync"
         val headers = klingAuthHeaders(config)
 
@@ -91,11 +92,20 @@ class LipSyncService(
             if (!pollResp.isSuccessful) {
                 throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
             }
+            val pollCode = JsonPathExtractor.extractString(pollResp.parsedJson, "code").toIntOrNull() ?: 0
+            if (pollCode != 0) {
+                val errMsg = JsonPathExtractor.extractString(pollResp.parsedJson, "message")
+                    .ifBlank { "可灵对口型轮询错误码 $pollCode" }
+                throw AdapterException(pollResp.code, errMsg, pollResp.body)
+            }
             val status = JsonPathExtractor.firstNonBlank(
                 pollResp.parsedJson,
                 "data.task_status",
                 "task_status"
-            ).lowercase()
+            ).trim().lowercase()
+            if (status.isBlank()) {
+                throw AdapterException(pollResp.code, "可灵对口型状态查询返回缺少 data.task_status", pollResp.body)
+            }
 
             when (status) {
                 "succeed", "succeeded", "completed" -> {
@@ -110,7 +120,7 @@ class LipSyncService(
                     return downloadVideo(resultUrl, shotId)
                 }
 
-                "failed", "error" -> {
+                "failed", "error", "canceled", "cancelled" -> {
                     val errMsg = JsonPathExtractor.firstNonBlank(
                         pollResp.parsedJson,
                         "data.task_status_msg",
@@ -126,7 +136,7 @@ class LipSyncService(
                 }
             }
         }
-        throw AdapterException(0, "可灵对口型任务轮询超时: $taskId")
+        throw AdapterException(408, "可灵对口型任务轮询超时: $taskId")
     }
 
     private suspend fun applyMuseTalkCompat(
@@ -137,9 +147,10 @@ class LipSyncService(
         pollIntervalMs: Long,
         maxAttempts: Int
     ): File {
-        val root = support.normalizeBaseUrl(
-            config.baseUrl.ifBlank { LipSyncProviderType.MUSETALK_COMPAT.defaultBaseUrl }
-        ).removeSuffix("/v1")
+        val root = support.stripPathSuffix(
+            config.baseUrl.ifBlank { LipSyncProviderType.MUSETALK_COMPAT.defaultBaseUrl },
+            "/v1"
+        )
         val endpoint = "$root/v1/lip-sync"
         val headers = if (config.apiKey.isNotBlank()) {
             mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
@@ -190,16 +201,19 @@ class LipSyncService(
                 "data.status",
                 "task_status",
                 "data.task_status"
-            ).lowercase()
+            ).trim().lowercase()
             val resultUrl = JsonPathExtractor.firstNonBlank(
                 pollResp.parsedJson,
                 "video_url",
                 "data.video_url",
                 "output.video_url"
             )
+            if (status.isBlank() && resultUrl.isBlank()) {
+                throw AdapterException(pollResp.code, "MuseTalk 状态查询返回缺少 status 和 video_url", pollResp.body)
+            }
 
             when {
-                status in setOf("failed", "error") -> {
+                status in setOf("failed", "error", "canceled", "cancelled") -> {
                     val errMsg = JsonPathExtractor.firstNonBlank(
                         pollResp.parsedJson,
                         "error.message",
@@ -224,7 +238,7 @@ class LipSyncService(
                 }
             }
         }
-        throw AdapterException(0, "MuseTalk 对口型任务轮询超时: $taskId")
+        throw AdapterException(408, "MuseTalk 对口型任务轮询超时: $taskId")
     }
 
     private fun klingAuthHeaders(config: LipSyncModelConfig): Map<String, String> {
@@ -250,25 +264,40 @@ class LipSyncService(
             outputDir.mkdirs()
         }
         val targetFile = File(outputDir, "lipsync_${shotId}.mp4")
+        val tmpFile = File(outputDir, "lipsync_${shotId}_${System.currentTimeMillis()}.tmp")
         val request = Request.Builder().url(videoUrl).get().build()
-        support.httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val errBody = response.body?.string().orEmpty()
-                throw AdapterException(
-                    httpCode = response.code,
-                    message = "对口型视频下载失败 HTTP ${response.code}",
-                    rawBody = errBody
-                )
+        try {
+            support.executeCancellable(request) { response ->
+                if (!response.isSuccessful) {
+                    val errBody = response.body?.string().orEmpty()
+                    throw AdapterException(
+                        httpCode = response.code,
+                        message = "对口型视频下载失败 HTTP ${response.code}",
+                        rawBody = errBody
+                    )
+                }
+                val body = response.body
+                    ?: throw AdapterException(response.code, "对口型视频下载响应体为空")
+                FileOutputStream(tmpFile).use { fos ->
+                    body.byteStream().use { input ->
+                        input.copyTo(fos)
+                    }
+                }
             }
-            val body = response.body
-                ?: throw AdapterException(response.code, "对口型视频下载响应体为空")
-            FileOutputStream(targetFile).use { fos ->
-                body.byteStream().copyTo(fos)
+            if (!tmpFile.exists() || tmpFile.length() == 0L) {
+                throw AdapterException(200, "下载的对口型视频文件为空")
             }
+            if (targetFile.exists() && !targetFile.delete()) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            } else if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            targetFile
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw t
         }
-        if (targetFile.length() == 0L) {
-            throw AdapterException(200, "下载的对口型视频文件为空")
-        }
-        targetFile
     }
 }

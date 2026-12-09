@@ -18,6 +18,9 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -25,11 +28,13 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class KeystoreCryptoAndCoordinatorTest {
@@ -134,5 +139,121 @@ class KeystoreCryptoAndCoordinatorTest {
         assertEquals(ShotStatus.COMPLETED, updated.status)
         assertTrue(File(updated.localVideoPath).exists())
         assertEquals("FAKE_MP4_BYTES_0001", File(updated.localVideoPath).readText())
+    }
+
+    @Test
+    fun `coordinator fails with clear message when succeeded task has empty videoUrl`() = runTest {
+        val dao = db.dramaDao()
+        val configStore = SecureConfigStore(context)
+        val shotsDir = File(context.cacheDir, "test_shots_empty_url").apply { mkdirs() }
+        val httpClient = OkHttpClient()
+        val support = HttpAdapterSupport(httpClient)
+        val registry = VideoModelAdapterRegistry(
+            listOf(
+                VolcengineSeedanceAdapter(support),
+                KlingVideoAdapter(support),
+                MiniMaxHailuoAdapter(support),
+                DashScopeWanxAdapter(support),
+                RunwayVideoAdapter(support),
+                CustomRestVideoAdapter(support),
+                LocalDemoVideoAdapter(LocalDramaVideoSynthesizer(), shotsDir)
+            )
+        )
+        configStore.saveProviderConfig(
+            VideoModelConfig(
+                providerType = VideoProviderType.SEEDANCE,
+                baseUrl = server.url("/api/v3").toString(),
+                modelName = "doubao-seedance-test",
+                apiKey = "test_api_key",
+                pollIntervalMs = 50L
+            )
+        )
+        val proj = DramaProject(id = "p_empty", title = "空URL测试", genre = DramaGenre.AI_COMIC, logline = "测试", defaultProviderId = "seedance")
+        val ep = Episode("e_empty", "p_empty", 1, "第1集", "开篇")
+        val shot = StoryboardShot(
+            id = "sh_empty",
+            episodeId = "e_empty",
+            projectId = "p_empty",
+            shotIndex = 1,
+            visualPrompt = "测试镜头",
+            providerId = "seedance"
+        )
+        dao.upsertProject(proj.toEntity())
+        dao.upsertEpisode(ep.toEntity())
+        dao.upsertShot(shot.toEntity())
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"task_no_url"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"task_no_url","status":"succeeded","content":{}}"""))
+
+        val coordinator = VideoGenerationCoordinator(dao, configStore, registry, httpClient, shotsDir)
+        val res = coordinator.generateShot("sh_empty")
+        assertTrue(res.isFailure)
+        val persisted = dao.getShot("sh_empty")!!
+        assertEquals(ShotStatus.FAILED.name, persisted.statusName)
+        assertTrue(persisted.errorMessage.contains("未返回视频下载地址"))
+    }
+
+    @Test
+    fun `coordinator restores DRAFT status when cancelled during SUBMITTING`() = runTest {
+        val dao = db.dramaDao()
+        val configStore = SecureConfigStore(context)
+        val shotsDir = File(context.cacheDir, "test_shots_cancel").apply { mkdirs() }
+        val httpClient = OkHttpClient()
+        val support = HttpAdapterSupport(httpClient)
+        val registry = VideoModelAdapterRegistry(
+            listOf(
+                VolcengineSeedanceAdapter(support),
+                KlingVideoAdapter(support),
+                MiniMaxHailuoAdapter(support),
+                DashScopeWanxAdapter(support),
+                RunwayVideoAdapter(support),
+                CustomRestVideoAdapter(support),
+                LocalDemoVideoAdapter(LocalDramaVideoSynthesizer(), shotsDir)
+            )
+        )
+        configStore.saveProviderConfig(
+            VideoModelConfig(
+                providerType = VideoProviderType.SEEDANCE,
+                baseUrl = server.url("/api/v3").toString(),
+                modelName = "doubao-seedance-test",
+                apiKey = "test_api_key",
+                pollIntervalMs = 50L
+            )
+        )
+        val proj = DramaProject(id = "p_cancel", title = "取消测试", genre = DramaGenre.AI_COMIC, logline = "测试", defaultProviderId = "seedance")
+        val ep = Episode("e_cancel", "p_cancel", 1, "第1集", "开篇")
+        val shot = StoryboardShot(
+            id = "sh_cancel",
+            episodeId = "e_cancel",
+            projectId = "p_cancel",
+            shotIndex = 1,
+            visualPrompt = "测试取消",
+            providerId = "seedance",
+            status = ShotStatus.DRAFT
+        )
+        dao.upsertProject(proj.toEntity())
+        dao.upsertEpisode(ep.toEntity())
+        dao.upsertShot(shot.toEntity())
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBodyDelay(5, TimeUnit.SECONDS)
+                .setBody("""{"id":"task_slow"}""")
+        )
+
+        val coordinator = VideoGenerationCoordinator(dao, configStore, registry, httpClient, shotsDir)
+        val job = async { coordinator.generateShot("sh_cancel") }
+        delay(50)
+        job.cancel()
+        try {
+            job.await()
+            fail("Expected CancellationException")
+        } catch (_: CancellationException) {
+            // Expected
+        }
+
+        val persisted = dao.getShot("sh_cancel")!!
+        assertEquals(ShotStatus.DRAFT.name, persisted.statusName)
     }
 }

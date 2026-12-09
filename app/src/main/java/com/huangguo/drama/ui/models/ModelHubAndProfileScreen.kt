@@ -69,6 +69,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,6 +107,7 @@ fun ModelHubAndProfileScreen(
 
     var editingProvider by remember { mutableStateOf<VideoModelConfig?>(null) }
     var testNotice by remember { mutableStateOf<String?>(null) }
+    var testingProviders by remember { mutableStateOf(emptySet<String>()) }
 
     Column(
         modifier = modifier
@@ -150,10 +152,12 @@ fun ModelHubAndProfileScreen(
             containerColor = HuangguoColors.SurfaceDark,
             contentColor = HuangguoColors.MangoGold,
             indicator = { positions ->
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
-                    color = HuangguoColors.MangoGold
-                )
+                if (selectedTab < positions.size) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
+                        color = HuangguoColors.MangoGold
+                    )
+                }
             }
         ) {
             tabs.forEachIndexed { idx, label ->
@@ -284,19 +288,31 @@ fun ModelHubAndProfileScreen(
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text("配置 Key / 模型", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
+                            val isTesting = cfg.providerType.id in testingProviders
                             Text(
-                                text = "测试连通",
-                                color = HuangguoColors.SkyProcessing,
+                                text = if (isTesting) "测试中..." else "测试连通",
+                                color = if (isTesting) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF0C2B42))
-                                    .clickable {
-                                        scope.launch {
-                                            testNotice = "正在测试 ${cfg.providerType.shortBadge}..."
-                                            val res = onTestProvider(cfg)
-                                            testNotice = "${cfg.providerType.shortBadge}：${res.message}"
+                                    .background(if (isTesting) HuangguoColors.SurfaceElevated else Color(0xFF0C2B42))
+                                    .clickable(enabled = !isTesting) {
+                                        if (cfg.providerType.id !in testingProviders) {
+                                            scope.launch {
+                                                testingProviders = testingProviders + cfg.providerType.id
+                                                testNotice = "正在测试 ${cfg.providerType.shortBadge}..."
+                                                try {
+                                                    val res = onTestProvider(cfg)
+                                                    testNotice = "${cfg.providerType.shortBadge}：${res.message}"
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    testNotice = "${cfg.providerType.shortBadge} 测试异常：${e.message ?: "连接失败"}"
+                                                } finally {
+                                                    testingProviders = testingProviders - cfg.providerType.id
+                                                }
+                                            }
                                         }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -325,14 +341,9 @@ fun ModelHubAndProfileScreen(
                     onSaveTtsConfig(it)
                     testNotice = "分角色配音 TTS 配置已保存"
                 },
-                onSaveLipSync = {
-                    onSaveLipSyncConfig(it)
-                    testNotice = "对口型服务配置已保存"
-                },
-                onSaveImageHost = {
-                    onSaveImageHostConfig(it)
-                    testNotice = "图床上传网关配置已保存"
-                },
+                onSaveLipSync = onSaveLipSyncConfig,
+                onSaveImageHost = onSaveImageHostConfig,
+                onNotice = { testNotice = it },
                 onClearLogs = onClearLogs
             )
 
@@ -374,6 +385,7 @@ private fun LlmAndLogsTab(
     onSaveTts: (TtsModelConfig) -> Unit,
     onSaveLipSync: (LipSyncModelConfig) -> Unit,
     onSaveImageHost: (ImageHostConfig) -> Unit,
+    onNotice: (String) -> Unit,
     onClearLogs: () -> Unit
 ) {
     var baseUrl by remember(llmConfig) { mutableStateOf(llmConfig.baseUrl) }
@@ -425,7 +437,17 @@ private fun LlmAndLogsTab(
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key (未填则自动用本地爽剧节拍引擎)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = hubFieldColors(), modifier = Modifier.fillMaxWidth())
                 MangoGradientButton(
                     text = "保存编剧大模型配置",
-                    onClick = { onSaveLlm(llmConfig.copy(baseUrl = baseUrl.trim(), modelName = modelName.trim(), apiKey = apiKey.trim())) },
+                    onClick = {
+                        val trimmedUrl = baseUrl.trim()
+                        val trimmedModel = modelName.trim()
+                        if (trimmedUrl.isNotBlank() && !isValidHttpUrl(trimmedUrl)) {
+                            onNotice("编剧模型 Base URL 必须以 http:// 或 https:// 开头")
+                        } else if (apiKey.trim().isNotBlank() && (trimmedUrl.isBlank() || trimmedModel.isBlank())) {
+                            onNotice("填写 API Key 时必须同时填写 Base URL 和 Model ID")
+                        } else {
+                            onSaveLlm(llmConfig.copy(baseUrl = trimmedUrl, modelName = trimmedModel, apiKey = apiKey.trim()))
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -473,7 +495,17 @@ private fun LlmAndLogsTab(
                 }
                 MangoGradientButton(
                     text = "保存文生图配置",
-                    onClick = { onSaveImage(imageConfig.copy(providerType = imgProvider, baseUrl = imgBaseUrl.trim(), modelName = imgModel.trim(), apiKey = imgKey.trim())) },
+                    onClick = {
+                        val trimmedUrl = imgBaseUrl.trim()
+                        val trimmedModel = imgModel.trim()
+                        if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && !isValidHttpUrl(trimmedUrl)) {
+                            onNotice("文生图 Base URL 必须以 http:// 或 https:// 开头")
+                        } else if (imgProvider != ImageProviderType.LOCAL_KEYFRAME && trimmedModel.isBlank()) {
+                            onNotice("文生图 Model ID 不能为空")
+                        } else {
+                            onSaveImage(imageConfig.copy(providerType = imgProvider, baseUrl = trimmedUrl, modelName = trimmedModel, apiKey = imgKey.trim()))
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -522,7 +554,17 @@ private fun LlmAndLogsTab(
                 }
                 MangoGradientButton(
                     text = "保存配音 TTS 配置",
-                    onClick = { onSaveTts(ttsConfig.copy(providerType = ttsProvider, baseUrl = ttsBaseUrl.trim(), modelName = ttsModel.trim(), apiKey = ttsKey.trim(), defaultVoiceId = ttsVoice.trim())) },
+                    onClick = {
+                        val trimmedUrl = ttsBaseUrl.trim()
+                        val trimmedModel = ttsModel.trim()
+                        if (ttsProvider != TtsProviderType.LOCAL_SYNTH_TTS && !isValidHttpUrl(trimmedUrl)) {
+                            onNotice("TTS Base URL 必须以 http:// 或 https:// 开头")
+                        } else if (ttsProvider != TtsProviderType.LOCAL_SYNTH_TTS && trimmedModel.isBlank()) {
+                            onNotice("TTS Model 不能为空")
+                        } else {
+                            onSaveTts(ttsConfig.copy(providerType = ttsProvider, baseUrl = trimmedUrl, modelName = trimmedModel, apiKey = ttsKey.trim(), defaultVoiceId = ttsVoice.trim()))
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -571,8 +613,17 @@ private fun LlmAndLogsTab(
                 MangoGradientButton(
                     text = "保存对口型与图床配置",
                     onClick = {
-                        onSaveLipSync(lipSyncConfig.copy(providerType = lipProvider, baseUrl = lipBaseUrl.trim(), apiKey = lipKey.trim()))
-                        onSaveImageHost(imageHostConfig.copy(uploadUrl = hostUploadUrl.trim(), apiKey = hostKey.trim()))
+                        val trimmedLipUrl = lipBaseUrl.trim()
+                        val trimmedHostUrl = hostUploadUrl.trim()
+                        if (lipProvider != LipSyncProviderType.DISABLED && !isValidHttpUrl(trimmedLipUrl)) {
+                            onNotice("对口型 Base URL 必须以 http:// 或 https:// 开头")
+                        } else if (trimmedHostUrl.isNotBlank() && !isValidHttpUrl(trimmedHostUrl)) {
+                            onNotice("图床上传 URL 必须以 http:// 或 https:// 开头")
+                        } else {
+                            onSaveLipSync(lipSyncConfig.copy(providerType = lipProvider, baseUrl = trimmedLipUrl, apiKey = lipKey.trim()))
+                            onSaveImageHost(imageHostConfig.copy(uploadUrl = trimmedHostUrl, apiKey = hostKey.trim()))
+                            onNotice("对口型与图床配置已保存")
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -673,16 +724,22 @@ private fun FollowedAndHistoryTab(
             }
         }
 
+        val validHistory = watchHistory.filter { it.dramaId in dramaMap }
         item {
             Spacer(modifier = Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(HuangguoIcons.History, contentDescription = null, tint = HuangguoColors.SkyProcessing, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("最近观看记录 (${watchHistory.size})", color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("最近观看记录 (${validHistory.size})", color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        items(watchHistory, key = { "hist_${it.dramaId}" }) { hist ->
+        if (validHistory.isEmpty()) {
+            item(key = "empty_history") {
+                Text("暂无观看记录，去「剧场」刷一集短剧吧！", color = HuangguoColors.TextMuted, fontSize = 12.sp)
+            }
+        } else {
+        items(validHistory, key = { "hist_${it.dramaId}" }) { hist ->
             val drama = dramaMap[hist.dramaId]
             if (drama != null) {
                 Row(
@@ -703,6 +760,7 @@ private fun FollowedAndHistoryTab(
                 }
             }
         }
+        }
     }
 }
 
@@ -712,19 +770,21 @@ private fun ProviderEditDialog(
     onDismiss: () -> Unit,
     onSave: (VideoModelConfig) -> Unit
 ) {
-    var baseUrl by remember { mutableStateOf(config.baseUrl) }
-    var modelName by remember { mutableStateOf(config.modelName) }
-    var apiKey by remember { mutableStateOf(config.apiKey) }
-    var secondaryKey by remember { mutableStateOf(config.secondaryKey) }
-    var resolution by remember { mutableStateOf(config.defaultResolution) }
-    var showSecret by remember { mutableStateOf(false) }
+    val providerKey = config.providerType.id
+    var baseUrl by remember(providerKey) { mutableStateOf(config.baseUrl) }
+    var modelName by remember(providerKey) { mutableStateOf(config.modelName) }
+    var apiKey by remember(providerKey) { mutableStateOf(config.apiKey) }
+    var secondaryKey by remember(providerKey) { mutableStateOf(config.secondaryKey) }
+    var resolution by remember(providerKey) { mutableStateOf(config.defaultResolution) }
+    var showSecret by remember(providerKey) { mutableStateOf(false) }
+    var validationError by remember(providerKey) { mutableStateOf<String?>(null) }
 
-    var submitPath by remember { mutableStateOf(config.customTemplate.submitPath) }
-    var pollPath by remember { mutableStateOf(config.customTemplate.pollPathTemplate) }
-    var bodyTemplate by remember { mutableStateOf(config.customTemplate.requestBodyTemplate) }
-    var taskIdPath by remember { mutableStateOf(config.customTemplate.taskIdPath) }
-    var statusPath by remember { mutableStateOf(config.customTemplate.statusPath) }
-    var videoUrlPath by remember { mutableStateOf(config.customTemplate.videoUrlPath) }
+    var submitPath by remember(providerKey) { mutableStateOf(config.customTemplate.submitPath) }
+    var pollPath by remember(providerKey) { mutableStateOf(config.customTemplate.pollPathTemplate) }
+    var bodyTemplate by remember(providerKey) { mutableStateOf(config.customTemplate.requestBodyTemplate) }
+    var taskIdPath by remember(providerKey) { mutableStateOf(config.customTemplate.taskIdPath) }
+    var statusPath by remember(providerKey) { mutableStateOf(config.customTemplate.statusPath) }
+    var videoUrlPath by remember(providerKey) { mutableStateOf(config.customTemplate.videoUrlPath) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -798,27 +858,53 @@ private fun ProviderEditDialog(
                     OutlinedTextField(value = statusPath, onValueChange = { statusPath = it }, label = { Text("Status JSON路径") }, singleLine = true, colors = hubFieldColors())
                     OutlinedTextField(value = videoUrlPath, onValueChange = { videoUrlPath = it }, label = { Text("VideoUrl JSON路径") }, singleLine = true, colors = hubFieldColors())
                 }
+                if (!validationError.isNullOrBlank()) {
+                    Text(
+                        text = validationError.orEmpty(),
+                        color = HuangguoColors.CrimsonHot,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                onSave(
-                    config.copy(
-                        baseUrl = baseUrl.trim(),
-                        modelName = modelName.trim(),
-                        apiKey = apiKey.trim(),
-                        secondaryKey = secondaryKey.trim(),
-                        defaultResolution = resolution,
-                        customTemplate = config.customTemplate.copy(
-                            submitPath = submitPath.trim(),
-                            pollPathTemplate = pollPath.trim(),
-                            requestBodyTemplate = bodyTemplate,
-                            taskIdPath = taskIdPath.trim(),
-                            statusPath = statusPath.trim(),
-                            videoUrlPath = videoUrlPath.trim()
+                val trimmedUrl = baseUrl.trim()
+                val trimmedModel = modelName.trim()
+                val isRemote = config.providerType != VideoProviderType.LOCAL_DEMO
+                when {
+                    isRemote && !isValidHttpUrl(trimmedUrl) -> {
+                        validationError = "API Base URL 必须以 http:// 或 https:// 开头"
+                    }
+                    isRemote && trimmedModel.isBlank() -> {
+                        validationError = "模型名称 / 接入点 ID 不能为空"
+                    }
+                    config.providerType == VideoProviderType.CUSTOM_REST &&
+                        (submitPath.isBlank() || pollPath.isBlank() || bodyTemplate.isBlank()) -> {
+                        validationError = "自定义网关的提交路径、轮询路径和请求模板不能为空"
+                    }
+                    else -> {
+                        validationError = null
+                        onSave(
+                            config.copy(
+                                baseUrl = trimmedUrl,
+                                modelName = trimmedModel,
+                                apiKey = apiKey.trim(),
+                                secondaryKey = secondaryKey.trim(),
+                                defaultResolution = resolution,
+                                customTemplate = config.customTemplate.copy(
+                                    submitPath = submitPath.trim(),
+                                    pollPathTemplate = pollPath.trim(),
+                                    requestBodyTemplate = bodyTemplate,
+                                    taskIdPath = taskIdPath.trim(),
+                                    statusPath = statusPath.trim(),
+                                    videoUrlPath = videoUrlPath.trim()
+                                )
+                            )
                         )
-                    )
-                )
+                    }
+                }
             }) {
                 Text("保存配置", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
             }
@@ -839,3 +925,12 @@ private fun hubFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = HuangguoColors.TextPrimary,
     cursorColor = HuangguoColors.MangoGold
 )
+
+internal fun isValidHttpUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+        return false
+    }
+    val afterScheme = trimmed.substringAfter("://")
+    return afterScheme.isNotBlank() && !afterScheme.startsWith("/") && !afterScheme.contains(" ")
+}

@@ -6,11 +6,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 object JsonPathExtractor {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val placeholderRegex = Regex("\\{\\{([a-zA-Z0-9_]+)\\}\\}")
 
     fun parseOrNull(raw: String): JsonElement? =
         runCatching { json.parseToJsonElement(raw) }.getOrNull()
@@ -21,12 +21,23 @@ object JsonPathExtractor {
      * - "data.task_id"
      * - "data.task_result.videos[0].url"
      * - "output[0]"
+     * - "$.data.url"
      */
     fun extractString(root: JsonElement?, path: String): String {
         if (root == null || path.isBlank()) return ""
+        var normalized = path.trim()
+        if (normalized.startsWith("$.")) {
+            normalized = normalized.removePrefix("$.")
+        } else if (normalized.startsWith("$[")) {
+            normalized = normalized.removePrefix("$")
+        }
+        if (normalized.isBlank()) return ""
+
         var current: JsonElement? = root
-        val segments = path.trim().split(".")
-        for (segment in segments) {
+        val segments = normalized.split(".")
+        for (rawSegment in segments) {
+            val segment = rawSegment.trim()
+            if (segment.isEmpty()) return ""
             if (current == null) return ""
             val bracketIdx = segment.indexOf('[')
             if (bracketIdx >= 0 && segment.endsWith(']')) {
@@ -49,15 +60,15 @@ object JsonPathExtractor {
     }
 
     /**
-     * Safely interpolates {{key}} placeholders into JSON templates.
-     * Escapes quotes, backslashes, and newlines inside values.
+     * Safely interpolates {{key}} placeholders into JSON templates in a single pass.
+     * Escapes quotes, backslashes, newlines, and control characters inside values.
      */
     fun renderTemplate(template: String, variables: Map<String, String>): String {
-        var result = template
-        for ((key, value) in variables) {
-            result = result.replace("{{$key}}", escapeJsonStringContent(value))
+        return placeholderRegex.replace(template) { match ->
+            val key = match.groupValues[1]
+            val value = variables[key]
+            if (value != null) escapeJsonStringContent(value) else match.value
         }
-        return result
     }
 
     fun escapeJsonStringContent(value: String): String {
@@ -66,10 +77,16 @@ object JsonPathExtractor {
             when (ch) {
                 '\\' -> sb.append("\\\\")
                 '"' -> sb.append("\\\"")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
                 '\n' -> sb.append("\\n")
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
-                else -> sb.append(ch)
+                else -> if (ch.code < 0x20) {
+                    sb.append(String.format("\\u%04x", ch.code))
+                } else {
+                    sb.append(ch)
+                }
             }
         }
         return sb.toString()

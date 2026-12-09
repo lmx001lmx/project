@@ -20,25 +20,23 @@ class AndroidKeystoreCipher(
     private val allowPlaintextFallback: Boolean = isRobolectricTestEnv()
 ) : SecretCipher {
 
+    private val keyLock = Any()
+
     override fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
-        return runCatching {
-            val secretKey = getOrCreateKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-            val iv = cipher.iv
-            val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(iv.size + encrypted.size)
-            System.arraycopy(iv, 0, combined, 0, iv.size)
-            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-            PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse { err ->
-            if (allowPlaintextFallback) {
-                // Fallback strictly for headless JVM/Robolectric unit test environments without AndroidKeyStore
-                PREFIX_PLAIN + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            } else {
-                throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝明文落盘", err)
-            }
+        val primaryAttempt = runCatching { encryptWithKeystore(plainText, forceRegenerateKey = false) }
+        if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
+
+        // If KeyStore entry was corrupted/invalidated (e.g., lock screen/backup restore), try one clean reset
+        val retryAttempt = runCatching { encryptWithKeystore(plainText, forceRegenerateKey = true) }
+        if (retryAttempt.isSuccess) return retryAttempt.getOrThrow()
+
+        val err = retryAttempt.exceptionOrNull() ?: primaryAttempt.exceptionOrNull()
+        return if (allowPlaintextFallback) {
+            // Fallback strictly for headless JVM/Robolectric unit test environments without AndroidKeyStore
+            PREFIX_PLAIN + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        } else {
+            throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝明文落盘", err)
         }
     }
 
@@ -47,6 +45,7 @@ class AndroidKeystoreCipher(
         return when {
             cipherText.startsWith(PREFIX_ENC) -> runCatching {
                 val payload = Base64.decode(cipherText.removePrefix(PREFIX_ENC), Base64.NO_WRAP)
+                if (payload.size <= IV_SIZE) return ""
                 val iv = payload.copyOfRange(0, IV_SIZE)
                 val encrypted = payload.copyOfRange(IV_SIZE, payload.size)
                 val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -54,20 +53,48 @@ class AndroidKeystoreCipher(
                 String(cipher.doFinal(encrypted), Charsets.UTF_8)
             }.getOrDefault("")
 
-            cipherText.startsWith(PREFIX_PLAIN) -> runCatching {
-                val bytes = Base64.decode(cipherText.removePrefix(PREFIX_PLAIN), Base64.NO_WRAP)
-                String(bytes, Charsets.UTF_8)
-            }.getOrDefault("")
+            cipherText.startsWith(PREFIX_PLAIN) -> {
+                if (!allowPlaintextFallback) return ""
+                runCatching {
+                    val bytes = Base64.decode(cipherText.removePrefix(PREFIX_PLAIN), Base64.NO_WRAP)
+                    String(bytes, Charsets.UTF_8)
+                }.getOrDefault("")
+            }
 
             else -> cipherText
         }
     }
 
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return existing
+    private fun encryptWithKeystore(plainText: String, forceRegenerateKey: Boolean): String {
+        val secretKey = if (forceRegenerateKey) regenerateKey() else getOrCreateKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + encrypted.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+        return PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
 
+    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = runCatching { keyStore.getKey(keyAlias, null) as? SecretKey }.getOrNull()
+        if (existing != null) return existing
+        generateKeyLocked()
+    }
+
+    private fun regenerateKey(): SecretKey = synchronized(keyLock) {
+        runCatching {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (keyStore.containsAlias(keyAlias)) {
+                keyStore.deleteEntry(keyAlias)
+            }
+        }
+        generateKeyLocked()
+    }
+
+    private fun generateKeyLocked(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             keyAlias,

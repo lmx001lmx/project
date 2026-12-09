@@ -14,6 +14,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -127,6 +128,48 @@ class TtsAndLipSyncServiceTest {
         assertTrue(reqBody.contains("\"text\":\"这一局，我赢定了。\""))
         assertTrue(reqBody.contains("\"reference_id\":\"ref_voice_female_01\""))
         assertTrue(reqBody.contains("\"format\":\"mp3\""))
+    }
+
+    @Test
+    fun `fish speech tts avoids duplicate v1 segment when baseUrl ends with v1`() = runTest {
+        val fakeMp3 = byteArrayOf(0x49, 0x44, 0x33, 0x04)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "audio/mpeg")
+                .setBody(Buffer().write(fakeMp3))
+        )
+
+        val service = CloudTtsService(httpClient, tempDir)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.FISH_SPEECH,
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "fish-key"
+        )
+
+        service.synthesizeDialogue(config, "测试去重", "voice_1", "fish_v1")
+        val recorded = server.takeRequest()
+        assertEquals("/v1/tts", recorded.path)
+    }
+
+    @Test
+    fun `cloud tts cleans up temp file when remote response body is empty`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(""))
+
+        val service = CloudTtsService(httpClient, tempDir)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.OPENAI_COMPAT_TTS,
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "sk-test"
+        )
+
+        try {
+            service.synthesizeDialogue(config, "空音频测试", "alloy", "empty_tts")
+            fail("Expected AdapterException on empty audio body")
+        } catch (_: AdapterException) {
+            assertFalse(File(tempDir, "empty_tts.mp3").exists())
+            assertFalse(File(tempDir, "empty_tts.mp3.tmp").exists())
+        }
     }
 
     @Test
@@ -254,6 +297,72 @@ class TtsAndLipSyncServiceTest {
         assertEquals("/v1/videos/lip-sync/ls_kling_42", poll2.path)
         val downloadReq = server.takeRequest()
         assertEquals("/downloads/kling_synced.mp4", downloadReq.path)
+    }
+
+    @Test
+    fun `kling lipsync fails fast on non-zero business error code during polling`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"code":0,"data":{"task_id":"ls_err_1"}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"code":1001,"message":"quota exceeded"}"""
+            )
+        )
+
+        val service = LipSyncService(support, tempDir)
+        val config = LipSyncModelConfig(
+            providerType = LipSyncProviderType.KLING_LIPSYNC,
+            baseUrl = server.url("").toString(),
+            apiKey = "ak_lip_test",
+            secondaryKey = "sk_lip_secret"
+        )
+
+        try {
+            service.applyLipSync(
+                config = config,
+                videoUrl = "https://cdn.example.com/raw.mp4",
+                audioUrl = "https://cdn.example.com/audio.mp3",
+                shotId = "shot_err",
+                pollIntervalMs = 1L,
+                maxAttempts = 5
+            )
+            fail("Expected AdapterException on non-zero poll code")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("quota exceeded"))
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `musetalk compat cleans up temp file when downloaded video is empty`() = runTest {
+        val directUrl = server.url("/media/empty.mp4").toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"video_url":"$directUrl"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(""))
+
+        val service = LipSyncService(support, tempDir)
+        val config = LipSyncModelConfig(
+            providerType = LipSyncProviderType.MUSETALK_COMPAT,
+            baseUrl = server.url("").toString(),
+            apiKey = "muse-token"
+        )
+
+        try {
+            service.applyLipSync(
+                config = config,
+                videoUrl = "https://cdn.example.com/shot.mp4",
+                audioUrl = "https://cdn.example.com/shot.wav",
+                shotId = "shot_empty_dl",
+                pollIntervalMs = 1L,
+                maxAttempts = 2
+            )
+            fail("Expected AdapterException on empty downloaded video")
+        } catch (_: AdapterException) {
+            assertFalse(File(tempDir, "lipsync_shot_empty_dl.mp4").exists())
+            assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+        }
     }
 
     @Test
