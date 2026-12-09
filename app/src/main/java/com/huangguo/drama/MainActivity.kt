@@ -78,8 +78,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         val app = application as HuangguoApp
         setContent {
@@ -204,6 +204,7 @@ fun HuangguoRootApp(
             if (showBottomBar) {
                 HuangguoBottomBar(
                     currentRoute = currentRoute,
+                    runningQueueCount = queueTasks.count { it.isRunning },
                     onSelectTab = { navigateTopTab(it.route) }
                 )
             }
@@ -542,50 +543,71 @@ fun HuangguoRootApp(
 @Composable
 private fun HuangguoBottomBar(
     currentRoute: String?,
+    runningQueueCount: Int = 0,
     onSelectTab: (TopTab) -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xF00A0B0F))
-            .border(width = 0.5.dp, color = HuangguoColors.BorderSubtle)
-            .navigationBarsPadding()
-            .padding(vertical = 6.dp, horizontal = 8.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically
+            .background(Color(0xFAFFFFFF))
     ) {
-        TopTab.entries.forEach { tab ->
-            val selected = currentRoute == tab.route
-            Column(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = if (selected) {
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x28FFB800))
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                    } else {
-                        Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                    }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(HuangguoColors.BorderSubtle)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(vertical = 7.dp, horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TopTab.entries.forEach { tab ->
+                val selected = currentRoute == tab.route
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectTab(tab) }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
-                        modifier = Modifier.size(22.dp)
+                    Box(
+                        modifier = if (selected) {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(HuangguoColors.AccentSoftBg)
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                        } else {
+                            Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        if (tab == TopTab.QUEUE && runningQueueCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(HuangguoColors.MangoGold)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
-                Text(
-                    text = tab.label,
-                    color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                )
             }
         }
     }

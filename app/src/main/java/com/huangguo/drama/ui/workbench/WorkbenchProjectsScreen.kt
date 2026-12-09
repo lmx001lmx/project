@@ -206,7 +206,7 @@ fun WorkbenchProjectsScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF281E06))
+                                    .background(HuangguoColors.AccentSoftBg)
                                     .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             )
@@ -249,7 +249,7 @@ fun WorkbenchProjectsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                tint = Color(0xFF1A1000),
+                                tint = Color.White,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -346,7 +346,7 @@ fun WorkbenchProjectsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF201A07))
+                            .background(HuangguoColors.AccentSoftBg)
                             .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -420,7 +420,7 @@ fun WorkbenchProjectsScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF281E06))
+                                    .background(HuangguoColors.AccentSoftBg)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                             Spacer(modifier = Modifier.height(6.dp))
@@ -546,7 +546,7 @@ fun WorkbenchProjectsScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF281E06))
+                                .background(HuangguoColors.AccentSoftBg)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                         if (proj.isPublishedToTheater) {
@@ -554,7 +554,7 @@ fun WorkbenchProjectsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF064E3B))
+                                    .background(HuangguoColors.SuccessSoftBg)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Icon(
@@ -663,7 +663,7 @@ fun WorkbenchProjectsScreen(
                             val selected = g == draftGenre
                             Text(
                                 text = g.label,
-                                color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
@@ -693,7 +693,7 @@ fun WorkbenchProjectsScreen(
                             val selected = p.id == draftProviderId
                             Text(
                                 text = p.shortBadge,
-                                color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
@@ -737,6 +737,8 @@ fun WorkbenchProjectsScreen(
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = HuangguoColors.MangoGold,
     unfocusedBorderColor = HuangguoColors.BorderSubtle,
+    focusedContainerColor = Color.White,
+    unfocusedContainerColor = HuangguoColors.InsetSurface,
     focusedLabelColor = HuangguoColors.MangoGold,
     unfocusedLabelColor = HuangguoColors.TextSecondary,
     focusedTextColor = HuangguoColors.TextPrimary,

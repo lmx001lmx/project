@@ -269,8 +269,10 @@ class WorkbenchPureModeAndQueueTest {
             }
         }
 
-        // Dedicated top-level tab for image generation & image host
-        composeRule.onNodeWithText("生图 & 图床").assertIsDisplayed().performClick()
+        // Top 6-engine readiness overview pill jumps straight to image generation tab
+        composeRule.onNodeWithText("生图").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("生图 & 图床").assertIsDisplayed()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("分镜文生图关键帧模型 (T2I → I2V)").assertIsDisplayed()

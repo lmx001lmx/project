@@ -285,7 +285,7 @@ fun ProjectStudioScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF281E06))
+                    .background(HuangguoColors.AccentSoftBg)
                     .clickable { onGoToModelHub() }
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
@@ -295,7 +295,7 @@ fun ProjectStudioScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF201A07))
+                    .background(HuangguoColors.AccentSoftBg)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1387,7 +1387,7 @@ private fun ScriptAndAiSplitTab(
                 if (isNovelMode) {
                     Text(
                         text = "网文拆解模式：将自动提取角色库、场景库、黄金 3 秒钩子与卡点断章，建议粘贴章节正文。",
-                        color = Color(0xFFFDE68A),
+                        color = HuangguoColors.WarningInk,
                         fontSize = 11.sp
                     )
                 }
@@ -1441,7 +1441,7 @@ private fun ScriptAndAiSplitTab(
                         Icon(
                             imageVector = HuangguoIcons.AutoAwesome,
                             contentDescription = null,
-                            tint = Color(0xFF1A1000),
+                            tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
                     },
@@ -1506,7 +1506,7 @@ private fun ScriptAndAiSplitTab(
                 if (ep.hookEnding.isNotBlank()) {
                     Text(
                         text = "卡点悬念：${ep.hookEnding}",
-                        color = Color(0xFFFDE68A),
+                        color = HuangguoColors.WarningInk,
                         fontSize = 11.sp
                     )
                 }
@@ -1619,7 +1619,7 @@ private fun CharacterAssetsTab(
                         Icon(
                             imageVector = HuangguoIcons.PersonAdd,
                             contentDescription = null,
-                            tint = Color(0xFF1A1000),
+                            tint = Color.White,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1682,7 +1682,7 @@ private fun CharacterAssetsTab(
                 ) {
                     Text(
                         text = char.name.take(1),
-                        color = Color(0xFF1A1000),
+                        color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -1705,7 +1705,7 @@ private fun CharacterAssetsTab(
                             fontSize = 10.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF281E06))
+                                .background(HuangguoColors.AccentSoftBg)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -1716,7 +1716,7 @@ private fun CharacterAssetsTab(
                     Text("服饰造型：${char.wardrobePrompt} · 音色ID：${char.voiceId}", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                     Text(
                         text = "本集着装/状态：${char.outfitState.ifBlank { "默认造型" }}",
-                        color = Color(0xFFFDE68A),
+                        color = HuangguoColors.WarningInk,
                         fontSize = 11.sp
                     )
                     Text(
@@ -2066,7 +2066,7 @@ private fun StoryboardPipelineTab(
                             Icon(
                                 imageVector = HuangguoIcons.AutoAwesome,
                                 contentDescription = null,
-                                tint = Color(0xFF1A1000),
+                                tint = Color.White,
                                 modifier = Modifier.size(17.dp)
                             )
                         },
@@ -2123,7 +2123,7 @@ private fun StoryboardPipelineTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF171923))
+                            .background(HuangguoColors.InsetSurface)
                             .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2139,7 +2139,7 @@ private fun StoryboardPipelineTab(
                             ) {
                                 Text(
                                     text = "预算预估：${costEstimate.shotCount}镜 / ${costEstimate.totalDurationSeconds}s · 约 ¥${String.format(Locale.US, "%.2f", costEstimate.estimatedCostCny)} · 预计 ${costEstimate.estimatedMinutes} 分钟",
-                                    color = Color(0xFFFDE68A),
+                                    color = HuangguoColors.WarningInk,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -2201,7 +2201,7 @@ private fun StoryboardPipelineTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF171923))
+                            .background(HuangguoColors.InsetSurface)
                             .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2246,7 +2246,7 @@ private fun StoryboardPipelineTab(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF281E06))
+                            .background(HuangguoColors.AccentSoftBg)
                             .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                             .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
                                 onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
@@ -2293,7 +2293,7 @@ private fun StoryboardPipelineTab(
                     if (enableAutoLipSync) {
                         Text(
                             text = "自动为近景/特写台词镜触发口型同步",
-                            color = Color(0xFFFDE68A),
+                            color = HuangguoColors.WarningInk,
                             fontSize = 11.sp,
                             modifier = Modifier.weight(1f)
                         )
@@ -2304,7 +2304,7 @@ private fun StoryboardPipelineTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (shots.isNotEmpty()) Color(0xFF0C2B42) else HuangguoColors.SurfaceElevated)
+                        .background(if (shots.isNotEmpty()) HuangguoColors.InfoSoftBg else HuangguoColors.SurfaceElevated)
                         .clickable(enabled = shots.isNotEmpty()) { onEnqueueBackgroundBatch(selectedEpisodeId) }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -2452,7 +2452,7 @@ private fun StoryboardPipelineTab(
                     ) {
                         Text(
                             text = shot.dialogue,
-                            color = Color(0xFFFDE68A),
+                            color = HuangguoColors.WarningInk,
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f)
                         )
@@ -2479,7 +2479,7 @@ private fun StoryboardPipelineTab(
                         Text(
                             text = if (ready) p.shortBadge else "${p.shortBadge}(未配Key)",
                             color = when {
-                                active -> Color(0xFF1A1000)
+                                active -> Color.White
                                 ready -> HuangguoColors.TextSecondary
                                 else -> HuangguoColors.TextMuted
                             },
@@ -2497,7 +2497,7 @@ private fun StoryboardPipelineTab(
                 if (shot.errorMessage.isNotBlank()) {
                     Text(
                         text = "提示：${shot.errorMessage}",
-                        color = Color(0xFFFCA5A5),
+                        color = HuangguoColors.ErrorInk,
                         fontSize = 11.sp
                     )
                 }
@@ -2712,7 +2712,7 @@ private fun StoryboardPipelineTab(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF064E3B))
+                                .background(HuangguoColors.SuccessSoftBg)
                                 .clickable { onPreviewShot(shot.localVideoPath) }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -2727,7 +2727,7 @@ private fun StoryboardPipelineTab(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isBusy) HuangguoColors.SurfaceElevated else Color(0xFF281E06))
+                            .background(if (isBusy) HuangguoColors.SurfaceElevated else HuangguoColors.AccentSoftBg)
                             .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             .clickable(enabled = !isBusy) { onGenerateShot(shot.id) }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -3188,7 +3188,7 @@ private fun AssembleAndPublishTab(
                             )
                         },
                         icon = {
-                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = Color(0xFF1A1000), modifier = Modifier.size(18.dp))
+                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -3239,7 +3239,7 @@ private fun AssembleAndPublishTab(
                             ) {
                                 Text(
                                     text = if (qaReport.passed) "质检通过" else "质检警告",
-                                    color = if (qaReport.passed) Color(0xFF042F1E) else Color(0xFF271700),
+                                    color = if (qaReport.passed) Color.White else Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
@@ -3266,7 +3266,7 @@ private fun AssembleAndPublishTab(
                             qaReport.issues.forEach { issue ->
                                 Text(
                                     text = "• $issue",
-                                    color = if (qaReport.passed) HuangguoColors.TextMuted else Color(0xFFFDE68A),
+                                    color = if (qaReport.passed) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
                                     fontSize = 11.sp
                                 )
                             }
@@ -3592,7 +3592,7 @@ private fun ChipButton(
         text = label,
         color = when {
             !enabled -> HuangguoColors.TextMuted
-            selected -> Color(0xFF1A1000)
+            selected -> Color.White
             else -> HuangguoColors.TextSecondary
         },
         fontSize = 11.sp,
@@ -3609,6 +3609,8 @@ private fun ChipButton(
 private fun studioFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = HuangguoColors.MangoGold,
     unfocusedBorderColor = HuangguoColors.BorderSubtle,
+    focusedContainerColor = Color.White,
+    unfocusedContainerColor = HuangguoColors.InsetSurface,
     focusedLabelColor = HuangguoColors.MangoGold,
     unfocusedLabelColor = HuangguoColors.TextSecondary,
     focusedTextColor = HuangguoColors.TextPrimary,

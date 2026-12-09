@@ -151,7 +151,7 @@ fun GenerationQueueScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF281E06))
+                            .background(HuangguoColors.AccentSoftBg)
                             .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             .clickable { onGoToModelHub() }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -321,7 +321,7 @@ fun GenerationQueueScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF331018))
+                                    .background(HuangguoColors.ErrorSoftBg)
                                     .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                                     .clickable { onCancelTask(task.id) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -422,7 +422,7 @@ fun GenerationQueueScreen(
                             val selected = selectedFilter == filter
                             Text(
                                 text = filter.label,
-                                color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier

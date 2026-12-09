@@ -85,7 +85,7 @@ fun MangoGradientButton(
         }
         Text(
             text = text,
-            color = if (enabled) Color(0xFF1A1000) else HuangguoColors.TextMuted,
+            color = if (enabled) Color.White else HuangguoColors.TextMuted,
             fontWeight = FontWeight.Bold,
             fontSize = 14.sp,
             maxLines = 1,
@@ -250,13 +250,13 @@ fun DramaPosterArtwork(
                         Icon(
                             imageVector = HuangguoIcons.AutoAwesome,
                             contentDescription = null,
-                            tint = Color(0xFF1A1000),
+                            tint = Color.White,
                             modifier = Modifier.size(11.dp)
                         )
                         Spacer(modifier = Modifier.width(2.dp))
                         Text(
                             text = "工作台新作",
-                            color = Color(0xFF1A1000),
+                            color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -328,7 +328,7 @@ fun DramaPosterArtwork(
                 )
                 Text(
                     text = ratingText,
-                    color = Color(0xFFFDE68A),
+                    color = HuangguoColors.WarningInk,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -359,13 +359,13 @@ fun DramaPosterArtwork(
 fun ShotStatusBadge(status: ShotStatus, progressPercent: Int) {
     val clampedProgress = progressPercent.coerceIn(0, 100)
     val (bg, fg, label) = when (status) {
-        ShotStatus.DRAFT -> Triple(Color(0xFF232838), HuangguoColors.TextSecondary, "待生成")
-        ShotStatus.QUEUED -> Triple(Color(0xFF1E293B), HuangguoColors.SkyProcessing, "排队中")
-        ShotStatus.SUBMITTING -> Triple(Color(0xFF0C4A6E), HuangguoColors.SkyProcessing, "提交任务")
-        ShotStatus.POLLING -> Triple(Color(0xFF0C4A6E), HuangguoColors.SkyProcessing, "渲染中 ${clampedProgress}%")
-        ShotStatus.DOWNLOADING -> Triple(Color(0xFF1E3A8A), HuangguoColors.SkyProcessing, "下载成片")
-        ShotStatus.COMPLETED -> Triple(Color(0xFF064E3B), HuangguoColors.EmeraldDone, "已成片")
-        ShotStatus.FAILED -> Triple(Color(0xFF7F1D1D), Color(0xFFFCA5A5), "失败")
+        ShotStatus.DRAFT -> Triple(HuangguoColors.SurfaceElevated, HuangguoColors.TextSecondary, "待生成")
+        ShotStatus.QUEUED -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "排队中")
+        ShotStatus.SUBMITTING -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "提交任务")
+        ShotStatus.POLLING -> Triple(HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing, "渲染中 ${clampedProgress}%")
+        ShotStatus.DOWNLOADING -> Triple(HuangguoColors.AccentSoftBg, HuangguoColors.MangoGold, "下载成片")
+        ShotStatus.COMPLETED -> Triple(HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone, "已成片")
+        ShotStatus.FAILED -> Triple(HuangguoColors.ErrorSoftBg, HuangguoColors.ErrorInk, "失败")
     }
     Text(
         text = label,

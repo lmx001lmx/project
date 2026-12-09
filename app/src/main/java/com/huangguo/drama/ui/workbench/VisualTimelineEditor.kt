@@ -194,7 +194,7 @@ fun VisualTimelineCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF1F1908))
+                        .background(HuangguoColors.AccentSoftBg)
                         .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 )
@@ -254,11 +254,11 @@ fun VisualTimelineCard(
             ) {
                 TrackHeaderCell(code = "V1", subtitle = "视频", accent = HuangguoColors.MangoGold, height = 56.dp)
                 TrackHeaderCell(code = "A1", subtitle = "配音", accent = HuangguoColors.SkyProcessing, height = 36.dp)
-                TrackHeaderCell(code = "T1", subtitle = "字幕", accent = Color(0xFFFDE68A), height = 32.dp)
+                TrackHeaderCell(code = "T1", subtitle = "字幕", accent = Color(0xFFD97706), height = 32.dp)
                 TrackHeaderCell(
                     code = "FX",
                     subtitle = if (hasBgm) "效/乐" else "音效",
-                    accent = Color(0xFFC084FC),
+                    accent = Color(0xFF7C3AED),
                     height = if (hasBgm) 52.dp else 28.dp
                 )
             }
@@ -429,7 +429,7 @@ fun VisualTimelineCard(
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
-                                    if (hasDialogue) Color(0xFF262010) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                    if (hasDialogue) HuangguoColors.WarningSoftBg else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
                                 )
                                 .border(
                                     width = 1.dp,
@@ -446,7 +446,7 @@ fun VisualTimelineCard(
                         ) {
                             Text(
                                 text = if (hasDialogue) dialogueText else "无台词",
-                                color = if (hasDialogue) Color(0xFFFDE68A) else HuangguoColors.TextMuted.copy(alpha = 0.65f),
+                                color = if (hasDialogue) HuangguoColors.WarningInk else HuangguoColors.TextMuted.copy(alpha = 0.65f),
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -470,12 +470,12 @@ fun VisualTimelineCard(
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(
-                                        if (hasSfx) Color(0xFF2A1838) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                        if (hasSfx) Color(0xFFF3E8FF) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
                                     )
                                     .border(
                                         width = 1.dp,
                                         color = if (hasSfx) {
-                                            Color(0xFFC084FC).copy(alpha = 0.55f)
+                                            Color(0xFF8B5CF6).copy(alpha = 0.45f)
                                         } else {
                                             HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
                                         },
@@ -487,7 +487,7 @@ fun VisualTimelineCard(
                             ) {
                                 Text(
                                     text = if (hasSfx) sfxLabel else "—",
-                                    color = if (hasSfx) Color(0xFFE9D5FF) else HuangguoColors.TextMuted.copy(alpha = 0.6f),
+                                    color = if (hasSfx) Color(0xFF6B21A8) else HuangguoColors.TextMuted.copy(alpha = 0.6f),
                                     fontSize = 9.sp,
                                     fontWeight = if (hasSfx) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
@@ -506,9 +506,9 @@ fun VisualTimelineCard(
                                 .background(
                                     Brush.horizontalGradient(
                                         colors = listOf(
-                                            Color(0xFF312E81),
-                                            Color(0xFF4C1D95),
-                                            Color(0xFF7C2D12)
+                                            Color(0xFFE0E7FF),
+                                            Color(0xFFEDE9FE),
+                                            Color(0xFFFEF3C7)
                                         )
                                     )
                                 )
@@ -518,7 +518,7 @@ fun VisualTimelineCard(
                         ) {
                             Text(
                                 text = "BGM 铺底音轨（贯通全集）",
-                                color = Color(0xFFFDE68A),
+                                color = Color(0xFF3730A3),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,

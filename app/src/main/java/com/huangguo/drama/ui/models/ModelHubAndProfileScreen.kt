@@ -145,17 +145,63 @@ fun ModelHubAndProfileScreen(
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
-                text = "全链路体检 · 视频/生图/图床/TTS/口型/编剧模型配置 · AES-256-GCM 加密",
+                text = "全链路体检 · 视频/生图/图床/TTS/口型/编剧 · AES-256-GCM 加密",
                 color = HuangguoColors.TextMuted,
-                fontSize = 11.sp
+                fontSize = 11.5.sp
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            val activeVideoCfg = videoConfigs.firstOrNull { it.providerType.id == activeDefaultProviderId }
+                ?: videoConfigs.firstOrNull()
+            val readinessItems = listOf(
+                Triple("视频", activeVideoCfg != null && (activeVideoCfg.providerType == VideoProviderType.LOCAL_DEMO || activeVideoCfg.apiKey.isNotBlank()), 0),
+                Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isNotBlank(), 1),
+                Triple("图床", imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE || imageHostConfig.uploadUrl.isNotBlank(), 1),
+                Triple("编剧", llmConfig.apiKey.isNotBlank(), 2),
+                Triple("配音", ttsConfig.providerType == TtsProviderType.ANDROID_LOCAL || ttsConfig.apiKey.isNotBlank(), 2),
+                Triple("口型", lipSyncConfig.providerType != LipSyncProviderType.DISABLED && lipSyncConfig.apiKey.isNotBlank(), 2)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                readinessItems.forEach { (label, ready, targetTab) ->
+                    val dotColor = if (ready) HuangguoColors.EmeraldDone else HuangguoColors.FlameOrange
+                    val pillBg = if (selectedTab == targetTab) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard
+                    val pillBorder = if (selectedTab == targetTab) HuangguoColors.MangoGold.copy(alpha = 0.45f) else HuangguoColors.BorderSubtle
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(pillBg)
+                            .border(1.dp, pillBorder, RoundedCornerShape(99.dp))
+                            .clickable { selectedTab = targetTab }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(dotColor)
+                        )
+                        Text(
+                            text = label,
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
         }
 
         if (!testNotice.isNullOrBlank()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF201A07))
+                    .background(HuangguoColors.AccentSoftBg)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -283,7 +329,7 @@ fun ModelHubAndProfileScreen(
                             if (isDefault) {
                                 Text(
                                     text = "当前默认",
-                                    color = Color(0xFF1A1000),
+                                    color = Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     modifier = Modifier
@@ -339,7 +385,7 @@ fun ModelHubAndProfileScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF281E06))
+                                    .background(HuangguoColors.AccentSoftBg)
                                     .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                                     .clickable { editingProvider = cfg }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -358,7 +404,7 @@ fun ModelHubAndProfileScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isTesting) HuangguoColors.SurfaceElevated else Color(0xFF0C2B42))
+                                    .background(if (isTesting) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
                                     .clickable(enabled = !isTesting) {
                                         if (cfg.providerType.id !in testingProviders) {
                                             scope.launch {
@@ -504,7 +550,7 @@ private fun ProductionPreflightCard(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = if (isRunning) "体检中..." else "一键全链路体检",
-                color = if (isRunning) HuangguoColors.TextMuted else Color(0xFF1A1000),
+                color = if (isRunning) HuangguoColors.TextMuted else Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
@@ -573,10 +619,10 @@ private fun ProductionPreflightCard(
 @Composable
 private fun PreflightCheckItemRow(item: PreflightCheckItem) {
     val (badgeText, badgeColor, badgeBg) = when (item.status) {
-        PreflightStatus.READY -> Triple("就绪", HuangguoColors.EmeraldDone, Color(0xFF0A2E22))
-        PreflightStatus.LOCAL_FALLBACK -> Triple("本地兜底", HuangguoColors.SkyProcessing, Color(0xFF0C2B42))
-        PreflightStatus.WARN -> Triple("需注意", HuangguoColors.MangoGold, Color(0xFF2D2106))
-        PreflightStatus.ERROR -> Triple("错误", HuangguoColors.CrimsonHot, Color(0xFF331018))
+        PreflightStatus.READY -> Triple("就绪", HuangguoColors.EmeraldDone, HuangguoColors.SuccessSoftBg)
+        PreflightStatus.LOCAL_FALLBACK -> Triple("本地兜底", HuangguoColors.SkyProcessing, HuangguoColors.InfoSoftBg)
+        PreflightStatus.WARN -> Triple("需注意", HuangguoColors.MangoGold, HuangguoColors.WarningSoftBg)
+        PreflightStatus.ERROR -> Triple("错误", HuangguoColors.CrimsonHot, HuangguoColors.ErrorSoftBg)
     }
 
     Column(
@@ -728,7 +774,7 @@ private fun ImageAndHostTab(
                                 ImageProviderType.DASHSCOPE_WANX_IMG -> "通义万相生图"
                                 ImageProviderType.LOCAL_KEYFRAME -> "本地关键帧"
                             },
-                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -780,7 +826,7 @@ private fun ImageAndHostTab(
                             val selected = imgSize.equals(presetSize, ignoreCase = true)
                             Text(
                                 text = presetSize,
-                                color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
@@ -852,7 +898,7 @@ private fun ImageAndHostTab(
                         val active = mode == hostMode
                         Text(
                             text = label,
-                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -867,7 +913,7 @@ private fun ImageAndHostTab(
                     ImageHostMode.LITTERBOX_FREE -> {
                         Text(
                             text = "免 Key 开箱即用：自动上传本地首尾帧/参考图与干声至免费临时图床（24小时有效），无需填写 URL 或 API Key，直接点击下方保存即可启用。",
-                            color = Color(0xFFFDE68A),
+                            color = HuangguoColors.WarningInk,
                             fontSize = 11.sp
                         )
                     }
@@ -1086,7 +1132,7 @@ private fun LlmAndLogsTab(
                                 TtsProviderType.FISH_SPEECH -> "Fish Speech"
                                 TtsProviderType.LOCAL_SYNTH_TTS -> "本地WAV兜底"
                             },
-                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -1151,7 +1197,7 @@ private fun LlmAndLogsTab(
                                 LipSyncProviderType.FAL_LATENTSYNC -> "LatentSync"
                                 LipSyncProviderType.DISABLED -> "关闭"
                             },
-                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -1445,7 +1491,7 @@ private fun ProviderEditDialog(
                         val active = resolution == res
                         Text(
                             text = res,
-                            color = if (active) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                            color = if (active) Color.White else HuangguoColors.TextSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -1529,6 +1575,8 @@ private fun ProviderEditDialog(
 private fun hubFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = HuangguoColors.MangoGold,
     unfocusedBorderColor = HuangguoColors.BorderSubtle,
+    focusedContainerColor = Color.White,
+    unfocusedContainerColor = HuangguoColors.InsetSurface,
     focusedLabelColor = HuangguoColors.MangoGold,
     unfocusedLabelColor = HuangguoColors.TextSecondary,
     focusedTextColor = HuangguoColors.TextPrimary,

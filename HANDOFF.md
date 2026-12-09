@@ -71,7 +71,7 @@ app/src/main/java/com/huangguo/drama/
 ├── work/
 │   └── BatchGenerationWorker.kt          # WorkManager 后台队列（支持分镜批量出片与 `auto_produce_episode` 后台全自动制片）
 └── ui/
-    ├── theme/Theme.kt                    # 黄果暗夜影院 + 芒果金/活力橙视觉主题
+    ├── theme/Theme.kt                    # 清爽浅色 / 冷灰极简工作台视觉系统（#F4F6F9 画布 / 纯白卡片 / 工作室钴蓝 #2563EB 主色 / 浅色状态栏）
     ├── components/
     │   ├── CommonComponents.kt           # 渐变按钮、海报组件（含封面降级与排行徽章）、分镜状态徽章、滚动弹幕层
     │   └── HuangguoIcons.kt              # 轻量内置矢量图标集
