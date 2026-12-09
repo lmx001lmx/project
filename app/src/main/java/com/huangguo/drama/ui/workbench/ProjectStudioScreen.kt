@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -1684,19 +1685,17 @@ private fun EditShotDialog(
                     }
                 }
                 Text("景别与运镜", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ShotScale.entries.forEach { s ->
                         ChipButton(s.label, scale == s) { scale = s }
                     }
                 }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     CameraMovement.entries.forEach { c ->
                         ChipButton(c.label, camera == c) { camera = c }
@@ -1704,10 +1703,9 @@ private fun EditShotDialog(
                 }
                 if (characters.isNotEmpty()) {
                     Text("出场角色一致性绑定", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         characters.forEach { ch ->
                             val picked = ch.id in selectedCharIds
@@ -1719,10 +1717,9 @@ private fun EditShotDialog(
                 }
                 if (scenes.isNotEmpty()) {
                     Text("绑定场景一致性资产", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ChipButton("不绑定", selectedSceneId.isBlank()) { selectedSceneId = "" }
                         scenes.forEach { sc ->

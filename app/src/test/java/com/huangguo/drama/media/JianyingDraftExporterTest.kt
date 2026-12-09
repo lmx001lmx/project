@@ -229,7 +229,7 @@ class JianyingDraftExporterTest {
 
         // First export with 2 shots (duplicate unsafe IDs)
         val draftDir = exporter.exportDraftBundle(project, episode, listOf(shot1, shot2), outputDir)
-        assertEquals(outputDir.canonicalFile, draftDir.parentFile.canonicalFile)
+        assertEquals(outputDir.canonicalFile, draftDir.parentFile?.canonicalFile)
         assertFalse(draftDir.name.contains(".."))
 
         val content1 = Json.parseToJsonElement(
