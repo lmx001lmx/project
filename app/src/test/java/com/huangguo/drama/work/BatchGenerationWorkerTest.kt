@@ -278,7 +278,7 @@ class BatchGenerationWorkerTest {
         val repo = buildRepository()
         val project = repo.createProject(
             title = "尾帧更新测试",
-            genre = DramaGenre.URBAN_COUNTERATTACK,
+            genre = DramaGenre.GOD_OF_WAR,
             logline = "尾帧更新测试",
             visualStyle = "写实竖屏",
             providerId = VideoProviderType.LOCAL_DEMO.id
