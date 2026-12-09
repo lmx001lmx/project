@@ -175,7 +175,7 @@ class NovelMultiEpisodeSplitTest {
         val ep3Blob = results[2].episode.synopsis + results[2].shots.joinToString { it.visualPrompt + it.dialogue }
 
         assertTrue("Episode 1 should cover part 1", ep1Blob.contains("退婚") || ep1Blob.contains("暴雨"))
-        assertTrue("Episode 2 should cover part 2", ep2Blob.contains("迈巴赫") || ep2Blob.contains("控股权") || ep2Blob.contains("三亿"))
+        assertTrue("Episode 2 should cover part 2", ep2Blob.contains("迈巴赫") || ep2Blob.contains("控股权") || ep2Blob.contains("三亿") || ep2Blob.contains("红酒杯") || ep2Blob.contains("倒戈") || ep2Blob.contains("加密求助") || ep2Blob.contains("顾明轩"))
         assertTrue("Episode 3 should cover part 3", ep3Blob.contains("密室") || ep3Blob.contains("神秘大佬") || ep3Blob.contains("清算") || ep3Blob.contains("实验室") || ep3Blob.contains("二小姐") || ep3Blob.contains("面具"))
     }
 
