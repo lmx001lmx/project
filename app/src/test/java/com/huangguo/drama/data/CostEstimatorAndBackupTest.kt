@@ -552,7 +552,7 @@ class CostEstimatorAndBackupTest {
         val submittedShotIds = mutableListOf<String>()
 
         override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
-            ConnectionTestResult(true, 200, "ok")
+            ConnectionTestResult(true, 200, "ok", 1L)
 
         override suspend fun submitTask(
             config: VideoModelConfig,
@@ -568,14 +568,14 @@ class CostEstimatorAndBackupTest {
             )
         }
 
-        override suspend fun pollTask(
+        override suspend fun pollStatus(
             config: VideoModelConfig,
-            taskId: String,
-            pollEndpointHint: String
+            submission: VideoTaskSubmission
         ): VideoTaskStatusResult = VideoTaskStatusResult(
-            taskId = taskId,
+            taskId = submission.taskId,
             phase = RemoteTaskPhase.SUCCEEDED,
-            progressPercent = 100
+            progressPercent = 100,
+            videoUrl = submission.immediateVideoUrl
         )
     }
 }
