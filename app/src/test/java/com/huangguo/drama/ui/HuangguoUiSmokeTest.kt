@@ -726,11 +726,13 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("音效：自动").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple("shot_sfx_1", "slap", "cut"), sfxTransitionCalls.last())
+        composeRule.onAllNodes(hasScrollToNodeAction()).filterToOne(hasAnyDescendant(hasText("音效：耳光脆响"))).performScrollToNode(hasText("音效：耳光脆响"))
         composeRule.onNodeWithText("音效：耳光脆响").assertIsDisplayed()
 
         composeRule.onNodeWithText("转场：硬切").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple("shot_sfx_1", "slap", "flash_white"), sfxTransitionCalls.last())
+        composeRule.onAllNodes(hasScrollToNodeAction()).filterToOne(hasAnyDescendant(hasText("转场：闪白冲击"))).performScrollToNode(hasText("转场：闪白冲击"))
         composeRule.onNodeWithText("转场：闪白冲击").assertIsDisplayed()
 
         // Character & Scene tab: inline outfit state editing without AlertDialog
