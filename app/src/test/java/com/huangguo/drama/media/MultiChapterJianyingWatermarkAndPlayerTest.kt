@@ -126,7 +126,7 @@ class MultiChapterJianyingWatermarkAndPlayerTest {
             outputFile = outputMp4,
             burnSubtitles = false,
             watermarkText = "",
-            qualityPreset = ExportQualityPreset.DRAFT_720P,
+            qualityPreset = ExportQualityPreset.CINEMA_1080P,
             introVideoFile = null,
             outroVideoFile = null,
             onProgress = { progressValues += it }
