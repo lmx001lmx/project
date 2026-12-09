@@ -1055,7 +1055,7 @@ class DramaRepository(
                     hookBannerText = episode.hookEnding.trim(),
                     subtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId),
                     respectVerticalSafeArea = true,
-                    coldOpenTitleText = if (episode.episodeNumber == 1) project.title.trim() else "",
+                    coldOpenTitleText = if (episode.episodeNumber == 1) project?.title?.trim().orEmpty() else "",
                     onProgress = onProgress
                 )
             } else {
