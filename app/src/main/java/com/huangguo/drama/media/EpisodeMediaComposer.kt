@@ -1700,7 +1700,7 @@ class EpisodeMediaComposer(private val context: Context) {
         canvas.drawText("— 下集高能预警 —", safeWidth / 2f, safeHeight * 0.30f, headerTagPaint)
 
         // Center auto-wrapping prominent hook copy
-        val normalizedHook = hookText.replace(Regex("\s+"), " ").trim()
+        val normalizedHook = hookText.replace(Regex("\\s+"), " ").trim()
         val displayHook = normalizedHook.ifEmpty { "真相即将揭晓，下集更精彩！" }
         val maxHookWidth = (safeWidth - 120f * scale).toInt().coerceAtLeast(100)
         val maxHookHeight = (safeHeight * 0.34f).toInt().coerceAtLeast(80)
@@ -1754,7 +1754,7 @@ class EpisodeMediaComposer(private val context: Context) {
         canvas.restore()
 
         // Bottom golden CTA capsule
-        val normalizedCta = nextEpisodeLabel.replace(Regex("\s+"), " ").trim()
+        val normalizedCta = nextEpisodeLabel.replace(Regex("\\s+"), " ").trim()
         val displayCta = normalizedCta.ifEmpty { "下集更精彩 · 点击追更" }
         val ctaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#241206")
