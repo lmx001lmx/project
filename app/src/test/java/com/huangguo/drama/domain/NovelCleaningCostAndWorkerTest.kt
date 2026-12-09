@@ -77,7 +77,7 @@ class NovelCleaningCostAndWorkerTest {
     @Test
     fun `parseRawText merges leading middle and trailing tiny chapters into adjacent normal chapters`() {
         val normalBodyA = "夜雨笼罩着整座新长安城，高架桥下的积水映出冷青色霓虹。林渊收起雨伞，缓步走上天穹大厦的石阶，目光掠过旋转门后灯火通明的大厅，三年前那场数据风暴的记忆再次清晰地浮现在眼前。"
-        val normalBodyB = "会议室内鸦雀无声，长桌尽头的水晶吊灯折射出微暖的光晕。顾倾城将泛黄的旧档案推过桌面，指尖微微停顿，眼神中带着克制而锐利的试探，等待着林渊给出今晚的最终答复。"
+        val normalBodyB = "会议室内鸦雀无声，长桌尽头的水晶吊灯折射出微暖的光晕。顾倾城将泛黄的旧档案推过桌面，指尖微微停顿，眼神中带着克制而锐利的试探，等待着林渊给出今晚的最终答复。窗外雨声渐密，整座金融塔仿佛屏住了呼吸。"
 
         val raw = """
             楔子

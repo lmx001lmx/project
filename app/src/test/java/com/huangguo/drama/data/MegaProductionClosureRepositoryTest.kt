@@ -505,6 +505,7 @@ class MegaProductionClosureRepositoryTest {
             val videoProbe = repo.probeVideoConnectivity().getOrThrow()
             assertTrue(videoProbe.contains("本地演练"))
 
+            repo.saveLipSyncConfig(LipSyncModelConfig(providerType = LipSyncProviderType.DISABLED))
             val disabledLipProbe = repo.probeLipSyncConnectivity().getOrThrow()
             assertTrue(disabledLipProbe.contains("关闭"))
 

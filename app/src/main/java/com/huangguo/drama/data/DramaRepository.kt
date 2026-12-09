@@ -945,7 +945,7 @@ class DramaRepository(
             val profile = "${character.name} ${character.roleTag} ${character.appearancePrompt} ${character.voiceStyle}"
             val isFemale = listOf("女", "少女", "御姐", "千金", "夫人", "小姐", "姑娘", "公主", "皇后", "姐", "妹", "母", "婆", "甜", "清亮", "温柔", "温润")
                 .any { profile.contains(it) }
-            val isMale = listOf("男", "少", "老", "爷", "叔", "伯", "总", "王", "帝", "师", "兄", "弟", "父", "哥", "沉稳", "磁性", "威严", "低沉")
+            val isMale = listOf("男", "少年", "少爷", "公子", "老", "爷", "叔", "伯", "总", "王", "帝", "师", "兄", "弟", "父", "哥", "沉稳", "磁性", "威严", "低沉")
                 .any { profile.contains(it) }
 
             val preferredPool = when {

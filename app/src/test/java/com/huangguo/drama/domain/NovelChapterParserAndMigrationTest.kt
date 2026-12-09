@@ -462,7 +462,7 @@ class NovelChapterParserAndMigrationTest {
                     ${"暴雨冲刷着朱雀大街的石板路，远方灯火明灭不定。".repeat(8)}
 
                     第2章 暗影浮现
-                    黑衣人悄然跃上屋脊，手中长剑寒光凛冽。
+                    ${"黑衣人悄然跃上屋脊，手中长剑寒光凛冽，在暴雨中划出一道冷峻弧光，直指城楼之上的巡夜禁军。".repeat(3)}
                     """.trimIndent(),
                     Charsets.UTF_8
                 )

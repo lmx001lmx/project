@@ -74,7 +74,7 @@ class ChunkedLlmConcurrencyAndConfigExportTest {
         val generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
         val paragraphs = (1..24).map { idx ->
             val tag = "【段落${idx.toString().padStart(2, '0')}】"
-            val body = "暮色沉沉压在青石长街之上，林渊缓步推开朱漆大门，听见堂内传来低沉的议论声与雨滴敲打檐瓦的回响。".repeat(4)
+            val body = "暮色沉沉压在青石长街之上，林渊缓步推开朱漆大门，听见堂内传来低沉的议论声与雨滴敲打檐瓦的回响。".repeat(5)
             "$tag$body"
         }
         val longChapter = paragraphs.joinToString("\n\n")

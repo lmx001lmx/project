@@ -98,6 +98,7 @@ class WorkbenchSearchAndModelProbeTest {
 
         composeRule.onNodeWithText("我的影视项目 (2)").assertIsDisplayed()
         composeRule.onNodeWithText("长安十二时辰：上元案").assertIsDisplayed()
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("三体：红岸往事"))
         composeRule.onNodeWithText("三体：红岸往事").assertIsDisplayed()
     }
 

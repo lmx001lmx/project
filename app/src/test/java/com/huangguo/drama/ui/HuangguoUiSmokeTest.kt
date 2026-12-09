@@ -148,8 +148,10 @@ class HuangguoUiSmokeTest {
             }
         }
 
+        scrollLazyListToText("即梦 / 火山方舟 Seedance")
         composeRule.onNodeWithText("即梦 / 火山方舟 Seedance").assertIsDisplayed()
-        composeRule.onNodeWithText("可灵 AI (Kling)").performScrollTo().assertIsDisplayed()
+        scrollLazyListToText("可灵 AI (Kling)")
+        composeRule.onNodeWithText("可灵 AI (Kling)").assertIsDisplayed()
     }
 
     @Test
@@ -177,8 +179,10 @@ class HuangguoUiSmokeTest {
             }
         }
 
+        scrollLazyListToText("测试连通")
         composeRule.onNodeWithText("测试连通").performClick()
         composeRule.waitForIdle()
+        scrollLazyListToText("Seedance 测试异常：模拟超时")
         composeRule.onNodeWithText("Seedance 测试异常：模拟超时").assertIsDisplayed()
 
         composeRule.onNodeWithText("配置 Key / 模型").performClick()
@@ -376,7 +380,8 @@ class HuangguoUiSmokeTest {
         assertEquals("char_1", portraitRequestedId)
         composeRule.onNodeWithText("角色「陆沉舟」定妆照已生成！").assertIsDisplayed()
 
-        composeRule.onNodeWithText("一键概念图").performScrollTo().performClick()
+        scrollLazyListToText("一键概念图")
+        composeRule.onNodeWithText("一键概念图").performClick()
         composeRule.waitForIdle()
         assertEquals("scene_1", sceneArtRequestedId)
         composeRule.onNodeWithText("场景「暴雨天穹大厦门口」概念图已生成！").assertIsDisplayed()
@@ -669,11 +674,16 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("角色场景").performClick()
         composeRule.onNodeWithText("本集着装/状态：默认造型").assertIsDisplayed()
         composeRule.onNodeWithText("未绑定参考干声").assertIsDisplayed()
+        scrollLazyListToText("更新着装状态")
         composeRule.onNodeWithText("更新着装状态").performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("本集服装/状态")
         composeRule.onNodeWithText("本集服装/状态").performTextInput("雨夜湿透黑风衣")
+        scrollLazyListToText("保存")
         composeRule.onNodeWithText("保存").performClick()
         composeRule.waitForIdle()
         assertEquals("char_outfit_1" to "雨夜湿透黑风衣", outfitUpdateCall)
+        scrollLazyListToText("本集着装/状态：雨夜湿透黑风衣")
         composeRule.onNodeWithText("本集着装/状态：雨夜湿透黑风衣").assertIsDisplayed()
     }
 
@@ -919,6 +929,8 @@ class HuangguoUiSmokeTest {
 
         // Script tab: trigger continuation
         composeRule.onNodeWithText("剧本拆解").performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("续写下一集")
         composeRule.onNodeWithText("续写下一集").performClick()
         composeRule.waitForIdle()
         assertEquals(project.id, continuedProjectId)
@@ -1189,9 +1201,15 @@ class HuangguoUiSmokeTest {
 
         // 1. 剧本拆解 Tab：展开「导入长小说拆集」输入正文并拆分为多集
         composeRule.onNodeWithText("剧本拆解").performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("导入长小说拆集")
         composeRule.onNodeWithText("导入长小说拆集").performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("粘贴小说或长剧本正文")
         composeRule.onNodeWithText("粘贴小说或长剧本正文").performTextInput("暴雨夜，陆沉舟推开顾家大门，全场震惊。")
+        scrollLazyListToText("5集")
         composeRule.onNodeWithText("5集").performClick()
+        scrollLazyListToText("一键拆分为多集")
         composeRule.onNodeWithText("一键拆分为多集").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple(project.id, "暴雨夜，陆沉舟推开顾家大门，全场震惊。", 5), novelSplitCall)

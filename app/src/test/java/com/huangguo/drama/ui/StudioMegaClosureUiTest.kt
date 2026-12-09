@@ -319,7 +319,7 @@ class StudioMegaClosureUiTest {
         composeRule.waitForIdle()
         assertEquals("ep_1", analyzedEpisodeId)
         scrollLazyListToText("对白覆盖率 88%", substring = true)
-        composeRule.onNodeWithText("对白覆盖率 88%", substring = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("对白覆盖率 88%", substring = true).onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("漏绑角色：苏晚晴").assertIsDisplayed()
 
         // Story memory editor

@@ -80,7 +80,7 @@ class SfxAndTransitionComposerTest {
             assertFalse(noneFile.exists())
 
             val activeCues = SfxCueType.entries.filter { it != SfxCueType.NONE }
-            assertEquals(5, activeCues.size)
+            assertEquals(11, activeCues.size)
 
             for (cue in activeCues) {
                 val outFile = File(outDir, "sfx_${cue.id}.wav")

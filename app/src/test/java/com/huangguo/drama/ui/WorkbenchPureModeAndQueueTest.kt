@@ -835,7 +835,9 @@ class WorkbenchPureModeAndQueueTest {
             .performScrollToNode(hasText("本章原著对照"))
         composeRule.onNodeWithText("编辑原著").performClick()
         composeRule.waitForIdle()
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("本章原著正文"))
         composeRule.onNodeWithText("本章原著正文").performTextInput("铁甲映雪。")
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("保存原著"))
         composeRule.onNodeWithText("保存原著").performClick()
         composeRule.waitForIdle()
         assertEquals(ep.id, updatedNovelCall?.first)
@@ -1055,6 +1057,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.onNodeWithText("锁定定稿").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(shot.id, toggledLockShotId)
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("已定稿锁定"))
         composeRule.onNodeWithText("已定稿锁定").assertIsDisplayed()
 
         // 2. 剧本拆解 Tab：验证全书剩余预估、长篇就绪徽章、预算熔断芯片 + 后台多章连制、对半拆章 / 与下章合并

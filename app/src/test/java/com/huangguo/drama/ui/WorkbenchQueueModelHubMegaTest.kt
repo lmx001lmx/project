@@ -149,6 +149,7 @@ class WorkbenchQueueModelHubMegaTest {
             updatedMetadata
         )
         assertEquals(DramaGenre.CYBER_SCI_FI, updatedGenre)
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("已更新项目：红岸纪元·导演剪辑版"))
         composeRule.onNodeWithText("已更新项目：红岸纪元·导演剪辑版").assertIsDisplayed()
     }
 
