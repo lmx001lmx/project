@@ -184,7 +184,9 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Seedance 测试异常：模拟超时").assertIsDisplayed()
 
+        scrollLazyListToText("配置 Key / 模型")
         composeRule.onNodeWithText("配置 Key / 模型").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText(VideoProviderType.SEEDANCE.defaultBaseUrl).performTextClearance()
         composeRule.onNodeWithText("API Base URL").performTextInput("invalid-url")
         composeRule.onNodeWithText("保存配置").performClick()

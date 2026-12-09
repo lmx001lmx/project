@@ -254,6 +254,7 @@ class KeystoreCryptoAndCoordinatorTest {
         } catch (_: CancellationException) {
             // Expected
         }
+        job.join()
 
         val persisted = dao.getShot("sh_cancel")!!
         assertEquals(ShotStatus.DRAFT.name, persisted.statusName)
