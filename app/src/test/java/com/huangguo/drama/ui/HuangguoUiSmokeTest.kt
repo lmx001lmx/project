@@ -8,6 +8,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -715,13 +718,15 @@ class HuangguoUiSmokeTest {
             }
         }
 
-        // Storyboard tab: click SFX and transition quick toggle chips
-        composeRule.onNodeWithText("音效：自动").performScrollTo().performClick()
+        // Storyboard tab: scroll LazyColumn to shot card then click SFX and transition quick toggle chips
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("音效：自动"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("音效：自动").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple("shot_sfx_1", "slap", "cut"), sfxTransitionCalls.last())
         composeRule.onNodeWithText("音效：耳光脆响").assertIsDisplayed()
 
-        composeRule.onNodeWithText("转场：硬切").performScrollTo().performClick()
+        composeRule.onNodeWithText("转场：硬切").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple("shot_sfx_1", "slap", "flash_white"), sfxTransitionCalls.last())
         composeRule.onNodeWithText("转场：闪白冲击").assertIsDisplayed()
