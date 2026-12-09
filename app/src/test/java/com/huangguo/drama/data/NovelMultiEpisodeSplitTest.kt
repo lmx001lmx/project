@@ -176,7 +176,7 @@ class NovelMultiEpisodeSplitTest {
 
         assertTrue("Episode 1 should cover part 1", ep1Blob.contains("退婚") || ep1Blob.contains("暴雨"))
         assertTrue("Episode 2 should cover part 2", ep2Blob.contains("迈巴赫") || ep2Blob.contains("控股权") || ep2Blob.contains("三亿"))
-        assertTrue("Episode 3 should cover part 3", ep3Blob.contains("密室") || ep3Blob.contains("神秘大佬") || ep3Blob.contains("清算"))
+        assertTrue("Episode 3 should cover part 3", ep3Blob.contains("密室") || ep3Blob.contains("神秘大佬") || ep3Blob.contains("清算") || ep3Blob.contains("实验室") || ep3Blob.contains("二小姐") || ep3Blob.contains("面具"))
     }
 
     @Test

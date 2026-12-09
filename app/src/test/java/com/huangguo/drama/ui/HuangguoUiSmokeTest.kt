@@ -1291,14 +1291,14 @@ class HuangguoUiSmokeTest {
         assertEquals(ep1.id, bgProdEpId)
         composeRule.onNodeWithText("已加入后台制片队列", substring = true).assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(4)
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("镜 #2"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("衔接上一镜尾帧").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(shot2.id, extractTailShotId)
         composeRule.onNodeWithText("已提取上一镜尾帧作为镜 #2 首帧！").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(3)
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("镜 #1"))
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("锁定尾帧").onFirst().performClick()
         composeRule.onNodeWithText("尾帧参考图 URL").performTextInput("https://cdn.example.com/end_frame.jpg")
