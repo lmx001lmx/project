@@ -1,9 +1,11 @@
 package com.huangguo.drama.media
 
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.SubtitleStylePreset
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -30,7 +32,8 @@ class JianyingDraftExporter {
         episode: Episode,
         shots: List<StoryboardShot>,
         outputDir: File,
-        bgmFile: File? = null
+        bgmFile: File? = null,
+        aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
     ): File {
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         val draftDir = File(outputDir, "jianying_$safeEpisodeId").apply { mkdirs() }
@@ -42,7 +45,11 @@ class JianyingDraftExporter {
         val safeEpisodeTitle = episode.title.replace(Regex("[\\r\\n\\t]+"), " ").trim().ifBlank { "第${episode.episodeNumber}集" }
         val draftName = "${safeProjectTitle}_第${episode.episodeNumber}集_${safeEpisodeTitle}"
         val nowUs = System.currentTimeMillis() * 1000L
-        val (canvasWidth, canvasHeight) = resolveCanvasSize(project.aspectRatio)
+        val effectiveAspectRatio = aspectRatio.ifBlank {
+            project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
+        }
+        val (canvasWidth, canvasHeight) = resolveCanvasSize(effectiveAspectRatio)
+        val canvasRatioLabel = resolveCanvasRatioLabel(effectiveAspectRatio)
         val subtitlePreset = SubtitleStylePreset.fromId(episode.subtitleStyleId)
         val subtitleFillColorHex = formatRgbHex(subtitlePreset.fillColorHex)
         val subtitleBgColorHex = formatRgbHex(subtitlePreset.bgColorHex)
@@ -179,26 +186,98 @@ class JianyingDraftExporter {
                 }
             }
 
-            if (shot.dialogue.isNotBlank()) {
-                val textMaterialId = "txt_$uniqueShotKey"
-                textMaterials += buildJsonObject {
-                    put("id", textMaterialId)
-                    put("type", "subtitle")
-                    put("content", shot.dialogue.trim())
-                    put("font_size", 8.0)
-                    put("style_preset", subtitlePreset.id)
-                    put("fill_color", subtitleFillColorHex)
-                    put("text_color", subtitleFillColorHex)
-                    put("background_color", subtitleBgColorHex)
-                    put("background_alpha", subtitleBgAlpha)
+            val cleanNarration = shot.narration.trim()
+            val cleanDialogue = shot.dialogue.trim()
+            when {
+                cleanNarration.isNotEmpty() && cleanDialogue.isNotEmpty() && effectiveShotDurationUs >= 2L -> {
+                    val (narrationDurationUs, dialogueDurationUs) = splitSubtitleDurationUs(
+                        narrationLength = cleanNarration.length,
+                        dialogueLength = cleanDialogue.length,
+                        totalDurationUs = effectiveShotDurationUs
+                    )
+                    val narrationMaterialId = "txt_nar_$uniqueShotKey"
+                    textMaterials += buildSubtitleMaterial(
+                        materialId = narrationMaterialId,
+                        content = formatNarrationContent(cleanNarration),
+                        fontSize = 7.5,
+                        subtitlePreset = subtitlePreset,
+                        fillColorHex = subtitleFillColorHex,
+                        bgColorHex = subtitleBgColorHex,
+                        bgAlpha = subtitleBgAlpha,
+                        subtitleRole = "narration"
+                    )
+                    textSegments += buildTimelineSegment(
+                        segmentId = "seg_txt_nar_$uniqueShotKey",
+                        materialId = narrationMaterialId,
+                        startUs = segmentStartUs,
+                        durationUs = narrationDurationUs,
+                        includeSourceRange = false
+                    )
+
+                    val dialogueMaterialId = "txt_$uniqueShotKey"
+                    textMaterials += buildSubtitleMaterial(
+                        materialId = dialogueMaterialId,
+                        content = cleanDialogue,
+                        fontSize = 8.0,
+                        subtitlePreset = subtitlePreset,
+                        fillColorHex = subtitleFillColorHex,
+                        bgColorHex = subtitleBgColorHex,
+                        bgAlpha = subtitleBgAlpha,
+                        subtitleRole = "dialogue"
+                    )
+                    textSegments += buildTimelineSegment(
+                        segmentId = "seg_txt_$uniqueShotKey",
+                        materialId = dialogueMaterialId,
+                        startUs = segmentStartUs + narrationDurationUs,
+                        durationUs = dialogueDurationUs,
+                        includeSourceRange = false
+                    )
                 }
-                textSegments += buildTimelineSegment(
-                    segmentId = "seg_txt_$uniqueShotKey",
-                    materialId = textMaterialId,
-                    startUs = segmentStartUs,
-                    durationUs = effectiveShotDurationUs,
-                    includeSourceRange = false
-                )
+                cleanNarration.isNotEmpty() -> {
+                    val narrationMaterialId = "txt_nar_$uniqueShotKey"
+                    val content = if (cleanDialogue.isNotEmpty()) {
+                        "${formatNarrationContent(cleanNarration)}\n$cleanDialogue"
+                    } else {
+                        formatNarrationContent(cleanNarration)
+                    }
+                    textMaterials += buildSubtitleMaterial(
+                        materialId = narrationMaterialId,
+                        content = content,
+                        fontSize = 7.5,
+                        subtitlePreset = subtitlePreset,
+                        fillColorHex = subtitleFillColorHex,
+                        bgColorHex = subtitleBgColorHex,
+                        bgAlpha = subtitleBgAlpha,
+                        subtitleRole = "narration"
+                    )
+                    textSegments += buildTimelineSegment(
+                        segmentId = "seg_txt_nar_$uniqueShotKey",
+                        materialId = narrationMaterialId,
+                        startUs = segmentStartUs,
+                        durationUs = effectiveShotDurationUs,
+                        includeSourceRange = false
+                    )
+                }
+                cleanDialogue.isNotEmpty() -> {
+                    val textMaterialId = "txt_$uniqueShotKey"
+                    textMaterials += buildSubtitleMaterial(
+                        materialId = textMaterialId,
+                        content = cleanDialogue,
+                        fontSize = 8.0,
+                        subtitlePreset = subtitlePreset,
+                        fillColorHex = subtitleFillColorHex,
+                        bgColorHex = subtitleBgColorHex,
+                        bgAlpha = subtitleBgAlpha,
+                        subtitleRole = "dialogue"
+                    )
+                    textSegments += buildTimelineSegment(
+                        segmentId = "seg_txt_$uniqueShotKey",
+                        materialId = textMaterialId,
+                        startUs = segmentStartUs,
+                        durationUs = effectiveShotDurationUs,
+                        includeSourceRange = false
+                    )
+                }
             }
 
             timelineCursorUs += effectiveShotDurationUs
@@ -248,7 +327,7 @@ class JianyingDraftExporter {
             put("canvas_config", buildJsonObject {
                 put("width", canvasWidth)
                 put("height", canvasHeight)
-                put("ratio", project.aspectRatio.ifBlank { "9:16" })
+                put("ratio", canvasRatioLabel)
             })
             put("materials", buildJsonObject {
                 put("videos", buildJsonArray { videoMaterials.forEach { add(it) } })
@@ -330,14 +409,16 @@ class JianyingDraftExporter {
         episode: Episode,
         shots: List<StoryboardShot>,
         outputDir: File,
-        bgmFile: File? = null
+        bgmFile: File? = null,
+        aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
     ): File {
         val draftDir = exportDraftBundle(
             project = project,
             episode = episode,
             shots = shots,
             outputDir = outputDir,
-            bgmFile = bgmFile
+            bgmFile = bgmFile,
+            aspectRatio = aspectRatio
         )
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         outputDir.mkdirs()
@@ -381,6 +462,462 @@ class JianyingDraftExporter {
             if (!succeeded && tmpZip.exists()) {
                 runCatching { tmpZip.delete() }
             }
+        }
+    }
+
+    fun exportMultiChapterJianyingDraft(
+        project: DramaProject,
+        chapters: List<Pair<Episode, List<StoryboardShot>>>,
+        outputZipFile: File,
+        characters: List<CharacterAsset> = emptyList()
+    ): File {
+        require(chapters.isNotEmpty()) { "至少需要选择一个章节才能导出多章剪映草稿" }
+
+        val parentDir = outputZipFile.parentFile ?: File(".")
+        parentDir.mkdirs()
+
+        val stagingDir = File(parentDir, ".jianying_multi_${System.nanoTime()}").apply { mkdirs() }
+        val mediaDir = File(stagingDir, "media").apply { mkdirs() }
+        val tmpZip = File(parentDir, ".${outputZipFile.name}.${System.nanoTime()}.tmp")
+
+        val draftId = UUID.randomUUID().toString().uppercase()
+        val safeProjectTitle = project.title.replace(Regex("[\\r\\n\\t]+"), " ").trim().ifBlank { "未命名影视项目" }
+        val draftName = "${safeProjectTitle}_多章合集_${chapters.size}章"
+        val nowUs = System.currentTimeMillis() * 1000L
+        val effectiveAspectRatio = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
+        val (canvasWidth, canvasHeight) = resolveCanvasSize(effectiveAspectRatio)
+        val canvasRatioLabel = resolveCanvasRatioLabel(effectiveAspectRatio)
+        val characterNameMap = characters.associate { it.id to it.name.trim() }
+
+        val videoMaterials = mutableListOf<JsonObject>()
+        val audioMaterials = mutableListOf<JsonObject>()
+        val textMaterials = mutableListOf<JsonObject>()
+
+        val videoSegments = mutableListOf<JsonObject>()
+        val audioSegments = mutableListOf<JsonObject>()
+        val textSegments = mutableListOf<JsonObject>()
+        val sfxSegments = mutableListOf<JsonObject>()
+        val chapterMarkers = mutableListOf<JsonObject>()
+
+        val usedShotKeys = mutableSetOf<String>()
+        var timelineCursorUs = 0L
+        var globalShotCounter = 0
+
+        var succeeded = false
+        try {
+            chapters.forEachIndexed { chapterIdx, (episode, shots) ->
+                val orderedShots = shots.sortedBy { it.shotIndex }
+                val chapterStartUs = timelineCursorUs
+                val safeChapterTitle = episode.title.replace(Regex("[\\r\\n\\t]+"), " ").trim()
+                    .ifBlank { "第${episode.episodeNumber}章" }
+                val chapterToken = sanitizePathToken(episode.id, fallback = "ch_${chapterIdx + 1}")
+                val subtitlePreset = SubtitleStylePreset.fromId(episode.subtitleStyleId)
+                val subtitleFillColorHex = formatRgbHex(subtitlePreset.fillColorHex)
+                val subtitleBgColorHex = formatRgbHex(subtitlePreset.bgColorHex)
+                val subtitleBgAlpha = ((subtitlePreset.bgColorHex ushr 24) and 0xFFL).toDouble() / 255.0
+
+                orderedShots.forEachIndexed { shotIdx, shot ->
+                    globalShotCounter++
+                    val baseShotKey = "${chapterToken}_${sanitizePathToken(shot.id, fallback = "shot_${shotIdx + 1}")}"
+                    var candidateKey = baseShotKey
+                    var suffix = globalShotCounter
+                    while (!usedShotKeys.add(candidateKey)) {
+                        candidateKey = "${baseShotKey}_$suffix"
+                        suffix++
+                    }
+                    val uniqueShotKey = candidateKey
+
+                    val rawShotDurationMs = maxOf(
+                        shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
+                        shot.audioDurationMs.coerceAtLeast(0L)
+                    )
+                    val (trimStartMs, trimEndMs) = resolveEffectiveTrimRangeMs(
+                        trimStartMs = shot.trimStartMs,
+                        trimEndMs = shot.trimEndMs,
+                        clipDurationMs = rawShotDurationMs
+                    )
+                    val rawShotDurationUs = rawShotDurationMs * 1000L
+                    val videoSourceStartUs = trimStartMs * 1000L
+                    val effectiveShotDurationUs = (trimEndMs - trimStartMs) * 1000L
+                    val segmentStartUs = timelineCursorUs
+
+                    val sourceVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
+                    if (sourceVideo != null) {
+                        val videoExt = sanitizeExtension(sourceVideo.extension, fallback = "mp4")
+                        val videoFileName = "ch${chapterIdx + 1}_shot_${shotIdx + 1}_$uniqueShotKey.$videoExt"
+                        val destVideo = File(mediaDir, videoFileName)
+                        if (copyFileSafely(sourceVideo, destVideo)) {
+                            val videoMaterialId = "vid_$uniqueShotKey"
+                            videoMaterials += buildJsonObject {
+                                put("id", videoMaterialId)
+                                put("type", "video")
+                                put("material_name", videoFileName)
+                                put("path", "media/$videoFileName")
+                                put("duration", rawShotDurationUs)
+                                put("width", canvasWidth)
+                                put("height", canvasHeight)
+                                put("episode_id", episode.id)
+                                put("episode_number", episode.episodeNumber)
+                            }
+                            videoSegments += buildTimelineSegment(
+                                segmentId = "seg_vid_$uniqueShotKey",
+                                materialId = videoMaterialId,
+                                startUs = segmentStartUs,
+                                durationUs = effectiveShotDurationUs,
+                                includeSourceRange = true,
+                                sourceStartUs = videoSourceStartUs
+                            )
+                        }
+                    }
+
+                    val sourceAudio = resolveExistingFile(shot.localAudioPath)
+                    if (sourceAudio != null) {
+                        val audioExt = sanitizeExtension(sourceAudio.extension, fallback = "mp3")
+                        val audioFileName = "ch${chapterIdx + 1}_audio_${shotIdx + 1}_$uniqueShotKey.$audioExt"
+                        val destAudio = File(mediaDir, audioFileName)
+                        if (copyFileSafely(sourceAudio, destAudio)) {
+                            val audioDurationUs = if (shot.audioDurationMs > 0L) {
+                                shot.audioDurationMs * 1000L
+                            } else {
+                                effectiveShotDurationUs
+                            }
+                            val audioStartUs = (segmentStartUs + shot.audioOffsetMs * 1000L).coerceAtLeast(0L)
+                            val audioMaterialId = "aud_$uniqueShotKey"
+                            audioMaterials += buildJsonObject {
+                                put("id", audioMaterialId)
+                                put("type", "extract_music")
+                                put("name", audioFileName)
+                                put("path", "media/$audioFileName")
+                                put("duration", audioDurationUs)
+                                put("episode_id", episode.id)
+                            }
+                            audioSegments += buildTimelineSegment(
+                                segmentId = "seg_aud_$uniqueShotKey",
+                                materialId = audioMaterialId,
+                                startUs = audioStartUs,
+                                durationUs = audioDurationUs.coerceAtMost(effectiveShotDurationUs),
+                                includeSourceRange = true
+                            )
+                        }
+                    }
+
+                    val cue = SfxCueType.fromId(
+                        shot.sfxCue.ifBlank {
+                            BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
+                        }
+                    )
+                    if (cue != SfxCueType.NONE) {
+                        val sfxFileName = "ch${chapterIdx + 1}_sfx_${shotIdx + 1}_$uniqueShotKey.wav"
+                        val destSfx = File(mediaDir, sfxFileName)
+                        val generatedSfx = BuiltInSfxSynthesizer.generateSfxWav(cue, destSfx)
+                        if (generatedSfx != null && generatedSfx.exists() && generatedSfx.length() > 0L) {
+                            val sfxDurationUs = resolveWavDurationUs(
+                                wavFile = generatedSfx,
+                                fallbackUs = minOf(effectiveShotDurationUs, 1_000_000L)
+                            )
+                            val sfxMaterialId = "sfx_$uniqueShotKey"
+                            audioMaterials += buildJsonObject {
+                                put("id", sfxMaterialId)
+                                put("type", "sound")
+                                put("name", sfxFileName)
+                                put("path", "media/$sfxFileName")
+                                put("duration", sfxDurationUs)
+                                put("cue", cue.id)
+                            }
+                            sfxSegments += buildTimelineSegment(
+                                segmentId = "seg_sfx_$uniqueShotKey",
+                                materialId = sfxMaterialId,
+                                startUs = segmentStartUs,
+                                durationUs = sfxDurationUs.coerceAtMost(effectiveShotDurationUs),
+                                includeSourceRange = true
+                            )
+                        }
+                    }
+
+                    val speakerPrefix = shot.characterIds
+                        .firstNotNullOfOrNull { characterNameMap[it]?.takeIf { name -> name.isNotBlank() } }
+                        .orEmpty()
+                    val cleanNarration = shot.narration.trim()
+                    val rawDialogue = shot.dialogue.trim()
+                    val formattedDialogue = if (rawDialogue.isNotEmpty() && speakerPrefix.isNotEmpty() && !rawDialogue.startsWith("$speakerPrefix：") && !rawDialogue.startsWith("$speakerPrefix:")) {
+                        "$speakerPrefix：$rawDialogue"
+                    } else {
+                        rawDialogue
+                    }
+
+                    when {
+                        cleanNarration.isNotEmpty() && formattedDialogue.isNotEmpty() && effectiveShotDurationUs >= 2L -> {
+                            val (narrationDurationUs, dialogueDurationUs) = splitSubtitleDurationUs(
+                                narrationLength = cleanNarration.length,
+                                dialogueLength = formattedDialogue.length,
+                                totalDurationUs = effectiveShotDurationUs
+                            )
+                            val narrationMaterialId = "txt_nar_$uniqueShotKey"
+                            textMaterials += buildSubtitleMaterial(
+                                materialId = narrationMaterialId,
+                                content = formatNarrationContent(cleanNarration),
+                                fontSize = 7.5,
+                                subtitlePreset = subtitlePreset,
+                                fillColorHex = subtitleFillColorHex,
+                                bgColorHex = subtitleBgColorHex,
+                                bgAlpha = subtitleBgAlpha,
+                                subtitleRole = "narration"
+                            )
+                            textSegments += buildTimelineSegment(
+                                segmentId = "seg_txt_nar_$uniqueShotKey",
+                                materialId = narrationMaterialId,
+                                startUs = segmentStartUs,
+                                durationUs = narrationDurationUs,
+                                includeSourceRange = false
+                            )
+
+                            val dialogueMaterialId = "txt_$uniqueShotKey"
+                            textMaterials += buildSubtitleMaterial(
+                                materialId = dialogueMaterialId,
+                                content = formattedDialogue,
+                                fontSize = 8.0,
+                                subtitlePreset = subtitlePreset,
+                                fillColorHex = subtitleFillColorHex,
+                                bgColorHex = subtitleBgColorHex,
+                                bgAlpha = subtitleBgAlpha,
+                                subtitleRole = "dialogue"
+                            )
+                            textSegments += buildTimelineSegment(
+                                segmentId = "seg_txt_$uniqueShotKey",
+                                materialId = dialogueMaterialId,
+                                startUs = segmentStartUs + narrationDurationUs,
+                                durationUs = dialogueDurationUs,
+                                includeSourceRange = false
+                            )
+                        }
+                        cleanNarration.isNotEmpty() -> {
+                            val narrationMaterialId = "txt_nar_$uniqueShotKey"
+                            val content = if (formattedDialogue.isNotEmpty()) {
+                                "${formatNarrationContent(cleanNarration)}\n$formattedDialogue"
+                            } else {
+                                formatNarrationContent(cleanNarration)
+                            }
+                            textMaterials += buildSubtitleMaterial(
+                                materialId = narrationMaterialId,
+                                content = content,
+                                fontSize = 7.5,
+                                subtitlePreset = subtitlePreset,
+                                fillColorHex = subtitleFillColorHex,
+                                bgColorHex = subtitleBgColorHex,
+                                bgAlpha = subtitleBgAlpha,
+                                subtitleRole = "narration"
+                            )
+                            textSegments += buildTimelineSegment(
+                                segmentId = "seg_txt_nar_$uniqueShotKey",
+                                materialId = narrationMaterialId,
+                                startUs = segmentStartUs,
+                                durationUs = effectiveShotDurationUs,
+                                includeSourceRange = false
+                            )
+                        }
+                        formattedDialogue.isNotEmpty() -> {
+                            val textMaterialId = "txt_$uniqueShotKey"
+                            textMaterials += buildSubtitleMaterial(
+                                materialId = textMaterialId,
+                                content = formattedDialogue,
+                                fontSize = 8.0,
+                                subtitlePreset = subtitlePreset,
+                                fillColorHex = subtitleFillColorHex,
+                                bgColorHex = subtitleBgColorHex,
+                                bgAlpha = subtitleBgAlpha,
+                                subtitleRole = "dialogue"
+                            )
+                            textSegments += buildTimelineSegment(
+                                segmentId = "seg_txt_$uniqueShotKey",
+                                materialId = textMaterialId,
+                                startUs = segmentStartUs,
+                                durationUs = effectiveShotDurationUs,
+                                includeSourceRange = false
+                            )
+                        }
+                    }
+
+                    timelineCursorUs += effectiveShotDurationUs
+                }
+
+                val chapterDurationUs = (timelineCursorUs - chapterStartUs).coerceAtLeast(0L)
+                chapterMarkers += buildJsonObject {
+                    put("id", "marker_ch_${chapterIdx + 1}_$chapterToken")
+                    put("episode_id", episode.id)
+                    put("episode_number", episode.episodeNumber)
+                    put("name", "第${episode.episodeNumber}章 $safeChapterTitle")
+                    put("title", safeChapterTitle)
+                    put("start", chapterStartUs)
+                    put("duration", chapterDurationUs)
+                    put("shot_count", orderedShots.size)
+                }
+            }
+
+            val totalDurationUs = timelineCursorUs
+            val draftContent = buildJsonObject {
+                put("id", draftId)
+                put("name", draftName)
+                put("version", 360000)
+                put("new_version", "110.0.0")
+                put("fps", 30.0)
+                put("duration", totalDurationUs)
+                put("canvas_config", buildJsonObject {
+                    put("width", canvasWidth)
+                    put("height", canvasHeight)
+                    put("ratio", canvasRatioLabel)
+                })
+                put("markers", buildJsonArray { chapterMarkers.forEach { add(it) } })
+                put("materials", buildJsonObject {
+                    put("videos", buildJsonArray { videoMaterials.forEach { add(it) } })
+                    put("audios", buildJsonArray { audioMaterials.forEach { add(it) } })
+                    put("texts", buildJsonArray { textMaterials.forEach { add(it) } })
+                })
+                put("tracks", buildJsonArray {
+                    add(buildJsonObject {
+                        put("id", "track_video_0")
+                        put("type", "video")
+                        put("attribute", 0)
+                        put("flag", 0)
+                        put("segments", buildJsonArray { videoSegments.forEach { add(it) } })
+                    })
+                    add(buildJsonObject {
+                        put("id", "track_audio_0")
+                        put("type", "audio")
+                        put("attribute", 0)
+                        put("flag", 0)
+                        put("segments", buildJsonArray { audioSegments.forEach { add(it) } })
+                    })
+                    add(buildJsonObject {
+                        put("id", "track_text_0")
+                        put("type", "text")
+                        put("attribute", 0)
+                        put("flag", 0)
+                        put("segments", buildJsonArray { textSegments.forEach { add(it) } })
+                    })
+                    if (sfxSegments.isNotEmpty()) {
+                        add(buildJsonObject {
+                            put("id", "track_sfx_0")
+                            put("type", "audio")
+                            put("attribute", 0)
+                            put("flag", 0)
+                            put("segments", buildJsonArray { sfxSegments.forEach { add(it) } })
+                        })
+                    }
+                })
+            }
+
+            val draftMetaInfo = buildJsonObject {
+                put("draft_id", draftId)
+                put("draft_name", draftName)
+                put("draft_root_path", stagingDir.absolutePath)
+                put("draft_fold_path", stagingDir.absolutePath)
+                put("draft_removable_storage_device", "")
+                put("tm_draft_create", nowUs)
+                put("tm_draft_modified", nowUs)
+                put("tm_duration", totalDurationUs)
+                put("project_id", project.id)
+                put("chapter_count", chapters.size)
+                put("character_count", characters.size)
+                put("chapters", buildJsonArray { chapterMarkers.forEach { add(it) } })
+                put("draft_materials", buildJsonArray {})
+            }
+
+            writeTextAtomically(
+                target = File(stagingDir, "draft_content.json"),
+                content = prettyJson.encodeToString(JsonObject.serializer(), draftContent)
+            )
+            writeTextAtomically(
+                target = File(stagingDir, "draft_meta_info.json"),
+                content = prettyJson.encodeToString(JsonObject.serializer(), draftMetaInfo)
+            )
+
+            val filesToZip = stagingDir.walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".tmp") }
+                .sortedBy { it.relativeTo(stagingDir).invariantSeparatorsPath }
+                .toList()
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 16_384)).use { zos ->
+                val buffer = ByteArray(8_192)
+                for (file in filesToZip) {
+                    val entryName = file.relativeTo(stagingDir).invariantSeparatorsPath
+                    zos.putNextEntry(ZipEntry(entryName))
+                    BufferedInputStream(FileInputStream(file), 8_192).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zos.write(buffer, 0, read)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+                zos.flush()
+            }
+
+            if (outputZipFile.exists()) {
+                outputZipFile.delete()
+            }
+            if (!tmpZip.renameTo(outputZipFile)) {
+                tmpZip.copyTo(outputZipFile, overwrite = true)
+                runCatching { tmpZip.delete() }
+            }
+            succeeded = true
+            return outputZipFile
+        } finally {
+            if (!succeeded && tmpZip.exists()) {
+                runCatching { tmpZip.delete() }
+            }
+            runCatching { stagingDir.deleteRecursively() }
+        }
+    }
+
+    private fun buildSubtitleMaterial(
+        materialId: String,
+        content: String,
+        fontSize: Double,
+        subtitlePreset: SubtitleStylePreset,
+        fillColorHex: String,
+        bgColorHex: String,
+        bgAlpha: Double,
+        subtitleRole: String
+    ): JsonObject = buildJsonObject {
+        put("id", materialId)
+        put("type", "subtitle")
+        put("subtitle_role", subtitleRole)
+        put("content", content)
+        put("font_size", fontSize)
+        put("style_preset", subtitlePreset.id)
+        put("fill_color", fillColorHex)
+        put("text_color", fillColorHex)
+        put("background_color", bgColorHex)
+        put("background_alpha", bgAlpha)
+    }
+
+    private fun splitSubtitleDurationUs(
+        narrationLength: Int,
+        dialogueLength: Int,
+        totalDurationUs: Long
+    ): Pair<Long, Long> {
+        val safeTotal = totalDurationUs.coerceAtLeast(2L)
+        val nWeight = narrationLength.coerceAtLeast(1).toLong()
+        val dWeight = dialogueLength.coerceAtLeast(1).toLong()
+        val minPartUs = if (safeTotal >= MIN_SUBTITLE_PART_US * 2L) MIN_SUBTITLE_PART_US else 1L
+        val rawNarrationUs = (safeTotal * nWeight) / (nWeight + dWeight)
+        val narrationUs = rawNarrationUs.coerceIn(minPartUs, safeTotal - minPartUs)
+        val dialogueUs = (safeTotal - narrationUs).coerceAtLeast(1L)
+        return narrationUs to dialogueUs
+    }
+
+    private fun formatNarrationContent(cleanedNarration: String): String {
+        return if (
+            cleanedNarration.startsWith("【旁白】") ||
+            cleanedNarration.startsWith("[旁白]") ||
+            cleanedNarration.startsWith("（旁白）") ||
+            cleanedNarration.startsWith("旁白：") ||
+            cleanedNarration.startsWith("旁白:")
+        ) {
+            cleanedNarration
+        } else {
+            "【旁白】$cleanedNarration"
         }
     }
 
@@ -517,15 +1054,24 @@ class JianyingDraftExporter {
         return cleaned.ifBlank { fallback }
     }
 
+    private fun resolveCanvasRatioLabel(aspectRatio: String): String = when (aspectRatio.trim()) {
+        "1:1", "4:3", "3:4" -> aspectRatio.trim()
+        else -> VideoAspectRatio.fromRatio(aspectRatio).ratio
+    }
+
     internal fun resolveCanvasSize(aspectRatio: String): Pair<Int, Int> = when (aspectRatio.trim()) {
-        "16:9" -> 1920 to 1080
         "1:1" -> 1080 to 1080
         "4:3" -> 1440 to 1080
         "3:4" -> 1080 to 1440
-        else -> 1080 to 1920
+        else -> when (VideoAspectRatio.fromRatio(aspectRatio)) {
+            VideoAspectRatio.LANDSCAPE_16_9 -> 1920 to 1080
+            VideoAspectRatio.CINEMA_21_9 -> 2560 to 1080
+            VideoAspectRatio.PORTRAIT_9_16 -> 1080 to 1920
+        }
     }
 
     companion object {
         private const val MIN_TRIM_DURATION_MS = 200L
+        private const val MIN_SUBTITLE_PART_US = 450_000L
     }
 }

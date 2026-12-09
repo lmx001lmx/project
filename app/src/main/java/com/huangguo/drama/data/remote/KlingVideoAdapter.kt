@@ -81,7 +81,7 @@ class KlingVideoAdapter(
                 put("negative_prompt", request.negativePrompt)
             }
             put("duration", if (request.durationSeconds >= 8) "10" else "5")
-            put("aspect_ratio", request.aspectRatio.ifBlank { "9:16" })
+            put("aspect_ratio", request.aspectRatio.ifBlank { "16:9" })
             put("mode", if (config.defaultResolution.contains("1080", ignoreCase = true)) "pro" else "std")
             if (isMultiImage) {
                 put("image_list", buildJsonArray {

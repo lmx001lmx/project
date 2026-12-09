@@ -1,6 +1,7 @@
 package com.huangguo.drama
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.huangguo.drama.data.DramaRepository
@@ -35,6 +36,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class HuangguoApp : Application() {
@@ -57,6 +61,7 @@ class HuangguoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        installUncaughtCrashLogger()
 
         database = DramaDatabase.build(this)
         val configStore = SecureConfigStore(this)
@@ -139,6 +144,19 @@ class HuangguoApp : Application() {
         }
     }
 
+    private fun installUncaughtCrashLogger() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        if (previousHandler is CrashLogUncaughtExceptionHandler) {
+            return
+        }
+        Thread.setDefaultUncaughtExceptionHandler(
+            CrashLogUncaughtExceptionHandler(
+                appFilesDir = filesDir,
+                defaultHandler = previousHandler
+            )
+        )
+    }
+
     override fun onTerminate() {
         runCatching { appScope.cancel() }
         if (::ttsHelper.isInitialized) {
@@ -150,11 +168,54 @@ class HuangguoApp : Application() {
         super.onTerminate()
     }
 
+    private class CrashLogUncaughtExceptionHandler(
+        private val appFilesDir: File,
+        private val defaultHandler: Thread.UncaughtExceptionHandler?
+    ) : Thread.UncaughtExceptionHandler {
+
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            runCatching {
+                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+                val report = buildString {
+                    appendLine("Time: $timestamp")
+                    appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
+                    appendLine(throwable.stackTraceToString())
+                }
+                if (!appFilesDir.exists()) {
+                    appFilesDir.mkdirs()
+                }
+                File(appFilesDir, CRASH_LOG_FILE_NAME).writeText(report, Charsets.UTF_8)
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
     companion object {
         private const val TAG = "HuangguoApp"
+        internal const val CRASH_LOG_FILE_NAME = "last_crash.log"
 
         @Volatile
         lateinit var instance: HuangguoApp
             private set
+
+        fun readLastCrashLog(context: Context): String {
+            return runCatching {
+                val file = File(context.filesDir, CRASH_LOG_FILE_NAME)
+                if (file.exists() && file.isFile) {
+                    file.readText(Charsets.UTF_8)
+                } else {
+                    ""
+                }
+            }.getOrDefault("")
+        }
+
+        fun clearLastCrashLog(context: Context): Boolean {
+            return runCatching {
+                val file = File(context.filesDir, CRASH_LOG_FILE_NAME)
+                !file.exists() || file.delete()
+            }.getOrDefault(false)
+        }
     }
 }

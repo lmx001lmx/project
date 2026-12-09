@@ -6,6 +6,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -20,13 +21,34 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 
 private val Context.modelConfigDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "huangguo_model_configs",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
+
+enum class ProductionProfilePreset(val id: String, val label: String, val description: String) {
+    DRAFT_LOW_COST("draft", "低成本草稿档", "本地演练/轻量快速出片，关闭口型同步省费"),
+    CINEMA_PRODUCTION("cinema", "电影级正式出片档", "优先云端影视引擎与完整配音链路")
+}
+
+@Serializable
+data class ExportedConfigBundle(
+    val schemaVersion: Int = 1,
+    val includesSecrets: Boolean = false,
+    val activeDefaultProviderId: String = VideoProviderType.LOCAL_DEMO.id,
+    val maxVideoConcurrency: Int = 2,
+    val videoConfigs: List<VideoModelConfig> = emptyList(),
+    val llmConfig: LlmModelConfig? = null,
+    val imageConfig: ImageModelConfig? = null,
+    val ttsConfig: TtsModelConfig? = null,
+    val lipSyncConfig: LipSyncModelConfig? = null,
+    val imageHostConfig: ImageHostConfig? = null
 )
 
 class SecureConfigStore(
@@ -48,6 +70,7 @@ class SecureConfigStore(
     private val ttsConfigKey = stringPreferencesKey("tts_model_config_encrypted")
     private val lipSyncConfigKey = stringPreferencesKey("lipsync_model_config_encrypted")
     private val imageHostConfigKey = stringPreferencesKey("image_host_config_encrypted")
+    private val maxVideoConcurrencyKey = intPreferencesKey("max_video_concurrency")
 
     private val safeDataFlow: Flow<Preferences> = appContext.modelConfigDataStore.data.catch { err ->
         if (err is IOException) {
@@ -79,6 +102,11 @@ class SecureConfigStore(
 
     val imageHostConfigFlow: Flow<ImageHostConfig> = safeDataFlow.map { prefs ->
         decodeOrDefault(prefs[imageHostConfigKey], ImageHostConfig())
+    }
+
+    val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map { prefs ->
+        (prefs[maxVideoConcurrencyKey] ?: DEFAULT_MAX_VIDEO_CONCURRENCY)
+            .coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
     }
 
     val activeProviderIdFlow: Flow<String> = safeDataFlow.map { prefs ->
@@ -167,6 +195,137 @@ class SecureConfigStore(
         }
     }
 
+    suspend fun saveMaxVideoConcurrency(limit: Int) {
+        val clamped = limit.coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
+        appContext.modelConfigDataStore.edit { prefs ->
+            prefs[maxVideoConcurrencyKey] = clamped
+        }
+    }
+
+    suspend fun getMaxVideoConcurrency(): Int = maxVideoConcurrencyFlow.first()
+
+    suspend fun exportSanitizedConfigJson(includeSecrets: Boolean = false): String {
+        val videoConfigs = getVideoConfigs().map { cfg ->
+            if (includeSecrets) cfg else cfg.copy(apiKey = "", secondaryKey = "")
+        }
+        val llmCfg = getLlmConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val imgCfg = getImageConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val ttsCfg = getTtsConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val lipCfg = getLipSyncConfig().let {
+            if (includeSecrets) it else it.copy(apiKey = "", secondaryKey = "")
+        }
+        val hostCfg = getImageHostConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val activeId = activeProviderIdFlow.first()
+        val concurrency = getMaxVideoConcurrency()
+
+        val bundle = ExportedConfigBundle(
+            schemaVersion = 1,
+            includesSecrets = includeSecrets,
+            activeDefaultProviderId = activeId,
+            maxVideoConcurrency = concurrency,
+            videoConfigs = videoConfigs,
+            llmConfig = llmCfg,
+            imageConfig = imgCfg,
+            ttsConfig = ttsCfg,
+            lipSyncConfig = lipCfg,
+            imageHostConfig = hostCfg
+        )
+        val prettyJson = Json(json) { prettyPrint = true }
+        return prettyJson.encodeToString(bundle)
+    }
+
+    suspend fun importConfigJson(jsonText: String): Result<Int> {
+        val trimmed = jsonText.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("配置 JSON 不能为空"))
+        }
+        return try {
+            val element = json.parseToJsonElement(trimmed)
+            val obj = element as? JsonObject
+                ?: return Result.failure(IllegalArgumentException("配置 JSON 顶层必须是对象"))
+            val knownKeys = setOf(
+                "videoConfigs",
+                "llmConfig",
+                "imageConfig",
+                "ttsConfig",
+                "lipSyncConfig",
+                "imageHostConfig",
+                "maxVideoConcurrency",
+                "activeDefaultProviderId"
+            )
+            if (obj.keys.none { it in knownKeys }) {
+                return Result.failure(IllegalArgumentException("未在 JSON 中识别到有效的引擎配置字段"))
+            }
+
+            val bundle = json.decodeFromString<ExportedConfigBundle>(trimmed)
+            var updatedCount = 0
+
+            if (bundle.videoConfigs.isNotEmpty()) {
+                val existingByType = getVideoConfigs().associateBy { it.providerType }
+                bundle.videoConfigs.forEach { imported ->
+                    val existing = existingByType[imported.providerType]
+                    val merged = imported.copy(
+                        apiKey = imported.apiKey.ifBlank { existing?.apiKey.orEmpty() },
+                        secondaryKey = imported.secondaryKey.ifBlank { existing?.secondaryKey.orEmpty() }
+                    )
+                    saveProviderConfig(merged)
+                }
+                updatedCount++
+            }
+
+            bundle.llmConfig?.let { imported ->
+                val existing = getLlmConfig()
+                saveLlmConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                updatedCount++
+            }
+
+            bundle.imageConfig?.let { imported ->
+                val existing = getImageConfig()
+                saveImageConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                updatedCount++
+            }
+
+            bundle.ttsConfig?.let { imported ->
+                val existing = getTtsConfig()
+                saveTtsConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                updatedCount++
+            }
+
+            bundle.lipSyncConfig?.let { imported ->
+                val existing = getLipSyncConfig()
+                saveLipSyncConfig(
+                    imported.copy(
+                        apiKey = imported.apiKey.ifBlank { existing.apiKey },
+                        secondaryKey = imported.secondaryKey.ifBlank { existing.secondaryKey }
+                    )
+                )
+                updatedCount++
+            }
+
+            bundle.imageHostConfig?.let { imported ->
+                val existing = getImageHostConfig()
+                saveImageHostConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                updatedCount++
+            }
+
+            if ("activeDefaultProviderId" in obj && bundle.activeDefaultProviderId.isNotBlank()) {
+                setActiveDefaultProvider(bundle.activeDefaultProviderId)
+                updatedCount++
+            }
+
+            if ("maxVideoConcurrency" in obj) {
+                saveMaxVideoConcurrency(bundle.maxVideoConcurrency)
+                updatedCount++
+            }
+
+            Result.success(updatedCount)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            Result.failure(err)
+        }
+    }
+
     private fun decodeVideoConfigs(raw: String?): List<VideoModelConfig> {
         val stored = if (raw.isNullOrBlank()) {
             emptyList()
@@ -211,5 +370,11 @@ class SecureConfigStore(
                 enabled = type == VideoProviderType.LOCAL_DEMO || type == VideoProviderType.SEEDANCE || type == VideoProviderType.KLING
             )
         }
+    }
+
+    companion object {
+        private const val MIN_MAX_VIDEO_CONCURRENCY = 1
+        private const val MAX_MAX_VIDEO_CONCURRENCY = 3
+        private const val DEFAULT_MAX_VIDEO_CONCURRENCY = 2
     }
 }

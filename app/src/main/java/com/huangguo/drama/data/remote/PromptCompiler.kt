@@ -7,11 +7,21 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoProviderType
+
+data class CompiledShotPrompt(
+    val prompt: String,
+    val negativePrompt: String
+)
 
 object PromptCompiler {
 
     private const val MAX_MEMORY_EPISODES = 5
+    private val NEGATIVE_PROMPT_SPLIT_REGEX = Regex("[,，;；\n]+")
+    private const val MAX_NARRATION_CONTEXT_CHARS = 120
+    private const val MAX_STORY_BIBLE_CHARS = 180
+    private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
     private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf("漫剧", "二次元", "动漫", "anime", "comic")
     private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
 
@@ -21,12 +31,60 @@ object PromptCompiler {
         return NON_LIVE_ACTION_STYLE_KEYWORDS.none { styleLower.contains(it) }
     }
 
-    fun compileNegativePrompt(project: DramaProject): String {
-        return if (isLiveActionProject(project)) {
+    fun compileNegativePrompt(
+        project: DramaProject,
+        customNegativePrompt: String = ""
+    ): String {
+        val base = if (isLiveActionProject(project)) {
             "3D渲染, CG感, 二次元, 动漫, 塑料磨皮脸, 蜡像质感, 畸变手指, 多余肢体, 串脸, 水印, 字幕, 文字, Logo"
         } else {
             "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
         }
+        return mergeNegativePrompts(base, customNegativePrompt)
+    }
+
+    fun compileShotPrompt(
+        providerType: VideoProviderType = VideoProviderType.SEEDANCE,
+        project: DramaProject,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset? = null,
+        customNegativePrompt: String = ""
+    ): CompiledShotPrompt {
+        val prompt = compileVideoPrompt(
+            providerType = providerType,
+            project = project,
+            shot = shot,
+            characters = characters,
+            scene = scene
+        )
+        val negativePrompt = compileNegativePrompt(
+            project = project,
+            customNegativePrompt = customNegativePrompt
+        )
+        return CompiledShotPrompt(
+            prompt = prompt,
+            negativePrompt = negativePrompt
+        )
+    }
+
+    private fun mergeNegativePrompts(base: String, customNegativePrompt: String): String {
+        if (customNegativePrompt.isBlank()) return base
+        val merged = mutableListOf<String>()
+        val seenLower = HashSet<String>()
+        fun appendTokens(raw: String) {
+            raw.split(NEGATIVE_PROMPT_SPLIT_REGEX)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { token ->
+                    if (seenLower.add(token.lowercase())) {
+                        merged.add(token)
+                    }
+                }
+        }
+        appendTokens(base)
+        appendTokens(customNegativePrompt)
+        return merged.joinToString(", ")
     }
 
     fun compileVideoPrompt(
@@ -51,17 +109,31 @@ object PromptCompiler {
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val isLiveAction = isLiveActionProject(project)
+        val aspect = resolveAspectRatio(project)
+        val ratio = aspect.ratio
         val parts = mutableListOf<String>()
-        val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
 
-        parts += "静态电影剧照，${ratio}竖屏微短剧首帧构图，${shot.scale.label}人物构图，画面定格清晰"
+        parts += if (aspect.isLandscape) {
+            "静态电影剧照，${ratio}电影宽屏首帧构图（${aspect.displayName}），${shot.scale.label}电影构图，画面定格清晰"
+        } else {
+            "静态电影剧照，${ratio}竖屏微短剧首帧构图，${shot.scale.label}人物构图，画面定格清晰"
+        }
 
         val subject = buildString {
             append("主体画面：")
-            append(shot.visualPrompt.trim().ifBlank { "竖屏微短剧核心冲突定格画面" })
+            append(
+                shot.visualPrompt.trim().ifBlank {
+                    if (aspect.isLandscape) "电影级真人写实叙事定格画面" else "竖屏微短剧核心冲突定格画面"
+                }
+            )
             if (shot.emotionMood.isNotBlank()) {
                 append("，情绪氛围：")
                 append(shot.emotionMood.trim())
+            }
+            val narrationContext = shot.narration.trim()
+            if (narrationContext.isNotBlank()) {
+                append("，叙事旁白氛围：")
+                append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
             }
         }
         parts += subject
@@ -96,8 +168,17 @@ object PromptCompiler {
             parts += "视觉画风：${project.visualStyle.trim()}"
         }
 
+        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
+        if (storyBibleAnchor.isNotEmpty()) {
+            parts += "全书美术与时代设定锚点（Story Bible）：$storyBibleAnchor"
+        }
+
         if (isLiveAction) {
-            parts += "实拍摄影约束：真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+            parts += if (aspect.isLandscape) {
+                "实拍摄影约束：真人实拍电影质感，${ratio} widescreen cinema framing, 35mm live-action film photography, natural skin texture, realistic cinematic lighting, faithful novel atmosphere，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+            } else {
+                "实拍摄影约束：真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+            }
         }
 
         parts += "画质与约束：8K电影级细节，真实肌肤质感与景深层次，无文字，无字幕，无水印，无Logo，无多余肢体畸变"
@@ -129,6 +210,12 @@ object PromptCompiler {
         return lines.joinToString("\n")
     }
 
+    private fun resolveAspectRatio(project: DramaProject): VideoAspectRatio =
+        VideoAspectRatio.fromRatio(project.aspectRatio)
+
+    private fun sanitizeStoryBibleNotes(raw: String): String =
+        raw.replace(STORY_BIBLE_WHITESPACE_REGEX, " ").trim().take(MAX_STORY_BIBLE_CHARS)
+
     private fun compileRunwayPrompt(
         project: DramaProject,
         shot: StoryboardShot,
@@ -136,17 +223,32 @@ object PromptCompiler {
         scene: SceneAsset?
     ): String {
         val segments = mutableListOf<String>()
-        val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
+        val aspect = resolveAspectRatio(project)
+        val ratio = aspect.ratio
         val isLiveAction = isLiveActionProject(project)
 
-        segments += "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
+        segments += if (aspect.isLandscape) {
+            "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, $ratio widescreen cinema framing, aspect ratio $ratio"
+        } else {
+            "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
+        }
 
         val subject = buildString {
             append("Subject & Action: ")
-            append(shot.visualPrompt.trim().ifBlank { "Vertical micro-drama key conflict scene" })
+            append(
+                shot.visualPrompt.trim().ifBlank {
+                    if (aspect.isLandscape) "Live-action cinema narrative scene" else "Vertical micro-drama key conflict scene"
+                }
+            )
             if (shot.emotionMood.isNotBlank()) {
                 append(" (mood: ")
                 append(shot.emotionMood.trim())
+                append(")")
+            }
+            val narrationContext = shot.narration.trim()
+            if (narrationContext.isNotBlank()) {
+                append(" (narrative atmosphere: ")
+                append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
                 append(")")
             }
         }
@@ -206,8 +308,17 @@ object PromptCompiler {
             segments += "Visual Style: ${project.visualStyle.trim()}"
         }
 
+        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
+        if (storyBibleAnchor.isNotEmpty()) {
+            segments += "Story Bible (Art & Era Anchor): $storyBibleAnchor"
+        }
+
         if (isLiveAction) {
-            segments += "Cinematography: photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin pores and subtle micro-expressions, authentic cinematic lighting"
+            segments += if (aspect.isLandscape) {
+                "Cinematography: $ratio widescreen cinema framing, 35mm live-action film photography, photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin texture, natural skin pores and subtle micro-expressions, realistic cinematic lighting, faithful novel atmosphere"
+            } else {
+                "Cinematography: photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin pores and subtle micro-expressions, authentic cinematic lighting"
+            }
         }
 
         if (shot.firstFrameUrl.isNotBlank()) {
@@ -225,14 +336,24 @@ object PromptCompiler {
         scene: SceneAsset?
     ): String {
         val sections = mutableListOf<String>()
-        val ratio = project.aspectRatio.trim().ifBlank { "9:16" }
+        val aspect = resolveAspectRatio(project)
+        val ratio = aspect.ratio
         val isLiveAction = isLiveActionProject(project)
 
         val subjectContent = buildString {
-            append(shot.visualPrompt.trim().ifBlank { "竖屏微短剧核心冲突画面" })
+            append(
+                shot.visualPrompt.trim().ifBlank {
+                    if (aspect.isLandscape) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                }
+            )
             if (shot.emotionMood.isNotBlank()) {
                 append("，情绪氛围：")
                 append(shot.emotionMood.trim())
+            }
+            val narrationContext = shot.narration.trim()
+            if (narrationContext.isNotBlank()) {
+                append("，叙事旁白氛围：")
+                append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
             }
         }
         sections += "【主体画面】$subjectContent"
@@ -266,11 +387,22 @@ object PromptCompiler {
 
         sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${ratio}，时长${shot.durationSeconds.coerceAtLeast(1)}秒"
 
-        val styleContent = project.visualStyle.trim().ifBlank { "电影级写实竖屏微短剧质感" }
+        val styleContent = project.visualStyle.trim().ifBlank {
+            if (aspect.isLandscape) "电影级真人写实宽屏长片质感" else "电影级写实竖屏微短剧质感"
+        }
         sections += "【风格】$styleContent"
 
+        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
+        if (storyBibleAnchor.isNotEmpty()) {
+            sections += "【全书美术与时代设定锚点（Story Bible）】$storyBibleAnchor"
+        }
+
         if (isLiveAction) {
-            sections += "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+            sections += if (aspect.isLandscape) {
+                "【真人实拍摄影约束】真人实拍电影质感，${ratio} widescreen cinema framing, 35mm live-action film photography, natural skin texture, realistic cinematic lighting, faithful novel atmosphere，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+            } else {
+                "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
+            }
         }
 
         val supportsStrictFirstFrame =

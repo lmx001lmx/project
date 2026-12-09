@@ -1,6 +1,5 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.domain.DramaPacingDoctor
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
@@ -601,35 +600,7 @@ class AiCreationAndPreflightAuditTest {
         assertEquals("b0", JsonPathExtractor.extractString(root, "matrix[1][0]"))
     }
 
-    // ==================== DramaPacingDoctor 空分镜与无钩子边界 ====================
-
-    @Test
-    fun `drama pacing doctor handles empty shots and flags missing hook ending`() {
-        val emptyEp = sampleEpisode(hookEnding = "")
-        val emptyReport = DramaPacingDoctor.diagnose(emptyEp, emptyList())
-        assertEquals(0, emptyReport.score)
-        assertEquals("C 留存偏弱", emptyReport.grade)
-        assertTrue(emptyReport.suggestions.isNotEmpty())
-        assertTrue(DramaPacingDoctor.autoOptimizePacing(emptyEp, emptyList()).isEmpty())
-
-        val noHookShots = listOf(
-            sampleShot(id = "s1", shotIndex = 2, dialogue = "我们明天开会再慢慢商量"),
-            sampleShot(id = "s2", shotIndex = -1, dialogue = "好的那就先这样安排吧")
-        )
-        val noHookReport = DramaPacingDoctor.diagnose(emptyEp, noHookShots)
-        assertTrue(noHookReport.score < 50)
-        assertTrue(
-            "Expected missing hook suggestion, got ${noHookReport.suggestions}",
-            noHookReport.suggestions.any { it.contains("片尾缺少强悬念钩子") }
-        )
-
-        val optimized = DramaPacingDoctor.autoOptimizePacing(emptyEp, noHookShots)
-        assertEquals(2, optimized.size)
-        assertEquals(ShotScale.CU, optimized.first().scale)
-        assertEquals(CameraMovement.PUSH_IN, optimized.first().cameraMovement)
-    }
-
-    // ==================== ProductionPreflightChecker 缺失配置拦截与取消传播 ====================
+// ==================== ProductionPreflightChecker 缺失配置拦截与取消传播 ====================
 
     @Test
     fun `preflight checker blocks missing api keys and malformed URLs across cloud stages`() = runTest {

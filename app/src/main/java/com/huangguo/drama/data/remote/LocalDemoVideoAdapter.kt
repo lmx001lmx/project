@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.RemoteTaskPhase
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
@@ -26,17 +27,21 @@ class LocalDemoVideoAdapter(
             .trim('_')
             .ifBlank { "demo" }
         val outFile = File(outputDir, "shot_${safeShotId}_${System.currentTimeMillis()}.mp4")
+        val resolvedAspect = VideoAspectRatio.fromRatio(request.aspectRatio)
         try {
             synthesizer.synthesizeVerticalClip(
                 outputFile = outFile,
                 titleLabel = request.shotLabel.trim().ifBlank { "黄果短剧 AI 演练" },
-                scenePrompt = request.prompt.trim().ifBlank { "黄果短剧 9:16 竖屏演练画面" },
+                scenePrompt = request.prompt.trim().ifBlank { "电影感 16:9 实拍演练画面" },
                 dialogue = request.dialogueOverlay,
                 durationSeconds = request.durationSeconds.coerceIn(3, 8),
                 accentColor = request.accentColor,
                 secondaryColor = request.secondaryColor,
+                width = resolvedAspect.width,
+                height = resolvedAspect.height,
                 keyframeLocalPath = request.keyframeLocalPath,
-                cameraMovement = request.cameraMovement
+                cameraMovement = request.cameraMovement,
+                aspectRatio = resolvedAspect.ratio
             )
         } catch (t: Throwable) {
             runCatching { if (outFile.exists()) outFile.delete() }

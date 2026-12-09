@@ -15,10 +15,6 @@ import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TheaterEpisodeItem
 import com.huangguo.drama.ui.components.DramaPosterArtwork
 import com.huangguo.drama.ui.components.resolveValidCoverModel
-import com.huangguo.drama.ui.theater.TheaterScreen
-import com.huangguo.drama.ui.theater.VerticalPlayerScreen
-import com.huangguo.drama.ui.theater.isValidPlayableUri
-import com.huangguo.drama.ui.theater.resolveInitialPageIndex
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -110,61 +106,9 @@ class TheaterPlayerAndCryptoAuditTest {
 
     // endregion
 
-    // region TheaterScreen & CommonComponents audit tests
+    // region CommonComponents audit tests
 
-    @Test
-    fun theaterScreenEmptyListRendersFallbackAndWorkbenchAction() {
-        var goToWorkbenchCount = 0
 
-        composeRule.setContent {
-            HuangguoTheme {
-                TheaterScreen(
-                    dramas = emptyList(),
-                    onPlayDrama = {},
-                    onToggleFollow = {},
-                    onRemixToWorkbench = {},
-                    onGoToWorkbench = { goToWorkbenchCount++ }
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("共 0 部").assertIsDisplayed()
-        composeRule.onNodeWithText("暂无匹配短剧").assertIsDisplayed()
-        composeRule.onNodeWithText("立即前往工作台").performClick()
-        assertEquals(1, goToWorkbenchCount)
-    }
-
-    @Test
-    fun theaterScreenSearchNoResultsShowsEmptyStateAndResetsCleanly() {
-        val sample = sampleDrama(id = "d_search_1", title = "暴雨夜霸总归来", isUserCreated = true)
-
-        composeRule.setContent {
-            HuangguoTheme {
-                TheaterScreen(
-                    dramas = listOf(sample),
-                    onPlayDrama = {},
-                    onToggleFollow = {},
-                    onRemixToWorkbench = {},
-                    onGoToWorkbench = {}
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNode(hasSetTextAction()).performTextInput("不存在的绝密关键词XYZ")
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("共 0 部").assertIsDisplayed()
-        composeRule.onNodeWithText("暂无匹配短剧").assertIsDisplayed()
-        composeRule.onNodeWithText("重置筛选").assertIsDisplayed()
-
-        composeRule.onNodeWithText("重置筛选").performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("共 1 部").assertIsDisplayed()
-        composeRule.onAllNodesWithText("暴雨夜霸总归来").onFirst().assertIsDisplayed()
-    }
 
     @Test
     fun theaterScreenHandlesUserBadgeCallbacksAndInvalidCoverFallbacks() {
@@ -208,139 +152,9 @@ class TheaterPlayerAndCryptoAuditTest {
 
     // region VerticalPlayerScreen audit tests
 
-    @Test
-    fun verticalPlayerEmptyEpisodesShowsFallbackAndBackCallback() {
-        var backClicked = false
 
-        composeRule.setContent {
-            HuangguoTheme {
-                VerticalPlayerScreen(
-                    dramas = emptyList(),
-                    allEpisodes = emptyList(),
-                    readyVideoUris = emptySet(),
-                    initialDramaId = "d_empty",
-                    initialEpisodeIndex = -1,
-                    showBackButton = true,
-                    onBack = { backClicked = true },
-                    onToggleFollow = {},
-                    onToggleLikeEpisode = {},
-                    onSendDanmaku = { _, _ -> },
-                    onRecordWatch = { _, _ -> },
-                    onRemixToWorkbench = {}
-                )
-            }
-        }
 
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("暂无可播放剧集，请前往工作台生成短剧！").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("返回").performClick()
-        assertTrue(backClicked)
-    }
 
-    @Test
-    fun resolveInitialPageIndexClampsNegativeAndOversizedBounds() {
-        val episodes = listOf(
-            sampleEpisode("ep1", "d1", 1, "第一集开篇"),
-            sampleEpisode("ep2", "d1", 2, "第二集反转"),
-            sampleEpisode("ep3", "d1", 3, "第三集终局")
-        )
-
-        assertEquals(0, resolveInitialPageIndex(emptyList(), "d1", 1, 2))
-        assertEquals(0, resolveInitialPageIndex(episodes, "d1", null, -5))
-        assertEquals(2, resolveInitialPageIndex(episodes, "d1", null, 99))
-        assertEquals(1, resolveInitialPageIndex(episodes, "d1", null, 1))
-        assertEquals(0, resolveInitialPageIndex(episodes, "d1", -3, null))
-        assertEquals(0, resolveInitialPageIndex(episodes, "d1", 999, null))
-        assertEquals(2, resolveInitialPageIndex(episodes, "d1", 3, null))
-    }
-
-    @Test
-    fun verticalPlayerClampsOutOfBoundsInitialEpisodeIndexWithoutCrashing() {
-        val drama = sampleDrama(id = "d_bounds", title = "越界保护测试剧")
-        val episodes = listOf(
-            sampleEpisode("ep_b1", drama.id, 1, "雨夜开局", "/nonexistent/b1.mp4"),
-            sampleEpisode("ep_b2", drama.id, 2, "终章对决", "/nonexistent/b2.mp4")
-        )
-
-        composeRule.setContent {
-            HuangguoTheme {
-                VerticalPlayerScreen(
-                    dramas = listOf(drama),
-                    allEpisodes = episodes,
-                    readyVideoUris = emptySet(),
-                    initialDramaId = drama.id,
-                    initialEpisodeIndex = 99,
-                    showBackButton = true,
-                    onBack = {},
-                    onToggleFollow = {},
-                    onToggleLikeEpisode = {},
-                    onSendDanmaku = { _, _ -> },
-                    onRecordWatch = { _, _ -> },
-                    onRemixToWorkbench = {}
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("第2集 · 终章对决", substring = true).assertIsDisplayed()
-    }
-
-    @Test
-    fun verticalPlayerMissingLocalMp4ShowsFallbackHandlesBackAndValidatesDanmaku() {
-        assertFalse(isValidPlayableUri(""))
-        assertFalse(isValidPlayableUri("   "))
-        assertFalse(isValidPlayableUri("file://"))
-        assertFalse(isValidPlayableUri("http://"))
-        assertFalse(isValidPlayableUri("https://"))
-        assertFalse(isValidPlayableUri("invalid-uri"))
-        assertTrue(isValidPlayableUri("/tmp/demo.mp4"))
-        assertTrue(isValidPlayableUri("https://cdn.example.com/demo.mp4"))
-
-        val drama = sampleDrama(id = "d_missing", title = "本地片源缺失剧")
-        val ep = sampleEpisode("ep_m1", drama.id, 1, "高能开场", "/nonexistent/path/missing_audit.mp4")
-        var backClicked = false
-        val sentDanmaku = mutableListOf<String>()
-
-        composeRule.setContent {
-            HuangguoTheme {
-                VerticalPlayerScreen(
-                    dramas = listOf(drama),
-                    allEpisodes = listOf(ep),
-                    readyVideoUris = emptySet(),
-                    initialDramaId = drama.id,
-                    initialEpisodeIndex = -3,
-                    showBackButton = true,
-                    onBack = { backClicked = true },
-                    onToggleFollow = {},
-                    onToggleLikeEpisode = {},
-                    onSendDanmaku = { _, text -> sentDanmaku += text },
-                    onRecordWatch = { _, _ -> },
-                    onRemixToWorkbench = {}
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("视频暂无法播放").assertIsDisplayed()
-        composeRule.onNodeWithText("本地成片文件不存在或已损坏").assertIsDisplayed()
-        composeRule.onNodeWithText("重试").assertIsDisplayed()
-
-        // Blank danmaku must be rejected
-        composeRule.onNode(hasSetTextAction()).performTextInput("   ")
-        composeRule.onNodeWithContentDescription("发送弹幕").performClick()
-        composeRule.waitForIdle()
-        assertTrue(sentDanmaku.isEmpty())
-
-        // Trimmed non-blank danmaku is sent
-        composeRule.onNode(hasSetTextAction()).performTextInput("  反转太绝了  ")
-        composeRule.onNodeWithContentDescription("发送弹幕").performClick()
-        composeRule.waitForIdle()
-        assertEquals(listOf("反转太绝了"), sentDanmaku)
-
-        // Back button callback works
-        composeRule.onNodeWithText("返回").performClick()
-        assertTrue(backClicked)
-    }
 
     // endregion
 

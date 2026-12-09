@@ -25,6 +25,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -44,11 +46,27 @@ class VideoGenerationCoordinator(
     private val shotsDir: File,
     private val imageHostUploader: ImageHostUploader? = ImageHostUploader(httpClient)
 ) {
+    @Volatile
+    private var maxConcurrencyLimit: Int = DEFAULT_MAX_CONCURRENCY
+
+    @Volatile
+    private var concurrencyGate: Semaphore = Semaphore(DEFAULT_MAX_CONCURRENCY)
+
     private val downloadClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .readTimeout(180, TimeUnit.SECONDS)
             .build()
     }
+
+    fun setMaxConcurrency(limit: Int) {
+        val clamped = limit.coerceIn(MIN_MAX_CONCURRENCY, MAX_MAX_CONCURRENCY)
+        if (clamped != maxConcurrencyLimit) {
+            maxConcurrencyLimit = clamped
+            concurrencyGate = Semaphore(clamped)
+        }
+    }
+
+    fun getMaxConcurrency(): Int = maxConcurrencyLimit
 
     fun composeConsistencyPrompt(
         project: DramaProject,
@@ -100,8 +118,10 @@ class VideoGenerationCoordinator(
             shot
         }
 
-        return try {
-            val done = executeWithConfig(
+        val gate = concurrencyGate
+        return gate.withPermit {
+            try {
+                val done = executeWithConfig(
                 project = project,
                 shot = shot,
                 shotForPrompt = shotForPrompt,
@@ -138,7 +158,7 @@ class VideoGenerationCoordinator(
                     success = true,
                     message = "主引擎 ${primaryConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
                 )
-                return try {
+                return@withPermit try {
                     val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
                     val fallbackDone = executeWithConfig(
                         project = project,
@@ -180,6 +200,7 @@ class VideoGenerationCoordinator(
             )
             dao.upsertShot(failed.toEntity())
             Result.failure(primaryError)
+            }
         }
     }
 
@@ -340,7 +361,13 @@ class VideoGenerationCoordinator(
                     pollEndpointHint = shot.remotePollEndpoint
                 )
             } else {
-                val sub = adapter.submitTask(config, request)
+                val sub = executeWithRateLimitRetry(
+                    providerName = config.providerType.displayName,
+                    shotId = shotId,
+                    action = "SUBMIT"
+                ) {
+                    adapter.submitTask(config, request)
+                }
                 logEvent(
                     providerName = config.providerType.displayName,
                     shotId = shotId,
@@ -368,7 +395,13 @@ class VideoGenerationCoordinator(
                 while (attempt < maxAttempts) {
                     coroutineContext.ensureActive()
                     attempt++
-                    val pollResult = adapter.pollStatus(config, submission)
+                    val pollResult = executeWithRateLimitRetry(
+                        providerName = config.providerType.displayName,
+                        shotId = shotId,
+                        action = "POLL"
+                    ) {
+                        adapter.pollStatus(config, submission)
+                    }
                     when (pollResult.phase) {
                         RemoteTaskPhase.SUCCEEDED -> {
                             if (pollResult.videoUrl.isBlank()) {
@@ -572,7 +605,58 @@ class VideoGenerationCoordinator(
         )
     }
 
+    internal fun isRateLimitOrTransientOverload(error: Throwable): Boolean {
+        if (error is AdapterException && (error.httpCode == 429 || error.httpCode == 503)) {
+            return true
+        }
+        val msg = error.message.orEmpty().lowercase()
+        return msg.contains("429") ||
+            msg.contains("503") ||
+            msg.contains("rate limit") ||
+            msg.contains("too many requests")
+    }
+
+    private suspend fun <T> executeWithRateLimitRetry(
+        providerName: String,
+        shotId: String,
+        action: String,
+        maxRetries: Int = RATE_LIMIT_MAX_RETRIES,
+        initialDelayMs: Long = RATE_LIMIT_INITIAL_DELAY_MS,
+        block: suspend () -> T
+    ): T {
+        var attempt = 0
+        var backoffMs = initialDelayMs
+        while (true) {
+            try {
+                return block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                if (attempt >= maxRetries || !isRateLimitOrTransientOverload(err)) {
+                    throw err
+                }
+                attempt++
+                logEvent(
+                    providerName = providerName,
+                    shotId = shotId,
+                    action = "RETRY_$action",
+                    httpCode = (err as? AdapterException)?.httpCode ?: 429,
+                    success = false,
+                    message = "触发限流/过载退避重试(第${attempt}/${maxRetries}次，等待${backoffMs}ms): ${err.message?.take(120).orEmpty()}"
+                )
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(RATE_LIMIT_MAX_DELAY_MS)
+            }
+        }
+    }
+
     companion object {
         private const val MAX_REFERENCE_IMAGES = 4
+        private const val MIN_MAX_CONCURRENCY = 1
+        private const val MAX_MAX_CONCURRENCY = 3
+        private const val DEFAULT_MAX_CONCURRENCY = 2
+        private const val RATE_LIMIT_MAX_RETRIES = 2
+        private const val RATE_LIMIT_INITIAL_DELAY_MS = 1_000L
+        private const val RATE_LIMIT_MAX_DELAY_MS = 4_000L
     }
 }

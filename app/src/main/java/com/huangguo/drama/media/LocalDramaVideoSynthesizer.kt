@@ -17,6 +17,7 @@ import android.media.MediaMuxer
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -43,17 +44,19 @@ class LocalDramaVideoSynthesizer {
         durationSeconds: Int = 5,
         accentColor: Long = 0xFFFFB800,
         secondaryColor: Long = 0xFFEA580C,
-        width: Int = 544,
-        height: Int = 960,
+        width: Int = UNSET_DIMENSION,
+        height: Int = UNSET_DIMENSION,
         fps: Int = 24,
         keyframeLocalPath: String = "",
-        cameraMovement: String = "PUSH_IN"
+        cameraMovement: String = "PUSH_IN",
+        aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio
     ): File = withContext(Dispatchers.Default) {
-        require(width > 0 && height > 0) { "视频宽高必须为正整数: ${width}x${height}" }
+        val (resolvedWidth, resolvedHeight) = resolveDimensions(width, height, aspectRatio)
+        require(resolvedWidth > 0 && resolvedHeight > 0) { "视频宽高必须为正整数: ${resolvedWidth}x${resolvedHeight}" }
         require(fps > 0) { "帧率必须为正整数: $fps" }
 
-        val safeWidth = (width.coerceAtLeast(16) and 1.inv())
-        val safeHeight = (height.coerceAtLeast(16) and 1.inv())
+        val safeWidth = (resolvedWidth.coerceAtLeast(16) and 1.inv())
+        val safeHeight = (resolvedHeight.coerceAtLeast(16) and 1.inv())
         val safeFps = fps.coerceIn(1, 60)
 
         outputFile.parentFile?.mkdirs()
@@ -767,7 +770,19 @@ class LocalDramaVideoSynthesizer {
         }
     }
 
+    internal fun resolveDimensions(
+        width: Int,
+        height: Int,
+        aspectRatio: String
+    ): Pair<Int, Int> {
+        val resolvedAspect = VideoAspectRatio.fromRatio(aspectRatio)
+        val effectiveWidth = if (width == UNSET_DIMENSION) resolvedAspect.width else width
+        val effectiveHeight = if (height == UNSET_DIMENSION) resolvedAspect.height else height
+        return effectiveWidth to effectiveHeight
+    }
+
     companion object {
+        const val UNSET_DIMENSION = Int.MIN_VALUE
         private const val MAX_DEQUEUE_ATTEMPTS = 50
         private const val MAX_EOS_ATTEMPTS = 100
         private const val MAX_EOS_DRAIN_RETRIES = 100

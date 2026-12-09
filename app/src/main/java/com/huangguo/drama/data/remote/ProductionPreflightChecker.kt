@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -9,6 +10,7 @@ import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
@@ -44,6 +46,8 @@ data class PreflightCheckItem(
     val actionHint: String = ""
 )
 
+typealias PreflightItem = PreflightCheckItem
+
 data class PreflightReport(
     val overallScore: Int,
     val readyForCloudProduction: Boolean,
@@ -54,8 +58,8 @@ data class PreflightReport(
 
 /**
  * 真实 API 全链路联调体检引擎：
- * 依次诊断 6 大短剧生产环节（编剧 LLM、文生图、云端视频+容灾、情感配音 TTS、图床外链、唇形同步），
- * 在批量出片前识别配置缺口与鉴权/连通性故障。
+ * 依次诊断 6 大生产环节（编剧 LLM、文生图、云端视频+容灾、情感配音 TTS、图床外链、唇形同步），
+ * 并支持针对长篇小说真人长视频项目执行画幅、旁白音色、全书故事圣经与忠实拆章就绪度检查。
  */
 class ProductionPreflightChecker(
     httpClient: OkHttpClient = defaultPreflightClient()
@@ -75,7 +79,8 @@ class ProductionPreflightChecker(
         lipSyncConfig: LipSyncModelConfig,
         imageHostConfig: ImageHostConfig,
         llmConfig: LlmModelConfig,
-        probeRemote: Boolean = true
+        probeRemote: Boolean = true,
+        project: DramaProject? = null
     ): PreflightReport {
         val llmItem = checkLlmStage(llmConfig, probeRemote)
         val imageItem = checkImageStage(imageConfig, probeRemote)
@@ -84,7 +89,7 @@ class ProductionPreflightChecker(
         val imageHostItem = checkImageHostStage(imageHostConfig, videoConfig)
         val lipSyncItem = checkLipSyncStage(lipSyncConfig, probeRemote)
 
-        val items = listOf(
+        val baseItems = listOf(
             llmItem,
             imageItem,
             videoItem,
@@ -92,6 +97,12 @@ class ProductionPreflightChecker(
             imageHostItem,
             lipSyncItem
         )
+        val longFormItems = if (project != null) {
+            checkLongFormReadiness(project = project, llmConfig = llmConfig, ttsConfig = ttsConfig)
+        } else {
+            emptyList()
+        }
+        val items = baseItems + longFormItems
 
         val overallScore = computeOverallScore(
             llmItem = llmItem,
@@ -119,6 +130,122 @@ class ProductionPreflightChecker(
             items = items,
             summary = summary
         )
+    }
+
+    /**
+     * 长篇小说真人长视频项目级体检：
+     * 检查宽屏电影画幅、旁白音色配置、全书故事圣经沉淀以及编剧 LLM 忠实拆章就绪状态。
+     */
+    fun checkLongFormReadiness(
+        project: DramaProject,
+        llmConfig: LlmModelConfig,
+        ttsConfig: TtsModelConfig
+    ): List<PreflightCheckItem> {
+        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val aspectItem = if (aspect.isLandscape) {
+            PreflightCheckItem(
+                stage = STAGE_LONGFORM_ASPECT,
+                providerName = aspect.displayName,
+                status = PreflightStatus.READY,
+                detail = "已启用宽屏电影画幅（${aspect.ratio}，${aspect.imageSize}），适合长篇小说真人影视化"
+            )
+        } else {
+            PreflightCheckItem(
+                stage = STAGE_LONGFORM_ASPECT,
+                providerName = aspect.displayName,
+                status = PreflightStatus.WARN,
+                detail = "当前项目为竖屏画幅（${aspect.ratio}），非宽屏电影比例",
+                actionHint = "建议在项目设置中切换为 16:9 电影宽屏或 21:9 宽银幕以提升长视频观感"
+            )
+        }
+
+        val voiceId = project.narratorVoiceId.trim()
+        val ttsProviderName = ttsConfig.providerType.displayName
+        val isCloudTts = ttsConfig.providerType != TtsProviderType.LOCAL_SYNTH_TTS
+        val isCloudTtsReady = isCloudTts &&
+            ttsConfig.apiKey.trim().isNotBlank() &&
+            isValidHttpUrl(ttsConfig.baseUrl)
+        val narratorItem = when {
+            voiceId.isBlank() -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_NARRATOR,
+                providerName = ttsProviderName,
+                status = PreflightStatus.WARN,
+                detail = "未配置项目旁白音色（narratorVoiceId 为空），多章旁白声线可能不一致",
+                actionHint = "请在项目设置中指定旁白音色 ID（如 zh_male_calm），锁定全书旁白声线"
+            )
+            !isCloudTts -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_NARRATOR,
+                providerName = ttsProviderName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "已绑定旁白音色（$voiceId），当前使用本地 Android TTS 合成",
+                actionHint = "配置云端情感配音（MiniMax / 百炼 CosyVoice / Fish Speech）可提升长篇旁白质感"
+            )
+            !isCloudTtsReady -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_NARRATOR,
+                providerName = ttsProviderName,
+                status = PreflightStatus.ERROR,
+                detail = "已配置旁白音色（$voiceId），但云端 TTS 缺少有效的 API Key 或 Base URL",
+                actionHint = "请补全云端 TTS 的 API Key 与有效 Base URL，或切回本地 Android TTS"
+            )
+            else -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_NARRATOR,
+                providerName = ttsProviderName,
+                status = PreflightStatus.READY,
+                detail = "旁白音色（$voiceId）与云端配音服务均已就绪"
+            )
+        }
+
+        val storyBible = project.storyBibleNotes.trim()
+        val storyBibleItem = when {
+            storyBible.isBlank() -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_STORY_BIBLE,
+                providerName = "全书设定圣经",
+                status = PreflightStatus.WARN,
+                detail = "尚未沉淀全书故事圣经（storyBibleNotes 为空），多章连制可能出现设定漂移",
+                actionHint = "建议补充世界观、核心人物关系、视觉基调与关键伏笔，供各章忠实拆镜共享"
+            )
+            storyBible.length < MIN_STORY_BIBLE_CHARS -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_STORY_BIBLE,
+                providerName = "全书设定圣经",
+                status = PreflightStatus.WARN,
+                detail = "全书故事圣经内容较简略（仅 ${storyBible.length} 字），建议补充核心设定",
+                actionHint = "建议完善人物外貌锚点、时代背景与主线脉络，提升跨章一致性"
+            )
+            else -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_STORY_BIBLE,
+                providerName = "全书设定圣经",
+                status = PreflightStatus.READY,
+                detail = "已沉淀全书故事圣经（${storyBible.length} 字），跨章世界观与人物设定已锁定"
+            )
+        }
+
+        val llmProviderName = llmConfig.providerLabel.ifBlank { "OpenAI 兼容编剧模型" }
+        val llmApiKey = llmConfig.apiKey.trim()
+        val llmBaseUrl = llmConfig.baseUrl.trim()
+        val faithfulLlmItem = when {
+            llmApiKey.isBlank() -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_FAITHFUL_LLM,
+                providerName = llmProviderName,
+                status = PreflightStatus.LOCAL_FALLBACK,
+                detail = "未配置编剧 LLM API Key，忠实拆章将退回本地规则切分",
+                actionHint = "配置 DeepSeek / Qwen 等长上下文编剧模型 API Key 可实现高保真小说忠实分镜拆解"
+            )
+            !isValidHttpUrl(llmBaseUrl) -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_FAITHFUL_LLM,
+                providerName = llmProviderName,
+                status = PreflightStatus.ERROR,
+                detail = "编剧 LLM Base URL 格式无效：${llmBaseUrl.ifBlank { "未填写" }}",
+                actionHint = "请将编剧模型 Base URL 修正为以 http:// 或 https:// 开头的有效地址"
+            )
+            else -> PreflightCheckItem(
+                stage = STAGE_LONGFORM_FAITHFUL_LLM,
+                providerName = llmProviderName,
+                status = PreflightStatus.READY,
+                detail = "云端编剧 LLM 已就绪（模型：${llmConfig.modelName.ifBlank { "默认" }}），支持长篇章节忠实拆镜"
+            )
+        }
+
+        return listOf(aspectItem, narratorItem, storyBibleItem, faithfulLlmItem)
     }
 
     private suspend fun checkLlmStage(
@@ -667,6 +794,7 @@ class ProductionPreflightChecker(
 
     companion object {
         private const val PROBE_TIMEOUT_SECONDS = 5L
+        private const val MIN_STORY_BIBLE_CHARS = 20
 
         const val STAGE_LLM = "编剧大模型"
         const val STAGE_IMAGE = "文生图/定妆照"
@@ -674,6 +802,11 @@ class ProductionPreflightChecker(
         const val STAGE_TTS = "情感配音 TTS"
         const val STAGE_IMAGE_HOST = "图床外链"
         const val STAGE_LIP_SYNC = "唇形同步"
+
+        const val STAGE_LONGFORM_ASPECT = "长篇电影画幅"
+        const val STAGE_LONGFORM_NARRATOR = "旁白音色配置"
+        const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
+        const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

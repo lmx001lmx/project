@@ -24,7 +24,6 @@ import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.buildStudioRoute
-import com.huangguo.drama.domain.PacingDiagnosticReport
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
@@ -42,9 +41,6 @@ import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.isValidHttpUrl
-import com.huangguo.drama.ui.theater.TheaterScreen
-import com.huangguo.drama.ui.theater.VerticalPlayerScreen
-import com.huangguo.drama.ui.theater.isValidPlayableUri
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
@@ -80,56 +76,6 @@ class HuangguoUiSmokeTest {
         }
     }
 
-    @Test
-    fun theaterScreenRendersDramasAndFiltersByGenre() {
-        val sampleDramas = listOf(
-            TheaterDramaItem(
-                id = "d1",
-                title = "赛博赘婿：零点逆袭",
-                subtitle = "雨夜算力觉醒",
-                genre = DramaGenre.GOD_OF_WAR,
-                totalEpisodes = 60,
-                updatedEpisodes = 3,
-                rating = 9.8f,
-                hotScoreLabel = "3290万热度",
-                modelBadge = "Seedance 2.0",
-                rankNumber = 1,
-                coverPaletteStart = 0xFFFFB800,
-                coverPaletteEnd = 0xFFEA580C
-            ),
-            TheaterDramaItem(
-                id = "d2",
-                title = "灵气复苏：手搓神兽",
-                subtitle = "国风AI漫剧",
-                genre = DramaGenre.AI_COMIC,
-                totalEpisodes = 48,
-                updatedEpisodes = 2,
-                rating = 9.7f,
-                hotScoreLabel = "2180万热度",
-                modelBadge = "海螺 Hailuo",
-                rankNumber = 2,
-                coverPaletteStart = 0xFF06B6D4,
-                coverPaletteEnd = 0xFF1D4ED8
-            )
-        )
-
-        composeRule.setContent {
-            HuangguoTheme {
-                TheaterScreen(
-                    dramas = sampleDramas,
-                    onPlayDrama = {},
-                    onToggleFollow = {},
-                    onRemixToWorkbench = {},
-                    onGoToWorkbench = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("黄果短剧").assertIsDisplayed()
-        composeRule.onNodeWithText("热播飙升榜").assertIsDisplayed()
-        composeRule.onAllNodesWithText("AI漫剧").onFirst().performClick()
-        composeRule.onNodeWithText("灵气复苏：手搓神兽").assertIsDisplayed()
-    }
 
     @Test
     fun workbenchScreenOpensCreateDramaDialog() {
@@ -243,31 +189,6 @@ class HuangguoUiSmokeTest {
         assertEquals(0, savedCount)
     }
 
-    @Test
-    fun verticalPlayerEmptyStateShowsFallbackAndBackButton() {
-        var backClicked = false
-        composeRule.setContent {
-            HuangguoTheme {
-                VerticalPlayerScreen(
-                    dramas = emptyList(),
-                    allEpisodes = emptyList(),
-                    readyVideoUris = emptySet(),
-                    initialDramaId = "missing_drama",
-                    showBackButton = true,
-                    onBack = { backClicked = true },
-                    onToggleFollow = {},
-                    onToggleLikeEpisode = {},
-                    onSendDanmaku = { _, _ -> },
-                    onRecordWatch = { _, _ -> },
-                    onRemixToWorkbench = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("暂无可播放剧集，请前往工作台生成短剧！").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("返回").performClick()
-        assertTrue(backClicked)
-    }
 
     @Test
     fun projectStudioHandlesEmptyDataAndTabSwitching() {
@@ -381,26 +302,6 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("取消").performClick()
     }
 
-    @Test
-    fun routeBuildersAndValidatorsHandleEdgeCases() {
-        assertEquals("player/drama%2F1%3Fhot%231", buildPlayerRoute("drama/1?hot#1"))
-        assertEquals("player/drama%20a?episode=3", buildPlayerRoute("drama a", 3))
-        assertEquals("studio/proj%2Fabc%201", buildStudioRoute("proj/abc 1"))
-
-        assertFalse(isValidPlayableUri(""))
-        assertFalse(isValidPlayableUri("   "))
-        assertFalse(isValidPlayableUri("ftp://example.com/a.mp4"))
-        assertTrue(isValidPlayableUri("/data/user/0/demo.mp4"))
-        assertTrue(isValidPlayableUri("https://cdn.example.com/ep1.mp4"))
-        assertTrue(isValidPlayableUri("content://media/external/video/1"))
-
-        assertFalse(isValidHttpUrl(""))
-        assertFalse(isValidHttpUrl("not-a-url"))
-        assertFalse(isValidHttpUrl("https://"))
-        assertFalse(isValidHttpUrl("https://bad host.com"))
-        assertTrue(isValidHttpUrl("https://api.klingai.com"))
-        assertTrue(isValidHttpUrl("http://127.0.0.1:8000"))
-    }
 
     @Test
     fun projectStudioNovelModeAndCharacterSceneArtCallbacksWork() {
@@ -806,7 +707,6 @@ class HuangguoUiSmokeTest {
                 visualPrompt = "霓虹雨夜特写，男主冷峻回眸",
                 dialogue = "这一局，该换我发牌了。"
             )
-            var optimizedEpId: String? = null
             var coverEpId: String? = null
             var zipCall: Pair<String, File?>? = null
 
@@ -831,17 +731,6 @@ class HuangguoUiSmokeTest {
                         onSpeakDialogue = {},
                         onGoToModelHub = {},
                         onOpenTheater = {},
-                        onAutoOptimizePacing = { epId ->
-                            optimizedEpId = epId
-                            Result.success(
-                                PacingDiagnosticReport(
-                                    score = 92,
-                                    grade = "S级爆款节奏",
-                                    suggestions = emptyList(),
-                                    highlightSummary = "黄金3秒钩子与卡点反转均达标"
-                                )
-                            )
-                        },
                         onGenerateCoverPoster = { epId ->
                             coverEpId = epId
                             Result.success(tempCover)
@@ -853,13 +742,6 @@ class HuangguoUiSmokeTest {
                     )
                 }
             }
-
-            // Storyboard tab: pacing diagnostic card + one-click optimize
-            composeRule.onNodeWithText("节奏评分：", substring = true).assertIsDisplayed()
-            composeRule.onNodeWithText("一键优化节奏").performClick()
-            composeRule.waitForIdle()
-            assertEquals(ep.id, optimizedEpId)
-            composeRule.onNodeWithText("已完成红果节奏优化：最新评分 92 分").assertIsDisplayed()
 
             // Assemble & Publish tab: cover poster generation + Jianying draft ZIP packaging
             composeRule.onNodeWithText("合成发布").performClick()

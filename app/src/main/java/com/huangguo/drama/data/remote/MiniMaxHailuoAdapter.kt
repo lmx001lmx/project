@@ -34,6 +34,7 @@ class MiniMaxHailuoAdapter(
         val endpoint = "$root/v1/video_generation"
         val resolution = if (config.defaultResolution.contains("1080", true)) "1080P" else "768P"
 
+        val resolvedAspectRatio = request.aspectRatio.ifBlank { "16:9" }
         val body = buildJsonObject {
             put("model", config.modelName.ifBlank { providerType.defaultModel })
             put("prompt", request.prompt)
@@ -42,6 +43,7 @@ class MiniMaxHailuoAdapter(
             }
             put("duration", if (request.durationSeconds >= 8) 10 else 6)
             put("resolution", resolution)
+            put("aspect_ratio", resolvedAspectRatio)
         }.toString()
 
         val resp = support.postJson(endpoint, body, authHeaders(config))

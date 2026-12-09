@@ -226,7 +226,8 @@ class DatabaseMigrationAndIntegrityTest {
             .addMigrations(
                 DramaDatabase.MIGRATION_1_2,
                 DramaDatabase.MIGRATION_2_3,
-                DramaDatabase.MIGRATION_3_4
+                DramaDatabase.MIGRATION_3_4,
+                DramaDatabase.MIGRATION_4_5
             )
             .allowMainThreadQueries()
             .build()
@@ -359,7 +360,7 @@ class DatabaseMigrationAndIntegrityTest {
         v2Helper.close()
 
         val migrated = Room.databaseBuilder(context, DramaDatabase::class.java, dbName)
-            .addMigrations(DramaDatabase.MIGRATION_2_3, DramaDatabase.MIGRATION_3_4)
+            .addMigrations(DramaDatabase.MIGRATION_2_3, DramaDatabase.MIGRATION_3_4, DramaDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 
@@ -449,7 +450,7 @@ class DatabaseMigrationAndIntegrityTest {
         v3Helper.close()
 
         val migrated = Room.databaseBuilder(context, DramaDatabase::class.java, dbName)
-            .addMigrations(DramaDatabase.MIGRATION_3_4)
+            .addMigrations(DramaDatabase.MIGRATION_3_4, DramaDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 

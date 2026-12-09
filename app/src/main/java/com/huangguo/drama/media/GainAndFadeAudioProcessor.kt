@@ -5,6 +5,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.CancellationException
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -120,6 +121,384 @@ class GainAndFadeAudioProcessor(
 
     override fun onReset() {
         processedFrames = 0L
+    }
+
+    companion object {
+
+        private const val PCM_FORMAT_TAG = 1
+        private const val EXTENSIBLE_FORMAT_TAG = 0xFFFE
+        private const val MAX_SUPPORTED_CHANNELS = 8
+        private const val MAX_SUPPORTED_SAMPLE_RATE = 384_000
+        private const val WAV_HEADER_SIZE = 44
+
+        private data class ParsedPcm16Wav(
+            val file: File,
+            val sampleRate: Int,
+            val channels: Int,
+            val monoSamples: ShortArray
+        )
+
+        /**
+         * 解析标准 PCM WAV 头（data chunk 大小与 byteRate），安全返回时长毫秒数。
+         * 若文件不存在、不可读、非合法 PCM WAV 或头信息异常，安全返回 0L。
+         */
+        fun readWavDurationMs(file: File): Long {
+            if (!file.exists() || !file.isFile || !file.canRead() || file.length() < WAV_HEADER_SIZE) {
+                return 0L
+            }
+            val bytes = try {
+                file.readBytes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return 0L
+            }
+            if (bytes.size < WAV_HEADER_SIZE) return 0L
+            if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE"
+            ) {
+                return 0L
+            }
+
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var isPcmFormat = false
+            var channels = 0
+            var sampleRate = 0
+            var byteRate = 0L
+            var bitsPerSample = 0
+            var dataChunkOffset = -1
+            var dataChunkSize = 0L
+
+            var cursor = 12
+            while (cursor + 8 <= bytes.size) {
+                val chunkId = String(bytes, cursor, 4, Charsets.US_ASCII)
+                val rawChunkSize = buf.getInt(cursor + 4)
+                if (rawChunkSize < 0) break
+                val chunkSize = rawChunkSize.toLong()
+                val chunkDataStart = cursor + 8
+                when (chunkId) {
+                    "fmt " -> {
+                        if (chunkSize >= 16L && chunkDataStart + 16 <= bytes.size) {
+                            val audioFormat = buf.getShort(chunkDataStart).toInt() and 0xFFFF
+                            channels = buf.getShort(chunkDataStart + 2).toInt() and 0xFFFF
+                            sampleRate = buf.getInt(chunkDataStart + 4)
+                            byteRate = buf.getInt(chunkDataStart + 8).toLong() and 0xFFFFFFFFL
+                            bitsPerSample = buf.getShort(chunkDataStart + 14).toInt() and 0xFFFF
+                            isPcmFormat = when (audioFormat) {
+                                PCM_FORMAT_TAG -> true
+                                EXTENSIBLE_FORMAT_TAG -> {
+                                    chunkSize >= 40L &&
+                                        chunkDataStart + 26 <= bytes.size &&
+                                        (buf.getShort(chunkDataStart + 24).toInt() and 0xFFFF) == PCM_FORMAT_TAG
+                                }
+                                else -> false
+                            }
+                        }
+                    }
+                    "data" -> {
+                        dataChunkOffset = cursor
+                        dataChunkSize = chunkSize
+                    }
+                }
+                if (isPcmFormat && dataChunkOffset >= 0) break
+                val paddedSize = chunkSize + (chunkSize and 1L)
+                val nextCursor = chunkDataStart.toLong() + paddedSize
+                if (nextCursor <= cursor.toLong() || nextCursor > bytes.size.toLong()) break
+                cursor = nextCursor.toInt()
+            }
+
+            if (!isPcmFormat ||
+                channels !in 1..MAX_SUPPORTED_CHANNELS ||
+                sampleRate !in 1..MAX_SUPPORTED_SAMPLE_RATE ||
+                bitsPerSample <= 0 ||
+                bitsPerSample % 8 != 0 ||
+                dataChunkOffset < 0
+            ) {
+                return 0L
+            }
+
+            val pcmStart = dataChunkOffset + 8
+            val availableDataBytes = minOf(dataChunkSize, (bytes.size - pcmStart).toLong()).coerceAtLeast(0L)
+            if (availableDataBytes <= 0L) return 0L
+
+            val effectiveByteRate = if (byteRate > 0L) {
+                byteRate
+            } else {
+                sampleRate.toLong() * channels.toLong() * (bitsPerSample / 8).toLong()
+            }
+            if (effectiveByteRate <= 0L) return 0L
+
+            return (availableDataBytes * 1000L) / effectiveByteRate
+        }
+
+        /**
+         * 将多段 PCM WAV 音频按顺序拼接为单声道 16-bit PCM WAV，并在相邻段间插入静音间隔。
+         *
+         * - 自动统一至首个有效 WAV 的采样率与单声道 16-bit PCM（双声道/多声道取平均混为单声道，不同采样率线性重采样）；
+         * - 仅 1 个有效 WAV 时直接原子复制输出；
+         * - 全部为空或非法时抛出 [IllegalArgumentException]；
+         * - 经过安全 `.tmp` 原子落盘写入 [outputFile] 并返回 [outputFile]。
+         */
+        fun concatenateWavFilesWithSilence(
+            wavFiles: List<File>,
+            silenceGapMs: Int = 350,
+            outputFile: File
+        ): File {
+            require(outputFile.name.isNotBlank()) { "Output file name must not be blank" }
+            require(!outputFile.exists() || !outputFile.isDirectory) {
+                "Output path must not be a directory: ${outputFile.path}"
+            }
+            val parentDir = outputFile.parentFile
+            require(parentDir == null || !parentDir.exists() || parentDir.isDirectory) {
+                "Output parent path is not a directory: ${parentDir?.path}"
+            }
+
+            val parsedWavs = wavFiles.mapNotNull { parsePcm16MonoWav(it) }
+            if (parsedWavs.isEmpty()) {
+                throw IllegalArgumentException("No valid 16-bit PCM WAV files provided for concatenation")
+            }
+
+            if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+                throw IOException("Failed to create output directory: ${parentDir.path}")
+            }
+
+            if (parsedWavs.size == 1) {
+                val singleSource = parsedWavs.first().file
+                val tempCopy = File(
+                    parentDir ?: File("."),
+                    ".${outputFile.name}.${System.nanoTime()}.tmp"
+                )
+                try {
+                    singleSource.copyTo(tempCopy, overwrite = true)
+                    moveFileAtomically(tempCopy, outputFile)
+                    return outputFile
+                } finally {
+                    if (tempCopy.exists()) {
+                        runCatching { tempCopy.delete() }
+                    }
+                }
+            }
+
+            val targetSampleRate = parsedWavs.first().sampleRate
+            val normalizedSegments = parsedWavs.map { wav ->
+                if (wav.sampleRate == targetSampleRate) {
+                    wav.monoSamples
+                } else {
+                    resampleLinearMono(wav.monoSamples, wav.sampleRate, targetSampleRate)
+                }
+            }
+
+            val safeSilenceMs = silenceGapMs.coerceAtLeast(0)
+            val silenceSamples = ((targetSampleRate.toLong() * safeSilenceMs.toLong()) / 1000L).toInt()
+            var totalSamples = 0L
+            for (index in normalizedSegments.indices) {
+                totalSamples += normalizedSegments[index].size.toLong()
+                if (index < normalizedSegments.lastIndex) {
+                    totalSamples += silenceSamples.toLong()
+                }
+            }
+
+            val dataSizeBytes = totalSamples * 2L
+            require(dataSizeBytes <= Int.MAX_VALUE.toLong() - WAV_HEADER_SIZE.toLong()) {
+                "Concatenated WAV exceeds supported 32-bit RIFF size limit"
+            }
+
+            val tempOut = File(
+                parentDir ?: File("."),
+                ".${outputFile.name}.${System.nanoTime()}.tmp"
+            )
+            try {
+                BufferedOutputStream(FileOutputStream(tempOut)).use { out ->
+                    out.write(
+                        buildMonoPcm16WavHeader(
+                            sampleRate = targetSampleRate,
+                            dataSizeBytes = dataSizeBytes.toInt()
+                        )
+                    )
+                    val silenceBytes = if (silenceSamples > 0) ByteArray(silenceSamples * 2) else null
+                    for (index in normalizedSegments.indices) {
+                        val segment = normalizedSegments[index]
+                        val pcmBytes = ByteArray(segment.size * 2)
+                        for (i in segment.indices) {
+                            val s = segment[i].toInt()
+                            pcmBytes[i * 2] = (s and 0xFF).toByte()
+                            pcmBytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+                        }
+                        out.write(pcmBytes)
+                        if (index < normalizedSegments.lastIndex && silenceBytes != null) {
+                            out.write(silenceBytes)
+                        }
+                    }
+                    out.flush()
+                }
+                moveFileAtomically(tempOut, outputFile)
+                return outputFile
+            } finally {
+                if (tempOut.exists()) {
+                    runCatching { tempOut.delete() }
+                }
+            }
+        }
+
+        private fun parsePcm16MonoWav(file: File): ParsedPcm16Wav? {
+            if (!file.exists() || !file.isFile || !file.canRead() || file.length() < WAV_HEADER_SIZE) {
+                return null
+            }
+            val bytes = try {
+                file.readBytes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return null
+            }
+            if (bytes.size < WAV_HEADER_SIZE) return null
+            if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE"
+            ) {
+                return null
+            }
+
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var isPcmFormat = false
+            var channels = 0
+            var sampleRate = 0
+            var bitsPerSample = 0
+            var dataChunkOffset = -1
+            var dataChunkSize = 0
+
+            var cursor = 12
+            while (cursor + 8 <= bytes.size) {
+                val chunkId = String(bytes, cursor, 4, Charsets.US_ASCII)
+                val chunkSize = buf.getInt(cursor + 4)
+                if (chunkSize < 0) break
+                val chunkDataStart = cursor + 8
+                when (chunkId) {
+                    "fmt " -> {
+                        if (chunkSize >= 16 && chunkDataStart + 16 <= bytes.size) {
+                            val audioFormat = buf.getShort(chunkDataStart).toInt() and 0xFFFF
+                            channels = buf.getShort(chunkDataStart + 2).toInt() and 0xFFFF
+                            sampleRate = buf.getInt(chunkDataStart + 4)
+                            bitsPerSample = buf.getShort(chunkDataStart + 14).toInt() and 0xFFFF
+                            isPcmFormat = when (audioFormat) {
+                                PCM_FORMAT_TAG -> true
+                                EXTENSIBLE_FORMAT_TAG -> {
+                                    chunkSize >= 40 &&
+                                        chunkDataStart + 26 <= bytes.size &&
+                                        (buf.getShort(chunkDataStart + 24).toInt() and 0xFFFF) == PCM_FORMAT_TAG
+                                }
+                                else -> false
+                            }
+                        }
+                    }
+                    "data" -> {
+                        dataChunkOffset = cursor
+                        dataChunkSize = chunkSize
+                    }
+                }
+                if (isPcmFormat && dataChunkOffset >= 0) break
+                val paddedSize = chunkSize.toLong() + (chunkSize.toLong() and 1L)
+                val nextCursor = chunkDataStart.toLong() + paddedSize
+                if (nextCursor <= cursor.toLong() || nextCursor > bytes.size.toLong()) break
+                cursor = nextCursor.toInt()
+            }
+
+            if (!isPcmFormat ||
+                channels !in 1..MAX_SUPPORTED_CHANNELS ||
+                sampleRate !in 1..MAX_SUPPORTED_SAMPLE_RATE ||
+                bitsPerSample != 16 ||
+                dataChunkOffset < 0
+            ) {
+                return null
+            }
+
+            val pcmStart = dataChunkOffset + 8
+            val availablePcmBytes = minOf(dataChunkSize, bytes.size - pcmStart).coerceAtLeast(0)
+            val bytesPerFrame = channels * 2
+            val frameCount = availablePcmBytes / bytesPerFrame
+            if (frameCount <= 0) return null
+
+            val mono = ShortArray(frameCount)
+            if (channels == 1) {
+                for (i in 0 until frameCount) {
+                    val offset = pcmStart + i * 2
+                    val low = bytes[offset].toInt() and 0xFF
+                    val high = bytes[offset + 1].toInt()
+                    mono[i] = ((high shl 8) or low).toShort()
+                }
+            } else {
+                for (frame in 0 until frameCount) {
+                    val frameOffset = pcmStart + frame * bytesPerFrame
+                    var sum = 0
+                    for (ch in 0 until channels) {
+                        val offset = frameOffset + ch * 2
+                        val low = bytes[offset].toInt() and 0xFF
+                        val high = bytes[offset + 1].toInt()
+                        sum += ((high shl 8) or low).toShort().toInt()
+                    }
+                    val avg = (sum / channels).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    mono[frame] = avg.toShort()
+                }
+            }
+
+            return ParsedPcm16Wav(
+                file = file,
+                sampleRate = sampleRate,
+                channels = channels,
+                monoSamples = mono
+            )
+        }
+
+        private fun resampleLinearMono(
+            samples: ShortArray,
+            sourceRate: Int,
+            targetRate: Int
+        ): ShortArray {
+            if (samples.isEmpty() || sourceRate <= 0 || targetRate <= 0 || sourceRate == targetRate) {
+                return samples
+            }
+            val outputLength = ((samples.size.toLong() * targetRate.toLong()) / sourceRate.toLong())
+                .toInt()
+                .coerceAtLeast(1)
+            if (samples.size == 1) {
+                return ShortArray(outputLength) { samples[0] }
+            }
+            val ratio = sourceRate.toDouble() / targetRate.toDouble()
+            val lastIndex = samples.lastIndex
+            val resampled = ShortArray(outputLength)
+            for (i in 0 until outputLength) {
+                val srcPos = i * ratio
+                val idx0 = srcPos.toInt().coerceIn(0, lastIndex)
+                val idx1 = (idx0 + 1).coerceAtMost(lastIndex)
+                val frac = (srcPos - idx0).coerceIn(0.0, 1.0)
+                val value = samples[idx0] * (1.0 - frac) + samples[idx1] * frac
+                resampled[i] = value.roundToInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+            }
+            return resampled
+        }
+
+        private fun buildMonoPcm16WavHeader(sampleRate: Int, dataSizeBytes: Int): ByteArray {
+            val channels = 1
+            val bitsPerSample = 16
+            val byteRate = sampleRate * channels * (bitsPerSample / 8)
+            val blockAlign = channels * (bitsPerSample / 8)
+            return ByteBuffer.allocate(WAV_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(36 + dataSizeBytes)
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(PCM_FORMAT_TAG.toShort())
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(byteRate)
+                putShort(blockAlign.toShort())
+                putShort(bitsPerSample.toShort())
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(dataSizeBytes)
+            }.array()
+        }
     }
 }
 
@@ -302,7 +681,7 @@ object WavLoudnessNormalizer {
                 }
                 out.flush()
             }
-            moveAtomically(tempOut, outputWav)
+            moveFileAtomically(tempOut, outputWav)
             return outputWav
         } catch (e: CancellationException) {
             throw e
@@ -316,36 +695,36 @@ object WavLoudnessNormalizer {
             }
         }
     }
+}
 
-    private fun moveAtomically(source: File, target: File) {
-        try {
-            Files.move(
-                source.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-            return
-        } catch (_: IOException) {
-            // 部分文件系统不支持 ATOMIC_MOVE，回退到标准覆盖移动
-        } catch (_: UnsupportedOperationException) {
-            // 回退到标准覆盖移动
-        }
+private fun moveFileAtomically(source: File, target: File) {
+    try {
+        Files.move(
+            source.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE
+        )
+        return
+    } catch (_: IOException) {
+        // 部分文件系统不支持 ATOMIC_MOVE，回退到标准覆盖移动
+    } catch (_: UnsupportedOperationException) {
+        // 回退到标准覆盖移动
+    }
 
-        try {
-            Files.move(
-                source.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
-            return
-        } catch (_: IOException) {
-            // 回退到传统文件重命名 / 拷贝
-        }
+    try {
+        Files.move(
+            source.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING
+        )
+        return
+    } catch (_: IOException) {
+        // 回退到传统文件重命名 / 拷贝
+    }
 
-        if (!source.renameTo(target)) {
-            source.copyTo(target, overwrite = true)
-            runCatching { source.delete() }
-        }
+    if (!source.renameTo(target)) {
+        source.copyTo(target, overwrite = true)
+        runCatching { source.delete() }
     }
 }

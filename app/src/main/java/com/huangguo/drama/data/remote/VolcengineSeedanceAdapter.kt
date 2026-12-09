@@ -77,7 +77,7 @@ class VolcengineSeedanceAdapter(
         val body = buildJsonObject {
             put("model", config.modelName.ifBlank { providerType.defaultModel })
             put("content", contentArray)
-            put("ratio", request.aspectRatio.ifBlank { "9:16" })
+            put("ratio", request.aspectRatio.ifBlank { "16:9" })
             put("duration", request.durationSeconds.coerceIn(4, 10))
             put("resolution", request.resolution.ifBlank { config.defaultResolution.ifBlank { "720p" } })
             if (request.generateAudio) {

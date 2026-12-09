@@ -34,7 +34,8 @@ class JianyingDraftExporterTest {
             id = "proj_001",
             title = "天穹逆袭",
             genre = DramaGenre.GOD_OF_WAR,
-            logline = "暴雨夜归来，执掌全局"
+            logline = "暴雨夜归来，执掌全局",
+            aspectRatio = "9:16"
         )
         val episode = Episode(
             id = "ep_001",

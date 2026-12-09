@@ -1,8 +1,13 @@
 package com.huangguo.drama
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -21,14 +26,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +62,15 @@ import androidx.navigation.navArgument
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ModelCallStats
+import com.huangguo.drama.data.ProjectGlossaryConfig
+import com.huangguo.drama.data.UnusedProjectAssets
+import com.huangguo.drama.data.remote.PreflightCheckItem
+import com.huangguo.drama.domain.ProductionCostEstimate
+import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
@@ -62,7 +80,6 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.queue.GenerationQueueScreen
 import com.huangguo.drama.ui.queue.QueueTaskItem
-import com.huangguo.drama.ui.theater.VerticalPlayerScreen
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
@@ -70,26 +87,215 @@ import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    private var pendingExternalUri by mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+        extractExternalImportUri(intent)?.let { pendingExternalUri = it }
         val app = application as HuangguoApp
         setContent {
             HuangguoTheme {
                 HuangguoRootApp(
                     repository = app.repository,
-                    onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) }
+                    onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
+                    pendingExternalUri = pendingExternalUri,
+                    onExternalUriConsumed = { pendingExternalUri = null },
+                    onRenderingActiveChanged = { rendering ->
+                        if (rendering) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractExternalImportUri(intent)?.let { pendingExternalUri = it }
+    }
+}
+
+private fun extractExternalImportUri(intent: Intent?): Uri? {
+    if (intent == null) return null
+    return when (intent.action) {
+        Intent.ACTION_VIEW -> intent.data
+        Intent.ACTION_SEND -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+        }
+        else -> null
+    }
+}
+
+private fun resolveUriDisplayName(context: Context, uri: Uri): String {
+    val queried = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }.getOrNull()
+    return queried?.trim()?.takeIf { it.isNotEmpty() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+}
+
+private suspend fun importNovelFileCreatingProject(
+    repository: DramaRepository,
+    file: File,
+    defaultTitle: String,
+    genre: DramaGenre,
+    aspectRatio: String,
+    narratorVoiceId: String,
+    providerId: String
+): Result<DramaProject> {
+    return runCatching {
+        val safeTitle = defaultTitle.trim().ifBlank { file.nameWithoutExtension.ifBlank { "导入小说项目" } }
+        val created = repository.createProject(
+            title = safeTitle,
+            genre = genre,
+            logline = "从本地小说文件《$safeTitle》导入的长篇影视项目",
+            visualStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图",
+            providerId = providerId
+        )
+        val resolvedRatio = VideoAspectRatio.fromRatio(aspectRatio).ratio
+        val resolvedVoice = narratorVoiceId.trim().ifBlank { created.narratorVoiceId }
+        if (resolvedRatio != created.aspectRatio || resolvedVoice != created.narratorVoiceId) {
+            repository.updateProjectProductionSettings(
+                projectId = created.id,
+                aspectRatio = resolvedRatio,
+                narratorVoiceId = resolvedVoice,
+                storyBibleNotes = created.storyBibleNotes
+            )
+        }
+        val importRes = repository.importNovelFile(created.id, file)
+        if (importRes.isFailure) {
+            runCatching { repository.deleteProject(created.id) }
+            throw importRes.exceptionOrNull() ?: IllegalStateException("小说解析失败")
+        }
+        val book = importRes.getOrThrow()
+        val finalTitle = book.bookTitle.trim().ifBlank { safeTitle }
+        if (finalTitle != created.title) {
+            repository.updateProjectMetadata(created.id, finalTitle, genre, resolvedRatio).getOrElse { created }
+        } else {
+            created
+        }
+    }
+}
+
+private suspend fun importExternalUri(
+    context: Context,
+    repository: DramaRepository,
+    uri: Uri,
+    activeProviderId: String
+): Result<DramaProject> {
+    val displayName = resolveUriDisplayName(context, uri)
+    val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+    val rawExt = displayName.substringAfterLast('.', "").lowercase()
+    val ext = when {
+        rawExt in setOf("txt", "epub", "docx", "md", "markdown", "zip") -> rawExt
+        mimeType.contains("zip") && !mimeType.contains("epub") -> "zip"
+        mimeType.contains("epub") -> "epub"
+        mimeType.contains("wordprocessingml") -> "docx"
+        mimeType.contains("markdown") -> "md"
+        mimeType.contains("text/plain") -> "txt"
+        else -> rawExt
+    }
+    val defaultTitle = displayName.substringBeforeLast('.').trim().ifBlank { "外部导入项目" }
+    var tempFile: File? = null
+    return try {
+        when (ext) {
+            "zip" -> {
+                val cached = File(context.cacheDir, "ext_import_${System.currentTimeMillis()}.zip")
+                tempFile = cached
+                val copied = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        cached.outputStream().use { output -> input.copyTo(output) }
+                        true
+                    } ?: false
+                }
+                if (!copied || !cached.exists() || cached.length() == 0L) {
+                    Result.failure(IllegalStateException("无法读取外部工程包 (.zip)"))
+                } else {
+                    repository.importPortableProjectZip(cached)
+                }
+            }
+            "docx" -> {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    Result.failure(IllegalStateException("无法读取外部 Word 文档 (.docx)"))
+                } else {
+                    repository.importNovelDocxAsProject(
+                        inputStream = bytes.inputStream(),
+                        defaultTitle = defaultTitle
+                    )
+                }
+            }
+            "md", "markdown" -> {
+                val rawText = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.orEmpty()
+                if (rawText.isBlank()) {
+                    Result.failure(IllegalStateException("外部 Markdown 文件为空"))
+                } else {
+                    repository.importNovelMarkdownAsProject(
+                        rawText = rawText,
+                        defaultTitle = defaultTitle
+                    )
+                }
+            }
+            "txt", "epub" -> {
+                val cached = File(context.cacheDir, "ext_novel_${System.currentTimeMillis()}.$ext")
+                tempFile = cached
+                val copied = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        cached.outputStream().use { output -> input.copyTo(output) }
+                        true
+                    } ?: false
+                }
+                if (!copied || !cached.exists() || cached.length() == 0L) {
+                    Result.failure(IllegalStateException("无法读取外部小说文件 (.$ext)"))
+                } else {
+                    importNovelFileCreatingProject(
+                        repository = repository,
+                        file = cached,
+                        defaultTitle = defaultTitle,
+                        genre = DramaGenre.GOD_OF_WAR,
+                        aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                        narratorVoiceId = "zh_male_narrator_warm",
+                        providerId = activeProviderId
+                    )
+                }
+            }
+            else -> Result.failure(IllegalStateException("不支持的外部文件格式${if (ext.isNotBlank()) " (.$ext)" else ""}，仅支持 .txt / .epub / .docx / .md / .zip"))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    } finally {
+        tempFile?.let { runCatching { it.delete() } }
     }
 }
 
@@ -113,15 +319,41 @@ internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): Stri
 internal fun buildStudioRoute(projectId: String): String =
     "studio/${Uri.encode(projectId.trim())}"
 
-private fun WorkInfo.toQueueTaskItem(episodeTitleById: Map<String, String> = emptyMap()): QueueTaskItem {
-    val epId = progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)
+private fun WorkInfo.toQueueTaskItem(
+    episodeTitleById: Map<String, String> = emptyMap(),
+    projectTitleById: Map<String, String> = emptyMap()
+): QueueTaskItem {
+    val rawMode = progress.getString(BatchGenerationWorker.KEY_MODE)
+        ?: outputData.getString(BatchGenerationWorker.KEY_MODE)
+        ?: ""
+    val isAutoProduceProject = rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+        tags.any {
+            it == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+                it.startsWith("auto_produce_project_") ||
+                it.startsWith("auto_project_")
+        }
+    val isAutoProduceEpisode = !isAutoProduceProject && (
+        rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE ||
+            tags.any { it.startsWith("auto_produce_") }
+        )
+    val resolvedMode = when {
+        isAutoProduceProject -> BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
+        isAutoProduceEpisode -> BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE
+        else -> BatchGenerationWorker.MODE_SHOTS_ONLY
+    }
+    val targetId = progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)
         ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)
-        ?: tags.firstOrNull { it.startsWith("batch_ep_") || it.startsWith("auto_produce_") }
+        ?: tags.firstOrNull {
+            it.startsWith("auto_produce_project_") ||
+                it.startsWith("auto_project_") ||
+                it.startsWith("batch_ep_") ||
+                it.startsWith("auto_produce_")
+        }
+            ?.removePrefix("auto_produce_project_")
+            ?.removePrefix("auto_project_")
             ?.removePrefix("batch_ep_")
             ?.removePrefix("auto_produce_")
         ?: id.toString().take(8)
-    val isAutoProduce = tags.any { it.startsWith("auto_produce_") }
-    val titlePrefix = if (isAutoProduce) "全自动出片" else "批量分镜生成"
     val stage = progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
     val defaultProgress = if (state == WorkInfo.State.SUCCEEDED) 100 else 0
     val percent = progress.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT, defaultProgress).coerceIn(0, 100)
@@ -136,19 +368,37 @@ private fun WorkInfo.toQueueTaskItem(episodeTitleById: Map<String, String> = emp
         WorkInfo.State.BLOCKED -> "等待依赖"
         WorkInfo.State.CANCELLED -> "已取消"
     }
+    val title = when {
+        isAutoProduceProject -> {
+            val projLabel = projectTitleById[targetId]
+                ?: episodeTitleById[targetId]
+                ?: "项目 #${targetId.removePrefix("proj_").take(8)}"
+            "全书后台多章连制 · $projLabel"
+        }
+        isAutoProduceEpisode -> {
+            "全自动出片 · ${episodeTitleById[targetId] ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"}"
+        }
+        else -> {
+            "批量分镜生成 · ${episodeTitleById[targetId] ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"}"
+        }
+    }
     return QueueTaskItem(
         id = id.toString(),
-        title = "$titlePrefix · ${episodeTitleById[epId] ?: "剧集 #${epId.removePrefix("ep_").take(8)}"}",
+        title = title,
         stateLabel = stateLabel,
         progressPercent = percent,
-        isRunning = isRunning
+        isRunning = isRunning,
+        workMode = resolvedMode
     )
 }
 
 @Composable
 fun HuangguoRootApp(
     repository: DramaRepository,
-    onSpeakDialogue: (String) -> Unit
+    onSpeakDialogue: (String) -> Unit,
+    pendingExternalUri: Uri? = null,
+    onExternalUriConsumed: () -> Unit = {},
+    onRenderingActiveChanged: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -179,16 +429,52 @@ fun HuangguoRootApp(
     val episodeTitleById = remember(allEpisodes) {
         allEpisodes.associate { it.id to "第${it.episodeNumber}集 ${it.title}" }
     }
-    val queueTasks = remember(batchWorkInfos, episodeTitleById) {
+    val projectTitleById = remember(projects) {
+        projects.associate { it.id to it.title }
+    }
+    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById) {
         batchWorkInfos
             .sortedByDescending { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
-            .map { it.toQueueTaskItem(episodeTitleById) }
+            .map { it.toQueueTaskItem(episodeTitleById, projectTitleById) }
     }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in TOP_TAB_ROUTES
     var isCreatingProject by remember { mutableStateOf(false) }
+    var externalImportBanner by remember { mutableStateOf<String?>(null) }
+    var projectProgressMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
+
+    LaunchedEffect(projects) {
+        val progress = linkedMapOf<String, Pair<Int, Int>>()
+        projects.forEach { proj ->
+            val eps = runCatching { repository.observeEpisodes(proj.id).first() }.getOrElse { emptyList() }
+            val doneCount = eps.count { it.exportedVideoPath.isNotBlank() }
+            progress[proj.id] = doneCount to eps.size
+        }
+        projectProgressMap = progress
+    }
+
+    LaunchedEffect(pendingExternalUri) {
+        val uri = pendingExternalUri ?: return@LaunchedEffect
+        externalImportBanner = "正在导入外部文件..."
+        try {
+            val result = importExternalUri(
+                context = context,
+                repository = repository,
+                uri = uri,
+                activeProviderId = activeProviderId
+            )
+            result.onSuccess { imported ->
+                externalImportBanner = "已导入外部项目：${imported.title}"
+                navController.navigate(buildStudioRoute(imported.id))
+            }.onFailure { err ->
+                externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
+            }
+        } finally {
+            onExternalUriConsumed()
+        }
+    }
 
     fun navigateTopTab(route: String) {
         navController.navigate(route) {
@@ -198,6 +484,7 @@ fun HuangguoRootApp(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = HuangguoColors.ObsidianBg,
         bottomBar = {
@@ -248,6 +535,70 @@ fun HuangguoRootApp(
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
                     onImportProjectBackup = { backupFile ->
                         repository.importProjectBackupJson(backupFile)
+                    },
+                    onCreateProjectWithAspectRatio = { title, genre, logline, style, providerId, aspectRatio ->
+                        if (!isCreatingProject) {
+                            scope.launch {
+                                isCreatingProject = true
+                                try {
+                                    val created = repository.createProject(title, genre, logline, style, providerId)
+                                    if (aspectRatio.isNotBlank() && aspectRatio != created.aspectRatio) {
+                                        repository.updateProjectProductionSettings(
+                                            created.id,
+                                            aspectRatio,
+                                            created.narratorVoiceId,
+                                            created.storyBibleNotes
+                                        )
+                                    }
+                                    repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
+                                    navController.navigate(buildStudioRoute(created.id))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                } finally {
+                                    isCreatingProject = false
+                                }
+                            }
+                        }
+                    },
+                    onDuplicateProject = { projId ->
+                        repository.duplicateProject(projId)
+                    },
+                    onImportPortableZip = { zipFile ->
+                        repository.importPortableProjectZip(zipFile)
+                    },
+                    projectProgressMap = projectProgressMap,
+                    onUpdateProjectMetadata = { projectId, title, genre, aspectRatio ->
+                        repository.updateProjectMetadata(projectId, title, genre, aspectRatio)
+                    },
+                    onImportNovelDocx = { inputStream, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+                        repository.importNovelDocxAsProject(
+                            inputStream = inputStream,
+                            defaultTitle = defaultTitle,
+                            genre = genre,
+                            aspectRatio = aspectRatio,
+                            narratorVoiceId = narratorVoiceId
+                        )
+                    },
+                    onImportNovelMarkdown = { rawText, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+                        repository.importNovelMarkdownAsProject(
+                            rawText = rawText,
+                            defaultTitle = defaultTitle,
+                            genre = genre,
+                            aspectRatio = aspectRatio,
+                            narratorVoiceId = narratorVoiceId
+                        )
+                    },
+                    onImportNovelFileAsProject = { file, defaultTitle, genre, aspectRatio, narratorVoiceId ->
+                        importNovelFileCreatingProject(
+                            repository = repository,
+                            file = file,
+                            defaultTitle = defaultTitle,
+                            genre = genre,
+                            aspectRatio = aspectRatio,
+                            narratorVoiceId = narratorVoiceId,
+                            providerId = activeProviderId
+                        )
                     }
                 )
             }
@@ -266,62 +617,9 @@ fun HuangguoRootApp(
                         if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
                     },
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
-                    onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) }
-                )
-            }
-
-            composable(
-                route = "player/{dramaId}?episode={episode}",
-                arguments = listOf(
-                    navArgument("dramaId") { type = NavType.StringType },
-                    navArgument("episode") {
-                        type = NavType.IntType
-                        defaultValue = -1
-                    }
-                )
-            ) { entry ->
-                val dramaId = entry.arguments?.getString("dramaId")?.takeIf { it.isNotBlank() }
-                val episodeNum = entry.arguments?.getInt("episode")?.takeIf { it > 0 }
-                VerticalPlayerScreen(
-                    dramas = dramas,
-                    allEpisodes = allEpisodes,
-                    readyVideoUris = readyVideoUris,
-                    initialDramaId = dramaId,
-                    initialEpisodeNumber = episodeNum,
-                    showBackButton = true,
-                    onBack = { navController.popBackStack() },
-                    onToggleFollow = { drama ->
-                        scope.launch { repository.toggleFollowDrama(drama.id, drama.isFollowed) }
-                    },
-                    onToggleLikeEpisode = { ep ->
-                        scope.launch { repository.toggleLikeEpisode(ep) }
-                    },
-                    onSendDanmaku = { ep, text ->
-                        scope.launch { repository.appendDanmaku(ep, text) }
-                    },
-                    onRecordWatch = { dId, epNum ->
-                        scope.launch { repository.recordWatchHistory(dId, epNum) }
-                    },
-                    onRemixToWorkbench = { drama ->
-                        if (!isCreatingProject) {
-                            scope.launch {
-                                isCreatingProject = true
-                                try {
-                                    val eps = allEpisodes.filter { it.dramaId == drama.id }
-                                    val created = repository.forkDramaIntoWorkbench(drama, eps)
-                                    navController.navigate(buildStudioRoute(created.id))
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                } finally {
-                                    isCreatingProject = false
-                                }
-                            }
-                        }
-                    },
-                    onEnsureEpisodeReady = { ep ->
-                        scope.launch { repository.ensureTheaterEpisodeReady(ep) }
-                    }
+                    onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
+                    onPruneCompletedWork = { repository.pruneCompletedGenerationWork() },
+                    onCancelAllWork = { repository.cancelAllGenerationWork() }
                 )
             }
 
@@ -336,6 +634,48 @@ fun HuangguoRootApp(
                 val takes by repository.observeProjectTakes(projectId).collectAsState(initial = emptyList())
                 val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
                 val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
+                var bookRemainingCost by remember(projectId) { mutableStateOf<ProductionCostEstimate?>(null) }
+                var longFormReadinessItems by remember(projectId) { mutableStateOf<List<PreflightCheckItem>>(emptyList()) }
+                var lockedShotIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
+                var availableDiskSpaceBytes by remember(projectId) { mutableLongStateOf(-1L) }
+                var characterAppearanceIndex by remember(projectId) {
+                    mutableStateOf<Map<String, Pair<List<Int>, Int>>>(emptyMap())
+                }
+                var unusedProjectAssets by remember(projectId) { mutableStateOf<UnusedProjectAssets?>(null) }
+                var projectGlossary by remember(projectId) { mutableStateOf<ProjectGlossaryConfig?>(null) }
+                val initialEpisodeId = remember(projectId) {
+                    if (projectId.isNotBlank()) repository.getLastActiveEpisodeId(projectId) else null
+                }
+
+                DisposableEffect(projectId) {
+                    onDispose { onRenderingActiveChanged(false) }
+                }
+
+                LaunchedEffect(projectId, eps.size, shots.size, chars.size, scenes.size) {
+                    if (projectId.isNotBlank()) {
+                        bookRemainingCost = runCatching {
+                            repository.estimateBookRemainingCost(projectId)
+                        }.getOrNull()
+                        longFormReadinessItems = runCatching {
+                            repository.checkProjectLongFormReadiness(projectId)
+                        }.getOrElse { emptyList() }
+                        lockedShotIds = runCatching {
+                            repository.getLockedShotIds()
+                        }.getOrElse { emptySet() }
+                        availableDiskSpaceBytes = runCatching {
+                            repository.checkAvailableDiskSpaceBytes()
+                        }.getOrDefault(-1L)
+                        characterAppearanceIndex = runCatching {
+                            repository.buildCharacterAppearanceIndex(projectId)
+                        }.getOrElse { emptyMap() }
+                        unusedProjectAssets = runCatching {
+                            repository.findUnusedProjectAssets(projectId)
+                        }.getOrNull()
+                        projectGlossary = runCatching {
+                            repository.getProjectGlossary(projectId)
+                        }.getOrNull()
+                    }
+                }
 
                 val activeProj = project
                 if (activeProj != null) {
@@ -431,9 +771,6 @@ fun HuangguoRootApp(
                         onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
                             repository.updateShotSfxAndTransition(shotId, sfxCue, transitionType)
                         },
-                        onAutoOptimizePacing = { epId ->
-                            repository.autoOptimizeEpisodePacing(epId)
-                        },
                         onGenerateCoverPoster = { epId ->
                             repository.generateEpisodeCoverPoster(epId)
                         },
@@ -486,7 +823,250 @@ fun HuangguoRootApp(
                         },
                         onRetryFailedShots = { epId ->
                             repository.retryFailedShotsInEpisode(epId)
-                        }
+                        },
+                        onImportNovelFile = { projId, file ->
+                            repository.importNovelFile(projId, file).map { book ->
+                                "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"
+                            }
+                        },
+                        onUpdateProjectSettings = { projId, aspectRatio, narratorVoiceId, storyBibleNotes ->
+                            scope.launch {
+                                repository.updateProjectProductionSettings(
+                                    projId,
+                                    aspectRatio,
+                                    narratorVoiceId,
+                                    storyBibleNotes
+                                )
+                            }
+                        },
+                        onAdaptChapterFaithfully = { epId, targetShotCount ->
+                            repository.adaptImportedChapterFaithfully(epId, targetShotCount)
+                        },
+                        onExtractStoryBible = { projId ->
+                            repository.extractStoryBibleFromNovel(projId)
+                        },
+                        onMergeChaptersToLongFilm = { projId, episodeIds ->
+                            repository.mergeChaptersToLongFilm(projId, episodeIds)
+                        },
+                        onCleanupProjectCache = { projId ->
+                            repository.cleanupCompletedEpisodeTempCache(projId)
+                        },
+                        onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount ->
+                            repository.batchAdaptChaptersFaithfully(
+                                projectId = projId,
+                                episodeIds = episodeIds,
+                                targetShotCount = targetShotCount
+                            )
+                        },
+                        onBuildLongFilmChapters = { projId, episodeIds ->
+                            repository.buildLongFilmChapterTimestamps(projId, episodeIds)
+                        },
+                        onBatchGenerateVisualAssets = { projId ->
+                            repository.batchGenerateProjectVisualAssets(
+                                projectId = projId
+                            )
+                        },
+                        onUpdateEpisodeNovelSource = { epId, title, sourceNovelText ->
+                            repository.updateEpisodeNovelSource(
+                                episodeId = epId,
+                                title = title,
+                                sourceNovelText = sourceNovelText
+                            )
+                        },
+                        onBindCharacterRefImage = { charId, localImageFile ->
+                            repository.bindCharacterReferenceImage(
+                                projectId = projectId,
+                                characterId = charId,
+                                localImageFile = localImageFile
+                            )
+                        },
+                        onBindSceneRefImage = { sceneId, localImageFile ->
+                            repository.bindSceneReferenceImage(
+                                projectId = projectId,
+                                sceneId = sceneId,
+                                localImageFile = localImageFile
+                            )
+                        },
+                        onInsertStoryboardShot = { epId, afterShotNumber, narration, dialogue, visualPrompt ->
+                            repository.insertStoryboardShot(
+                                episodeId = epId,
+                                afterShotNumber = afterShotNumber,
+                                narration = narration,
+                                dialogue = dialogue,
+                                visualPrompt = visualPrompt
+                            )
+                        },
+                        onUpdateShotAssetBindings = { shotId, characterIds, sceneId ->
+                            repository.updateShotAssetBindings(
+                                shotId = shotId,
+                                characterIds = characterIds,
+                                sceneId = sceneId
+                            )
+                        },
+                        onExportStoryboardMarkdown = { projId, epId ->
+                            repository.exportStoryboardScriptMarkdown(
+                                projectId = projId,
+                                episodeId = epId
+                            )
+                        },
+                        onExportLongFilmToGallery = { videoPath, displayTitle ->
+                            repository.exportLongFilmToGallery(
+                                videoPath = videoPath,
+                                displayTitle = displayTitle
+                            )
+                        },
+                        onEnqueueAutoProduceProject = { projId, episodeIds ->
+                            repository.enqueueAutoProduceProjectWork(
+                                projectId = projId,
+                                episodeIds = episodeIds
+                            )
+                        },
+                        onPreviewNarratorVoice = { sampleText, _ ->
+                            onSpeakDialogue(sampleText)
+                        },
+                        onAssembleEpisodeFull = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, onProgress ->
+                            repository.assembleEpisodeVideo(
+                                episodeId = epId,
+                                exportToGallery = true,
+                                burnSubtitles = burnSubtitles,
+                                bgmFile = bgmFile,
+                                bgmVolume = bgmVolume,
+                                includeCliffhangerEndCard = includeCliffhangerEndCard,
+                                filmColorGrade = filmColorGrade,
+                                includeChapterTitleCard = includeChapterTitleCard,
+                                onProgress = onProgress
+                            )
+                        },
+                        bookRemainingCost = bookRemainingCost,
+                        longFormReadinessItems = longFormReadinessItems,
+                        lockedShotIds = lockedShotIds,
+                        onToggleShotLocked = { shotId ->
+                            val locked = repository.toggleShotLocked(shotId)
+                            lockedShotIds = repository.getLockedShotIds()
+                            locked
+                        },
+                        onSplitEpisodeInHalf = { epId ->
+                            repository.splitEpisodeInHalf(epId)
+                        },
+                        onMergeEpisodeWithNext = { epId ->
+                            repository.mergeEpisodeWithNext(epId)
+                        },
+                        onMergeCharacters = { projId, sourceCharacterId, targetCharacterId ->
+                            repository.mergeCharacters(
+                                projectId = projId,
+                                sourceCharacterId = sourceCharacterId,
+                                targetCharacterId = targetCharacterId
+                            )
+                        },
+                        onAutoAssignCharacterVoices = { projId ->
+                            repository.autoAssignCharacterVoices(projId)
+                        },
+                        onEnqueueAutoProduceProjectWithBudget = { projId, episodeIds, maxBudgetCny ->
+                            repository.enqueueAutoProduceProjectWork(
+                                projectId = projId,
+                                episodeIds = episodeIds,
+                                maxBudgetCny = maxBudgetCny
+                            )
+                        },
+                        onExportPortableZip = { projId ->
+                            repository.exportPortableProjectZip(projId)
+                        },
+                        initialEpisodeId = initialEpisodeId,
+                        onActiveEpisodeChanged = { epId ->
+                            if (projectId.isNotBlank()) {
+                                repository.saveLastActiveEpisodeId(projectId, epId)
+                            }
+                        },
+                        availableDiskSpaceBytes = availableDiskSpaceBytes,
+                        characterAppearanceIndex = characterAppearanceIndex,
+                        unusedProjectAssets = unusedProjectAssets,
+                        onCleanupUnusedAssets = { projId ->
+                            repository.cleanupUnusedProjectAssets(projId).also {
+                                unusedProjectAssets = runCatching {
+                                    repository.findUnusedProjectAssets(projId)
+                                }.getOrNull()
+                            }
+                        },
+                        onDuplicateShot = { shotId ->
+                            repository.duplicateStoryboardShot(shotId)
+                        },
+                        onBindLocalShotVideo = { shotId, videoFile ->
+                            repository.bindLocalShotVideo(shotId, videoFile)
+                        },
+                        onApplyPrevShotLastFrame = { shotId ->
+                            repository.applyPreviousShotLastFrameAsStartFrame(shotId)
+                        },
+                        onListShotTakes = { shotId ->
+                            repository.listShotTakes(shotId)
+                        },
+                        onRestoreShotTake = { shotId, takePath ->
+                            repository.restoreShotTake(shotId, takePath)
+                        },
+                        onPreviewCompiledPrompt = { projId, shotId ->
+                            repository.previewCompiledShotPrompt(projId, shotId)
+                        },
+                        onAnalyzeNovelFidelity = { epId ->
+                            repository.analyzeEpisodeNovelFidelity(epId)
+                        },
+                        onUpdateEpisodeStoryMemory = { epId, summary ->
+                            repository.updateEpisodeStoryMemory(epId, summary)
+                        },
+                        onBatchDeleteEpisodes = { projId, episodeIds ->
+                            repository.batchDeleteEpisodes(projId, episodeIds)
+                        },
+                        onDeriveSceneVariant = { projId, sceneId, variantLabel ->
+                            repository.deriveSceneVariant(projId, sceneId, variantLabel)
+                        },
+                        projectGlossary = projectGlossary,
+                        onSaveProjectGlossary = { projId, config ->
+                            repository.saveProjectGlossary(projId, config)
+                            projectGlossary = runCatching {
+                                repository.getProjectGlossary(projId)
+                            }.getOrNull()
+                        },
+                        onInspectAudioVideoSync = { epId ->
+                            repository.inspectAudioVideoDurationSync(epId)
+                        },
+                        onCalibrateShotDurations = { epId ->
+                            repository.calibrateShotDurationsToAudio(epId)
+                        },
+                        onExportAudiobook = { epId ->
+                            repository.exportEpisodeAudiobook(epId)
+                        },
+                        onExportWebVtt = { epId ->
+                            repository.exportEpisodeWebVtt(epId)
+                        },
+                        onImportEditedSrt = { epId, srtContent ->
+                            repository.importEditedSrtToEpisode(epId, srtContent)
+                        },
+                        onExportStoryboardHtml = { epId ->
+                            repository.exportStoryboardHtml(epId)
+                        },
+                        onExportMultiChapterJianying = { projId, episodeIds ->
+                            repository.exportMultiChapterJianyingDraft(projId, episodeIds)
+                        },
+                        onGenerateCustomLongFilmCover = { projId, customTitle, customSubtitle, badgeText ->
+                            repository.generateCustomLongFilmCover(projId, customTitle, customSubtitle, badgeText)
+                        },
+                        onBuildPublishMetadataKit = { projId, episodeIds ->
+                            repository.buildPublishMetadataKit(projId, episodeIds)
+                        },
+                        onAssembleEpisodePro = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, onProgress ->
+                            repository.assembleEpisodeVideo(
+                                episodeId = epId,
+                                exportToGallery = true,
+                                burnSubtitles = burnSubtitles,
+                                bgmFile = bgmFile,
+                                bgmVolume = bgmVolume,
+                                includeCliffhangerEndCard = includeCliffhangerEndCard,
+                                filmColorGrade = filmColorGrade,
+                                includeChapterTitleCard = includeChapterTitleCard,
+                                watermarkText = watermarkText,
+                                qualityPreset = qualityPreset,
+                                onProgress = onProgress
+                            )
+                        },
+                        onRenderingActiveChanged = onRenderingActiveChanged
                     )
                 } else {
                     Box(
@@ -511,6 +1091,17 @@ fun HuangguoRootApp(
             }
 
             composable(TopTab.MODELS.route) {
+                var lastCrashLog by remember(context) {
+                    mutableStateOf(runCatching { HuangguoApp.readLastCrashLog(context) }.getOrDefault(""))
+                }
+                var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
+                var maxVideoConcurrency by remember { mutableIntStateOf(2) }
+                LaunchedEffect(taskLogs.size) {
+                    modelCallStats = runCatching { repository.summarizeModelCallLogs() }.getOrNull()
+                }
+                LaunchedEffect(Unit) {
+                    maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(2)
+                }
                 ModelHubAndProfileScreen(
                     videoConfigs = videoConfigs,
                     activeDefaultProviderId = activeProviderId,
@@ -533,10 +1124,75 @@ fun HuangguoRootApp(
                     onSaveImageConfig = { cfg -> scope.launch { repository.saveImageConfig(cfg) } },
                     onSaveTtsConfig = { cfg -> scope.launch { repository.saveTtsConfig(cfg) } },
                     onSaveLipSyncConfig = { cfg -> scope.launch { repository.saveLipSyncConfig(cfg) } },
-                    onSaveImageHostConfig = { cfg -> scope.launch { repository.saveImageHostConfig(cfg) } }
+                    onSaveImageHostConfig = { cfg -> scope.launch { repository.saveImageHostConfig(cfg) } },
+                    onProbeLlmConnectivity = { repository.probeLlmConnectivity() },
+                    onProbeImageConnectivity = { repository.probeImageConnectivity() },
+                    onClearModelLogs = { repository.clearModelCallLogs() },
+                    onProbeTtsConnectivity = { repository.probeTtsConnectivity() },
+                    onProbeImageHostConnectivity = { repository.probeImageHostConnectivity() },
+                    onInspectStorageUsage = { repository.inspectStorageUsage() },
+                    onCleanupOrphanedTempFiles = { repository.cleanupOrphanedTempFiles() },
+                    lastCrashLog = lastCrashLog,
+                    onClearCrashLog = {
+                        runCatching { HuangguoApp.clearLastCrashLog(context) }
+                        lastCrashLog = ""
+                    },
+                    onProbeVideoConnectivity = { repository.probeVideoConnectivity() },
+                    onProbeLipSyncConnectivity = { repository.probeLipSyncConnectivity() },
+                    modelCallStats = modelCallStats,
+                    maxVideoConcurrency = maxVideoConcurrency,
+                    onSaveMaxVideoConcurrency = { limit ->
+                        repository.setMaxVideoConcurrency(limit)
+                        maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(limit)
+                    },
+                    onApplyProfilePreset = { preset ->
+                        repository.applyProductionProfilePreset(preset).also {
+                            maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(maxVideoConcurrency)
+                        }
+                    },
+                    onExportSanitizedConfig = {
+                        repository.exportSanitizedEngineConfigJson(includeSecrets = false)
+                    },
+                    onImportConfigJson = { jsonText ->
+                        repository.importEngineConfigJson(jsonText)
+                    }
                 )
             }
         }
+    }
+
+    if (!externalImportBanner.isNullOrBlank()) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = externalImportBanner.orEmpty(),
+                color = HuangguoColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "关闭",
+                color = HuangguoColors.MangoGold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clickable { externalImportBanner = null }
+                    .padding(start = 10.dp)
+            )
+        }
+    }
     }
 }
 

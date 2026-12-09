@@ -63,18 +63,43 @@ enum class ShotStatus(val label: String) {
 }
 
 @Serializable
+enum class VideoAspectRatio(
+    val ratio: String,
+    val displayName: String,
+    val width: Int,
+    val height: Int
+) {
+    LANDSCAPE_16_9("16:9", "16:9 电影宽屏", 1280, 720),
+    CINEMA_21_9("21:9", "2.39:1 宽银幕", 1280, 540),
+    PORTRAIT_9_16("9:16", "9:16 竖屏", 720, 1280);
+
+    val imageSize: String get() = "${width}x${height}"
+    val isLandscape: Boolean get() = width >= height
+
+    companion object {
+        fun fromRatio(raw: String?): VideoAspectRatio {
+            val cleaned = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.ratio == cleaned || it.name.equals(cleaned, ignoreCase = true) }
+                ?: LANDSCAPE_16_9
+        }
+    }
+}
+
+@Serializable
 data class DramaProject(
     val id: String,
     val title: String,
     val genre: DramaGenre,
     val logline: String,
-    val visualStyle: String = "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图",
-    val aspectRatio: String = "9:16",
+    val visualStyle: String = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图",
+    val aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
     val defaultProviderId: String = "local_demo",
     val coverColorStart: Long = 0xFFFFB800,
     val coverColorEnd: Long = 0xFFEA580C,
     val isPublishedToTheater: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val narratorVoiceId: String = "zh_male_calm",
+    val storyBibleNotes: String = ""
 )
 
 @Serializable
@@ -132,7 +157,8 @@ data class Episode(
     val bgmStyle: String = "悬疑燃向",
     val burnSubtitles: Boolean = true,
     val storyMemorySummary: String = "",
-    val subtitleStyleId: String = SubtitleStylePreset.HONGGUO_GOLD.id
+    val subtitleStyleId: String = SubtitleStylePreset.HONGGUO_GOLD.id,
+    val sourceNovelText: String = ""
 )
 
 @Serializable
@@ -169,7 +195,8 @@ data class StoryboardShot(
     val transitionType: String = "cut",
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
-    val audioOffsetMs: Long = 0L
+    val audioOffsetMs: Long = 0L,
+    val narration: String = ""
 )
 
 @Serializable

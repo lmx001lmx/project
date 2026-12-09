@@ -1,11 +1,17 @@
 package com.huangguo.drama.domain
 
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
+import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
+import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import java.util.Locale
 import kotlin.math.round
@@ -31,6 +37,9 @@ object ProductionCostEstimator {
         ShotScale.CU,
         ShotScale.MS
     )
+
+    private const val DEFAULT_ESTIMATED_NARRATION_CHARS_PER_SHOT = 24
+    private const val DEFAULT_ESTIMATED_DIALOGUE_CHARS_PER_SHOT = 16
 
     fun estimateEpisode(
         shots: List<StoryboardShot>,
@@ -71,6 +80,98 @@ object ProductionCostEstimator {
         )
     }
 
+    fun estimateBookRemainingCost(
+        project: DramaProject,
+        episodes: List<Episode>,
+        existingShots: List<StoryboardShot>,
+        targetShotsPerUnadaptedChapter: Int = 8,
+        videoConfig: VideoModelConfig,
+        imageConfig: ImageModelConfig,
+        ttsConfig: TtsModelConfig,
+        lipSyncConfig: LipSyncModelConfig
+    ): ProductionCostEstimate {
+        val projectEpisodes = episodes.filter { it.projectId == project.id }.ifEmpty { episodes }
+        val remainingEpisodes = projectEpisodes.filter { it.exportedVideoPath.isBlank() }
+        val providerLabel = videoConfig.providerType.shortBadge
+
+        if (remainingEpisodes.isEmpty()) {
+            return ProductionCostEstimate(
+                episodeCount = 0,
+                shotCount = 0,
+                pendingVideoShots = 0,
+                totalVideoSeconds = 0,
+                estimatedImageCalls = 0,
+                estimatedTtsChars = 0,
+                estimatedLipSyncShots = 0,
+                estimatedDurationSeconds = 0,
+                estimatedCostCny = 0.0,
+                providerLabel = providerLabel,
+                breakdown = listOf("全书 ${projectEpisodes.size} 章均已成片，剩余预计费用 ¥0.00，预计耗时 0 秒")
+            )
+        }
+
+        val safeTargetShots = targetShotsPerUnadaptedChapter.coerceAtLeast(1)
+        val shotDuration = videoConfig.defaultDuration.coerceAtLeast(1)
+        val shotsByEpisode = existingShots.groupBy { it.episodeId }
+        val combinedShots = mutableListOf<StoryboardShot>()
+        var unadaptedChapterCount = 0
+
+        for (episode in remainingEpisodes) {
+            val epShots = shotsByEpisode[episode.id].orEmpty()
+            if (epShots.isNotEmpty()) {
+                combinedShots.addAll(epShots)
+            } else {
+                unadaptedChapterCount++
+                val sourceChars = episode.sourceNovelText.count { !it.isWhitespace() }
+                val totalEstimatedChars = if (sourceChars > 0) {
+                    sourceChars
+                } else {
+                    safeTargetShots * (DEFAULT_ESTIMATED_NARRATION_CHARS_PER_SHOT + DEFAULT_ESTIMATED_DIALOGUE_CHARS_PER_SHOT)
+                }
+                val perShotChars = (totalEstimatedChars / safeTargetShots).coerceAtLeast(1)
+                val remainderChars = totalEstimatedChars % safeTargetShots
+
+                for (idx in 1..safeTargetShots) {
+                    val shotChars = perShotChars + if (idx <= remainderChars) 1 else 0
+                    val isDialogueShot = idx % 2 == 1
+                    val dialogueLen = if (isDialogueShot) (shotChars * 2) / 5 else 0
+                    val narrationLen = (shotChars - dialogueLen).coerceAtLeast(0)
+                    combinedShots.add(
+                        StoryboardShot(
+                            id = "est_${episode.id}_$idx",
+                            episodeId = episode.id,
+                            projectId = project.id,
+                            shotIndex = idx,
+                            scale = if (isDialogueShot) ShotScale.CU else ShotScale.WS,
+                            visualPrompt = "待拆镜章节预估镜头 #$idx",
+                            dialogue = "字".repeat(dialogueLen),
+                            narration = "旁".repeat(narrationLen),
+                            durationSeconds = shotDuration,
+                            providerId = videoConfig.providerType.id,
+                            status = ShotStatus.DRAFT
+                        )
+                    )
+                }
+            }
+        }
+
+        val baseEstimate = estimateInternal(
+            episodeCount = remainingEpisodes.size,
+            shots = combinedShots,
+            videoProvider = videoConfig.providerType,
+            imageProvider = imageConfig.providerType,
+            ttsProvider = ttsConfig.providerType,
+            lipSyncProvider = lipSyncConfig.providerType,
+            includeLipSync = lipSyncConfig.providerType != LipSyncProviderType.DISABLED
+        )
+
+        val bookHeader = "全书剩余进度：未成片 ${remainingEpisodes.size}/${projectEpisodes.size} 章" +
+            "（其中待拆镜 $unadaptedChapterCount 章，按每章 $safeTargetShots 镜估算）"
+        return baseEstimate.copy(
+            breakdown = listOf(bookHeader) + baseEstimate.breakdown
+        )
+    }
+
     private fun estimateInternal(
         episodeCount: Int,
         shots: List<StoryboardShot>,
@@ -108,9 +209,11 @@ object ProductionCostEstimator {
         }
 
         val pendingAudioShots = shots.filter {
-            it.dialogue.isNotBlank() && it.localAudioPath.isBlank()
+            (it.narration.isNotBlank() || it.dialogue.isNotBlank()) && it.localAudioPath.isBlank()
         }
-        val estimatedTtsChars = pendingAudioShots.sumOf { it.dialogue.trim().length }
+        val estimatedTtsChars = pendingAudioShots.sumOf { shot ->
+            shot.narration.trim().length + shot.dialogue.trim().length
+        }
 
         val lipSyncActive = includeLipSync && lipSyncProvider != LipSyncProviderType.DISABLED
         val estimatedLipSyncShots = if (lipSyncActive) {
@@ -145,7 +248,7 @@ object ProductionCostEstimator {
                     "预计 ¥${formatCny(imageCost)}"
             )
             add(
-                "配音合成（${ttsProvider.displayName}）：待配音 $estimatedTtsChars 字，" +
+                "配音合成（${ttsProvider.displayName}）：待配音 ${pendingAudioShots.size} 镜 / $estimatedTtsChars 字（含旁白与对白），" +
                     "预计 ¥${formatCny(ttsCost)}"
             )
             if (lipSyncActive) {

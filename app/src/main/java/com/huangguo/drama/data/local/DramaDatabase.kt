@@ -49,7 +49,9 @@ data class DramaProjectEntity(
     val coverColorStart: Long,
     val coverColorEnd: Long,
     val isPublishedToTheater: Boolean,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val narratorVoiceId: String = "zh_male_calm",
+    val storyBibleNotes: String = ""
 )
 
 @Entity(tableName = "character_assets")
@@ -107,7 +109,8 @@ data class EpisodeEntity(
     val bgmStyle: String = "悬疑燃向",
     val burnSubtitles: Boolean = true,
     val storyMemorySummary: String = "",
-    val subtitleStyleId: String = "hongguo_gold"
+    val subtitleStyleId: String = "hongguo_gold",
+    val sourceNovelText: String = ""
 )
 
 @Entity(tableName = "storyboard_shots")
@@ -144,7 +147,8 @@ data class StoryboardShotEntity(
     val transitionType: String = "cut",
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
-    val audioOffsetMs: Long = 0L
+    val audioOffsetMs: Long = 0L,
+    val narration: String = ""
 )
 
 @Entity(tableName = "theater_dramas")
@@ -545,7 +549,7 @@ interface DramaDao {
         TaskLogEntity::class,
         WatchHistoryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class DramaDatabase : RoomDatabase() {
@@ -655,13 +659,30 @@ abstract class DramaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `drama_projects` ADD COLUMN `narratorVoiceId` TEXT NOT NULL DEFAULT 'zh_male_calm'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `drama_projects` ADD COLUMN `storyBibleNotes` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `episodes` ADD COLUMN `sourceNovelText` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `storyboard_shots` ADD COLUMN `narration` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun build(context: Context): DramaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DramaDatabase::class.java,
                 "huangguo_drama.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
@@ -684,7 +705,9 @@ fun DramaProjectEntity.toDomain() = DramaProject(
     coverColorStart = coverColorStart,
     coverColorEnd = coverColorEnd,
     isPublishedToTheater = isPublishedToTheater,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    narratorVoiceId = narratorVoiceId,
+    storyBibleNotes = storyBibleNotes
 )
 
 fun DramaProject.toEntity() = DramaProjectEntity(
@@ -698,7 +721,9 @@ fun DramaProject.toEntity() = DramaProjectEntity(
     coverColorStart = coverColorStart,
     coverColorEnd = coverColorEnd,
     isPublishedToTheater = isPublishedToTheater,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    narratorVoiceId = narratorVoiceId,
+    storyBibleNotes = storyBibleNotes
 )
 
 fun CharacterAssetEntity.toDomain() = CharacterAsset(
@@ -791,7 +816,8 @@ fun EpisodeEntity.toDomain() = Episode(
     bgmStyle = bgmStyle,
     burnSubtitles = burnSubtitles,
     storyMemorySummary = storyMemorySummary,
-    subtitleStyleId = subtitleStyleId
+    subtitleStyleId = subtitleStyleId,
+    sourceNovelText = sourceNovelText
 )
 
 fun Episode.toEntity() = EpisodeEntity(
@@ -806,7 +832,8 @@ fun Episode.toEntity() = EpisodeEntity(
     bgmStyle = bgmStyle,
     burnSubtitles = burnSubtitles,
     storyMemorySummary = storyMemorySummary,
-    subtitleStyleId = subtitleStyleId
+    subtitleStyleId = subtitleStyleId,
+    sourceNovelText = sourceNovelText
 )
 
 fun StoryboardShotEntity.toDomain() = StoryboardShot(
@@ -842,7 +869,8 @@ fun StoryboardShotEntity.toDomain() = StoryboardShot(
     transitionType = transitionType,
     trimStartMs = trimStartMs,
     trimEndMs = trimEndMs,
-    audioOffsetMs = audioOffsetMs
+    audioOffsetMs = audioOffsetMs,
+    narration = narration
 )
 
 fun StoryboardShot.toEntity() = StoryboardShotEntity(
@@ -878,7 +906,8 @@ fun StoryboardShot.toEntity() = StoryboardShotEntity(
     transitionType = transitionType,
     trimStartMs = trimStartMs,
     trimEndMs = trimEndMs,
-    audioOffsetMs = audioOffsetMs
+    audioOffsetMs = audioOffsetMs,
+    narration = narration
 )
 
 fun TheaterDramaEntity.toDomain() = TheaterDramaItem(

@@ -40,7 +40,8 @@ data class MultiEpisodeProductionReport(
     val failedEpisodes: Int,
     val totalShotsSucceeded: Int,
     val totalVideosFailed: Int,
-    val episodeResults: List<EpisodeBatchItemResult>
+    val episodeResults: List<EpisodeBatchItemResult>,
+    val notes: List<String> = emptyList()
 )
 
 data class ProductionCostEstimate(
@@ -70,14 +71,26 @@ class AutoEpisodeDirector {
         updateShotDuration: (suspend (String, Int) -> Unit)? = null,
         assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
         videoQualityChecker: ((File) -> Pair<Boolean, String>)? = null,
-        onProgress: (episodeId: String, AutoDirectorProgress) -> Unit = { _, _ -> }
+        onProgress: (episodeId: String, AutoDirectorProgress) -> Unit = { _, _ -> },
+        adaptChapterFaithfully: (suspend (episodeId: String) -> Result<List<StoryboardShot>>)? = null,
+        maxBudgetCny: Double = 0.0,
+        estimatedCostPerEpisodeCny: Double = 0.0,
+        lockedShotIds: Set<String> = emptySet()
     ): MultiEpisodeProductionReport {
         val episodeResults = mutableListOf<EpisodeBatchItemResult>()
+        val notes = mutableListOf<String>()
         var totalShotsSucceeded = 0
         var totalVideosFailed = 0
+        var accumulatedEstimatedCostCny = 0.0
+        val safePerEpisodeCost = estimatedCostPerEpisodeCny.coerceAtLeast(0.0)
 
         for (episodeId in episodeIds) {
             currentCoroutineContext().ensureActive()
+            if (maxBudgetCny > 0.0 && accumulatedEstimatedCostCny >= maxBudgetCny) {
+                notes.add("已触达预算熔断上限（¥${formatCny(maxBudgetCny)}），已安全暂停并保留已完成章节")
+                break
+            }
+
             val itemResult = try {
                 val summary = produceEpisodeEndToEnd(
                     episodeId = episodeId,
@@ -93,7 +106,9 @@ class AutoEpisodeDirector {
                     updateShotDuration = updateShotDuration,
                     assembleEpisode = assembleEpisode,
                     videoQualityChecker = videoQualityChecker,
-                    onProgress = { progress -> onProgress(episodeId, progress) }
+                    onProgress = { progress -> onProgress(episodeId, progress) },
+                    adaptChapterFaithfully = adaptChapterFaithfully,
+                    lockedShotIds = lockedShotIds
                 )
                 totalShotsSucceeded += summary.videosSucceeded
                 totalVideosFailed += summary.videosFailed
@@ -135,6 +150,9 @@ class AutoEpisodeDirector {
                 )
             }
             episodeResults.add(itemResult)
+            if (safePerEpisodeCost > 0.0) {
+                accumulatedEstimatedCostCny += safePerEpisodeCost
+            }
         }
 
         val succeededEpisodes = episodeResults.count { it.success }
@@ -145,7 +163,8 @@ class AutoEpisodeDirector {
             failedEpisodes = failedEpisodes,
             totalShotsSucceeded = totalShotsSucceeded,
             totalVideosFailed = totalVideosFailed,
-            episodeResults = episodeResults
+            episodeResults = episodeResults,
+            notes = notes
         )
     }
 
@@ -163,9 +182,23 @@ class AutoEpisodeDirector {
         updateShotDuration: (suspend (String, Int) -> Unit)? = null,
         assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
         videoQualityChecker: ((File) -> Pair<Boolean, String>)? = null,
-        onProgress: (AutoDirectorProgress) -> Unit = {}
+        onProgress: (AutoDirectorProgress) -> Unit = {},
+        adaptChapterFaithfully: (suspend (episodeId: String) -> Result<List<StoryboardShot>>)? = null,
+        episodeSourceNovelText: String = "",
+        lockedShotIds: Set<String> = emptySet()
     ): AutoDirectorReport {
-        val shots = loadShots(episodeId)
+        var shots = loadShots(episodeId)
+        if (shots.isEmpty() && adaptChapterFaithfully != null) {
+            currentCoroutineContext().ensureActive()
+            val stageLabel = if (episodeSourceNovelText.isNotBlank()) {
+                "忠实拆解原著章节分镜（${episodeSourceNovelText.length}字）"
+            } else {
+                "忠实拆解原著章节分镜"
+            }
+            onProgress(AutoProductionProgress(stageLabel, 0, 1))
+            val adaptedShots = safeCall { adaptChapterFaithfully(episodeId) }.getOrNull().orEmpty()
+            shots = loadShots(episodeId).ifEmpty { adaptedShots }
+        }
         return produceEpisodeEndToEnd(
             shots = shots,
             generateAudio = generateAudio,
@@ -178,7 +211,8 @@ class AutoEpisodeDirector {
             onProgress = onProgress,
             enableAutoLipSync = enableAutoLipSync,
             applyLipSync = applyLipSync,
-            updateShotDuration = updateShotDuration
+            updateShotDuration = updateShotDuration,
+            lockedShotIds = lockedShotIds
         )
     }
 
@@ -194,7 +228,8 @@ class AutoEpisodeDirector {
         onProgress: (AutoProductionProgress) -> Unit = {},
         enableAutoLipSync: Boolean = false,
         applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
-        updateShotDuration: (suspend (String, Int) -> Unit)? = null
+        updateShotDuration: (suspend (String, Int) -> Unit)? = null,
+        lockedShotIds: Set<String> = emptySet()
     ): AutoProductionSummary {
         val orderedShots = shots.sortedBy { it.shotIndex }
         if (orderedShots.isEmpty()) {
@@ -243,10 +278,26 @@ class AutoEpisodeDirector {
             var currentShot = initialShot
             val shotLabel = "第 ${index + 1}/${orderedShots.size} 镜"
 
-            // 1) Audio generation when dialogue is present and no valid local audio exists
+            if (currentShot.id in lockedShotIds) {
+                currentStep += 3
+                onProgress(AutoProductionProgress("$shotLabel：已定稿锁定，保留现有素材", currentStep, totalSteps))
+                if (hasValidKeyframe(currentShot)) {
+                    keyframesReady++
+                }
+                val lockedVideoPath = currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }
+                if (lockedVideoPath.isNotBlank() && evaluateVideo(lockedVideoPath).first) {
+                    videosSucceeded++
+                    prevShotHasValidVideo = true
+                } else {
+                    prevShotHasValidVideo = false
+                }
+                return@forEachIndexed
+            }
+
+            // 1) Audio generation when dialogue or narration is present and no valid local audio exists
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：配音检查与生成", currentStep, totalSteps))
-            if (currentShot.dialogue.isNotBlank() && !hasValidLocalAudio(currentShot)) {
+            if ((currentShot.dialogue.isNotBlank() || currentShot.narration.isNotBlank()) && !hasValidLocalAudio(currentShot)) {
                 val audioResult = safeCall { generateAudio(currentShot.id) }
                 audioResult.getOrNull()?.let { updated ->
                     currentShot = updated

@@ -20,7 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +59,7 @@ private val MIN_BLOCK_WIDTH = 64.dp
 private val MAX_BLOCK_WIDTH = 180.dp
 private val BLOCK_GAP = 6.dp
 private val TRACK_LABEL_WIDTH = 44.dp
+private val TIMELINE_ZOOM_PRESETS = listOf(0.5f to "0.5x", 1.0f to "1.0x", 2.0f to "2.0x")
 
 private fun rawShotDurationMs(shot: StoryboardShot): Long =
     maxOf(
@@ -100,6 +104,13 @@ internal fun formatTimelineDuration(totalMs: Long): String {
     return String.format(Locale.US, "%02d:%02d.%d", minutes, seconds, tenths)
 }
 
+internal fun formatTimelineDurationMmSs(totalMs: Long): String {
+    val totalSeconds = totalMs.coerceAtLeast(0L) / 1000L
+    val seconds = (totalSeconds % 60L).toInt()
+    val minutes = totalSeconds / 60L
+    return String.format(Locale.US, "%02d:%02d", minutes, seconds)
+}
+
 private fun formatOffsetLabel(offsetMs: Long): String = when {
     offsetMs > 0L -> "+${offsetMs}ms"
     offsetMs < 0L -> "${offsetMs}ms"
@@ -120,9 +131,34 @@ private fun formatSfxLabel(sfxCue: String): String {
     return if (matched != SfxCueType.NONE) matched.label else trimmed
 }
 
-private fun shotBlockWidth(effectiveDurationMs: Long): Dp {
+internal fun formatSubtitleTrackText(shot: StoryboardShot): String {
+    val narrationText = shot.narration.trim()
+    val dialogueText = shot.dialogue.trim()
+    return when {
+        narrationText.isNotEmpty() && dialogueText.isNotEmpty() -> "[旁白] $narrationText · $dialogueText"
+        narrationText.isNotEmpty() -> "[旁白] $narrationText"
+        dialogueText.isNotEmpty() -> dialogueText
+        else -> "无台词"
+    }
+}
+
+internal fun formatVoiceTrackStatusBadge(shot: StoryboardShot): String {
+    val hasNarration = shot.narration.isNotBlank()
+    val hasDialogue = shot.dialogue.isNotBlank()
+    return when {
+        hasNarration && hasDialogue -> "旁白+对白"
+        hasNarration -> "纯旁白"
+        hasDialogue -> "对白"
+        else -> "无旁白/对白"
+    }
+}
+
+internal fun shotBlockWidth(effectiveDurationMs: Long, zoomScale: Float = 1.0f): Dp {
+    val safeZoom = zoomScale.coerceIn(0.5f, 2.0f)
     val seconds = effectiveDurationMs / 1000f
-    return (seconds * DP_PER_SECOND).dp.coerceIn(MIN_BLOCK_WIDTH, MAX_BLOCK_WIDTH)
+    val minW = (MIN_BLOCK_WIDTH.value * safeZoom).coerceAtLeast(44f).dp
+    val maxW = (MAX_BLOCK_WIDTH.value * safeZoom).dp
+    return (seconds * DP_PER_SECOND * safeZoom).dp.coerceIn(minW, maxW)
 }
 
 private fun statusTrackColors(status: ShotStatus): Pair<Color, Color> = when (status) {
@@ -144,11 +180,18 @@ fun VisualTimelineCard(
     onSelectShot: (String) -> Unit,
     onUpdateTrimAndOffset: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
     onMoveShot: (fromIndex: Int, toIndex: Int) -> Unit,
+    lockedShotIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
+    var zoomScale by remember { mutableFloatStateOf(1.0f) }
     val effectiveDurations = remember(shots) { shots.map { effectiveShotDurationMs(it) } }
     val totalDurationMs = remember(effectiveDurations) { effectiveDurations.sum() }
-    val blockWidths = remember(effectiveDurations) { effectiveDurations.map { shotBlockWidth(it) } }
+    val blockWidths = remember(effectiveDurations, zoomScale) {
+        effectiveDurations.map { shotBlockWidth(it, zoomScale) }
+    }
+    val lockedCount = remember(shots, lockedShotIds) {
+        shots.count { it.id in lockedShotIds }
+    }
 
     Column(
         modifier = modifier
@@ -204,6 +247,76 @@ fun VisualTimelineCard(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
+            }
+        }
+
+        // 顶部摘要与缩放档位栏：总时长 MM:SS · 共 N 镜 + 已锁镜数 + 0.5x/1.0x/2.0x 缩放芯片
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "总时长 ${formatTimelineDurationMmSs(totalDurationMs)} · 共 ${shots.size} 镜",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (lockedCount > 0) {
+                    Text(
+                        text = "已锁 $lockedCount 镜",
+                        color = HuangguoColors.WarningInk,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(HuangguoColors.WarningSoftBg)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TIMELINE_ZOOM_PRESETS.forEach { (presetZoom, presetLabel) ->
+                    val isZoomSelected = abs(zoomScale - presetZoom) < 0.01f
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isZoomSelected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceDark
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (isZoomSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .clickable(role = Role.Button) { zoomScale = presetZoom }
+                            .semantics {
+                                contentDescription = "时间轴缩放$presetLabel"
+                            }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = presetLabel,
+                            color = if (isZoomSelected) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = if (isZoomSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
 
@@ -329,17 +442,33 @@ fun VisualTimelineCard(
                                     maxLines = 1
                                 )
                             }
-                            Text(
-                                text = formatTransitionShortLabel(shot.transitionType),
-                                color = HuangguoColors.TextSecondary,
-                                fontSize = 9.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0x880A0B0F))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = formatTransitionShortLabel(shot.transitionType),
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 9.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0x880A0B0F))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                                if (shot.id in lockedShotIds) {
+                                    Text(
+                                        text = "🔒",
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "已锁定分镜#${shot.shotIndex}"
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -415,28 +544,37 @@ fun VisualTimelineCard(
                     }
                 }
 
-                // T1 字幕轨
+                // T1 字幕/旁白轨
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     shots.forEachIndexed { index, shot ->
+                        val narrationText = shot.narration.trim()
                         val dialogueText = shot.dialogue.trim()
+                        val hasNarration = narrationText.isNotEmpty()
                         val hasDialogue = dialogueText.isNotEmpty()
+                        val hasSubtitle = hasNarration || hasDialogue
+                        val isPureNarration = hasNarration && !hasDialogue
+                        val trackText = formatSubtitleTrackText(shot)
                         Box(
                             modifier = Modifier
                                 .width(blockWidths[index])
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
-                                    if (hasDialogue) HuangguoColors.WarningSoftBg else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                    when {
+                                        isPureNarration -> HuangguoColors.InfoSoftBg
+                                        hasSubtitle -> HuangguoColors.WarningSoftBg
+                                        else -> HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                    }
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = if (hasDialogue) {
-                                        HuangguoColors.MangoGold.copy(alpha = 0.35f)
-                                    } else {
-                                        HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+                                    color = when {
+                                        isPureNarration -> HuangguoColors.SkyProcessing.copy(alpha = 0.45f)
+                                        hasSubtitle -> HuangguoColors.MangoGold.copy(alpha = 0.35f)
+                                        else -> HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
                                     },
                                     shape = RoundedCornerShape(6.dp)
                                 )
@@ -445,8 +583,12 @@ fun VisualTimelineCard(
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = if (hasDialogue) dialogueText else "无台词",
-                                color = if (hasDialogue) HuangguoColors.WarningInk else HuangguoColors.TextMuted.copy(alpha = 0.65f),
+                                text = trackText,
+                                color = when {
+                                    isPureNarration -> HuangguoColors.SkyProcessing
+                                    hasSubtitle -> HuangguoColors.WarningInk
+                                    else -> HuangguoColors.TextMuted.copy(alpha = 0.65f)
+                                },
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -568,6 +710,72 @@ fun VisualTimelineCard(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            val activeNarration = activeShot.narration.trim()
+            val activeDialogue = activeShot.dialogue.trim()
+            val voiceStatusLabel = formatVoiceTrackStatusBadge(activeShot)
+            val (voiceBadgeBg, voiceBadgeColor) = when {
+                activeNarration.isNotEmpty() && activeDialogue.isNotEmpty() ->
+                    HuangguoColors.AccentSoftBg to HuangguoColors.MangoGold
+                activeNarration.isNotEmpty() ->
+                    HuangguoColors.InfoSoftBg to HuangguoColors.SkyProcessing
+                activeDialogue.isNotEmpty() ->
+                    HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk
+                else ->
+                    HuangguoColors.SurfaceDark to HuangguoColors.TextMuted
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(HuangguoColors.SurfaceDark)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = voiceStatusLabel,
+                        color = voiceBadgeColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(voiceBadgeBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    if (activeNarration.isEmpty() && activeDialogue.isEmpty()) {
+                        Text(
+                            text = "当前分镜为纯画面镜，无旁白或对白字幕",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (activeNarration.isNotEmpty()) {
+                    Text(
+                        text = "旁白：$activeNarration",
+                        color = HuangguoColors.SkyProcessing,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (activeDialogue.isNotEmpty()) {
+                    Text(
+                        text = "对白：$activeDialogue",
+                        color = HuangguoColors.WarningInk,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             FlowRow(

@@ -32,10 +32,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Search
 import com.huangguo.drama.ui.components.HuangguoIcons
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -59,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.MangoGradientButton
@@ -68,8 +75,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 
 private data class TropeTemplate(
+    val tagLabel: String,
     val title: String,
     val genre: DramaGenre,
     val logline: String,
@@ -78,30 +87,51 @@ private data class TropeTemplate(
 
 private val QUICK_TROPES = listOf(
     TropeTemplate(
-        title = "外卖小哥：千亿继承者",
-        genre = DramaGenre.GOD_OF_WAR,
-        logline = "暴雨夜送外卖被豪门刁难，手机弹出瑞士百亿信托继承人身份验证通过。",
-        style = "强反差都市短剧，暖金豪门大厅与冷蓝暴雨街景对比，9:16竖屏节奏"
-    ),
-    TropeTemplate(
-        title = "契约闪婚：总裁她听见我心声",
-        genre = DramaGenre.DOMINEERING_CEO,
-        logline = "协议结婚当晚，高冷女总裁突然发现自己能听见呆萌老公的心里吐槽。",
-        style = "唯美柔光都市甜宠风，轻喜剧节奏，特写微表情捕捉"
-    ),
-    TropeTemplate(
-        title = "御剑长生：AI国风漫剧",
-        genre = DramaGenre.AI_COMIC,
-        logline = "废柴杂役觉醒上古剑匣，一剑斩开十万大山魔雾。",
-        style = "新国风玄幻厚涂漫剧质感，金色剑气粒子特效，强仰拍冲击"
-    ),
-    TropeTemplate(
-        title = "诡雾列车404号",
+        tagLabel = "历史正剧",
+        title = "大明风华：万历变法",
         genre = DramaGenre.ANCIENT_MYSTERY,
-        logline = "午夜末班车驶入不存在的站台，乘客必须在三分钟内找出冒充者。",
-        style = "中式微恐悬疑氛围，高对比暗调光影，快速推拉运镜"
+        logline = "万历初年国库空虚，内阁首辅力排众议推行一条鞭法，朝堂与地方暗流汹涌。",
+        style = "历史正剧电影质感，35mm自然烛光与朝堂纵深构图，16:9长篇小说影视化写实风格"
+    ),
+    TropeTemplate(
+        tagLabel = "都市悬疑",
+        title = "长夜难明：江城旧案",
+        genre = DramaGenre.GOD_OF_WAR,
+        logline = "十年前尘封的地铁站失踪案再现证物，检察官与刑警联手抽丝剥茧追寻真相。",
+        style = "冷峻都市悬疑电影风，雨夜街景与低饱和冷灰光影，16:9电影宽屏叙事"
+    ),
+    TropeTemplate(
+        tagLabel = "硬核科幻",
+        title = "深空回响：红岸纪元",
+        genre = DramaGenre.CYBER_SCI_FI,
+        logline = "射电天文台深夜截获四光年外的异常信号，人类文明命运就此转折。",
+        style = "硬核科幻史诗写实，冷峻工业美学与宏大太空视效，16:9宽银幕构图"
+    ),
+    TropeTemplate(
+        tagLabel = "民国谍战",
+        title = "孤城暗战：1941上海",
+        genre = DramaGenre.DOMINEERING_CEO,
+        logline = "租界风雨欲来，潜伏于密码破译科的双面特工必须在72小时内传递绝密情报。",
+        style = "民国谍战胶片质感，湿润石库门光影与低角度特写张力，16:9电影宽屏"
     )
 )
+
+private enum class BookshelfSortMode(val label: String) {
+    RECENT("最近更新"),
+    TITLE("书名"),
+    PROGRESS("完片进度")
+}
+
+private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
+    val queried = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }.getOrNull()
+    return queried?.trim()?.takeIf { it.isNotEmpty() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -114,6 +144,14 @@ fun WorkbenchProjectsScreen(
     onDeleteProject: (String) -> Unit,
     onGoToModelHub: () -> Unit,
     onImportProjectBackup: (suspend (File) -> Result<DramaProject>)? = null,
+    onCreateProjectWithAspectRatio: ((title: String, genre: DramaGenre, logline: String, style: String, providerId: String, aspectRatio: String) -> Unit)? = null,
+    onDuplicateProject: (suspend (projectId: String) -> Result<DramaProject>)? = null,
+    onImportPortableZip: (suspend (zipFile: File) -> Result<DramaProject>)? = null,
+    projectProgressMap: Map<String, Pair<Int, Int>> = emptyMap(),
+    onUpdateProjectMetadata: (suspend (projectId: String, title: String, genre: DramaGenre, aspectRatio: String) -> Result<DramaProject>)? = null,
+    onImportNovelDocx: (suspend (inputStream: InputStream, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
+    onImportNovelMarkdown: (suspend (rawText: String, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
+    onImportNovelFileAsProject: (suspend (file: File, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -122,10 +160,40 @@ fun WorkbenchProjectsScreen(
     var draftTitle by remember { mutableStateOf("") }
     var draftGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
     var draftLogline by remember { mutableStateOf("") }
-    var draftStyle by remember { mutableStateOf("电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图") }
+    var draftStyle by remember { mutableStateOf("电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图") }
+    var draftAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9) }
     var draftProviderId by remember(activeDefaultProviderId) { mutableStateOf(activeDefaultProviderId) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isImportingBackup by remember { mutableStateOf(false) }
+    var isImportingPortableZip by remember { mutableStateOf(false) }
+    var isImportingNovel by remember { mutableStateOf(false) }
+    var duplicatingProjectIds by remember { mutableStateOf(emptySet<String>()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(BookshelfSortMode.RECENT) }
+    var editingProjectId by remember { mutableStateOf<String?>(null) }
+    var editTitle by remember { mutableStateOf("") }
+    var editGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
+    var editAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9.ratio) }
+    var isSavingMetadata by remember { mutableStateOf(false) }
+    val trimmedSearchQuery = searchQuery.trim()
+    val filteredProjects = remember(projects, trimmedSearchQuery, sortMode, projectProgressMap) {
+        val base = if (trimmedSearchQuery.isEmpty()) {
+            projects
+        } else {
+            projects.filter { proj ->
+                proj.title.contains(trimmedSearchQuery, ignoreCase = true) ||
+                    proj.logline.contains(trimmedSearchQuery, ignoreCase = true)
+            }
+        }
+        when (sortMode) {
+            BookshelfSortMode.RECENT -> base.sortedByDescending { it.updatedAt }
+            BookshelfSortMode.TITLE -> base.sortedBy { it.title.lowercase() }
+            BookshelfSortMode.PROGRESS -> base.sortedByDescending { proj ->
+                val (done, total) = projectProgressMap[proj.id] ?: (0 to 0)
+                if (total > 0) done.toDouble() / total.toDouble() else -1.0
+            }
+        }
+    }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -167,6 +235,168 @@ fun WorkbenchProjectsScreen(
             } finally {
                 runCatching { tempFile.delete() }
                 isImportingBackup = false
+            }
+        }
+    }
+
+    val importPortableZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val importer = onImportPortableZip
+        if (importer == null) {
+            statusBanner = "当前环境暂未接入便携工程包 (.zip) 导入服务"
+            return@rememberLauncherForActivityResult
+        }
+        if (isImportingPortableZip) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingPortableZip = true
+            statusBanner = "正在解包并导入便携工程包 (.zip)..."
+            val tempFile = File(context.cacheDir, "portable_project_import_${System.currentTimeMillis()}.zip")
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                        true
+                    } ?: false
+                }
+                if (!copied || !tempFile.exists() || tempFile.length() == 0L) {
+                    statusBanner = "导入失败：无法读取所选工程包 (.zip)"
+                } else {
+                    val result = importer(tempFile)
+                    result.onSuccess { imported ->
+                        statusBanner = "已成功导入工程包：${imported.title}"
+                    }.onFailure { err ->
+                        statusBanner = "导入工程包失败：${err.message ?: "ZIP 格式或内容无效"}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                statusBanner = "导入工程包异常：${e.message ?: "未知错误"}"
+            } finally {
+                runCatching { tempFile.delete() }
+                isImportingPortableZip = false
+            }
+        }
+    }
+
+    val importNovelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || isImportingNovel) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingNovel = true
+            val displayName = resolveDocumentDisplayName(context, uri)
+            val ext = displayName.substringAfterLast('.', "").lowercase()
+            val defaultTitle = displayName.substringBeforeLast('.').trim().ifBlank { "导入小说项目" }
+            statusBanner = "正在解析小说文件${if (displayName.isNotBlank()) "「$displayName」" else ""}..."
+            var tempFile: File? = null
+            try {
+                val result: Result<DramaProject> = when (ext) {
+                    "docx" -> {
+                        val importer = onImportNovelDocx
+                        if (importer == null) {
+                            Result.failure(IllegalStateException("当前环境暂未接入 .docx 小说导入服务"))
+                        } else {
+                            val bytes = withContext(Dispatchers.IO) {
+                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            }
+                            if (bytes == null || bytes.isEmpty()) {
+                                Result.failure(IllegalStateException("无法读取所选 .docx 文件"))
+                            } else {
+                                importer(
+                                    bytes.inputStream(),
+                                    defaultTitle,
+                                    DramaGenre.GOD_OF_WAR,
+                                    VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                    "zh_male_narrator_warm"
+                                )
+                            }
+                        }
+                    }
+                    "md", "markdown" -> {
+                        val importer = onImportNovelMarkdown
+                        if (importer == null) {
+                            Result.failure(IllegalStateException("当前环境暂未接入 .md 小说导入服务"))
+                        } else {
+                            val rawText = withContext(Dispatchers.IO) {
+                                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            }.orEmpty()
+                            if (rawText.isBlank()) {
+                                Result.failure(IllegalStateException("所选 Markdown 文件为空"))
+                            } else {
+                                importer(
+                                    rawText,
+                                    defaultTitle,
+                                    DramaGenre.GOD_OF_WAR,
+                                    VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                    "zh_male_narrator_warm"
+                                )
+                            }
+                        }
+                    }
+                    "epub", "txt", "" -> {
+                        val fileImporter = onImportNovelFileAsProject
+                        val mdImporter = onImportNovelMarkdown
+                        when {
+                            fileImporter != null -> {
+                                val resolvedExt = ext.ifBlank { "txt" }
+                                val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.$resolvedExt")
+                                tempFile = cached
+                                val copied = withContext(Dispatchers.IO) {
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        cached.outputStream().use { output -> input.copyTo(output) }
+                                        true
+                                    } ?: false
+                                }
+                                if (!copied || !cached.exists() || cached.length() == 0L) {
+                                    Result.failure(IllegalStateException("无法读取所选小说文件"))
+                                } else {
+                                    fileImporter(
+                                        cached,
+                                        defaultTitle,
+                                        DramaGenre.GOD_OF_WAR,
+                                        VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                        "zh_male_narrator_warm"
+                                    )
+                                }
+                            }
+                            ext != "epub" && mdImporter != null -> {
+                                val rawText = withContext(Dispatchers.IO) {
+                                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                                }.orEmpty()
+                                if (rawText.isBlank()) {
+                                    Result.failure(IllegalStateException("所选小说文件为空"))
+                                } else {
+                                    mdImporter(
+                                        rawText,
+                                        defaultTitle,
+                                        DramaGenre.GOD_OF_WAR,
+                                        VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                        "zh_male_narrator_warm"
+                                    )
+                                }
+                            }
+                            else -> Result.failure(IllegalStateException("当前环境暂未接入 .$ext 小说导入服务"))
+                        }
+                    }
+                    else -> Result.failure(IllegalStateException("暂不支持 .$ext 格式，请选择 .txt / .epub / .docx / .md"))
+                }
+                result.onSuccess { imported ->
+                    statusBanner = "已导入小说项目：${imported.title}"
+                }.onFailure { err ->
+                    statusBanner = "导入小说失败：${err.message ?: "文件解析异常"}"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                statusBanner = "导入小说异常：${e.message ?: "未知错误"}"
+            } finally {
+                tempFile?.let { runCatching { it.delete() } }
+                isImportingNovel = false
             }
         }
     }
@@ -229,7 +459,7 @@ fun WorkbenchProjectsScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "剧本拆解 · 角色锁定 · 第三方视频模型出片 · 批量生产",
+                            text = "整本小说导入 · 原著忠实还原 · 16:9 真人电影级 AI 长视频制作",
                             color = HuangguoColors.TextMuted,
                             fontSize = 11.sp
                         )
@@ -241,7 +471,8 @@ fun WorkbenchProjectsScreen(
                             draftTitle = ""
                             draftGenre = DramaGenre.GOD_OF_WAR
                             draftLogline = ""
-                            draftStyle = "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图"
+                            draftStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图"
+                            draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
                             draftProviderId = activeDefaultProviderId
                             showCreateDialog = true
                         },
@@ -258,15 +489,14 @@ fun WorkbenchProjectsScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Quick Workbench Action Bar (Model Engine + Import Backup)
-                Row(
+                // Quick Workbench Action Bar (Model Engine + Import Backup / Portable Zip)
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(HuangguoColors.SurfaceCard)
                             .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
@@ -314,28 +544,114 @@ fun WorkbenchProjectsScreen(
                     }
 
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(HuangguoColors.SurfaceCard)
+                                .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isImportingBackup) {
+                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = HuangguoIcons.Publish,
+                                contentDescription = null,
+                                tint = HuangguoColors.SkyProcessing,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isImportingBackup) "导入中..." else "导入备份",
+                                color = HuangguoColors.SkyProcessing,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(HuangguoColors.SurfaceCard)
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isImportingPortableZip) {
+                                    importPortableZipLauncher.launch(
+                                        arrayOf(
+                                            "application/zip",
+                                            "application/x-zip-compressed",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = HuangguoIcons.Publish,
+                                contentDescription = null,
+                                tint = HuangguoColors.MangoGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isImportingPortableZip) "解包中..." else "导入工程包 (.zip)",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(HuangguoColors.SurfaceCard)
-                            .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                            .clickable(enabled = !isImportingBackup) {
-                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.AccentSoftBg)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isImportingNovel) {
+                                importNovelLauncher.launch(
+                                    arrayOf(
+                                        "text/plain",
+                                        "text/markdown",
+                                        "application/epub+zip",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                        "application/octet-stream",
+                                        "*/*"
+                                    )
+                                )
                             }
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = HuangguoIcons.Publish,
+                            imageVector = HuangguoIcons.AutoAwesome,
                             contentDescription = null,
-                            tint = HuangguoColors.SkyProcessing,
-                            modifier = Modifier.size(16.dp)
+                            tint = HuangguoColors.MangoGold,
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isImportingBackup) "导入中..." else "导入备份",
-                            color = HuangguoColors.SkyProcessing,
+                            text = if (isImportingNovel) "小说解析导入中..." else "导入整本小说 (.txt / .epub / .docx / .md)",
+                            color = HuangguoColors.MangoGold,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -385,7 +701,7 @@ fun WorkbenchProjectsScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "爆款短剧一键立项模板",
+                        text = "长篇小说影视化立项模板",
                         color = HuangguoColors.TextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -408,13 +724,14 @@ fun WorkbenchProjectsScreen(
                                     draftGenre = tpl.genre
                                     draftLogline = tpl.logline
                                     draftStyle = tpl.style
+                                    draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
                                     draftProviderId = activeDefaultProviderId
                                     showCreateDialog = true
                                 }
                                 .padding(12.dp)
                         ) {
                             Text(
-                                text = tpl.genre.label,
+                                text = tpl.tagLabel,
                                 color = HuangguoColors.MangoGold,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -448,25 +765,103 @@ fun WorkbenchProjectsScreen(
         }
 
         // Projects Section
-        item {
-            Row(
+        item(key = "projects_section_header") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "我的短剧项目 (${projects.size})",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (trimmedSearchQuery.isEmpty()) {
+                            "我的影视项目 (${projects.size})"
+                        } else {
+                            "我的影视项目 (${filteredProjects.size}/${projects.size})"
+                        },
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "点击项目进入分镜导演台",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("搜索书架项目") },
+                    placeholder = {
+                        Text(
+                            text = "输入书名或简介关键词实时过滤",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 12.sp
+                        )
+                    },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = HuangguoColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清空搜索",
+                                    tint = HuangguoColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    } else null,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Text(
-                    text = "点击项目进入分镜导演台",
-                    color = HuangguoColors.TextMuted,
-                    fontSize = 11.sp
-                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "排序",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    BookshelfSortMode.entries.forEach { mode ->
+                        val selected = sortMode == mode
+                        Text(
+                            text = mode.label,
+                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                .border(
+                                    1.dp,
+                                    if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { sortMode = mode }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -490,26 +885,77 @@ fun WorkbenchProjectsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "点击右上角「新建短剧」、上方爆款模板或「导入备份」即可一键开拍",
+                        text = "点击右上角「新建短剧」、上方长篇题材模板或「导入备份」即可一键立项",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp
                     )
                 }
             }
+        } else if (filteredProjects.isEmpty()) {
+            item(key = "empty_search_projects") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "未找到匹配「$trimmedSearchQuery」的书架项目",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "清空关键词",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(HuangguoColors.AccentSoftBg)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .clickable { searchQuery = "" }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
-        items(projects, key = { it.id }) { proj ->
+        items(filteredProjects, key = { it.id }) { proj ->
             val providerName = VideoProviderType.entries
                 .firstOrNull { it.id == proj.defaultProviderId }?.displayName ?: proj.defaultProviderId
-            Row(
+            val aspectRatioPreset = VideoAspectRatio.fromRatio(proj.aspectRatio)
+            val progressPair = projectProgressMap[proj.id]
+            val doneChapters = progressPair?.first ?: 0
+            val totalChapters = progressPair?.second ?: 0
+            val progressRatio = if (totalChapters > 0) {
+                (doneChapters.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val isEditingThis = editingProjectId == proj.id
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .border(
+                        1.dp,
+                        if (isEditingThis) HuangguoColors.MangoGold.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle,
+                        RoundedCornerShape(16.dp)
+                    )
                     .clickable { onOpenProject(proj.id) }
                     .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -547,6 +993,16 @@ fun WorkbenchProjectsScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(HuangguoColors.AccentSoftBg)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                        Text(
+                            text = aspectRatioPreset.displayName,
+                            color = HuangguoColors.SkyProcessing,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(HuangguoColors.InfoSoftBg)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                         if (proj.isPublishedToTheater) {
@@ -598,15 +1054,258 @@ fun WorkbenchProjectsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                IconButton(onClick = { onDeleteProject(proj.id) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = "删除项目",
-                        tint = HuangguoColors.TextMuted
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "已成片 $doneChapters / $totalChapters 章",
+                            color = if (totalChapters > 0 && doneChapters >= totalChapters) {
+                                HuangguoColors.EmeraldDone
+                            } else {
+                                HuangguoColors.TextSecondary
+                            },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (totalChapters > 0) {
+                            Text(
+                                text = "${(progressRatio * 100).toInt()}%",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    LinearProgressIndicator(
+                        progress = { progressRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = if (totalChapters > 0 && doneChapters >= totalChapters) {
+                            HuangguoColors.EmeraldDone
+                        } else {
+                            HuangguoColors.MangoGold
+                        },
+                        trackColor = HuangguoColors.SurfaceElevated
                     )
                 }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (isEditingThis) "收起" else "编辑",
+                        color = if (isEditingThis) Color.White else HuangguoColors.MangoGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isEditingThis) HuangguoColors.MangoGold else HuangguoColors.AccentSoftBg)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (isEditingThis) {
+                                    editingProjectId = null
+                                } else {
+                                    editingProjectId = proj.id
+                                    editTitle = proj.title
+                                    editGenre = proj.genre
+                                    editAspectRatio = proj.aspectRatio
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                    val isDuplicating = proj.id in duplicatingProjectIds
+                    Text(
+                        text = if (isDuplicating) "克隆中" else "克隆",
+                        color = if (isDuplicating) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isDuplicating) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                            .border(
+                                1.dp,
+                                if (isDuplicating) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.35f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable(enabled = !isDuplicating) {
+                                val duplicator = onDuplicateProject
+                                if (duplicator == null) {
+                                    statusBanner = "当前环境暂未接入项目克隆服务"
+                                } else {
+                                    scope.launch {
+                                        duplicatingProjectIds = duplicatingProjectIds + proj.id
+                                        statusBanner = "正在克隆项目「${proj.title}」..."
+                                        try {
+                                            duplicator(proj.id).onSuccess { cloned ->
+                                                statusBanner = "已克隆项目：${cloned.title}"
+                                            }.onFailure { err ->
+                                                statusBanner = "克隆项目失败：${err.message ?: "未知错误"}"
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            statusBanner = "克隆项目异常：${e.message ?: "未知错误"}"
+                                        } finally {
+                                            duplicatingProjectIds = duplicatingProjectIds - proj.id
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                    IconButton(onClick = { onDeleteProject(proj.id) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "删除项目",
+                            tint = HuangguoColors.TextMuted
+                        )
+                    }
+                }
+            }
+
+            if (isEditingThis) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HuangguoColors.InsetSurface)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "编辑项目元数据",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = { Text("项目书名") },
+                        singleLine = true,
+                        colors = fieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("题材分类", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val selectableGenres = DramaGenre.entries.filter { it != DramaGenre.ALL && it != DramaGenre.MY_WORKS }
+                        selectableGenres.forEach { g ->
+                            val selected = g == editGenre
+                            Text(
+                                text = g.label,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                    .border(
+                                        1.dp,
+                                        if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { editGenre = g }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text("成片画幅", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VideoAspectRatio.entries.forEach { ratio ->
+                            val selected = ratio.ratio == editAspectRatio
+                            Text(
+                                text = ratio.displayName,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                    .border(
+                                        1.dp,
+                                        if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { editAspectRatio = ratio.ratio }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "取消编辑",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { editingProjectId = null }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isSavingMetadata) "保存中..." else "保存修改",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSavingMetadata) HuangguoColors.TextMuted else HuangguoColors.MangoGold)
+                                .clickable(enabled = !isSavingMetadata) {
+                                    val cleanTitle = editTitle.trim()
+                                    val updater = onUpdateProjectMetadata
+                                    if (cleanTitle.isBlank()) {
+                                        statusBanner = "项目书名不能为空"
+                                    } else if (updater == null) {
+                                        statusBanner = "当前环境暂未接入项目元数据编辑服务"
+                                    } else {
+                                        scope.launch {
+                                            isSavingMetadata = true
+                                            try {
+                                                updater(proj.id, cleanTitle, editGenre, editAspectRatio)
+                                                    .onSuccess { updated ->
+                                                        statusBanner = "已更新项目：${updated.title}"
+                                                        editingProjectId = null
+                                                    }
+                                                    .onFailure { err ->
+                                                        statusBanner = "更新项目失败：${err.message ?: "未知错误"}"
+                                                    }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                statusBanner = "更新项目异常：${e.message ?: "未知错误"}"
+                                            } finally {
+                                                isSavingMetadata = false
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
             }
         }
     }
@@ -677,12 +1376,33 @@ fun WorkbenchProjectsScreen(
                     OutlinedTextField(
                         value = draftLogline,
                         onValueChange = { draftLogline = it },
-                        label = { Text("核心爽点 / 剧情梗概") },
+                        label = { Text("核心剧情梗概 / 故事主线") },
                         minLines = 2,
                         maxLines = 3,
                         colors = fieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text("成片画幅比例", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VideoAspectRatio.entries.forEach { ratio ->
+                            val selected = ratio == draftAspectRatio
+                            Text(
+                                text = ratio.displayName,
+                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                    .clickable { draftAspectRatio = ratio }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                     Text("默认第三方视频模型", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -713,13 +1433,24 @@ fun WorkbenchProjectsScreen(
                         }
                         TextButton(
                             onClick = {
-                                onCreateProject(
-                                    draftTitle.trim(),
-                                    draftGenre,
-                                    draftLogline.trim(),
-                                    draftStyle.trim(),
-                                    draftProviderId
-                                )
+                                if (onCreateProjectWithAspectRatio != null) {
+                                    onCreateProjectWithAspectRatio(
+                                        draftTitle.trim(),
+                                        draftGenre,
+                                        draftLogline.trim(),
+                                        draftStyle.trim(),
+                                        draftProviderId,
+                                        draftAspectRatio.ratio
+                                    )
+                                } else {
+                                    onCreateProject(
+                                        draftTitle.trim(),
+                                        draftGenre,
+                                        draftLogline.trim(),
+                                        draftStyle.trim(),
+                                        draftProviderId
+                                    )
+                                }
                                 showCreateDialog = false
                             }
                         ) {

@@ -41,6 +41,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.work.BatchGenerationWorker
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,8 +53,20 @@ data class QueueTaskItem(
     val title: String,
     val stateLabel: String,
     val progressPercent: Int,
-    val isRunning: Boolean
+    val isRunning: Boolean,
+    val workMode: String = ""
 )
+
+internal fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
+    val normalized = workMode.trim()
+    return when {
+        normalized == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+            title.contains("全书后台多章连制") -> "全书后台多章连制"
+        normalized == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "单章全自动出片"
+        normalized == BatchGenerationWorker.MODE_SHOTS_ONLY -> "批量分镜生成"
+        else -> null
+    }
+}
 
 private enum class QueueLogFilter(val label: String) {
     ALL("全部"),
@@ -70,9 +83,12 @@ fun GenerationQueueScreen(
     onOpenProject: (String) -> Unit,
     onGoToModelHub: () -> Unit,
     onGoToWorkbench: () -> Unit,
+    onPruneCompletedWork: (() -> Unit)? = null,
+    onCancelAllWork: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
+    var queueNotice by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     val runningCount = remember(activeTasks) { activeTasks.count { it.isRunning } }
@@ -199,6 +215,94 @@ fun GenerationQueueScreen(
                         )
                     }
                 }
+
+                // Queue Operations Bar (Prune Completed & Cancel All)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InfoSoftBg)
+                            .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                val prune = onPruneCompletedWork
+                                if (prune != null) {
+                                    prune()
+                                    queueNotice = "已清理已完成任务记录"
+                                } else {
+                                    queueNotice = "当前环境暂未接入队列清理服务"
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "清理已完成",
+                            color = HuangguoColors.SkyProcessing,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.ErrorSoftBg)
+                            .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                val cancelAll = onCancelAllWork
+                                if (cancelAll != null) {
+                                    cancelAll()
+                                    queueNotice = "已取消全部后台生成任务"
+                                } else {
+                                    queueNotice = "当前环境暂未接入全部取消服务"
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "全部取消",
+                            color = HuangguoColors.CrimsonHot,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (!queueNotice.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.AccentSoftBg)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = queueNotice.orEmpty(),
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "关闭",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { queueNotice = null }
+                        )
+                    }
+                }
             }
         }
 
@@ -254,7 +358,7 @@ fun GenerationQueueScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "进入任意短剧分镜导演台，点击「后台批量出片」即可在此实时监控进度与取消任务。",
+                        text = "进入任意项目分镜导演台，点击「后台批量出片」或「全书后台多章连制」即可在此实时监控进度与取消任务。",
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.sp
                     )
@@ -263,6 +367,9 @@ fun GenerationQueueScreen(
         } else {
             items(activeTasks, key = { "task_${it.id}" }) { task ->
                 val clamped = task.progressPercent.coerceIn(0, 100)
+                val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
+                val isProjectBatchMode = task.workMode.trim() == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+                    modeLabel == "全书后台多章连制"
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -271,7 +378,11 @@ fun GenerationQueueScreen(
                         .background(HuangguoColors.SurfaceCard)
                         .border(
                             1.dp,
-                            if (task.isRunning) HuangguoColors.SkyProcessing.copy(alpha = 0.5f) else HuangguoColors.BorderSubtle,
+                            when {
+                                isProjectBatchMode && task.isRunning -> HuangguoColors.MangoGold.copy(alpha = 0.5f)
+                                task.isRunning -> HuangguoColors.SkyProcessing.copy(alpha = 0.5f)
+                                else -> HuangguoColors.BorderSubtle
+                            },
                             RoundedCornerShape(14.dp)
                         )
                         .padding(14.dp),
@@ -291,11 +402,36 @@ fun GenerationQueueScreen(
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (task.isRunning) HuangguoColors.SkyProcessing else HuangguoColors.EmeraldDone
+                                        when {
+                                            isProjectBatchMode && task.isRunning -> HuangguoColors.MangoGold
+                                            task.isRunning -> HuangguoColors.SkyProcessing
+                                            else -> HuangguoColors.EmeraldDone
+                                        }
                                     )
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Column {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (modeLabel != null) {
+                                    Text(
+                                        text = modeLabel,
+                                        color = if (isProjectBatchMode) HuangguoColors.MangoGold else HuangguoColors.SkyProcessing,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isProjectBatchMode) HuangguoColors.AccentSoftBg else HuangguoColors.InfoSoftBg)
+                                            .border(
+                                                1.dp,
+                                                if (isProjectBatchMode) {
+                                                    HuangguoColors.MangoGold.copy(alpha = 0.35f)
+                                                } else {
+                                                    HuangguoColors.SkyProcessing.copy(alpha = 0.3f)
+                                                },
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
                                     text = task.title,
                                     color = HuangguoColors.TextPrimary,

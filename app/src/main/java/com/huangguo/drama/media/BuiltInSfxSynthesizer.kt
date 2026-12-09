@@ -22,7 +22,13 @@ enum class SfxCueType(val id: String, val label: String) {
     SHATTER("shatter", "碎裂冲击"),
     HEARTBEAT("heartbeat", "紧张心跳"),
     REVERSAL_BOOM("boom", "反转重低音"),
-    WHOOSH("whoosh", "转场呼啸");
+    WHOOSH("whoosh", "转场呼啸"),
+    RAIN_AMBIENT("rain", "雨夜环境声"),
+    THUNDER_RUMBLE("thunder", "远方闷雷"),
+    SWORD_CLASH("sword", "拔剑金铁"),
+    FOOTSTEPS("footsteps", "脚步声"),
+    DOOR_CREAK("door", "推门声"),
+    WIND_HOWL("wind", "夜风呼啸");
 
     companion object {
         fun fromId(id: String): SfxCueType =
@@ -57,6 +63,12 @@ object BuiltInSfxSynthesizer {
     private val HEARTBEAT_KEYWORDS = listOf("心跳", "窒息", "逼近", "紧张", "颤抖")
     private val REVERSAL_KEYWORDS = listOf("反转", "真相", "不可能", "竟然", "跪下", "身份")
     private val WHOOSH_KEYWORDS = listOf("闪回", "切换", "疾驰", "呼啸", "转场")
+    private val RAIN_KEYWORDS = listOf("雨夜", "暴雨", "大雨", "下雨", "雨声", "淋雨")
+    private val THUNDER_KEYWORDS = listOf("闷雷", "惊雷", "雷声", "打雷", "雷鸣")
+    private val SWORD_KEYWORDS = listOf("拔剑", "剑鸣", "刀剑", "兵器", "金铁", "出鞘")
+    private val FOOTSTEPS_KEYWORDS = listOf("脚步", "踏步", "皮鞋声", "走近")
+    private val DOOR_KEYWORDS = listOf("推门", "开门", "门轴", "木门", "吱呀")
+    private val WIND_KEYWORDS = listOf("夜风", "寒风", "狂风", "朔风", "风雪")
 
     fun inferSfxCue(visualPrompt: String, dialogue: String): SfxCueType {
         val text = "$visualPrompt $dialogue".trim()
@@ -68,6 +80,12 @@ object BuiltInSfxSynthesizer {
             HEARTBEAT_KEYWORDS.any { text.contains(it) } -> SfxCueType.HEARTBEAT
             REVERSAL_KEYWORDS.any { text.contains(it) } -> SfxCueType.REVERSAL_BOOM
             WHOOSH_KEYWORDS.any { text.contains(it) } -> SfxCueType.WHOOSH
+            SWORD_KEYWORDS.any { text.contains(it) } -> SfxCueType.SWORD_CLASH
+            THUNDER_KEYWORDS.any { text.contains(it) } -> SfxCueType.THUNDER_RUMBLE
+            RAIN_KEYWORDS.any { text.contains(it) } -> SfxCueType.RAIN_AMBIENT
+            DOOR_KEYWORDS.any { text.contains(it) } -> SfxCueType.DOOR_CREAK
+            FOOTSTEPS_KEYWORDS.any { text.contains(it) } -> SfxCueType.FOOTSTEPS
+            WIND_KEYWORDS.any { text.contains(it) } -> SfxCueType.WIND_HOWL
             else -> SfxCueType.NONE
         }
     }
@@ -82,6 +100,12 @@ object BuiltInSfxSynthesizer {
             SfxCueType.HEARTBEAT -> synthesizeHeartbeat()
             SfxCueType.REVERSAL_BOOM -> synthesizeReversalBoom()
             SfxCueType.WHOOSH -> synthesizeWhoosh()
+            SfxCueType.RAIN_AMBIENT -> synthesizeRainAmbient()
+            SfxCueType.THUNDER_RUMBLE -> synthesizeThunderRumble()
+            SfxCueType.SWORD_CLASH -> synthesizeSwordClash()
+            SfxCueType.FOOTSTEPS -> synthesizeFootsteps()
+            SfxCueType.DOOR_CREAK -> synthesizeDoorCreak()
+            SfxCueType.WIND_HOWL -> synthesizeWindHowl()
             SfxCueType.NONE -> return null
         }
 
@@ -375,6 +399,284 @@ object BuiltInSfxSynthesizer {
 
             val raw = (band * 1.45 * swell) + airTone
             out[i] = floatToPcm16(tanh(raw * 1.1) * 0.88 * edgeFade(i, totalSamples, fadeOutSamples = 200))
+        }
+        return out
+    }
+
+    /**
+     * RAIN_AMBIENT (~1000ms): Bandpass-filtered pink noise bed with sparse raindrop splash transients.
+     */
+    private fun synthesizeRainAmbient(): ShortArray {
+        val durationMs = 1000
+        val totalSamples = (SAMPLE_RATE * durationMs) / 1000
+        val rng = Random(0x2A14_8801L)
+        val out = ShortArray(totalSamples)
+
+        // Paul Kellet pink-noise approximation filter state
+        var b0 = 0.0
+        var b1 = 0.0
+        var b2 = 0.0
+        // State-variable bandpass filter state for crisp rain sheen
+        var svLow = 0.0
+        var svBand = 0.0
+        var dropletEnv = 0.0
+        var dropletFreq = 2_400.0
+        var dropletPhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE.toDouble()
+            val white = rng.nextDouble(-1.0, 1.0)
+            b0 = 0.99765 * b0 + white * 0.0990460
+            b1 = 0.96300 * b1 + white * 0.2965164
+            b2 = 0.57000 * b2 + white * 1.0526913
+            val pink = (b0 + b1 + b2 + white * 0.1848) * 0.24
+
+            // Bandpass around ~1.9kHz with gentle LFO sway
+            val centerHz = 1_850.0 + 320.0 * sin(TWO_PI * 0.85 * t)
+            val f = (2.0 * sin(PI * centerHz / SAMPLE_RATE.toDouble())).coerceIn(0.05, 1.15)
+            val high = pink - svLow - 0.65 * svBand
+            svBand += f * high
+            svLow += f * svBand
+
+            // Occasional discrete raindrop splash hits
+            if (dropletEnv < 0.02 && rng.nextDouble() < 0.0028) {
+                dropletEnv = rng.nextDouble(0.28, 0.58)
+                dropletFreq = rng.nextDouble(1_900.0, 4_200.0)
+                dropletPhase = 0.0
+            }
+            var droplet = 0.0
+            if (dropletEnv > 0.001) {
+                dropletPhase += TWO_PI * dropletFreq / SAMPLE_RATE.toDouble()
+                droplet = (sin(dropletPhase) * 0.55 + white * 0.45) * dropletEnv
+                dropletEnv *= 0.992
+            }
+
+            val fadeIn = (i.toDouble() / 960.0).coerceAtMost(1.0)
+            val densityMod = 0.86 + 0.14 * sin(TWO_PI * 1.3 * t)
+            val raw = (svBand * 1.65 + pink * 0.42 + droplet * 0.72) * densityMod * fadeIn
+            out[i] = floatToPcm16(tanh(raw * 1.15) * 0.85 * edgeFade(i, totalSamples, fadeOutSamples = 960))
+        }
+        return out
+    }
+
+    /**
+     * THUNDER_RUMBLE (~1050ms): Distant low-frequency rolling rumble with decaying sub-bass swells.
+     */
+    private fun synthesizeThunderRumble(): ShortArray {
+        val durationMs = 1050
+        val totalSamples = (SAMPLE_RATE * durationMs) / 1000
+        val rng = Random(0x7404_D321L)
+        val out = ShortArray(totalSamples)
+
+        // Cascaded 2-pole low-pass filter for deep distant rumble
+        var lp1 = 0.0
+        var lp2 = 0.0
+        var subPhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE.toDouble()
+            val white = rng.nextDouble(-1.0, 1.0)
+
+            // Cutoff drifts downward from ~170Hz to ~65Hz as the distant rumble decays
+            val cutoffHz = 65.0 + 105.0 * exp(-t * 2.2)
+            val alpha = (TWO_PI * cutoffHz / SAMPLE_RATE.toDouble()).coerceIn(0.01, 0.45)
+            lp1 += alpha * (white - lp1)
+            lp2 += alpha * (lp1 - lp2)
+
+            // Two rolling thunder peaks (distant crack + secondary low roll)
+            val roll1 = (t / 0.06).coerceAtMost(1.0) * exp(-t * 2.4)
+            val roll2 = if (t > 0.28) {
+                ((t - 0.28) / 0.09).coerceAtMost(1.0) * exp(-(t - 0.28) * 2.8) * 0.78
+            } else {
+                0.0
+            }
+            val env = (roll1 + roll2).coerceAtMost(1.25)
+
+            val subHz = 44.0 + 18.0 * exp(-t * 3.0)
+            subPhase += TWO_PI * subHz / SAMPLE_RATE.toDouble()
+            val subTone = sin(subPhase) * 0.36 * env
+
+            val raw = lp2 * 3.6 * env + subTone
+            out[i] = floatToPcm16(tanh(raw * 1.25) * 0.90 * edgeFade(i, totalSamples, fadeOutSamples = 640))
+        }
+        return out
+    }
+
+    /**
+     * SWORD_CLASH (~820ms): Steel blade draw & clash with crisp transient and inharmonic metallic harmonics.
+     */
+    private fun synthesizeSwordClash(): ShortArray {
+        val durationMs = 820
+        val totalSamples = (SAMPLE_RATE * durationMs) / 1000
+        val rng = Random(0x5B02_D911L)
+        val out = ShortArray(totalSamples)
+
+        val partialFreqs = doubleArrayOf(1_680.0, 2_590.0, 3_470.0, 4_680.0, 5_840.0)
+        val partialDecays = doubleArrayOf(5.2, 6.8, 8.5, 11.2, 14.5)
+        val partialAmps = doubleArrayOf(0.46, 0.38, 0.30, 0.22, 0.16)
+
+        var prevWhite = 0.0
+        var scrapePhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE.toDouble()
+            val white = rng.nextDouble(-1.0, 1.0)
+            val hpNoise = white - 0.88 * prevWhite
+            prevWhite = white
+
+            // Sharp steel strike transient
+            val attack = (t / 0.002).coerceAtMost(1.0)
+            val strikeNoise = hpNoise * attack * exp(-t * 38.0) * 0.95
+
+            // Ringing inharmonic metallic partials with slight shimmer beat
+            var metalRing = 0.0
+            for (p in partialFreqs.indices) {
+                val mod = 1.0 + 0.004 * sin(TWO_PI * (11.0 + p * 3.7) * t)
+                val env = attack * exp(-t * partialDecays[p])
+                metalRing += sin(TWO_PI * partialFreqs[p] * mod * t) * env * partialAmps[p]
+            }
+
+            // Upward metallic unsheathe sheen in first 220ms
+            val scrapeFreq = 2_200.0 + 2_400.0 * (t / 0.22).coerceAtMost(1.0)
+            scrapePhase += TWO_PI * scrapeFreq / SAMPLE_RATE.toDouble()
+            val scrapeEnv = if (t < 0.24) sin(PI * (t / 0.24)) * 0.24 else 0.0
+            val scrape = (sin(scrapePhase) * 0.6 + hpNoise * 0.4) * scrapeEnv
+
+            val raw = strikeNoise + metalRing + scrape
+            out[i] = floatToPcm16(tanh(raw * 1.12) * 0.90 * edgeFade(i, totalSamples, fadeOutSamples = 360))
+        }
+        return out
+    }
+
+    /**
+     * FOOTSTEPS (~960ms): Rhythmic 3-step sequence combining heel thump and gritty sole scuff.
+     */
+    private fun synthesizeFootsteps(): ShortArray {
+        val durationMs = 960
+        val totalSamples = (SAMPLE_RATE * durationMs) / 1000
+        val rng = Random(0xF007_57E9L)
+        val out = ShortArray(totalSamples)
+
+        val stepStarts = doubleArrayOf(0.04, 0.36, 0.68)
+        val stepGains = doubleArrayOf(1.00, 0.86, 0.94)
+        var bpLow = 0.0
+        var bpBand = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE.toDouble()
+            val white = rng.nextDouble(-1.0, 1.0)
+
+            // Bandpass filter around 1100Hz for shoe-grit scuff
+            val f = (2.0 * sin(PI * 1_100.0 / SAMPLE_RATE.toDouble())).coerceIn(0.05, 1.0)
+            val high = white - bpLow - 0.55 * bpBand
+            bpBand += f * high
+            bpLow += f * bpBand
+
+            var sum = 0.0
+            for (s in stepStarts.indices) {
+                val dt = t - stepStarts[s]
+                if (dt >= 0.0 && dt < 0.18) {
+                    val heelAttack = (dt / 0.006).coerceAtMost(1.0)
+                    val heelEnv = heelAttack * exp(-dt * 28.0)
+                    val heelFreq = 58.0 + 48.0 * exp(-dt * 35.0)
+                    val heelThump = sin(TWO_PI * heelFreq * dt) * heelEnv * 0.88
+
+                    val scuffEnv = (dt / 0.012).coerceAtMost(1.0) * exp(-dt * 36.0)
+                    val scuff = bpBand * scuffEnv * 0.95
+
+                    sum += (heelThump + scuff) * stepGains[s]
+                }
+            }
+
+            out[i] = floatToPcm16(tanh(sum * 1.15) * 0.90 * edgeFade(i, totalSamples, fadeOutSamples = 240))
+        }
+        return out
+    }
+
+    /**
+     * DOOR_CREAK (~880ms): Frequency-swept wooden hinge stick-slip friction with resonant body.
+     */
+    private fun synthesizeDoorCreak(): ShortArray {
+        val durationMs = 880
+        val totalSamples = (SAMPLE_RATE * durationMs) / 1000
+        val rng = Random(0xD002_C2EAL)
+        val out = ShortArray(totalSamples)
+
+        var phase = 0.0
+        var woodLow = 0.0
+        var woodBand = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE.toDouble()
+            val progress = i.toDouble() / totalSamples.toDouble()
+
+            // Non-linear hinge pitch contour: rises then sags with stick-slip micro-chatter
+            val baseSweepHz = 290.0 + 340.0 * sin(PI * progress.pow(0.85)) - 65.0 * sin(TWO_PI * 2.1 * progress)
+            val stickSlipRate = 20.0 + 14.0 * progress
+            val stickSlipMod = 0.62 + 0.38 * sin(TWO_PI * stickSlipRate * t)
+            val instFreq = (baseSweepHz * (1.0 + 0.045 * sin(TWO_PI * stickSlipRate * t))).coerceIn(160.0, 950.0)
+
+            phase += TWO_PI * instFreq / SAMPLE_RATE.toDouble()
+            // Rich harmonic friction tone (sawtooth-like partials)
+            val harmonic = sin(phase) * 0.65 +
+                sin(phase * 2.0) * 0.38 +
+                sin(phase * 3.0) * 0.24 +
+                sin(phase * 4.0) * 0.14
+
+            // Pass through woody resonant bandpass (~680Hz)
+            val excitation = harmonic * stickSlipMod + rng.nextDouble(-1.0, 1.0) * 0.08
+            val f = (2.0 * sin(PI * 680.0 / SAMPLE_RATE.toDouble())).coerceIn(0.05, 1.0)
+            val high = excitation - woodLow - 0.38 * woodBand
+            woodBand += f * high
+            woodLow += f * woodBand
+
+            val env = sin(PI * progress).pow(0.65)
+            val raw = (woodBand * 0.95 + harmonic * stickSlipMod * 0.32) * env
+            out[i] = floatToPcm16(tanh(raw * 1.15) * 0.88 * edgeFade(i, totalSamples, fadeOutSamples = 280))
+        }
+        return out
+    }
+
+    /**
+     * WIND_HOWL (~1040ms): Dual resonant bandpass-modulated night wind with eerie whistling formant.
+     */
+    private fun synthesizeWindHowl(): ShortArray {
+        val durationMs = 1040
+        val totalSamples = (SAMPLE_RATE * durationMs) / 1000
+        val rng = Random(0x814D_4041L)
+        val out = ShortArray(totalSamples)
+
+        var low1 = 0.0
+        var band1 = 0.0
+        var low2 = 0.0
+        var band2 = 0.0
+        var whistlePhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE.toDouble()
+            val progress = i.toDouble() / totalSamples.toDouble()
+            val swell = sin(PI * progress).pow(0.9)
+            val white = rng.nextDouble(-1.0, 1.0)
+
+            // Primary howling formant sweeps 360Hz -> 920Hz -> 410Hz
+            val f1Hz = 360.0 + 560.0 * sin(PI * progress).pow(1.2) + 45.0 * sin(TWO_PI * 2.2 * t)
+            val coeff1 = (2.0 * sin(PI * f1Hz / SAMPLE_RATE.toDouble())).coerceIn(0.03, 1.0)
+            val high1 = white - low1 - 0.18 * band1
+            band1 += coeff1 * high1
+            low1 += coeff1 * band1
+
+            // Secondary air gust formant sweeps 780Hz -> 1580Hz
+            val f2Hz = 780.0 + 800.0 * sin(PI * progress * 0.92).pow(1.5)
+            val coeff2 = (2.0 * sin(PI * f2Hz / SAMPLE_RATE.toDouble())).coerceIn(0.05, 1.1)
+            val high2 = white - low2 - 0.28 * band2
+            band2 += coeff2 * high2
+            low2 += coeff2 * band2
+
+            whistlePhase += TWO_PI * f1Hz / SAMPLE_RATE.toDouble()
+            val whistle = sin(whistlePhase) * 0.16 * swell
+
+            val raw = (band1 * 0.95 + band2 * 0.55 + whistle) * swell
+            out[i] = floatToPcm16(tanh(raw * 1.1) * 0.86 * edgeFade(i, totalSamples, fadeOutSamples = 480))
         }
         return out
     }

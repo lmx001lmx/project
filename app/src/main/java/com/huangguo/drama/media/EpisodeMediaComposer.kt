@@ -36,6 +36,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.huangguo.drama.domain.model.SubtitleStylePreset
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -59,6 +60,16 @@ enum class FilmColorGrade(val id: String, val label: String) {
     companion object {
         fun fromId(id: String): FilmColorGrade =
             entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: NATURAL
+    }
+}
+
+enum class ExportQualityPreset(val id: String, val label: String, val targetShortSide: Int) {
+    DRAFT_720P("720p", "720p 快速审片", 720),
+    CINEMA_1080P("1080p", "1080p 电影正式版", 1080);
+
+    companion object {
+        fun fromId(id: String): ExportQualityPreset =
+            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: CINEMA_1080P
     }
 }
 
@@ -100,7 +111,8 @@ data class ShotRenderSegment(
     val trimEndMs: Long = 0L,
     val audioOffsetMs: Long = 0L,
     val speakerName: String = "",
-    val speakerColorHex: Long = 0L
+    val speakerColorHex: Long = 0L,
+    val narration: String = ""
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -116,7 +128,9 @@ class EpisodeMediaComposer(private val context: Context) {
         val trimRanges: List<Pair<Long, Long>>,
         val effectiveDurationsMs: List<Long>,
         val audioItems: List<EditedMediaItem>,
-        val bgmDurationMs: Long
+        val bgmDurationMs: Long,
+        val introDurationMs: Long = 0L,
+        val outroDurationMs: Long = 0L
     )
 
     @OptIn(UnstableApi::class)
@@ -134,6 +148,11 @@ class EpisodeMediaComposer(private val context: Context) {
         coldOpenTitleText: String = "",
         includeCliffhangerEndCard: Boolean = false,
         filmColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
+        aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+        watermarkText: String = "",
+        qualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
+        introVideoFile: File? = null,
+        outroVideoFile: File? = null,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -153,7 +172,7 @@ class EpisodeMediaComposer(private val context: Context) {
             ShotTransitionType.fromId(it.transitionType) != ShotTransitionType.CUT
         }
         val hasAudioTrack = hasVoiceoverTrack || hasSfx
-        val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() }
+        val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
         val hasHookBanner = hookBannerText.isNotBlank()
@@ -161,8 +180,11 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasTrim = validSegments.any { it.trimStartMs > 0L || it.trimEndMs > 0L }
         val hasCliffhangerEndCard = includeCliffhangerEndCard && hasHookBanner
         val hasFilmColorGrade = filmColorGrade != FilmColorGrade.NATURAL
+        val hasWatermark = watermarkText.isNotBlank()
+        val validIntroVideoFile = introVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
+        val validOutroVideoFile = outroVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasColdOpenTitle && !hasTrim && !hasCliffhangerEndCard && !hasFilmColorGrade) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasColdOpenTitle && !hasTrim && !hasCliffhangerEndCard && !hasFilmColorGrade && !hasWatermark && introVideoFile == null && outroVideoFile == null) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -216,9 +238,30 @@ class EpisodeMediaComposer(private val context: Context) {
                     (trimEnd - trimStart).takeIf { it > 0L } ?: probes[index].durationMs
                 }
 
+                val probedIntroDurationMs = if (validIntroVideoFile != null) {
+                    probeMediaInfo(validIntroVideoFile, fallbackMs = 3000L).durationMs
+                } else {
+                    0L
+                }
+                val probedOutroDurationMs = if (validOutroVideoFile != null) {
+                    probeMediaInfo(validOutroVideoFile, fallbackMs = 3000L).durationMs
+                } else {
+                    0L
+                }
+
                 val audioItems = mutableListOf<EditedMediaItem>()
                 if (hasAudioTrack) {
                     val gapDir = File(context.cacheDir, "composer_gaps").apply { mkdirs() }
+                    if (validIntroVideoFile != null && probedIntroDurationMs > 0L) {
+                        val introGapFile = File(gapDir, "gap_intro_${System.nanoTime()}.wav")
+                        generatedGapFiles += introGapFile
+                        writeSilenceWav(introGapFile, probedIntroDurationMs)
+                        audioItems += EditedMediaItem.Builder(
+                            MediaItem.fromUri(Uri.fromFile(introGapFile))
+                        )
+                            .setRemoveVideo(true)
+                            .build()
+                    }
                     validSegments.forEachIndexed { index, segment ->
                         val videoDurMs = effectiveDurationsMs[index]
                         val audio = segment.audioFile
@@ -317,6 +360,16 @@ class EpisodeMediaComposer(private val context: Context) {
                                 .build()
                         }
                     }
+                    if (validOutroVideoFile != null && probedOutroDurationMs > 0L) {
+                        val outroGapFile = File(gapDir, "gap_outro_${System.nanoTime()}.wav")
+                        generatedGapFiles += outroGapFile
+                        writeSilenceWav(outroGapFile, probedOutroDurationMs)
+                        audioItems += EditedMediaItem.Builder(
+                            MediaItem.fromUri(Uri.fromFile(outroGapFile))
+                        )
+                            .setRemoveVideo(true)
+                            .build()
+                    }
                 }
 
                 val probedBgmDurationMs = if (hasBgmCandidate && bgmFile != null) {
@@ -330,7 +383,9 @@ class EpisodeMediaComposer(private val context: Context) {
                     trimRanges = trimRanges,
                     effectiveDurationsMs = effectiveDurationsMs,
                     audioItems = audioItems,
-                    bgmDurationMs = probedBgmDurationMs
+                    bgmDurationMs = probedBgmDurationMs,
+                    introDurationMs = probedIntroDurationMs,
+                    outroDurationMs = probedOutroDurationMs
                 )
             }
 
@@ -340,17 +395,21 @@ class EpisodeMediaComposer(private val context: Context) {
             val audioEditedItems = prepared.audioItems
             val bgmDurationMs = prepared.bgmDurationMs
 
-            totalVideoDurationMs = effectiveDurationsMs.sum().coerceAtLeast(1000L)
+            totalVideoDurationMs = (prepared.introDurationMs + effectiveDurationsMs.sum() + prepared.outroDurationMs).coerceAtLeast(1000L)
 
+            val targetAspectRatio = VideoAspectRatio.fromRatio(aspectRatio)
+            val (targetWidth, targetHeight) = resolveTargetResolution(aspectRatio, qualityPreset)
+            val isLandscape = targetAspectRatio.isLandscape
+            val subtitleCanvasWidth = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_WIDTH else SUBTITLE_CANVAS_WIDTH
             val referenceWidth = if (normalizeResolution) {
-                NORMALIZED_VIDEO_WIDTH
+                targetWidth
             } else {
-                probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: SUBTITLE_CANVAS_WIDTH
+                probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: subtitleCanvasWidth
             }
-            val overlayScale = computeSubtitleOverlayScale(referenceWidth)
+            val overlayScale = computeSubtitleOverlayScale(referenceWidth, subtitleCanvasWidth)
             val subtitleOverlaySettings = OverlaySettings.Builder()
                 .setOverlayFrameAnchor(0f, -1f)
-                .setBackgroundFrameAnchor(0f, resolveSubtitleAnchorY(respectVerticalSafeArea))
+                .setBackgroundFrameAnchor(0f, resolveSubtitleAnchorY(respectVerticalSafeArea, aspectRatio))
                 .setScale(overlayScale, overlayScale)
                 .build()
             val coldOpenTitleOverlaySettings = OverlaySettings.Builder()
@@ -371,6 +430,16 @@ class EpisodeMediaComposer(private val context: Context) {
             val transitionOverlaySettings = OverlaySettings.Builder()
                 .setScale(40f, 40f)
                 .build()
+            val watermarkOverlaySettings = OverlaySettings.Builder()
+                .setOverlayFrameAnchor(1f, -1f)
+                .setBackgroundFrameAnchor(0.94f, -0.92f)
+                .setScale(overlayScale, overlayScale)
+                .build()
+            val watermarkBitmap = if (hasWatermark) {
+                renderWatermarkBitmap(watermarkText.trim()).also { subtitleBitmaps += it }
+            } else {
+                null
+            }
 
             val videoEditedItems = validSegments.mapIndexed { index, segment ->
                 val rawVideoDurMs = probeResults[index].durationMs
@@ -397,8 +466,8 @@ class EpisodeMediaComposer(private val context: Context) {
                 val videoEffects = mutableListOf<Effect>()
                 if (normalizeResolution) {
                     videoEffects += Presentation.createForWidthAndHeight(
-                        NORMALIZED_VIDEO_WIDTH,
-                        NORMALIZED_VIDEO_HEIGHT,
+                        targetWidth,
+                        targetHeight,
                         Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                     )
                 }
@@ -407,39 +476,47 @@ class EpisodeMediaComposer(private val context: Context) {
                 }
 
                 val overlays = mutableListOf<TextureOverlay>()
-                if (burnSubtitles && segment.dialogue.isNotBlank()) {
+                if (burnSubtitles && (segment.dialogue.isNotBlank() || segment.narration.isNotBlank())) {
                     val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
-                    val beats = splitDialogueIntoSubtitleBeats(segment.dialogue, segDurationMs)
-                    if (beats.size <= 1) {
-                        val beatText = beats.firstOrNull()?.first ?: segment.dialogue.trim()
+                    val cues = buildSegmentSubtitleCues(
+                        narration = segment.narration,
+                        dialogue = segment.dialogue,
+                        durationMs = segDurationMs
+                    )
+                    if (cues.size == 1) {
+                        val cue = cues.first()
                         val subtitleBitmap = renderSubtitleBitmap(
-                            dialogue = beatText,
+                            dialogue = cue.text,
                             subtitleStyle = subtitleStyle,
-                            speakerName = segment.speakerName,
-                            speakerColorHex = segment.speakerColorHex
+                            speakerName = if (cue.isNarration) "" else segment.speakerName,
+                            speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
+                            isLandscape = isLandscape,
+                            isNarration = cue.isNarration
                         )
                         subtitleBitmaps += subtitleBitmap
                         overlays += BitmapOverlay.createStaticBitmapOverlay(
                             subtitleBitmap,
                             subtitleOverlaySettings
                         )
-                    } else {
-                        val beatWindows = beats.map { (beatText, startMs, endMs) ->
+                    } else if (cues.size > 1) {
+                        val cueWindows = cues.map { cue ->
                             val bmp = renderSubtitleBitmap(
-                                dialogue = beatText,
+                                dialogue = cue.text,
                                 subtitleStyle = subtitleStyle,
-                                speakerName = segment.speakerName,
-                                speakerColorHex = segment.speakerColorHex
+                                speakerName = if (cue.isNarration) "" else segment.speakerName,
+                                speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
+                                isLandscape = isLandscape,
+                                isNarration = cue.isNarration
                             )
                             subtitleBitmaps += bmp
-                            Triple(bmp, startMs * 1000L, endMs * 1000L)
+                            Triple(bmp, cue.startMs * 1000L, cue.endMs * 1000L)
                         }
                         overlays += object : BitmapOverlay() {
                             override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                val matched = beatWindows.firstOrNull { (_, startUs, endUs) ->
+                                val matched = cueWindows.firstOrNull { (_, startUs, endUs) ->
                                     presentationTimeUs in startUs until endUs
                                 }
-                                return matched?.first ?: beatWindows.last().first
+                                return matched?.first ?: cueWindows.last().first
                             }
 
                             override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
@@ -538,6 +615,12 @@ class EpisodeMediaComposer(private val context: Context) {
                         }
                     }
                 }
+                if (watermarkBitmap != null) {
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(
+                        watermarkBitmap,
+                        watermarkOverlaySettings
+                    )
+                }
                 if (overlays.isNotEmpty()) {
                     videoEffects += OverlayEffect(overlays)
                 }
@@ -547,8 +630,46 @@ class EpisodeMediaComposer(private val context: Context) {
                 itemBuilder.build()
             }
 
+            fun buildBookendVideoItem(bookendFile: File): EditedMediaItem {
+                val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(bookendFile)))
+                if (hasAudioTrack) {
+                    builder.setRemoveAudio(true)
+                }
+                val effects = mutableListOf<Effect>()
+                if (normalizeResolution) {
+                    effects += Presentation.createForWidthAndHeight(
+                        targetWidth,
+                        targetHeight,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    )
+                }
+                if (hasFilmColorGrade) {
+                    effects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
+                }
+                if (watermarkBitmap != null) {
+                    effects += OverlayEffect(
+                        listOf(
+                            BitmapOverlay.createStaticBitmapOverlay(
+                                watermarkBitmap,
+                                watermarkOverlaySettings
+                            )
+                        )
+                    )
+                }
+                if (effects.isNotEmpty()) {
+                    builder.setEffects(Effects(emptyList(), effects))
+                }
+                return builder.build()
+            }
+
+            val allVideoEditedItems = buildList {
+                if (validIntroVideoFile != null) add(buildBookendVideoItem(validIntroVideoFile))
+                addAll(videoEditedItems)
+                if (validOutroVideoFile != null) add(buildBookendVideoItem(validOutroVideoFile))
+            }
+
             val sequences = mutableListOf<EditedMediaItemSequence>()
-            sequences += EditedMediaItemSequence.Builder(videoEditedItems).build()
+            sequences += EditedMediaItemSequence.Builder(allVideoEditedItems).build()
 
             if (hasAudioTrack && audioEditedItems.isNotEmpty()) {
                 sequences += EditedMediaItemSequence.Builder(audioEditedItems).build()
@@ -560,10 +681,18 @@ class EpisodeMediaComposer(private val context: Context) {
                     totalVideoDurationMs = totalVideoDurationMs
                 )
                 if (bgmClips.isNotEmpty()) {
-                    val segmentDurationsMs = effectiveDurationsMs
-                    val segmentHasVoiceover = validSegments.map { seg ->
-                        val audio = seg.audioFile
-                        audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
+                    val segmentDurationsMs = buildList {
+                        if (prepared.introDurationMs > 0L) add(prepared.introDurationMs)
+                        addAll(effectiveDurationsMs)
+                        if (prepared.outroDurationMs > 0L) add(prepared.outroDurationMs)
+                    }
+                    val segmentHasVoiceover = buildList {
+                        if (prepared.introDurationMs > 0L) add(false)
+                        validSegments.forEach { seg ->
+                            val audio = seg.audioFile
+                            add(audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L)
+                        }
+                        if (prepared.outroDurationMs > 0L) add(false)
                     }
                     val duckingIntervalsMs = computeDialogueDuckingIntervalsMs(
                         durationsMs = segmentDurationsMs,
@@ -809,9 +938,37 @@ class EpisodeMediaComposer(private val context: Context) {
         return intervals
     }
 
-    internal fun computeSubtitleOverlayScale(videoWidthPx: Int): Float {
-        if (videoWidthPx <= 0 || videoWidthPx >= SUBTITLE_CANVAS_WIDTH) return 1.0f
-        return (videoWidthPx.toFloat() / SUBTITLE_CANVAS_WIDTH.toFloat()).coerceIn(0.35f, 1.0f)
+    internal fun resolveTargetResolution(aspectRatio: String): Pair<Int, Int> {
+        return when (VideoAspectRatio.fromRatio(aspectRatio)) {
+            VideoAspectRatio.LANDSCAPE_16_9 -> LANDSCAPE_VIDEO_WIDTH to LANDSCAPE_VIDEO_HEIGHT
+            VideoAspectRatio.CINEMA_21_9 -> CINEMA_VIDEO_WIDTH to CINEMA_VIDEO_HEIGHT
+            VideoAspectRatio.PORTRAIT_9_16 -> NORMALIZED_VIDEO_WIDTH to NORMALIZED_VIDEO_HEIGHT
+        }
+    }
+
+    internal fun resolveTargetResolution(
+        aspectRatio: String,
+        qualityPreset: ExportQualityPreset
+    ): Pair<Int, Int> {
+        val shortSide = qualityPreset.targetShortSide
+        return when (VideoAspectRatio.fromRatio(aspectRatio)) {
+            VideoAspectRatio.LANDSCAPE_16_9 -> (shortSide * 16 / 9) to shortSide
+            VideoAspectRatio.CINEMA_21_9 -> if (qualityPreset == ExportQualityPreset.DRAFT_720P) {
+                1680 to 720
+            } else {
+                2560 to 1080
+            }
+            VideoAspectRatio.PORTRAIT_9_16 -> shortSide to (shortSide * 16 / 9)
+        }
+    }
+
+    internal fun computeSubtitleOverlayScale(
+        videoWidthPx: Int,
+        canvasWidth: Int = SUBTITLE_CANVAS_WIDTH
+    ): Float {
+        val safeCanvasWidth = canvasWidth.coerceAtLeast(1)
+        if (videoWidthPx <= 0 || videoWidthPx >= safeCanvasWidth) return 1.0f
+        return (videoWidthPx.toFloat() / safeCanvasWidth.toFloat()).coerceIn(0.35f, 1.0f)
     }
 
     internal fun resolveSubtitleAnchorY(respectVerticalSafeArea: Boolean): Float {
@@ -819,6 +976,95 @@ class EpisodeMediaComposer(private val context: Context) {
             SUBTITLE_SAFE_AREA_ANCHOR_Y
         } else {
             SUBTITLE_DEFAULT_ANCHOR_Y
+        }
+    }
+
+    internal fun resolveSubtitleAnchorY(
+        respectVerticalSafeArea: Boolean,
+        aspectRatio: String
+    ): Float {
+        val resolved = VideoAspectRatio.fromRatio(aspectRatio)
+        return if (resolved.isLandscape) {
+            LANDSCAPE_SUBTITLE_ANCHOR_Y
+        } else {
+            resolveSubtitleAnchorY(respectVerticalSafeArea)
+        }
+    }
+
+    internal data class TimedSubtitleCue(
+        val text: String,
+        val startMs: Long,
+        val endMs: Long,
+        val isNarration: Boolean
+    )
+
+    internal fun buildSegmentSubtitleCues(
+        narration: String,
+        dialogue: String,
+        durationMs: Long
+    ): List<TimedSubtitleCue> {
+        val safeDurationMs = durationMs.coerceAtLeast(1L)
+        val cleanNarration = narration
+            .replace("「", "")
+            .replace("」", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val cleanDialogue = dialogue
+            .replace("「", "")
+            .replace("」", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        return when {
+            cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> emptyList()
+            cleanNarration.isEmpty() -> {
+                splitDialogueIntoSubtitleBeats(dialogue, safeDurationMs).map { (text, startMs, endMs) ->
+                    TimedSubtitleCue(text = text, startMs = startMs, endMs = endMs, isNarration = false)
+                }
+            }
+            cleanDialogue.isEmpty() -> {
+                splitDialogueIntoSubtitleBeats(cleanNarration, safeDurationMs).map { (text, startMs, endMs) ->
+                    TimedSubtitleCue(text = text, startMs = startMs, endMs = endMs, isNarration = true)
+                }
+            }
+            safeDurationMs < 2L -> {
+                listOf(
+                    TimedSubtitleCue(
+                        text = "$cleanNarration\n$cleanDialogue",
+                        startMs = 0L,
+                        endMs = safeDurationMs,
+                        isNarration = false
+                    )
+                )
+            }
+            else -> {
+                val nWeight = cleanNarration.length.coerceAtLeast(1).toLong()
+                val dWeight = cleanDialogue.length.coerceAtLeast(1).toLong()
+                val minPartMs = if (safeDurationMs >= MIN_SUBTITLE_BEAT_MS * 2L) MIN_SUBTITLE_BEAT_MS else 1L
+                val narrationMs = ((safeDurationMs * nWeight) / (nWeight + dWeight))
+                    .coerceIn(minPartMs, safeDurationMs - minPartMs)
+                val dialogueMs = (safeDurationMs - narrationMs).coerceAtLeast(1L)
+
+                val narrationCues = splitDialogueIntoSubtitleBeats(cleanNarration, narrationMs)
+                    .map { (text, startMs, endMs) ->
+                        TimedSubtitleCue(
+                            text = text,
+                            startMs = startMs,
+                            endMs = endMs.coerceAtMost(narrationMs),
+                            isNarration = true
+                        )
+                    }
+                val dialogueCues = splitDialogueIntoSubtitleBeats(dialogue, dialogueMs)
+                    .map { (text, startMs, endMs) ->
+                        TimedSubtitleCue(
+                            text = text,
+                            startMs = narrationMs + startMs,
+                            endMs = (narrationMs + endMs).coerceAtMost(safeDurationMs),
+                            isNarration = false
+                        )
+                    }
+                narrationCues + dialogueCues
+            }
         }
     }
 
@@ -1131,15 +1377,17 @@ class EpisodeMediaComposer(private val context: Context) {
         dialogue: String,
         subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD,
         speakerName: String = "",
-        speakerColorHex: Long = 0L
+        speakerColorHex: Long = 0L,
+        isLandscape: Boolean = false,
+        isNarration: Boolean = false
     ): Bitmap {
-        val canvasWidth = SUBTITLE_CANVAS_WIDTH
-        val canvasHeight = SUBTITLE_CANVAS_HEIGHT
+        val canvasWidth = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_WIDTH else SUBTITLE_CANVAS_WIDTH
+        val canvasHeight = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_HEIGHT else SUBTITLE_CANVAS_HEIGHT
         val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
 
-        val trimmedSpeaker = speakerName.replace(Regex("\\s+"), " ").trim()
+        val trimmedSpeaker = if (isNarration) "" else speakerName.replace(Regex("\\s+"), " ").trim()
         val hasSpeaker = trimmedSpeaker.isNotEmpty()
         var subtitleAreaTop = 8f
 
@@ -1151,7 +1399,7 @@ class EpisodeMediaComposer(private val context: Context) {
                 else -> speakerColorHex.toInt()
             }
             val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 26f
+                textSize = if (isLandscape) 20f else 26f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
                 val r = Color.red(resolvedColor)
@@ -1161,9 +1409,10 @@ class EpisodeMediaComposer(private val context: Context) {
                 color = if (luminance > 0.55f) Color.parseColor("#1A1206") else Color.WHITE
             }
             val textWidth = badgeTextPaint.measureText(badgeText)
-            val badgeWidth = (textWidth + 40f).coerceIn(136f, canvasWidth - 120f)
-            val badgeHeight = 44f
-            val badgeTop = 8f
+            val badgeWidth = (textWidth + if (isLandscape) 28f else 40f)
+                .coerceIn(if (isLandscape) 104f else 136f, canvasWidth - 120f)
+            val badgeHeight = if (isLandscape) 32f else 44f
+            val badgeTop = if (isLandscape) 6f else 8f
             val badgeBottom = badgeTop + badgeHeight
             val badgeLeft = (canvasWidth - badgeWidth) / 2f
             val badgeRect = RectF(badgeLeft, badgeTop, badgeLeft + badgeWidth, badgeBottom)
@@ -1175,7 +1424,7 @@ class EpisodeMediaComposer(private val context: Context) {
             }
             val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 2.5f
+                strokeWidth = if (isLandscape) 1.8f else 2.5f
                 color = Color.argb(200, 255, 255, 255)
             }
             canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, badgeBgPaint)
@@ -1185,55 +1434,79 @@ class EpisodeMediaComposer(private val context: Context) {
             val baseline = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f
             canvas.drawText(badgeText, badgeRect.centerX(), baseline, badgeTextPaint)
 
-            subtitleAreaTop = badgeBottom + 10f
+            subtitleAreaTop = badgeBottom + if (isLandscape) 6f else 10f
         }
 
-        val fillColor = subtitleStyle.fillColorHex.toInt()
+        val fillColor = if (isNarration) NARRATION_FILL_COLOR else subtitleStyle.fillColorHex.toInt()
         val strokeColor = subtitleStyle.strokeColorHex.toInt()
-        val bgColor = subtitleStyle.bgColorHex.toInt()
+        val bgColor = if (isNarration && Color.alpha(subtitleStyle.bgColorHex.toInt()) == 0) {
+            NARRATION_BG_COLOR
+        } else {
+            subtitleStyle.bgColorHex.toInt()
+        }
         val hasBgBox = Color.alpha(bgColor) > 0
 
         val normalized = dialogue.replace(Regex("\\s+"), " ").trim()
         val text = normalized.ifEmpty { " " }
-        val maxTextWidth = (canvasWidth * 0.82f).toInt()
-        val verticalPadding = if (hasSpeaker) 16f else 22f
-        val maxContentHeight = (canvasHeight - subtitleAreaTop - 8f - verticalPadding * 2f).coerceAtLeast(48f)
+        val maxTextWidth = (canvasWidth * if (isLandscape) 0.86f else 0.82f).toInt()
+        val verticalPadding = when {
+            isLandscape -> if (hasSpeaker) 10f else 14f
+            hasSpeaker -> 16f
+            else -> 22f
+        }
+        val maxContentHeight = (canvasHeight - subtitleAreaTop - 8f - verticalPadding * 2f).coerceAtLeast(40f)
 
-        var chosenTextSize = if (hasSpeaker) 48f else 54f
+        val candidateSizes = when {
+            isLandscape && isNarration -> floatArrayOf(34f, 30f, 26f)
+            isLandscape && hasSpeaker -> floatArrayOf(34f, 30f, 26f)
+            isLandscape -> floatArrayOf(38f, 34f, 30f)
+            hasSpeaker -> floatArrayOf(48f, 42f, 36f)
+            else -> floatArrayOf(54f, 46f, 40f)
+        }
+        var chosenTextSize = candidateSizes.first()
+        val textTypefaceStyle = if (isNarration) Typeface.ITALIC else Typeface.BOLD
+        val strokeWidthPx = when {
+            isLandscape && isNarration -> 4.5f
+            isLandscape -> 5.5f
+            isNarration -> 6f
+            else -> 8f
+        }
+        val maxLines = if (isLandscape) 2 else 3
+        val lineSpacingPx = if (isLandscape) 6f else 10f
+
         lateinit var fillPaint: TextPaint
         lateinit var strokePaint: TextPaint
         lateinit var fillLayout: StaticLayout
         lateinit var strokeLayout: StaticLayout
 
-        val candidateSizes = if (hasSpeaker) floatArrayOf(48f, 42f, 36f) else floatArrayOf(54f, 46f, 40f)
         for (size in candidateSizes) {
             chosenTextSize = size
             fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = fillColor
                 textSize = chosenTextSize
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                typeface = Typeface.create(Typeface.DEFAULT, textTypefaceStyle)
                 isSubpixelText = true
             }
             strokePaint = TextPaint(fillPaint).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 8f
+                strokeWidth = strokeWidthPx
                 strokeJoin = Paint.Join.ROUND
                 color = strokeColor
             }
             fillLayout = StaticLayout.Builder
                 .obtain(text, 0, text.length, fillPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(10f, 1.0f)
+                .setLineSpacing(lineSpacingPx, 1.0f)
                 .setIncludePad(false)
-                .setMaxLines(3)
+                .setMaxLines(maxLines)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
             strokeLayout = StaticLayout.Builder
                 .obtain(text, 0, text.length, strokePaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(10f, 1.0f)
+                .setLineSpacing(lineSpacingPx, 1.0f)
                 .setIncludePad(false)
-                .setMaxLines(3)
+                .setMaxLines(maxLines)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
             if (fillLayout.height <= maxContentHeight) {
@@ -1246,9 +1519,9 @@ class EpisodeMediaComposer(private val context: Context) {
             maxLineWidth = maxOf(maxLineWidth, fillLayout.getLineWidth(i))
         }
 
-        val horizontalPadding = 44f
+        val horizontalPadding = if (isLandscape) 32f else 44f
         val pillWidth = (maxLineWidth + strokePaint.strokeWidth + horizontalPadding * 2f)
-            .coerceIn(220f, canvasWidth - 64f)
+            .coerceIn(if (isLandscape) 180f else 220f, canvasWidth - 64f)
         val pillHeight = (fillLayout.height + verticalPadding * 2f)
             .coerceAtMost(canvasHeight - subtitleAreaTop - 8f)
 
@@ -1506,7 +1779,7 @@ class EpisodeMediaComposer(private val context: Context) {
         canvas.drawColor(Color.TRANSPARENT)
 
         val normalized = titleText.replace(Regex("\\s+"), " ").trim()
-        val rawTitle = normalized.ifEmpty { "精彩短剧" }
+        val rawTitle = normalized.ifEmpty { "原著影视化" }
         val displayTitle = if (rawTitle.startsWith("《") && rawTitle.endsWith("》")) {
             rawTitle
         } else {
@@ -1804,8 +2077,81 @@ class EpisodeMediaComposer(private val context: Context) {
         return bitmap
     }
 
+    internal fun renderWatermarkBitmap(watermarkText: String): Bitmap {
+        val canvasWidth = WATERMARK_CANVAS_WIDTH
+        val canvasHeight = WATERMARK_CANVAS_HEIGHT
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
+        val normalized = watermarkText.replace(Regex("\\s+"), " ").trim()
+        if (normalized.isEmpty()) return bitmap
+
+        val maxTextWidth = (canvasWidth - 40).coerceAtLeast(80)
+        var textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(155, 255, 255, 255)
+            textSize = 24f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isSubpixelText = true
+        }
+        val candidateSizes = floatArrayOf(24f, 20f, 17f)
+        for (size in candidateSizes) {
+            textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(155, 255, 255, 255)
+                textSize = size
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isSubpixelText = true
+            }
+            if (textPaint.measureText(normalized) <= maxTextWidth) {
+                break
+            }
+        }
+        val strokePaint = TextPaint(textPaint).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            strokeJoin = Paint.Join.ROUND
+            color = Color.argb(115, 10, 12, 16)
+        }
+        val displayText = TextUtils.ellipsize(
+            normalized,
+            textPaint,
+            maxTextWidth.toFloat(),
+            TextUtils.TruncateAt.END
+        ).toString()
+
+        val textWidth = textPaint.measureText(displayText).coerceAtMost(maxTextWidth.toFloat())
+        val padH = 16f
+        val padV = 8f
+        val fm = textPaint.fontMetrics
+        val textHeight = fm.descent - fm.ascent
+        val pillWidth = (textWidth + padH * 2f).coerceAtMost(canvasWidth - 8f)
+        val pillHeight = (textHeight + padV * 2f).coerceAtMost(canvasHeight - 8f)
+        val pillRight = canvasWidth - 4f
+        val pillLeft = (pillRight - pillWidth).coerceAtLeast(4f)
+        val pillTop = (canvasHeight - pillHeight) / 2f
+        val pillRect = RectF(pillLeft, pillTop, pillRight, pillTop + pillHeight)
+        val pillRadius = pillHeight / 2f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(66, 12, 14, 18)
+        }
+        canvas.drawRoundRect(pillRect, pillRadius, pillRadius, bgPaint)
+
+        val baseline = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
+        val textX = pillRect.left + padH
+        canvas.drawText(displayText, textX, baseline, strokePaint)
+        canvas.drawText(displayText, textX, baseline, textPaint)
+
+        return bitmap
+    }
+
     companion object {
+        private const val WATERMARK_CANVAS_WIDTH = 420
+        private const val WATERMARK_CANVAS_HEIGHT = 64
         private const val SUBTITLE_CANVAS_WIDTH = 1080
+        private const val LANDSCAPE_SUBTITLE_CANVAS_WIDTH = 1280
+        private const val LANDSCAPE_SUBTITLE_CANVAS_HEIGHT = 180
         private const val END_CARD_CANVAS_WIDTH = 720
         private const val END_CARD_CANVAS_HEIGHT = 1280
         private const val CLIFFHANGER_END_CARD_DURATION_US = 1_800_000L
@@ -1815,6 +2161,10 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val SUBTITLE_CANVAS_HEIGHT = 260
         private const val NORMALIZED_VIDEO_WIDTH = 1080
         private const val NORMALIZED_VIDEO_HEIGHT = 1920
+        private const val LANDSCAPE_VIDEO_WIDTH = 1280
+        private const val LANDSCAPE_VIDEO_HEIGHT = 720
+        private const val CINEMA_VIDEO_WIDTH = 1280
+        private const val CINEMA_VIDEO_HEIGHT = 540
         private const val BADGE_CANVAS_WIDTH = 420
         private const val BADGE_CANVAS_HEIGHT = 92
         private const val HOOK_BANNER_WIDTH = 920
@@ -1823,6 +2173,7 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val COLD_OPEN_TITLE_HEIGHT = 130
         private const val SUBTITLE_SAFE_AREA_ANCHOR_Y = -0.58f
         private const val SUBTITLE_DEFAULT_ANCHOR_Y = -0.78f
+        private const val LANDSCAPE_SUBTITLE_ANCHOR_Y = -0.84f
         private const val MAX_SILENCE_DURATION_MS = 600_000L
         private const val MAX_BGM_LOOP_SEGMENTS = 120
         private const val MIN_TRIM_DURATION_MS = 200L
@@ -1833,6 +2184,8 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val MIN_SUBTITLE_BEAT_CHARS = 6
         private const val MIN_SUBTITLE_BEAT_MS = 450L
         private const val DEFAULT_SPEAKER_BADGE_COLOR = 0xFFFFB800.toInt()
+        private const val NARRATION_FILL_COLOR = 0xFFF5F0E1.toInt()
+        private const val NARRATION_BG_COLOR = 0x8C10141A.toInt()
         private val STRONG_PAUSE_REGEX = Regex("[。！？!?；;]")
         private val SUBTITLE_SPLIT_PUNCTUATION = setOf('。', '！', '？', '!', '?', '；', ';', '，', ',')
     }

@@ -13,50 +13,64 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
 object DramaCoverPosterGenerator {
 
+    const val UNSET_DIMENSION = Int.MIN_VALUE
+
     fun generateCoverPoster(
         project: DramaProject,
         episode: Episode,
         outputFile: File,
         backdropImageFile: File? = null,
-        width: Int = 1080,
-        height: Int = 1920
+        width: Int = UNSET_DIMENSION,
+        height: Int = UNSET_DIMENSION,
+        aspectRatio: String = VideoAspectRatio.PORTRAIT_9_16.ratio,
+        customTitle: String = "",
+        customSubtitle: String = "",
+        badgeText: String = ""
     ): File {
-        require(width > 0 && height > 0) { "海报尺寸必须为正整数: ${width}x${height}" }
+        val resolvedAspect = VideoAspectRatio.fromRatio(aspectRatio)
+        val defaultWidth = if (resolvedAspect.isLandscape) 1920 else 1080
+        val defaultHeight = if (resolvedAspect.isLandscape) 1080 else 1920
+        val resolvedWidth = if (width == UNSET_DIMENSION) defaultWidth else width
+        val resolvedHeight = if (height == UNSET_DIMENSION) defaultHeight else height
 
+        require(resolvedWidth > 0 && resolvedHeight > 0) { "海报尺寸必须为正整数: ${resolvedWidth}x${resolvedHeight}" }
+
+        val isLandscape = resolvedAspect.isLandscape || resolvedWidth > resolvedHeight
         outputFile.parentFile?.mkdirs()
 
         var posterBitmap: Bitmap? = null
         var backdropBitmap: Bitmap? = null
 
         try {
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(resolvedWidth, resolvedHeight, Bitmap.Config.ARGB_8888)
             posterBitmap = bitmap
             val canvas = Canvas(bitmap)
 
-            val decodedBackdrop = decodeBackdropSafely(backdropImageFile, width, height)
+            val decodedBackdrop = decodeBackdropSafely(backdropImageFile, resolvedWidth, resolvedHeight)
             backdropBitmap = decodedBackdrop
 
             if (decodedBackdrop != null) {
-                drawBackdropWithVignette(canvas, decodedBackdrop, width, height)
+                drawBackdropWithVignette(canvas, decodedBackdrop, resolvedWidth, resolvedHeight, isLandscape)
             } else {
                 drawCinematicGradientBackground(
                     canvas = canvas,
                     startColor = normalizeOpaqueColor(project.coverColorStart, fallback = 0xFFFFB800.toInt()),
                     endColor = normalizeOpaqueColor(project.coverColorEnd, fallback = 0xFFEA580C.toInt()),
-                    width = width,
-                    height = height
+                    width = resolvedWidth,
+                    height = resolvedHeight
                 )
             }
 
-            drawSubtleFrameAccents(canvas, width, height)
-            drawTopBadges(canvas, project, episode, width, height)
-            drawBottomTypographyAndHook(canvas, project, episode, width, height)
+            drawSubtleFrameAccents(canvas, resolvedWidth, resolvedHeight, isLandscape)
+            drawTopBadges(canvas, project, episode, resolvedWidth, resolvedHeight, resolvedAspect, isLandscape, badgeText)
+            drawBottomTypographyAndHook(canvas, project, episode, resolvedWidth, resolvedHeight, isLandscape, customTitle, customSubtitle)
 
             writePngAtomically(bitmap, outputFile)
             return outputFile
@@ -116,7 +130,8 @@ object DramaCoverPosterGenerator {
         canvas: Canvas,
         backdrop: Bitmap,
         width: Int,
-        height: Int
+        height: Int,
+        isLandscape: Boolean = false
     ) {
         val srcW = backdrop.width.toFloat()
         val srcH = backdrop.height.toFloat()
@@ -166,6 +181,24 @@ object DramaCoverPosterGenerator {
             )
         }
         canvas.drawRect(0f, dstH * 0.42f, dstW, dstH, bottomMaskPaint)
+
+        if (isLandscape) {
+            // Left-side widescreen dark scrim for cinema title readability
+            val leftMaskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f,
+                    dstW * 0.65f, 0f,
+                    intArrayOf(
+                        Color.argb(195, 8, 6, 12),
+                        Color.argb(95, 10, 7, 14),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, dstW * 0.65f, dstH, leftMaskPaint)
+        }
 
         // Subtle warm-gold cinematic rim glow near the lower-middle focal zone
         val rimGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -278,8 +311,17 @@ object DramaCoverPosterGenerator {
         canvas.drawRect(0f, dstH * 0.52f, dstW, dstH, bottomAnchor)
     }
 
-    private fun drawSubtleFrameAccents(canvas: Canvas, width: Int, height: Int) {
-        val scale = minOf(width / 1080f, height / 1920f)
+    private fun drawSubtleFrameAccents(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        isLandscape: Boolean = false
+    ) {
+        val scale = if (isLandscape) {
+            minOf(width / 1920f, height / 1080f)
+        } else {
+            minOf(width / 1080f, height / 1920f)
+        }
         val inset = 28f * scale
         val cornerRadius = 24f * scale
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -310,17 +352,24 @@ object DramaCoverPosterGenerator {
         project: DramaProject,
         episode: Episode,
         width: Int,
-        height: Int
+        height: Int,
+        aspect: VideoAspectRatio = VideoAspectRatio.PORTRAIT_9_16,
+        isLandscape: Boolean = false,
+        customBadgeText: String = ""
     ) {
-        val scale = minOf(width / 1080f, height / 1920f)
-        val marginX = 56f * scale
-        val topY = 76f * scale
-        val badgeHeight = 70f * scale
+        val scale = if (isLandscape) {
+            minOf(width / 1920f, height / 1080f)
+        } else {
+            minOf(width / 1080f, height / 1920f)
+        }
+        val marginX = (if (isLandscape) 72f else 56f) * scale
+        val topY = (if (isLandscape) 56f else 76f) * scale
+        val badgeHeight = (if (isLandscape) 62f else 70f) * scale
         val radius = badgeHeight * 0.5f
-        val padH = 30f * scale
+        val padH = (if (isLandscape) 28f else 30f) * scale
 
         // Top-left gold gradient capsule badge: "${project.genre.label} · 第${episode.episodeNumber}集"
-        val leftLabel = "${project.genre.label} · 第${episode.episodeNumber}集"
+        val leftLabel = customBadgeText.trim().ifBlank { "${project.genre.label} · 第${episode.episodeNumber}集" }
         val leftTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(34, 18, 4)
             textSize = 34f * scale
@@ -364,8 +413,8 @@ object DramaCoverPosterGenerator {
         val leftBaseline = leftRect.centerY() - (leftFm.ascent + leftFm.descent) * 0.5f
         canvas.drawText(safeLeftLabel, leftRect.left + padH, leftBaseline, leftTextPaint)
 
-        // Top-right badge: "AI短剧 · 9:16"
-        val rightLabel = "AI短剧 · 9:16"
+        // Top-right badge: landscape cinema uses "AI 影视 · 16:9" (or corresponding ratio), portrait keeps "AI短剧 · 9:16"
+        val rightLabel = if (aspect.isLandscape) "AI 影视 · ${aspect.ratio}" else "AI短剧 · 9:16"
         val rightTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 232, 163)
             textSize = 30f * scale
@@ -401,21 +450,32 @@ object DramaCoverPosterGenerator {
         project: DramaProject,
         episode: Episode,
         width: Int,
-        height: Int
+        height: Int,
+        isLandscape: Boolean = false,
+        customTitle: String = "",
+        customSubtitle: String = ""
     ) {
-        val scale = minOf(width / 1080f, height / 1920f)
-        val marginX = 64f * scale
-        val maxContentWidth = (width - marginX * 2f).coerceAtLeast(100f)
+        val scale = if (isLandscape) {
+            minOf(width / 1920f, height / 1080f)
+        } else {
+            minOf(width / 1080f, height / 1920f)
+        }
+        val marginX = (if (isLandscape) 84f else 64f) * scale
+        val maxContentWidth = if (isLandscape) {
+            (width * 0.68f).coerceAtMost(width - marginX * 2f).coerceAtLeast(100f)
+        } else {
+            (width - marginX * 2f).coerceAtLeast(100f)
+        }
 
         // 1. High-contrast dark-red & gold hook bar anchored near bottom
         val hookText = episode.hookEnding.ifBlank { project.logline }.trim().ifBlank { "高能反转，敬请期待" }
         val hookTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 245, 220)
-            textSize = 36f * scale
+            textSize = (if (isLandscape) 32f else 36f) * scale
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val hookInnerPadX = 36f * scale
-        val hookInnerPadY = 28f * scale
+        val hookInnerPadX = (if (isLandscape) 32f else 36f) * scale
+        val hookInnerPadY = (if (isLandscape) 22f else 28f) * scale
         val hookStripeWidth = 10f * scale
         val hookLines = wrapLines(
             text = hookText,
@@ -425,9 +485,10 @@ object DramaCoverPosterGenerator {
         )
         val hookLineHeight = (hookTextPaint.fontMetrics.descent - hookTextPaint.fontMetrics.ascent) * 1.24f
         val hookBoxHeight = hookInnerPadY * 2f + hookLines.size * hookLineHeight
-        val hookBottom = height - 96f * scale
+        val hookBottom = height - (if (isLandscape) 64f else 96f) * scale
         val hookTop = hookBottom - hookBoxHeight
-        val hookRect = RectF(marginX, hookTop, width - marginX, hookBottom)
+        val hookRight = if (isLandscape) marginX + maxContentWidth else width - marginX
+        val hookRect = RectF(marginX, hookTop, hookRight, hookBottom)
         val hookRadius = 22f * scale
 
         val hookBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -480,24 +541,25 @@ object DramaCoverPosterGenerator {
         }
 
         // 2. Subtitle (episode.title) above hook bar
-        val subtitleText = episode.title.trim().ifBlank { "第${episode.episodeNumber}集" }
+        val subtitleText = customSubtitle.trim().ifBlank { episode.title.trim().ifBlank { "第${episode.episodeNumber}集" } }
+        val subtitleFontSize = (if (isLandscape) 42f else 48f) * scale
         val subtitleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = maxOf(3f, 7f * scale)
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
             color = Color.argb(225, 10, 6, 12)
-            textSize = 48f * scale
+            textSize = subtitleFontSize
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val subtitleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 244, 214)
-            textSize = 48f * scale
+            textSize = subtitleFontSize
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val subtitleLines = wrapLines(subtitleText, subtitleFillPaint, maxContentWidth, maxLines = 1)
         val subtitleLineHeight = (subtitleFillPaint.fontMetrics.descent - subtitleFillPaint.fontMetrics.ascent) * 1.15f
-        val subtitleBottom = hookTop - 34f * scale
+        val subtitleBottom = hookTop - (if (isLandscape) 26f else 34f) * scale
         val subtitleBaseline = subtitleBottom - subtitleFillPaint.fontMetrics.descent
         for (line in subtitleLines) {
             canvas.drawText(line, marginX, subtitleBaseline, subtitleStrokePaint)
@@ -505,11 +567,12 @@ object DramaCoverPosterGenerator {
         }
 
         // Gold divider bar between main title and subtitle
-        val dividerY = subtitleBottom - subtitleLineHeight - 16f * scale
+        val dividerWidth = (if (isLandscape) 320f else 240f) * scale
+        val dividerY = subtitleBottom - subtitleLineHeight - (if (isLandscape) 14f else 16f) * scale
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 marginX, dividerY,
-                marginX + 240f * scale, dividerY,
+                marginX + dividerWidth, dividerY,
                 intArrayOf(
                     Color.rgb(255, 221, 94),
                     Color.rgb(255, 146, 28),
@@ -520,18 +583,26 @@ object DramaCoverPosterGenerator {
             )
         }
         canvas.drawRoundRect(
-            RectF(marginX, dividerY, marginX + 240f * scale, dividerY + 6f * scale),
+            RectF(marginX, dividerY, marginX + dividerWidth, dividerY + 6f * scale),
             3f * scale,
             3f * scale,
             dividerPaint
         )
 
         // 3. Bold black-stroked + warm-gold gradient filled main title (project.title)
-        val mainTitleText = project.title.trim().ifBlank { "热门短剧" }
-        val titleSize = when {
-            mainTitleText.length <= 6 -> 122f * scale
-            mainTitleText.length <= 10 -> 104f * scale
-            else -> 86f * scale
+        val mainTitleText = customTitle.trim().ifBlank { project.title.trim().ifBlank { "热门短剧" } }
+        val titleSize = if (isLandscape) {
+            when {
+                mainTitleText.length <= 6 -> 112f * scale
+                mainTitleText.length <= 12 -> 94f * scale
+                else -> 76f * scale
+            }
+        } else {
+            when {
+                mainTitleText.length <= 6 -> 122f * scale
+                mainTitleText.length <= 10 -> 104f * scale
+                else -> 86f * scale
+            }
         }
         val titleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE

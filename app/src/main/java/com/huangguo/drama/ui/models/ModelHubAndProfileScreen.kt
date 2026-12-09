@@ -51,12 +51,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ModelCallStats
+import com.huangguo.drama.data.StorageUsageReport
+import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.PreflightCheckItem
@@ -108,6 +113,23 @@ fun ModelHubAndProfileScreen(
     onSaveTtsConfig: (TtsModelConfig) -> Unit = {},
     onSaveLipSyncConfig: (LipSyncModelConfig) -> Unit = {},
     onSaveImageHostConfig: (ImageHostConfig) -> Unit = {},
+    onProbeLlmConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeImageConnectivity: (suspend () -> Result<String>)? = null,
+    onClearModelLogs: (suspend () -> Int)? = null,
+    onProbeTtsConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeImageHostConnectivity: (suspend () -> Result<String>)? = null,
+    onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
+    onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
+    lastCrashLog: String = "",
+    onClearCrashLog: (() -> Unit)? = null,
+    onProbeVideoConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeLipSyncConnectivity: (suspend () -> Result<String>)? = null,
+    modelCallStats: ModelCallStats? = null,
+    maxVideoConcurrency: Int = 2,
+    onSaveMaxVideoConcurrency: (suspend (Int) -> Unit)? = null,
+    onApplyProfilePreset: (suspend (ProductionProfilePreset) -> Result<String>)? = null,
+    onExportSanitizedConfig: (suspend () -> String)? = null,
+    onImportConfigJson: (suspend (String) -> Result<Int>)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -121,6 +143,13 @@ fun ModelHubAndProfileScreen(
     var preflightReport by remember { mutableStateOf<PreflightReport?>(null) }
     var isRunningPreflight by remember { mutableStateOf(false) }
     var isPreflightExpanded by remember { mutableStateOf(false) }
+    var isProbingVideoEngine by remember { mutableStateOf(false) }
+    var selectedConcurrency by remember(maxVideoConcurrency) { mutableIntStateOf(maxVideoConcurrency.coerceIn(1, 3)) }
+    var isApplyingPreset by remember { mutableStateOf(false) }
+    var isConfigTransferExpanded by remember { mutableStateOf(false) }
+    var configTransferJson by remember { mutableStateOf("") }
+    var isConfigTransferBusy by remember { mutableStateOf(false) }
+    val hubClipboard = LocalClipboardManager.current
 
     Box(
         modifier = modifier
@@ -157,7 +186,7 @@ fun ModelHubAndProfileScreen(
                 Triple("生图", imageConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || imageConfig.apiKey.isNotBlank(), 1),
                 Triple("图床", imageHostConfig.mode == ImageHostMode.LITTERBOX_FREE || imageHostConfig.uploadUrl.isNotBlank(), 1),
                 Triple("编剧", llmConfig.apiKey.isNotBlank(), 2),
-                Triple("配音", ttsConfig.providerType == TtsProviderType.ANDROID_LOCAL || ttsConfig.apiKey.isNotBlank(), 2),
+                Triple("配音", ttsConfig.providerType == TtsProviderType.LOCAL_SYNTH_TTS || ttsConfig.apiKey.isNotBlank(), 2),
                 Triple("口型", lipSyncConfig.providerType != LipSyncProviderType.DISABLED && lipSyncConfig.apiKey.isNotBlank(), 2)
             )
             Row(
@@ -248,6 +277,355 @@ fun ModelHubAndProfileScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item(key = "production_profile_preset_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "一键生产档位",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isApplyingPreset) "切换中..." else "按场景快速配置",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ProductionProfilePreset.entries.forEach { preset ->
+                                val isCinema = preset == ProductionProfilePreset.CINEMA_PRODUCTION
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isCinema) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface)
+                                        .border(
+                                            1.dp,
+                                            if (isCinema) HuangguoColors.MangoGold.copy(alpha = 0.45f) else HuangguoColors.BorderSubtle,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable(enabled = !isApplyingPreset) {
+                                            val applier = onApplyProfilePreset
+                                            if (applier == null) {
+                                                testNotice = "当前环境暂未接入生产档位切换服务"
+                                            } else {
+                                                scope.launch {
+                                                    isApplyingPreset = true
+                                                    try {
+                                                        applier(preset).onSuccess { msg ->
+                                                            selectedConcurrency = if (preset == ProductionProfilePreset.DRAFT_LOW_COST) 1 else 3
+                                                            testNotice = msg
+                                                        }.onFailure { err ->
+                                                            testNotice = "切换档位失败：${err.message ?: "未知错误"}"
+                                                        }
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        testNotice = "切换档位异常：${e.message ?: "未知错误"}"
+                                                    } finally {
+                                                        isApplyingPreset = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        color = if (isCinema) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = preset.description,
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 10.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // Inline Expandable Config Export / Import
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable { isConfigTransferExpanded = !isConfigTransferExpanded }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "配置脱敏导出 / 导入",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isConfigTransferExpanded) "收起" else "展开",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (isConfigTransferExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(HuangguoColors.InsetSurface)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(HuangguoColors.InfoSoftBg)
+                                            .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .clickable(enabled = !isConfigTransferBusy) {
+                                                val exporter = onExportSanitizedConfig
+                                                if (exporter == null) {
+                                                    testNotice = "当前环境暂未接入配置导出服务"
+                                                } else {
+                                                    scope.launch {
+                                                        isConfigTransferBusy = true
+                                                        try {
+                                                            val json = exporter()
+                                                            configTransferJson = json
+                                                            hubClipboard.setText(AnnotatedString(json))
+                                                            testNotice = "已导出脱敏配置并复制到剪贴板"
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            testNotice = "导出配置失败：${e.message ?: "未知错误"}"
+                                                        } finally {
+                                                            isConfigTransferBusy = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "导出脱敏配置",
+                                            color = HuangguoColors.SkyProcessing,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(HuangguoColors.AccentSoftBg)
+                                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .clickable(enabled = !isConfigTransferBusy) {
+                                                val importer = onImportConfigJson
+                                                val raw = configTransferJson.trim()
+                                                if (importer == null) {
+                                                    testNotice = "当前环境暂未接入配置导入服务"
+                                                } else if (raw.isBlank()) {
+                                                    testNotice = "请先粘贴要导入的配置 JSON"
+                                                } else {
+                                                    scope.launch {
+                                                        isConfigTransferBusy = true
+                                                        try {
+                                                            importer(raw).onSuccess { count ->
+                                                                testNotice = "已成功导入 $count 项引擎配置"
+                                                            }.onFailure { err ->
+                                                                testNotice = "导入配置失败：${err.message ?: "JSON 无效"}"
+                                                            }
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            testNotice = "导入配置异常：${e.message ?: "未知错误"}"
+                                                        } finally {
+                                                            isConfigTransferBusy = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "导入配置 JSON",
+                                            color = HuangguoColors.MangoGold,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = configTransferJson,
+                                    onValueChange = { configTransferJson = it },
+                                    label = { Text("引擎配置 JSON（脱敏）") },
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    colors = hubFieldColors(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "video_engine_probe_and_concurrency_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "视频引擎连通性与并发限流",
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "控制多镜并行生成数，防止云端接口触发 429 限流",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = "并发限流：",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                listOf(1, 2, 3).forEach { level ->
+                                    val selected = selectedConcurrency == level
+                                    Text(
+                                        text = "$level",
+                                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                                            .border(
+                                                1.dp,
+                                                if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable {
+                                                selectedConcurrency = level
+                                                val saver = onSaveMaxVideoConcurrency
+                                                if (saver != null) {
+                                                    scope.launch {
+                                                        try {
+                                                            saver(level)
+                                                            testNotice = "已保存视频并发限流：$level 路"
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            testNotice = "保存并发限流失败：${e.message ?: "未知错误"}"
+                                                        }
+                                                    }
+                                                } else {
+                                                    testNotice = "视频并发限流已切换为 $level 路"
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isProbingVideoEngine) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                                .border(
+                                    1.dp,
+                                    if (isProbingVideoEngine) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = !isProbingVideoEngine) {
+                                    val probe = onProbeVideoConnectivity
+                                    if (probe == null) {
+                                        testNotice = "当前环境暂未接入视频引擎连通性探测服务"
+                                    } else {
+                                        scope.launch {
+                                            isProbingVideoEngine = true
+                                            testNotice = "正在测试当前默认视频引擎连通性..."
+                                            try {
+                                                probe().onSuccess { msg ->
+                                                    testNotice = "视频引擎连通性正常：$msg"
+                                                }.onFailure { err ->
+                                                    testNotice = "视频引擎连通性失败：${err.message ?: "请检查 API Key 与端点地址"}"
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                testNotice = "视频引擎连通性异常：${e.message ?: "连接失败"}"
+                                            } finally {
+                                                isProbingVideoEngine = false
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isProbingVideoEngine) "视频引擎连通性测试中..." else "测试视频引擎连通性",
+                                color = if (isProbingVideoEngine) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 item(key = "production_preflight_card") {
                     ProductionPreflightCard(
                         report = preflightReport,
@@ -438,7 +816,9 @@ fun ModelHubAndProfileScreen(
                     testNotice = "文生图关键帧配置已保存"
                 },
                 onSaveImageHost = onSaveImageHostConfig,
-                onNotice = { testNotice = it }
+                onNotice = { testNotice = it },
+                onProbeImageConnectivity = onProbeImageConnectivity,
+                onProbeImageHostConnectivity = onProbeImageHostConnectivity
             )
 
             else -> LlmAndLogsTab(
@@ -470,7 +850,16 @@ fun ModelHubAndProfileScreen(
                 onSaveLipSync = onSaveLipSyncConfig,
                 onSaveImageHost = onSaveImageHostConfig,
                 onNotice = { testNotice = it },
-                onClearLogs = onClearLogs
+                onClearLogs = onClearLogs,
+                onProbeLlmConnectivity = onProbeLlmConnectivity,
+                onClearModelLogs = onClearModelLogs,
+                onProbeTtsConnectivity = onProbeTtsConnectivity,
+                onInspectStorageUsage = onInspectStorageUsage,
+                onCleanupOrphanedTempFiles = onCleanupOrphanedTempFiles,
+                lastCrashLog = lastCrashLog,
+                onClearCrashLog = onClearCrashLog,
+                onProbeLipSyncConnectivity = onProbeLipSyncConnectivity,
+                modelCallStats = modelCallStats
             )
         }
     }
@@ -693,8 +1082,13 @@ private fun ImageAndHostTab(
     imageHostConfig: ImageHostConfig,
     onSaveImage: (ImageModelConfig) -> Unit,
     onSaveImageHost: (ImageHostConfig) -> Unit,
-    onNotice: (String) -> Unit
+    onNotice: (String) -> Unit,
+    onProbeImageConnectivity: (suspend () -> Result<String>)? = null,
+    onProbeImageHostConnectivity: (suspend () -> Result<String>)? = null
 ) {
+    val scope = rememberCoroutineScope()
+    var isProbingImage by remember { mutableStateOf(false) }
+    var isProbingImageHost by remember { mutableStateOf(false) }
     var imgProvider by remember(imageConfig) { mutableStateOf(imageConfig.providerType) }
     var imgBaseUrl by remember(imageConfig) { mutableStateOf(imageConfig.baseUrl) }
     var imgModel by remember(imageConfig) { mutableStateOf(imageConfig.modelName) }
@@ -870,6 +1264,50 @@ private fun ImageAndHostTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isProbingImage) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                        .border(
+                            1.dp,
+                            if (isProbingImage) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(enabled = !isProbingImage) {
+                            val probe = onProbeImageConnectivity
+                            if (probe == null) {
+                                onNotice("当前环境暂未接入生图连通性探测服务")
+                            } else {
+                                scope.launch {
+                                    isProbingImage = true
+                                    onNotice("正在测试文生图模型连通性...")
+                                    try {
+                                        probe().onSuccess { msg ->
+                                            onNotice("生图连通性正常：$msg")
+                                        }.onFailure { err ->
+                                            onNotice("生图连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        onNotice("生图连通性异常：${e.message ?: "连接失败"}")
+                                    } finally {
+                                        isProbingImage = false
+                                    }
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isProbingImage) "生图连通性测试中..." else "测试生图连通性",
+                        color = if (isProbingImage) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -1008,6 +1446,50 @@ private fun ImageAndHostTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isProbingImageHost) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                        .border(
+                            1.dp,
+                            if (isProbingImageHost) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(enabled = !isProbingImageHost) {
+                            val probe = onProbeImageHostConnectivity
+                            if (probe == null) {
+                                onNotice("当前环境暂未接入图床连通性探测服务")
+                            } else {
+                                scope.launch {
+                                    isProbingImageHost = true
+                                    onNotice("正在测试图床连通性...")
+                                    try {
+                                        probe().onSuccess { msg ->
+                                            onNotice("图床连通性正常：$msg")
+                                        }.onFailure { err ->
+                                            onNotice("图床连通性失败：${err.message ?: "请检查图床地址或网络连接"}")
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        onNotice("图床连通性异常：${e.message ?: "连接失败"}")
+                                    } finally {
+                                        isProbingImageHost = false
+                                    }
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isProbingImageHost) "图床连通性测试中..." else "测试图床连通性",
+                        color = if (isProbingImageHost) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -1032,8 +1514,27 @@ private fun LlmAndLogsTab(
     onSaveLipSync: (LipSyncModelConfig) -> Unit,
     onSaveImageHost: (ImageHostConfig) -> Unit,
     onNotice: (String) -> Unit,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    onProbeLlmConnectivity: (suspend () -> Result<String>)? = null,
+    onClearModelLogs: (suspend () -> Int)? = null,
+    onProbeTtsConnectivity: (suspend () -> Result<String>)? = null,
+    onInspectStorageUsage: (suspend () -> StorageUsageReport)? = null,
+    onCleanupOrphanedTempFiles: (suspend () -> Result<Long>)? = null,
+    lastCrashLog: String = "",
+    onClearCrashLog: (() -> Unit)? = null,
+    onProbeLipSyncConnectivity: (suspend () -> Result<String>)? = null,
+    modelCallStats: ModelCallStats? = null
 ) {
+    val scope = rememberCoroutineScope()
+    val clipboardManager = LocalClipboardManager.current
+    var isProbingLlm by remember { mutableStateOf(false) }
+    var isProbingTts by remember { mutableStateOf(false) }
+    var isProbingLipSync by remember { mutableStateOf(false) }
+    var isClearingLogs by remember { mutableStateOf(false) }
+    var isScanningStorage by remember { mutableStateOf(false) }
+    var isCleaningStorage by remember { mutableStateOf(false) }
+    var storageReport by remember { mutableStateOf<StorageUsageReport?>(null) }
+    var localClearedCrashLog by remember(lastCrashLog) { mutableStateOf(false) }
     var baseUrl by remember(llmConfig) { mutableStateOf(llmConfig.baseUrl) }
     var modelName by remember(llmConfig) { mutableStateOf(llmConfig.modelName) }
     var apiKey by remember(llmConfig) { mutableStateOf(llmConfig.apiKey) }
@@ -1103,6 +1604,50 @@ private fun LlmAndLogsTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isProbingLlm) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                        .border(
+                            1.dp,
+                            if (isProbingLlm) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(enabled = !isProbingLlm) {
+                            val probe = onProbeLlmConnectivity
+                            if (probe == null) {
+                                onNotice("当前环境暂未接入编剧模型连通性探测服务")
+                            } else {
+                                scope.launch {
+                                    isProbingLlm = true
+                                    onNotice("正在测试编剧模型连通性...")
+                                    try {
+                                        probe().onSuccess { msg ->
+                                            onNotice("编剧连通性正常：$msg")
+                                        }.onFailure { err ->
+                                            onNotice("编剧连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        onNotice("编剧连通性异常：${e.message ?: "连接失败"}")
+                                    } finally {
+                                        isProbingLlm = false
+                                    }
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isProbingLlm) "编剧连通性测试中..." else "测试编剧连通性",
+                        color = if (isProbingLlm) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -1168,6 +1713,50 @@ private fun LlmAndLogsTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isProbingTts) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                        .border(
+                            1.dp,
+                            if (isProbingTts) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(enabled = !isProbingTts) {
+                            val probe = onProbeTtsConnectivity
+                            if (probe == null) {
+                                onNotice("当前环境暂未接入配音连通性探测服务")
+                            } else {
+                                scope.launch {
+                                    isProbingTts = true
+                                    onNotice("正在测试配音模型连通性...")
+                                    try {
+                                        probe().onSuccess { msg ->
+                                            onNotice("配音连通性正常：$msg")
+                                        }.onFailure { err ->
+                                            onNotice("配音连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        onNotice("配音连通性异常：${e.message ?: "连接失败"}")
+                                    } finally {
+                                        isProbingTts = false
+                                    }
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isProbingTts) "配音连通性测试中..." else "测试配音连通性",
+                        color = if (isProbingTts) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -1253,9 +1842,141 @@ private fun LlmAndLogsTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isProbingLipSync) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                        .border(
+                            1.dp,
+                            if (isProbingLipSync) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(enabled = !isProbingLipSync) {
+                            val probe = onProbeLipSyncConnectivity
+                            if (probe == null) {
+                                onNotice("当前环境暂未接入口型连通性探测服务")
+                            } else {
+                                scope.launch {
+                                    isProbingLipSync = true
+                                    onNotice("正在测试对口型引擎连通性...")
+                                    try {
+                                        probe().onSuccess { msg ->
+                                            onNotice("口型连通性正常：$msg")
+                                        }.onFailure { err ->
+                                            onNotice("口型连通性失败：${err.message ?: "请检查 API Key 与端点地址"}")
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        onNotice("口型连通性异常：${e.message ?: "连接失败"}")
+                                    } finally {
+                                        isProbingLipSync = false
+                                    }
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isProbingLipSync) "口型连通性测试中..." else "测试口型连通性",
+                        color = if (isProbingLipSync) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
+
+        if (modelCallStats != null) {
+            item(key = "api_call_stats_dashboard") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "API 调用统计看板",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "成功 ${modelCallStats.successCount} · 失败 ${modelCallStats.failureCount}",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "${modelCallStats.totalCalls}",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text("总调用数", color = HuangguoColors.TextSecondary, fontSize = 10.5.sp)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "${modelCallStats.successRatePercent}%",
+                                color = HuangguoColors.EmeraldDone,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text("成功率", color = HuangguoColors.TextSecondary, fontSize = 10.5.sp)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "${modelCallStats.avgDurationMs} ms",
+                                color = HuangguoColors.SkyProcessing,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text("平均耗时", color = HuangguoColors.TextSecondary, fontSize = 10.5.sp)
+                        }
+                    }
+                }
+            }
+        }
 
         item {
             Row(
@@ -1263,14 +1984,51 @@ private fun LlmAndLogsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(HuangguoIcons.Terminal, contentDescription = null, tint = HuangguoColors.SkyProcessing, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("第三方视频接口调用监控 (${taskLogs.size})", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "模型调用日志监控 (${taskLogs.size})",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                if (taskLogs.isNotEmpty()) {
-                    Text("清空", color = HuangguoColors.TextMuted, fontSize = 12.sp, modifier = Modifier.clickable { onClearLogs() })
-                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isClearingLogs) "清空中..." else "清空日志",
+                    color = if (isClearingLogs) HuangguoColors.TextMuted else HuangguoColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(enabled = !isClearingLogs) {
+                            val clearSuspended = onClearModelLogs
+                            if (clearSuspended != null) {
+                                scope.launch {
+                                    isClearingLogs = true
+                                    try {
+                                        val count = clearSuspended()
+                                        onNotice(if (count > 0) "已清空 $count 条模型调用日志" else "模型调用日志已清空")
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        onNotice("清空日志失败：${e.message ?: "未知错误"}")
+                                    } finally {
+                                        isClearingLogs = false
+                                    }
+                                }
+                            } else {
+                                onClearLogs()
+                                onNotice("模型调用日志已清空")
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
         }
 
@@ -1388,7 +2146,306 @@ private fun LlmAndLogsTab(
                 }
             }
         }
+
+        item(key = "local_storage_management_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "本地存储管理",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val report = storageReport
+                    Text(
+                        text = if (report != null) {
+                            "共 ${formatStorageMb(report.totalBytes)} · ${report.fileCount} 文件"
+                        } else {
+                            "点击扫描统计占用"
+                        },
+                        color = if (report != null) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                storageReport?.let { report ->
+                    val safeTotal = report.totalBytes.coerceAtLeast(1L)
+                    val breakdown = listOf(
+                        Triple("成片导出", report.exportedVideosBytes, HuangguoColors.MangoGold),
+                        Triple("分镜片段", report.shotClipsBytes, HuangguoColors.SkyProcessing),
+                        Triple("视觉素材", report.visualAssetsBytes, HuangguoColors.EmeraldDone),
+                        Triple("配音音频", report.audioBytes, HuangguoColors.MangoAmber),
+                        Triple("临时缓存", report.tempFilesBytes, HuangguoColors.FlameOrange)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.SurfaceDark)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        breakdown.forEach { (label, bytes, accentColor) ->
+                            val pct = ((bytes.coerceAtLeast(0L) * 100.0) / safeTotal).toInt().coerceIn(0, 100)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(accentColor)
+                                    )
+                                    Text(
+                                        text = label,
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Text(
+                                    text = "${formatStorageMb(bytes)} ($pct%)",
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isScanningStorage) HuangguoColors.SurfaceElevated else HuangguoColors.InfoSoftBg)
+                            .border(
+                                1.dp,
+                                if (isScanningStorage) HuangguoColors.BorderSubtle else HuangguoColors.SkyProcessing.copy(alpha = 0.4f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = !isScanningStorage) {
+                                val inspector = onInspectStorageUsage
+                                if (inspector == null) {
+                                    onNotice("当前环境暂未接入本地存储扫描服务")
+                                } else {
+                                    scope.launch {
+                                        isScanningStorage = true
+                                        try {
+                                            val report = inspector()
+                                            storageReport = report
+                                            onNotice("存储扫描完成：总计 ${formatStorageMb(report.totalBytes)}（${report.fileCount} 个文件）")
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            onNotice("扫描存储占用失败：${e.message ?: "未知错误"}")
+                                        } finally {
+                                            isScanningStorage = false
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isScanningStorage) "扫描中..." else "扫描占用",
+                            color = if (isScanningStorage) HuangguoColors.TextMuted else HuangguoColors.SkyProcessing,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCleaningStorage) HuangguoColors.SurfaceElevated else HuangguoColors.AccentSoftBg)
+                            .border(
+                                1.dp,
+                                if (isCleaningStorage) HuangguoColors.BorderSubtle else HuangguoColors.MangoGold.copy(alpha = 0.4f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = !isCleaningStorage) {
+                                val cleaner = onCleanupOrphanedTempFiles
+                                if (cleaner == null) {
+                                    onNotice("当前环境暂未接入缓存清理服务")
+                                } else {
+                                    scope.launch {
+                                        isCleaningStorage = true
+                                        try {
+                                            cleaner().onSuccess { freedBytes ->
+                                                onNotice("已清理孤立临时缓存：释放 ${formatStorageMb(freedBytes)}")
+                                                onInspectStorageUsage?.let { inspector ->
+                                                    runCatching { inspector() }.onSuccess { updated ->
+                                                        storageReport = updated
+                                                    }
+                                                }
+                                            }.onFailure { err ->
+                                                onNotice("清理孤立临时缓存失败：${err.message ?: "未知错误"}")
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            onNotice("清理孤立临时缓存异常：${e.message ?: "未知错误"}")
+                                        } finally {
+                                            isCleaningStorage = false
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isCleaningStorage) "清理中..." else "清理孤立临时缓存",
+                            color = if (isCleaningStorage) HuangguoColors.TextMuted else HuangguoColors.MangoGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "crash_log_diagnostics_card") {
+            val effectiveCrashLog = if (localClearedCrashLog) "" else lastCrashLog.trim()
+            val hasCrash = effectiveCrashLog.isNotEmpty()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(
+                        1.dp,
+                        if (hasCrash) HuangguoColors.CrimsonHot.copy(alpha = 0.45f) else HuangguoColors.BorderSubtle,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "真机崩溃日志诊断",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (hasCrash) "捕获异常记录" else "状态健康",
+                        color = if (hasCrash) HuangguoColors.CrimsonHot else HuangguoColors.EmeraldDone,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (hasCrash) HuangguoColors.ErrorSoftBg else HuangguoColors.SuccessSoftBg)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (!hasCrash) {
+                    Text(
+                        text = "运行正常，无崩溃记录",
+                        color = HuangguoColors.EmeraldDone,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                } else {
+                    Text(
+                        text = effectiveCrashLog,
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.SurfaceDark)
+                            .padding(10.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InfoSoftBg)
+                                .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    clipboardManager.setText(AnnotatedString(effectiveCrashLog))
+                                    onNotice("崩溃日志已复制到剪贴板")
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "复制崩溃日志",
+                                color = HuangguoColors.SkyProcessing,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.ErrorSoftBg)
+                                .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onClearCrashLog?.invoke()
+                                    localClearedCrashLog = true
+                                    onNotice("已清除真机崩溃日志")
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "清除日志",
+                                color = HuangguoColors.CrimsonHot,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+private fun formatStorageMb(bytes: Long): String {
+    val safeBytes = bytes.coerceAtLeast(0L)
+    return String.format(Locale.US, "%.2f MB", safeBytes / (1024.0 * 1024.0))
 }
 
 @Composable

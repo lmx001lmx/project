@@ -19,6 +19,7 @@ import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,7 +78,8 @@ class ImageGenerationService(
             outputName = outputFileName,
             accentColor = character.accentColor,
             secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refUrls
+            referenceImageUrls = refUrls,
+            aspectRatio = project.aspectRatio
         )
     }
 
@@ -101,7 +103,8 @@ class ImageGenerationService(
             outputName = outputFileName,
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refUrls
+            referenceImageUrls = refUrls,
+            aspectRatio = project.aspectRatio
         )
     }
 
@@ -150,6 +153,25 @@ class ImageGenerationService(
         }
     }
 
+    internal fun resolveEffectiveSize(
+        config: ImageModelConfig,
+        aspectRatio: String? = null
+    ): String {
+        val rawSize = config.size.trim()
+        val ratioTrimmed = aspectRatio?.trim().orEmpty()
+        if (ratioTrimmed.isEmpty()) {
+            return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
+        }
+        val isDefaultOrBlank = rawSize.isBlank() ||
+            rawSize.equals(DEFAULT_IMAGE_SIZE, ignoreCase = true) ||
+            rawSize.equals("720*1280", ignoreCase = true)
+        return if (isDefaultOrBlank) {
+            VideoAspectRatio.fromRatio(ratioTrimmed).imageSize
+        } else {
+            rawSize
+        }
+    }
+
     suspend fun generateKeyframe(
         config: ImageModelConfig,
         prompt: String,
@@ -157,7 +179,8 @@ class ImageGenerationService(
         outputName: String,
         accentColor: Long = 0xFFFFB800,
         secondaryColor: Long = 0xFFEA580C,
-        referenceImageUrls: List<String> = emptyList()
+        referenceImageUrls: List<String> = emptyList(),
+        aspectRatio: String? = null
     ): GeneratedKeyframeResult {
         keyframesDir.mkdirs()
         val safeName = outputName.trim()
@@ -168,14 +191,20 @@ class ImageGenerationService(
         val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
         val outputFile = File(keyframesDir, fileName)
         val validRefUrls = referenceImageUrls.map { it.trim() }.filter { it.isNotBlank() }
+        val effectiveSize = resolveEffectiveSize(config, aspectRatio)
+        val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
+        val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
+            ?.let { VideoAspectRatio.fromRatio(it).isLandscape }
+            ?: false
 
-        if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) {
+        if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || effectiveConfig.apiKey.isBlank()) {
             renderLocalKeyframe(
                 outputFile = outputFile,
                 prompt = prompt,
                 shotLabel = shotLabel,
                 accentColor = accentColor,
-                secondaryColor = secondaryColor
+                secondaryColor = secondaryColor,
+                isLandscape = isLandscape
             )
             return GeneratedKeyframeResult(
                 localFile = outputFile,
@@ -184,21 +213,28 @@ class ImageGenerationService(
             )
         }
 
-        return when (config.providerType) {
+        return when (effectiveConfig.providerType) {
             ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
-                config = config,
+                config = effectiveConfig,
                 prompt = prompt,
                 outputFile = outputFile,
                 referenceImageUrls = validRefUrls
             )
             ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
-                config = config,
+                config = effectiveConfig,
                 prompt = prompt,
                 outputFile = outputFile,
                 referenceImageUrls = validRefUrls
             )
             ImageProviderType.LOCAL_KEYFRAME -> {
-                renderLocalKeyframe(outputFile, prompt, shotLabel, accentColor, secondaryColor)
+                renderLocalKeyframe(
+                    outputFile = outputFile,
+                    prompt = prompt,
+                    shotLabel = shotLabel,
+                    accentColor = accentColor,
+                    secondaryColor = secondaryColor,
+                    isLandscape = isLandscape
+                )
                 GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
             }
         }
@@ -476,10 +512,11 @@ class ImageGenerationService(
         prompt: String,
         shotLabel: String,
         accentColor: Long,
-        secondaryColor: Long
+        secondaryColor: Long,
+        isLandscape: Boolean = false
     ) = withContext(Dispatchers.Default) {
-        val width = LOCAL_WIDTH
-        val height = LOCAL_HEIGHT
+        val width = if (isLandscape) LOCAL_LANDSCAPE_WIDTH else LOCAL_WIDTH
+        val height = if (isLandscape) LOCAL_LANDSCAPE_HEIGHT else LOCAL_HEIGHT
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
@@ -580,7 +617,8 @@ class ImageGenerationService(
             canvas.drawRoundRect(RectF(48f, dividerTop, 220f, dividerTop + 6f), 3f, 3f, accentBarPaint)
 
             // Prompt summary card at lower half
-            val cardRect = RectF(40f, height * 0.56f, width - 40f, height - 84f)
+            val cardBottomMargin = if (isLandscape) 40f else 84f
+            val cardRect = RectF(40f, height * 0.54f, width - 40f, height - cardBottomMargin)
             val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(175, 14, 16, 24)
             }
@@ -608,7 +646,7 @@ class ImageGenerationService(
                 .obtain(summary, 0, summary.length, promptPaint, (cardRect.width() - 48f).toInt())
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(6f, 1.1f)
-                .setMaxLines(9)
+                .setMaxLines(if (isLandscape) 5 else 9)
                 .build()
             canvas.save()
             canvas.translate(64f, cardRect.top + 64f)
@@ -647,8 +685,11 @@ class ImageGenerationService(
     }
 
     companion object {
+        private const val DEFAULT_IMAGE_SIZE = "720x1280"
         private const val LOCAL_WIDTH = 544
         private const val LOCAL_HEIGHT = 960
+        private const val LOCAL_LANDSCAPE_WIDTH = 960
+        private const val LOCAL_LANDSCAPE_HEIGHT = 544
         private const val DASH_POLL_INTERVAL_MS = 1500L
         private const val MAX_DASH_POLL_ATTEMPTS = 45
     }

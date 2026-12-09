@@ -1,5 +1,6 @@
 package com.huangguo.drama.media
 
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import java.io.File
 import java.io.IOException
@@ -10,9 +11,17 @@ import java.util.Locale
 /**
  * 标准 UTF-8 SRT 字幕文件导出器。
  *
- * 按分镜序号累加时间轴，自动跳过空台词镜头但保留其时长推进，
+ * 按分镜序号累加时间轴，自动跳过空台词与空旁白镜头但保留其时长推进，
+ * 支持长篇小说旁白（narration）与人物对白（dialogue）按时间比例切分输出，
  * 清理全角引号并对超长中文台词做最多两行的智能折行。
  */
+data class ParsedSrtEntry(
+    val index: Int,
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
 object SrtSubtitleExporter {
 
     private const val MAX_BEAT_CHARS = 16
@@ -28,6 +37,10 @@ object SrtSubtitleExporter {
     private val STRONG_PAUSE_REGEX = Regex("[。！？!?；;]")
     private val INVISIBLE_CHARS_REGEX = Regex("[\u200B-\u200D\uFEFF]")
     private val UNICODE_WHITESPACE_REGEX = Regex("[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+")
+    private val CHAPTER_PREFIX_REGEX = Regex("第\\s*[0-9零一二三四五六七八九十百千万两]+\\s*章")
+    private val SRT_TIMECODE_LINE_REGEX = Regex(
+        """^\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})(?:\s+.*)?$"""
+    )
 
     fun exportSrt(
         shots: List<StoryboardShot>,
@@ -45,21 +58,252 @@ object SrtSubtitleExporter {
             val endMs = safeAddDuration(cursorMs, durationMs)
             cursorMs = endMs
 
-            val subtitleText = wrapCjkSubtitle(shot.dialogue)
-            if (subtitleText.isEmpty()) continue
+            val cleanNarration = sanitizeSubtitleText(shot.narration)
+            val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
 
-            builder.append(cueIndex)
-                .append('\n')
-                .append(formatSrtTimestamp(startMs))
-                .append(" --> ")
-                .append(formatSrtTimestamp(endMs))
-                .append('\n')
-                .append(subtitleText)
-                .append("\n\n")
-            cueIndex++
+            when {
+                cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> continue
+                cleanNarration.isEmpty() -> {
+                    val subtitleText = wrapCjkSubtitle(shot.dialogue)
+                    if (subtitleText.isEmpty()) continue
+                    appendSrtCue(builder, cueIndex++, startMs, endMs, subtitleText)
+                }
+                cleanDialogue.isEmpty() -> {
+                    val narrationText = wrapCjkSubtitle(formatNarrationLine(cleanNarration))
+                    if (narrationText.isEmpty()) continue
+                    appendSrtCue(builder, cueIndex++, startMs, endMs, narrationText)
+                }
+                else -> {
+                    val effectiveDurationMs = (endMs - startMs).coerceAtLeast(1L)
+                    val narrationFormatted = formatNarrationLine(cleanNarration)
+                    if (effectiveDurationMs < 2L) {
+                        val combined = "$narrationFormatted\n$cleanDialogue"
+                        appendSrtCue(builder, cueIndex++, startMs, endMs, combined)
+                    } else {
+                        val (narrationMs, _) = splitNarrationAndDialogueDurationMs(
+                            narrationLength = cleanNarration.length,
+                            dialogueLength = cleanDialogue.length,
+                            totalDurationMs = effectiveDurationMs
+                        )
+                        val splitPointMs = safeAddDuration(startMs, narrationMs)
+                        val narrationText = wrapCjkSubtitle(narrationFormatted)
+                        val dialogueText = wrapCjkSubtitle(shot.dialogue)
+                        if (narrationText.isNotEmpty()) {
+                            appendSrtCue(builder, cueIndex++, startMs, splitPointMs, narrationText)
+                        }
+                        if (dialogueText.isNotEmpty()) {
+                            appendSrtCue(builder, cueIndex++, splitPointMs, endMs, dialogueText)
+                        }
+                    }
+                }
+            }
         }
 
         return writeAtomically(builder.toString(), outputFile)
+    }
+
+    /**
+     * 导出标准 WebVTT（`.vtt`）字幕文件，包含 `WEBVTT` 文件头与 `HH:MM:SS.mmm --> HH:MM:SS.mmm` 时间码，
+     * 复用双轨旁白/对白切分与智能折行逻辑，并经 `.tmp` 原子落盘。
+     */
+    fun exportWebVtt(
+        shots: List<StoryboardShot>,
+        outputFile: File,
+        durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L }
+    ): File {
+        val sortedShots = shots.sortedBy { it.shotIndex }
+        val builder = StringBuilder("WEBVTT
+
+")
+        var cursorMs = 0L
+
+        for (shot in sortedShots) {
+            val durationMs = durationProvider(shot).coerceAtLeast(1L)
+            val startMs = cursorMs
+            val endMs = safeAddDuration(cursorMs, durationMs)
+            cursorMs = endMs
+
+            val cleanNarration = sanitizeSubtitleText(shot.narration)
+            val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
+
+            when {
+                cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> continue
+                cleanNarration.isEmpty() -> {
+                    val subtitleText = wrapCjkSubtitle(shot.dialogue)
+                    if (subtitleText.isEmpty()) continue
+                    appendVttCue(builder, startMs, endMs, subtitleText)
+                }
+                cleanDialogue.isEmpty() -> {
+                    val narrationText = wrapCjkSubtitle(formatNarrationLine(cleanNarration))
+                    if (narrationText.isEmpty()) continue
+                    appendVttCue(builder, startMs, endMs, narrationText)
+                }
+                else -> {
+                    val effectiveDurationMs = (endMs - startMs).coerceAtLeast(1L)
+                    val narrationFormatted = formatNarrationLine(cleanNarration)
+                    if (effectiveDurationMs < 2L) {
+                        val combined = "$narrationFormatted
+$cleanDialogue"
+                        appendVttCue(builder, startMs, endMs, combined)
+                    } else {
+                        val (narrationMs, _) = splitNarrationAndDialogueDurationMs(
+                            narrationLength = cleanNarration.length,
+                            dialogueLength = cleanDialogue.length,
+                            totalDurationMs = effectiveDurationMs
+                        )
+                        val splitPointMs = safeAddDuration(startMs, narrationMs)
+                        val narrationText = wrapCjkSubtitle(narrationFormatted)
+                        val dialogueText = wrapCjkSubtitle(shot.dialogue)
+                        if (narrationText.isNotEmpty()) {
+                            appendVttCue(builder, startMs, splitPointMs, narrationText)
+                        }
+                        if (dialogueText.isNotEmpty()) {
+                            appendVttCue(builder, splitPointMs, endMs, dialogueText)
+                        }
+                    }
+                }
+            }
+        }
+
+        return writeAtomically(builder.toString(), outputFile)
+    }
+
+    /**
+     * 导出标准 LRC 歌词时间轴格式（`[mm:ss.xx]文案`），复用双轨旁白/对白文案并经 `.tmp` 原子落盘。
+     */
+    fun exportLrc(
+        shots: List<StoryboardShot>,
+        outputFile: File,
+        durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L }
+    ): File {
+        val sortedShots = shots.sortedBy { it.shotIndex }
+        val lines = mutableListOf<String>()
+        var cursorMs = 0L
+
+        for (shot in sortedShots) {
+            val durationMs = durationProvider(shot).coerceAtLeast(1L)
+            val startMs = cursorMs
+            val endMs = safeAddDuration(cursorMs, durationMs)
+            cursorMs = endMs
+
+            val cleanNarration = sanitizeSubtitleText(shot.narration)
+            val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
+
+            when {
+                cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> continue
+                cleanNarration.isEmpty() -> {
+                    lines += "${formatLrcTimestamp(startMs)}$cleanDialogue"
+                }
+                cleanDialogue.isEmpty() -> {
+                    lines += "${formatLrcTimestamp(startMs)}${formatNarrationLine(cleanNarration)}"
+                }
+                else -> {
+                    val effectiveDurationMs = (endMs - startMs).coerceAtLeast(1L)
+                    val narrationFormatted = formatNarrationLine(cleanNarration)
+                    if (effectiveDurationMs < 2L) {
+                        lines += "${formatLrcTimestamp(startMs)}$narrationFormatted $cleanDialogue"
+                    } else {
+                        val (narrationMs, _) = splitNarrationAndDialogueDurationMs(
+                            narrationLength = cleanNarration.length,
+                            dialogueLength = cleanDialogue.length,
+                            totalDurationMs = effectiveDurationMs
+                        )
+                        val splitPointMs = safeAddDuration(startMs, narrationMs)
+                        lines += "${formatLrcTimestamp(startMs)}$narrationFormatted"
+                        lines += "${formatLrcTimestamp(splitPointMs)}$cleanDialogue"
+                    }
+                }
+            }
+        }
+
+        val content = if (lines.isEmpty()) "" else lines.joinToString("
+", postfix = "
+")
+        return writeAtomically(content, outputFile)
+    }
+
+    /**
+     * 健壮解析标准 SRT 字幕文本，兼容 UTF-8 BOM、CRLF/LF 换行及多行字幕内容。
+     */
+    fun parseSrtEntries(srtContent: String): List<ParsedSrtEntry> {
+        val normalized = srtContent
+            .removePrefix("﻿")
+            .replace("
+", "
+")
+            .replace("", "
+")
+        if (normalized.isBlank()) return emptyList()
+
+        val blocks = mutableListOf<List<String>>()
+        val currentBlock = mutableListOf<String>()
+        for (line in normalized.split('
+')) {
+            if (line.isBlank()) {
+                if (currentBlock.isNotEmpty()) {
+                    blocks.add(currentBlock.toList())
+                    currentBlock.clear()
+                }
+            } else {
+                currentBlock.add(line)
+            }
+        }
+        if (currentBlock.isNotEmpty()) {
+            blocks.add(currentBlock.toList())
+        }
+
+        val entries = mutableListOf<ParsedSrtEntry>()
+        for (block in blocks) {
+            var timeLineIdx = -1
+            var timeMatch: MatchResult? = null
+            for (i in block.indices) {
+                val match = SRT_TIMECODE_LINE_REGEX.matchEntire(block[i])
+                if (match != null) {
+                    timeLineIdx = i
+                    timeMatch = match
+                    break
+                }
+            }
+            if (timeLineIdx < 0 || timeMatch == null) continue
+
+            val startMs = parseTimecodeToMs(
+                hours = timeMatch.groupValues[1],
+                minutes = timeMatch.groupValues[2],
+                seconds = timeMatch.groupValues[3],
+                millisRaw = timeMatch.groupValues[4]
+            )
+            val endMs = parseTimecodeToMs(
+                hours = timeMatch.groupValues[5],
+                minutes = timeMatch.groupValues[6],
+                seconds = timeMatch.groupValues[7],
+                millisRaw = timeMatch.groupValues[8]
+            ).coerceAtLeast(startMs)
+
+            val parsedIndex = if (timeLineIdx > 0) {
+                block[timeLineIdx - 1].removePrefix("﻿").trim().toIntOrNull()
+            } else {
+                null
+            }
+            val cueText = if (timeLineIdx + 1 < block.size) {
+                block.subList(timeLineIdx + 1, block.size)
+                    .joinToString("
+") { it.trimEnd() }
+                    .trim()
+            } else {
+                ""
+            }
+            if (cueText.isEmpty()) continue
+
+            entries.add(
+                ParsedSrtEntry(
+                    index = parsedIndex ?: (entries.size + 1),
+                    startMs = startMs,
+                    endMs = endMs,
+                    text = cueText
+                )
+            )
+        }
+        return entries
     }
 
     fun exportEpisodeToSrt(
@@ -70,38 +314,265 @@ object SrtSubtitleExporter {
     ): File {
         val sortedShots = shots.sortedBy { it.shotIndex }
         val builder = StringBuilder()
-        var cursorMs = 0L
+        appendEpisodeShotsToBuilder(
+            builder = builder,
+            sortedShots = sortedShots,
+            baseOffsetMs = 0L,
+            startingCueIndex = 1,
+            maxChapterDurationMs = null,
+            durationResolverMs = durationResolverMs,
+            speakerResolver = speakerResolver
+        )
+        return writeAtomically(builder.toString(), outputFile)
+    }
+
+    /**
+     * 将多章分镜按章节顺序合并导出为一个完整的长视频合集 `.srt` 字幕文件。
+     *
+     * 每项 `Triple(episode, shots, chapterDurationMs)` 按顺序累加时间偏移量：
+     * - 若 `chapterDurationMs > 0L`，下一章从 `当前偏移 + chapterDurationMs` 开始；
+     * - 若 `chapterDurationMs <= 0L`，按该章分镜总时长估算并推进偏移量；
+     * - 依次保留每章分镜的 `narration`（旁白）与 `dialogue`（对白）并连续编号，经过 `.tmp` 原子落盘。
+     */
+    fun mergeChapterSrtFiles(
+        chapterItems: List<Triple<Episode, List<StoryboardShot>, Long>>,
+        outputFile: File,
+        characterNameById: Map<String, String> = emptyMap()
+    ): File {
+        val builder = StringBuilder()
+        var chapterOffsetMs = 0L
         var cueIndex = 1
 
-        for (shot in sortedShots) {
-            val durationMs = durationResolverMs(shot).coerceAtLeast(1L)
-            val shotStartMs = cursorMs
-            val shotEndMs = safeAddDuration(cursorMs, durationMs)
-            cursorMs = shotEndMs
-
-            val effectiveDurationMs = (shotEndMs - shotStartMs).coerceAtLeast(1L)
-            val beats = splitDialogueForSrt(shot.dialogue, effectiveDurationMs)
-            if (beats.isEmpty()) continue
-
-            val speaker = sanitizeSubtitleText(speakerResolver(shot))
-            for ((beatText, startOffsetMs, endOffsetMs) in beats) {
-                val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
-                val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs).coerceAtLeast(cueStartMs + 1L)
-                val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
-
-                builder.append(cueIndex)
-                    .append('\n')
-                    .append(formatSrtTimestamp(cueStartMs))
-                    .append(" --> ")
-                    .append(formatSrtTimestamp(cueEndMs))
-                    .append('\n')
-                    .append(lineText)
-                    .append("\n\n")
-                cueIndex++
+        for ((_, shots, chapterDurationMs) in chapterItems) {
+            val sortedShots = shots.sortedBy { it.shotIndex }
+            val durationResolver: (StoryboardShot) -> Long = { shot ->
+                maxOf(
+                    shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
+                    shot.audioDurationMs.coerceAtLeast(0L)
+                )
             }
+            val estimatedChapterDurationMs = sortedShots.fold(0L) { acc, shot ->
+                safeAddDuration(acc, durationResolver(shot))
+            }
+            val effectiveAdvanceMs = if (chapterDurationMs > 0L) {
+                chapterDurationMs
+            } else {
+                estimatedChapterDurationMs
+            }
+
+            if (sortedShots.isNotEmpty() && effectiveAdvanceMs > 0L) {
+                val maxBoundMs = if (chapterDurationMs > 0L && estimatedChapterDurationMs > chapterDurationMs) {
+                    chapterDurationMs
+                } else {
+                    null
+                }
+                cueIndex = appendEpisodeShotsToBuilder(
+                    builder = builder,
+                    sortedShots = sortedShots,
+                    baseOffsetMs = chapterOffsetMs,
+                    startingCueIndex = cueIndex,
+                    maxChapterDurationMs = maxBoundMs,
+                    durationResolverMs = durationResolver,
+                    speakerResolver = { shot ->
+                        shot.characterIds
+                            .asSequence()
+                            .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
+                            .firstOrNull()
+                            .orEmpty()
+                    }
+                )
+            }
+
+            chapterOffsetMs = safeAddDuration(chapterOffsetMs, effectiveAdvanceMs)
         }
 
         return writeAtomically(builder.toString(), outputFile)
+    }
+
+    /**
+     * 导出长篇小说多章合集的时间码章节目录（兼容 YouTube / B站章节格式）。
+     *
+     * 按章节顺序累计起始时间戳（1小时内为 `MM:SS`，达到或超过1小时自动升级为 `HH:MM:SS`），
+     * 每行格式为 `00:00 第1章 章节名`（若章节标题已含「第X章」则不重复拼接），
+     * 经由 `.tmp` 原子写入 `outputFile` 并返回完整字符串内容。
+     */
+    fun exportChapterTimestamps(
+        chapterItems: List<Triple<Episode, List<StoryboardShot>, Long>>,
+        outputFile: File
+    ): String {
+        val lines = mutableListOf<String>()
+        var chapterOffsetMs = 0L
+
+        for ((episode, shots, chapterDurationMs) in chapterItems) {
+            val timestamp = formatChapterTimestamp(chapterOffsetMs)
+            val chapterLabel = formatChapterLabel(episode)
+            lines += "$timestamp $chapterLabel"
+
+            val estimatedChapterDurationMs = shots.sortedBy { it.shotIndex }.fold(0L) { acc, shot ->
+                val shotMs = maxOf(
+                    shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
+                    shot.audioDurationMs.coerceAtLeast(0L)
+                )
+                safeAddDuration(acc, shotMs)
+            }
+            val effectiveAdvanceMs = if (chapterDurationMs > 0L) {
+                chapterDurationMs
+            } else {
+                estimatedChapterDurationMs
+            }
+            chapterOffsetMs = safeAddDuration(chapterOffsetMs, effectiveAdvanceMs)
+        }
+
+        val content = lines.joinToString("\n")
+        writeAtomically(content, outputFile)
+        return content
+    }
+
+    private fun formatChapterTimestamp(ms: Long): String {
+        val totalSeconds = ms.coerceAtLeast(0L) / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds % 3_600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
+    private fun formatChapterLabel(episode: Episode): String {
+        val chapterNo = episode.episodeNumber.coerceAtLeast(1)
+        val cleanTitle = sanitizeSubtitleText(episode.title)
+        return when {
+            cleanTitle.isEmpty() -> "第${chapterNo}章"
+            CHAPTER_PREFIX_REGEX.containsMatchIn(cleanTitle) -> cleanTitle
+            else -> "第${chapterNo}章 $cleanTitle"
+        }
+    }
+
+    private fun appendEpisodeShotsToBuilder(
+        builder: StringBuilder,
+        sortedShots: List<StoryboardShot>,
+        baseOffsetMs: Long,
+        startingCueIndex: Int,
+        maxChapterDurationMs: Long?,
+        durationResolverMs: (StoryboardShot) -> Long,
+        speakerResolver: (StoryboardShot) -> String
+    ): Int {
+        if (sortedShots.isEmpty()) return startingCueIndex
+
+        val rawDurations = sortedShots.map { durationResolverMs(it).coerceAtLeast(1L) }
+        val totalRawMs = rawDurations.fold(0L) { acc, d -> safeAddDuration(acc, d) }.coerceAtLeast(1L)
+        val shouldScale = maxChapterDurationMs != null &&
+            maxChapterDurationMs > 0L &&
+            totalRawMs > maxChapterDurationMs
+
+        var cursorMs = baseOffsetMs
+        var cueIndex = startingCueIndex
+        val chapterEndLimitMs = if (shouldScale) {
+            safeAddDuration(baseOffsetMs, maxChapterDurationMs!!)
+        } else {
+            null
+        }
+
+        for (i in sortedShots.indices) {
+            val shot = sortedShots[i]
+            val shotStartMs = cursorMs
+            val shotEndMs = if (shouldScale && chapterEndLimitMs != null) {
+                if (i == sortedShots.lastIndex) {
+                    chapterEndLimitMs.coerceAtLeast(shotStartMs + 1L)
+                } else {
+                    val remainingShots = (sortedShots.lastIndex - i).toLong()
+                    val scaledMs = ((rawDurations[i].toDouble() / totalRawMs.toDouble()) * maxChapterDurationMs!!.toDouble())
+                        .toLong()
+                        .coerceAtLeast(1L)
+                    val maxAllowedEnd = (chapterEndLimitMs - remainingShots).coerceAtLeast(shotStartMs + 1L)
+                    safeAddDuration(shotStartMs, scaledMs).coerceAtMost(maxAllowedEnd)
+                }
+            } else {
+                safeAddDuration(cursorMs, rawDurations[i])
+            }
+            cursorMs = shotEndMs
+
+            val effectiveDurationMs = (shotEndMs - shotStartMs).coerceAtLeast(1L)
+            val cleanNarration = sanitizeSubtitleText(shot.narration)
+            val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
+            val speaker = sanitizeSubtitleText(speakerResolver(shot))
+
+            when {
+                cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> continue
+                cleanNarration.isEmpty() -> {
+                    val beats = splitDialogueForSrt(shot.dialogue, effectiveDurationMs)
+                    if (beats.isEmpty()) continue
+                    for ((beatText, startOffsetMs, endOffsetMs) in beats) {
+                        val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
+                        val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs).coerceAtLeast(cueStartMs + 1L)
+                        val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
+                        appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, lineText)
+                    }
+                }
+                cleanDialogue.isEmpty() -> {
+                    val beats = splitDialogueForSrt(cleanNarration, effectiveDurationMs)
+                    if (beats.isEmpty()) continue
+                    for ((beatText, startOffsetMs, endOffsetMs) in beats) {
+                        val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
+                        val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs).coerceAtLeast(cueStartMs + 1L)
+                        appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, formatNarrationLine(beatText))
+                    }
+                }
+                else -> {
+                    if (effectiveDurationMs < 2L) {
+                        val dialoguePart = if (speaker.isNotEmpty()) "【$speaker】$cleanDialogue" else cleanDialogue
+                        val combined = "${formatNarrationLine(cleanNarration)}\n$dialoguePart"
+                        appendSrtCue(builder, cueIndex++, shotStartMs, shotEndMs, combined)
+                    } else {
+                        val (narrationMs, dialogueMs) = splitNarrationAndDialogueDurationMs(
+                            narrationLength = cleanNarration.length,
+                            dialogueLength = cleanDialogue.length,
+                            totalDurationMs = effectiveDurationMs
+                        )
+                        val narrationEndMs = safeAddDuration(shotStartMs, narrationMs)
+
+                        val narrationBeats = splitDialogueForSrt(cleanNarration, narrationMs)
+                        for ((beatText, startOffsetMs, endOffsetMs) in narrationBeats) {
+                            val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
+                            val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs)
+                                .coerceAtMost(narrationEndMs)
+                                .coerceAtLeast(cueStartMs + 1L)
+                            appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, formatNarrationLine(beatText))
+                        }
+
+                        val dialogueBeats = splitDialogueForSrt(shot.dialogue, dialogueMs)
+                        for ((beatText, startOffsetMs, endOffsetMs) in dialogueBeats) {
+                            val cueStartMs = safeAddDuration(narrationEndMs, startOffsetMs)
+                            val cueEndMs = safeAddDuration(narrationEndMs, endOffsetMs)
+                                .coerceAtMost(shotEndMs)
+                                .coerceAtLeast(cueStartMs + 1L)
+                            val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
+                            appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, lineText)
+                        }
+                    }
+                }
+            }
+        }
+
+        return cueIndex
+    }
+
+    internal fun splitNarrationAndDialogueDurationMs(
+        narrationLength: Int,
+        dialogueLength: Int,
+        totalDurationMs: Long
+    ): Pair<Long, Long> {
+        val safeTotal = totalDurationMs.coerceAtLeast(2L)
+        val nWeight = narrationLength.coerceAtLeast(1).toLong()
+        val dWeight = dialogueLength.coerceAtLeast(1).toLong()
+        val totalWeight = nWeight + dWeight
+        val minSegmentMs = if (safeTotal >= MIN_BEAT_DURATION_MS * 2L) MIN_BEAT_DURATION_MS else 1L
+        val rawNarrationMs = (safeTotal * nWeight) / totalWeight
+        val narrationMs = rawNarrationMs.coerceIn(minSegmentMs, safeTotal - minSegmentMs)
+        val dialogueMs = (safeTotal - narrationMs).coerceAtLeast(1L)
+        return narrationMs to dialogueMs
     }
 
     internal fun splitDialogueForSrt(
@@ -220,6 +691,53 @@ object SrtSubtitleExporter {
         return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
     }
 
+    fun formatVttTimestamp(ms: Long): String {
+        val safeMs = ms.coerceAtLeast(0L)
+        val hours = safeMs / 3_600_000L
+        val minutes = (safeMs % 3_600_000L) / 60_000L
+        val seconds = (safeMs % 60_000L) / 1_000L
+        val millis = safeMs % 1_000L
+        return String.format(Locale.US, "%02d:%02d:%02d.%03d", hours, minutes, seconds, millis)
+    }
+
+    fun formatLrcTimestamp(ms: Long): String {
+        val safeMs = ms.coerceAtLeast(0L)
+        val minutes = safeMs / 60_000L
+        val seconds = (safeMs % 60_000L) / 1_000L
+        val centiseconds = (safeMs % 1_000L) / 10L
+        return String.format(Locale.US, "[%02d:%02d.%02d]", minutes, seconds, centiseconds)
+    }
+
+    private fun parseTimecodeToMs(
+        hours: String,
+        minutes: String,
+        seconds: String,
+        millisRaw: String
+    ): Long {
+        val h = hours.toLongOrNull() ?: 0L
+        val m = minutes.toLongOrNull() ?: 0L
+        val s = seconds.toLongOrNull() ?: 0L
+        val paddedMillis = millisRaw.padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+        return h * 3_600_000L + m * 60_000L + s * 1_000L + paddedMillis
+    }
+
+    private fun appendVttCue(
+        builder: StringBuilder,
+        startMs: Long,
+        endMs: Long,
+        text: String
+    ) {
+        builder.append(formatVttTimestamp(startMs))
+            .append(" --> ")
+            .append(formatVttTimestamp(endMs))
+            .append('
+')
+            .append(text)
+            .append("
+
+")
+    }
+
     fun wrapCjkSubtitle(text: String, maxCharsPerLine: Int = 18): String {
         val cleaned = sanitizeSubtitleText(text)
         if (cleaned.isEmpty()) return ""
@@ -242,6 +760,37 @@ object SrtSubtitleExporter {
         val firstLine = cleaned.substring(0, splitIndex).trim()
         val secondLine = cleaned.substring(splitIndex).trim()
         return if (secondLine.isEmpty()) firstLine else "$firstLine\n$secondLine"
+    }
+
+    private fun appendSrtCue(
+        builder: StringBuilder,
+        cueIndex: Int,
+        startMs: Long,
+        endMs: Long,
+        text: String
+    ) {
+        builder.append(cueIndex)
+            .append('\n')
+            .append(formatSrtTimestamp(startMs))
+            .append(" --> ")
+            .append(formatSrtTimestamp(endMs))
+            .append('\n')
+            .append(text)
+            .append("\n\n")
+    }
+
+    private fun formatNarrationLine(cleanedNarration: String): String {
+        return if (
+            cleanedNarration.startsWith("【旁白】") ||
+            cleanedNarration.startsWith("[旁白]") ||
+            cleanedNarration.startsWith("（旁白）") ||
+            cleanedNarration.startsWith("旁白：") ||
+            cleanedNarration.startsWith("旁白:")
+        ) {
+            cleanedNarration
+        } else {
+            "【旁白】$cleanedNarration"
+        }
     }
 
     private fun sanitizeSubtitleText(raw: String): String =

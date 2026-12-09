@@ -494,7 +494,8 @@ class ImageGenerationServiceTest {
             title = "战神归来",
             genre = DramaGenre.GOD_OF_WAR,
             logline = "暴雨夜亮黑金令",
-            visualStyle = "电影级暗金写实短剧质感"
+            visualStyle = "电影级暗金写实短剧质感",
+            aspectRatio = "9:16"
         )
 
         val result: ImageGenerationResult = service.generateCharacterPortrait(
