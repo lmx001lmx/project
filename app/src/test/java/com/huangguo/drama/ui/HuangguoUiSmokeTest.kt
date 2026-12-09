@@ -33,6 +33,7 @@ import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
+import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.isValidHttpUrl
 import com.huangguo.drama.ui.theater.TheaterScreen
@@ -922,5 +923,100 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("字幕：悬疑白字红底").performClick()
         composeRule.waitForIdle()
         assertEquals("suspense_red", capturedSubtitleStyle)
+    }
+
+    @Test
+    fun projectStudioContinuationAndPrePublishQaWork() {
+        val project = DramaProject(
+            id = "p_qa_cont",
+            title = "续写与成片质检测试",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "豪门反转"
+        )
+        val ep1 = Episode(
+            id = "ep_qa_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集：暴雨亮牌",
+            synopsis = "主角亮出身份"
+        )
+        val ep2 = Episode(
+            id = "ep_qa_2",
+            projectId = project.id,
+            episodeNumber = 2,
+            title = "第2集：悬念升级",
+            synopsis = "幕后黑手现身"
+        )
+        val shot1 = StoryboardShot(
+            id = "shot_qa_1",
+            episodeId = ep1.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "暴雨夜大厅对峙",
+            dialogue = "游戏才刚刚开始。"
+        )
+        var episodesState by mutableStateOf(listOf(ep1))
+        var continuedProjectId: String? = null
+        var inspectedEpisodeId: String? = null
+        val qaSummary = "成片质检通过：时长 5200ms · 分辨率 1080x1920 · 大小 2.0 KB"
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = episodesState,
+                    allShots = listOf(shot1),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onGenerateNextEpisode = { projId ->
+                        continuedProjectId = projId
+                        episodesState = episodesState + ep2
+                        Result.success(ep2)
+                    },
+                    onInspectExportedEpisode = { epId ->
+                        inspectedEpisodeId = epId
+                        Result.success(
+                            EpisodeQaReport(
+                                passed = true,
+                                durationMs = 5200L,
+                                fileSizeBytes = 2048L,
+                                width = 1080,
+                                height = 1920,
+                                issues = emptyList(),
+                                summary = qaSummary
+                            )
+                        )
+                    }
+                )
+            }
+        }
+
+        // Script tab: trigger continuation
+        composeRule.onNodeWithText("剧本拆解").performClick()
+        composeRule.onNodeWithText("续写下一集").performClick()
+        composeRule.waitForIdle()
+        assertEquals(project.id, continuedProjectId)
+        composeRule.onNodeWithText("已续写生成 第2集：悬念升级！").assertIsDisplayed()
+
+        // Assemble tab: trigger pre-publish QA and verify card summary
+        composeRule.onNodeWithText("合成发布").performClick()
+        composeRule.onNodeWithText("成片质检验收").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ep2.id, inspectedEpisodeId)
+        composeRule.onNodeWithText("质检通过").assertIsDisplayed()
+        composeRule.onAllNodesWithText(qaSummary).onFirst().assertIsDisplayed()
     }
 }

@@ -57,7 +57,9 @@ data class ShotRenderSegment(
     val transitionType: String = "cut",
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
-    val audioOffsetMs: Long = 0L
+    val audioOffsetMs: Long = 0L,
+    val speakerName: String = "",
+    val speakerColorHex: Long = 0L
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -344,12 +346,45 @@ class EpisodeMediaComposer(private val context: Context) {
 
                 val overlays = mutableListOf<TextureOverlay>()
                 if (burnSubtitles && segment.dialogue.isNotBlank()) {
-                    val subtitleBitmap = renderSubtitleBitmap(segment.dialogue.trim(), subtitleStyle)
-                    subtitleBitmaps += subtitleBitmap
-                    overlays += BitmapOverlay.createStaticBitmapOverlay(
-                        subtitleBitmap,
-                        subtitleOverlaySettings
-                    )
+                    val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
+                    val beats = splitDialogueIntoSubtitleBeats(segment.dialogue, segDurationMs)
+                    if (beats.size <= 1) {
+                        val beatText = beats.firstOrNull()?.first ?: segment.dialogue.trim()
+                        val subtitleBitmap = renderSubtitleBitmap(
+                            dialogue = beatText,
+                            subtitleStyle = subtitleStyle,
+                            speakerName = segment.speakerName,
+                            speakerColorHex = segment.speakerColorHex
+                        )
+                        subtitleBitmaps += subtitleBitmap
+                        overlays += BitmapOverlay.createStaticBitmapOverlay(
+                            subtitleBitmap,
+                            subtitleOverlaySettings
+                        )
+                    } else {
+                        val beatWindows = beats.map { (beatText, startMs, endMs) ->
+                            val bmp = renderSubtitleBitmap(
+                                dialogue = beatText,
+                                subtitleStyle = subtitleStyle,
+                                speakerName = segment.speakerName,
+                                speakerColorHex = segment.speakerColorHex
+                            )
+                            subtitleBitmaps += bmp
+                            Triple(bmp, startMs * 1000L, endMs * 1000L)
+                        }
+                        overlays += object : BitmapOverlay() {
+                            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                val matched = beatWindows.firstOrNull { (_, startUs, endUs) ->
+                                    presentationTimeUs in startUs until endUs
+                                }
+                                return matched?.first ?: beatWindows.last().first
+                            }
+
+                            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                return subtitleOverlaySettings
+                            }
+                        }
+                    }
                 }
                 if (index == 0 && hasEpisodeBadge) {
                     val badgeBitmap = renderEpisodeBadgeBitmap(episodeBadgeText.trim())
@@ -863,15 +898,174 @@ class EpisodeMediaComposer(private val context: Context) {
         return outputWav
     }
 
+    internal fun splitDialogueIntoSubtitleBeats(
+        dialogue: String,
+        durationMs: Long
+    ): List<Triple<String, Long, Long>> {
+        val trimmed = dialogue
+            .replace("「", "")
+            .replace("」", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val safeDurationMs = durationMs.coerceAtLeast(0L)
+        val hasInternalStrongPause = trimmed.length > 1 &&
+            trimmed.substring(0, trimmed.length - 1).contains(STRONG_PAUSE_REGEX)
+
+        if (trimmed.length <= MAX_SUBTITLE_BEAT_CHARS && !hasInternalStrongPause) {
+            return listOf(Triple(trimmed, 0L, safeDurationMs))
+        }
+
+        val rawClauses = mutableListOf<String>()
+        val current = StringBuilder()
+        for (ch in trimmed) {
+            current.append(ch)
+            if (ch in SUBTITLE_SPLIT_PUNCTUATION) {
+                val clause = current.toString().trim()
+                if (clause.isNotEmpty()) {
+                    rawClauses += clause
+                }
+                current.setLength(0)
+            }
+        }
+        val tail = current.toString().trim()
+        if (tail.isNotEmpty()) {
+            rawClauses += tail
+        }
+
+        val boundedClauses = mutableListOf<String>()
+        for (clause in rawClauses) {
+            if (clause.length <= MAX_SUBTITLE_BEAT_CHARS) {
+                boundedClauses += clause
+            } else {
+                var idx = 0
+                while (idx < clause.length) {
+                    val end = minOf(idx + MAX_SUBTITLE_BEAT_CHARS, clause.length)
+                    val chunk = clause.substring(idx, end).trim()
+                    if (chunk.isNotEmpty()) {
+                        boundedClauses += chunk
+                    }
+                    idx = end
+                }
+            }
+        }
+
+        if (boundedClauses.isEmpty()) {
+            return listOf(Triple(trimmed, 0L, safeDurationMs))
+        }
+
+        val merged = mutableListOf<String>()
+        for (clause in boundedClauses) {
+            if (merged.isEmpty()) {
+                merged += clause
+            } else {
+                val prev = merged.last()
+                if ((prev.length < MIN_SUBTITLE_BEAT_CHARS || clause.length < MIN_SUBTITLE_BEAT_CHARS) &&
+                    prev.length + clause.length <= MAX_SUBTITLE_BEAT_CHARS
+                ) {
+                    merged[merged.lastIndex] = prev + clause
+                } else {
+                    merged += clause
+                }
+            }
+        }
+        if (merged.size >= 2 &&
+            merged.last().length < MIN_SUBTITLE_BEAT_CHARS &&
+            merged[merged.size - 2].length + merged.last().length <= MAX_SUBTITLE_BEAT_CHARS
+        ) {
+            val last = merged.removeAt(merged.lastIndex)
+            merged[merged.lastIndex] = merged.last() + last
+        }
+
+        if (merged.size == 1) {
+            return listOf(Triple(merged.first(), 0L, safeDurationMs))
+        }
+
+        val minBeatMs = if (safeDurationMs >= merged.size * MIN_SUBTITLE_BEAT_MS) {
+            MIN_SUBTITLE_BEAT_MS
+        } else {
+            0L
+        }
+        val remainingMs = (safeDurationMs - minBeatMs * merged.size).coerceAtLeast(0L)
+        val totalWeight = merged.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
+
+        val result = ArrayList<Triple<String, Long, Long>>(merged.size)
+        var cursorMs = 0L
+        for (i in merged.indices) {
+            val startMs = cursorMs
+            val endMs = if (i == merged.lastIndex) {
+                safeDurationMs
+            } else {
+                val share = (remainingMs * merged[i].length.coerceAtLeast(1)) / totalWeight
+                (startMs + minBeatMs + share).coerceAtMost(safeDurationMs)
+            }
+            result += Triple(merged[i], startMs, endMs)
+            cursorMs = endMs
+        }
+        return result
+    }
+
     internal fun renderSubtitleBitmap(
         dialogue: String,
-        subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD
+        subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD,
+        speakerName: String = "",
+        speakerColorHex: Long = 0L
     ): Bitmap {
         val canvasWidth = SUBTITLE_CANVAS_WIDTH
         val canvasHeight = SUBTITLE_CANVAS_HEIGHT
         val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
+
+        val trimmedSpeaker = speakerName.replace(Regex("\\s+"), " ").trim()
+        val hasSpeaker = trimmedSpeaker.isNotEmpty()
+        var subtitleAreaTop = 8f
+
+        if (hasSpeaker) {
+            val badgeText = "【$trimmedSpeaker】"
+            val resolvedColor = when {
+                speakerColorHex == 0L -> DEFAULT_SPEAKER_BADGE_COLOR
+                (speakerColorHex and 0xFF000000L) == 0L -> (speakerColorHex or 0xFF000000L).toInt()
+                else -> speakerColorHex.toInt()
+            }
+            val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 26f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+                val r = Color.red(resolvedColor)
+                val g = Color.green(resolvedColor)
+                val b = Color.blue(resolvedColor)
+                val luminance = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                color = if (luminance > 0.55f) Color.parseColor("#1A1206") else Color.WHITE
+            }
+            val textWidth = badgeTextPaint.measureText(badgeText)
+            val badgeWidth = (textWidth + 40f).coerceIn(136f, canvasWidth - 120f)
+            val badgeHeight = 44f
+            val badgeTop = 8f
+            val badgeBottom = badgeTop + badgeHeight
+            val badgeLeft = (canvasWidth - badgeWidth) / 2f
+            val badgeRect = RectF(badgeLeft, badgeTop, badgeLeft + badgeWidth, badgeBottom)
+            val badgeRadius = badgeHeight / 2f
+
+            val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = resolvedColor
+            }
+            val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2.5f
+                color = Color.argb(200, 255, 255, 255)
+            }
+            canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, badgeBgPaint)
+            canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, badgeBorderPaint)
+
+            val fm = badgeTextPaint.fontMetrics
+            val baseline = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(badgeText, badgeRect.centerX(), baseline, badgeTextPaint)
+
+            subtitleAreaTop = badgeBottom + 10f
+        }
 
         val fillColor = subtitleStyle.fillColorHex.toInt()
         val strokeColor = subtitleStyle.strokeColorHex.toInt()
@@ -881,16 +1075,16 @@ class EpisodeMediaComposer(private val context: Context) {
         val normalized = dialogue.replace(Regex("\\s+"), " ").trim()
         val text = normalized.ifEmpty { " " }
         val maxTextWidth = (canvasWidth * 0.82f).toInt()
-        val verticalPadding = 22f
-        val maxContentHeight = canvasHeight - 16f - verticalPadding * 2f
+        val verticalPadding = if (hasSpeaker) 16f else 22f
+        val maxContentHeight = (canvasHeight - subtitleAreaTop - 8f - verticalPadding * 2f).coerceAtLeast(48f)
 
-        var chosenTextSize = 54f
+        var chosenTextSize = if (hasSpeaker) 48f else 54f
         lateinit var fillPaint: TextPaint
         lateinit var strokePaint: TextPaint
         lateinit var fillLayout: StaticLayout
         lateinit var strokeLayout: StaticLayout
 
-        val candidateSizes = floatArrayOf(54f, 46f, 40f)
+        val candidateSizes = if (hasSpeaker) floatArrayOf(48f, 42f, 36f) else floatArrayOf(54f, 46f, 40f)
         for (size in candidateSizes) {
             chosenTextSize = size
             fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -935,11 +1129,11 @@ class EpisodeMediaComposer(private val context: Context) {
         val pillWidth = (maxLineWidth + strokePaint.strokeWidth + horizontalPadding * 2f)
             .coerceIn(220f, canvasWidth - 64f)
         val pillHeight = (fillLayout.height + verticalPadding * 2f)
-            .coerceAtMost(canvasHeight - 16f)
+            .coerceAtMost(canvasHeight - subtitleAreaTop - 8f)
 
         val pillLeft = (canvasWidth - pillWidth) / 2f
         val pillBottom = canvasHeight - 8f
-        val pillTop = (pillBottom - pillHeight).coerceAtLeast(8f)
+        val pillTop = (pillBottom - pillHeight).coerceAtLeast(subtitleAreaTop)
         val pillRect = RectF(pillLeft, pillTop, pillLeft + pillWidth, pillBottom)
         val cornerRadius = (pillHeight / 2f).coerceAtMost(44f)
 
@@ -1217,5 +1411,11 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val MAX_AUDIO_OFFSET_MS = 1000L
         private const val MIN_EXPORT_TIMEOUT_MS = 180_000L
         private const val MAX_EXPORT_TIMEOUT_MS = 900_000L
+        private const val MAX_SUBTITLE_BEAT_CHARS = 16
+        private const val MIN_SUBTITLE_BEAT_CHARS = 6
+        private const val MIN_SUBTITLE_BEAT_MS = 450L
+        private const val DEFAULT_SPEAKER_BADGE_COLOR = 0xFFFFB800.toInt()
+        private val STRONG_PAUSE_REGEX = Regex("[。！？!?；;]")
+        private val SUBTITLE_SPLIT_PUNCTUATION = setOf('。', '！', '？', '!', '?', '；', ';', '，', ',')
     }
 }

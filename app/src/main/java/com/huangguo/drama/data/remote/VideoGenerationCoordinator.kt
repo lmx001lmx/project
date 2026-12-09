@@ -294,7 +294,9 @@ class VideoGenerationCoordinator(
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
             generateAudio = config.providerType == VideoProviderType.SEEDANCE && shot.localAudioPath.isBlank(),
-            referenceImageUrls = referenceImageUrls
+            referenceImageUrls = referenceImageUrls,
+            keyframeLocalPath = shot.keyframeLocalPath,
+            cameraMovement = shot.cameraMovement.name
         )
 
         val canResumePolling = !forceNewSubmit &&

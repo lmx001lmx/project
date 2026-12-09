@@ -435,6 +435,12 @@ fun HuangguoRootApp(
                         },
                         onUpdateEpisodeSubtitleStyle = { epId, styleId ->
                             repository.updateEpisodeSubtitleStyle(epId, styleId)
+                        },
+                        onGenerateNextEpisode = { projId ->
+                            repository.generateNextEpisode(projId)
+                        },
+                        onInspectExportedEpisode = { epId ->
+                            repository.inspectExportedEpisode(epId)
                         }
                     )
                 } else {

@@ -30,7 +30,9 @@ class LocalDemoVideoAdapter(
                 dialogue = request.dialogueOverlay,
                 durationSeconds = request.durationSeconds.coerceIn(3, 8),
                 accentColor = request.accentColor,
-                secondaryColor = request.secondaryColor
+                secondaryColor = request.secondaryColor,
+                keyframeLocalPath = request.keyframeLocalPath,
+                cameraMovement = request.cameraMovement
             )
         } catch (t: Throwable) {
             runCatching { if (outFile.exists()) outFile.delete() }

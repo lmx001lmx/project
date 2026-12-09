@@ -27,6 +27,22 @@ data class AutoProductionSummary(
     val lipSyncedShots: Int = 0
 )
 
+data class EpisodeBatchItemResult(
+    val episodeId: String,
+    val success: Boolean,
+    val summary: AutoProductionSummary? = null,
+    val errorMessage: String = ""
+)
+
+data class MultiEpisodeProductionReport(
+    val totalEpisodes: Int,
+    val succeededEpisodes: Int,
+    val failedEpisodes: Int,
+    val totalShotsSucceeded: Int,
+    val totalVideosFailed: Int,
+    val episodeResults: List<EpisodeBatchItemResult>
+)
+
 data class ProductionCostEstimate(
     val shotCount: Int,
     val totalDurationSeconds: Int,
@@ -39,6 +55,99 @@ typealias AutoDirectorProgress = AutoProductionProgress
 typealias AutoDirectorReport = AutoProductionSummary
 
 class AutoEpisodeDirector {
+
+    suspend fun produceMultipleEpisodesEndToEnd(
+        episodeIds: List<String>,
+        burnSubtitles: Boolean = true,
+        bgmFile: File? = null,
+        enableAutoLipSync: Boolean = false,
+        loadShots: suspend (String) -> List<StoryboardShot>,
+        generateAudio: suspend (String) -> Result<StoryboardShot>,
+        generateKeyframe: suspend (String) -> Result<StoryboardShot>,
+        extractPrevTailFrame: suspend (String) -> Result<StoryboardShot>,
+        generateVideo: suspend (String) -> Result<StoryboardShot>,
+        applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
+        updateShotDuration: (suspend (String, Int) -> Unit)? = null,
+        assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
+        videoQualityChecker: ((File) -> Pair<Boolean, String>)? = null,
+        onProgress: (episodeId: String, AutoDirectorProgress) -> Unit = { _, _ -> }
+    ): MultiEpisodeProductionReport {
+        val episodeResults = mutableListOf<EpisodeBatchItemResult>()
+        var totalShotsSucceeded = 0
+        var totalVideosFailed = 0
+
+        for (episodeId in episodeIds) {
+            currentCoroutineContext().ensureActive()
+            val itemResult = try {
+                val summary = produceEpisodeEndToEnd(
+                    episodeId = episodeId,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    enableAutoLipSync = enableAutoLipSync,
+                    loadShots = loadShots,
+                    generateAudio = generateAudio,
+                    generateKeyframe = generateKeyframe,
+                    extractPrevTailFrame = extractPrevTailFrame,
+                    generateVideo = generateVideo,
+                    applyLipSync = applyLipSync,
+                    updateShotDuration = updateShotDuration,
+                    assembleEpisode = assembleEpisode,
+                    videoQualityChecker = videoQualityChecker,
+                    onProgress = { progress -> onProgress(episodeId, progress) }
+                )
+                totalShotsSucceeded += summary.videosSucceeded
+                totalVideosFailed += summary.videosFailed
+
+                when {
+                    summary.totalShots == 0 -> EpisodeBatchItemResult(
+                        episodeId = episodeId,
+                        success = false,
+                        summary = summary,
+                        errorMessage = "该集暂无可制作的分镜"
+                    )
+                    summary.videosSucceeded == 0 -> EpisodeBatchItemResult(
+                        episodeId = episodeId,
+                        success = false,
+                        summary = summary,
+                        errorMessage = "本集所有分镜视频生成失败"
+                    )
+                    summary.exportedVideoPath.isNullOrBlank() -> EpisodeBatchItemResult(
+                        episodeId = episodeId,
+                        success = false,
+                        summary = summary,
+                        errorMessage = "单集成片合成失败"
+                    )
+                    else -> EpisodeBatchItemResult(
+                        episodeId = episodeId,
+                        success = true,
+                        summary = summary,
+                        errorMessage = ""
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                EpisodeBatchItemResult(
+                    episodeId = episodeId,
+                    success = false,
+                    summary = null,
+                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "单集制片异常"
+                )
+            }
+            episodeResults.add(itemResult)
+        }
+
+        val succeededEpisodes = episodeResults.count { it.success }
+        val failedEpisodes = episodeResults.count { !it.success }
+        return MultiEpisodeProductionReport(
+            totalEpisodes = episodeIds.size,
+            succeededEpisodes = succeededEpisodes,
+            failedEpisodes = failedEpisodes,
+            totalShotsSucceeded = totalShotsSucceeded,
+            totalVideosFailed = totalVideosFailed,
+            episodeResults = episodeResults
+        )
+    }
 
     suspend fun produceEpisodeEndToEnd(
         episodeId: String,

@@ -14,10 +14,17 @@ import java.util.Locale
  */
 object SrtSubtitleExporter {
 
+    private const val MAX_BEAT_CHARS = 16
+    private const val MIN_BEAT_CHARS = 6
+    private const val MIN_BEAT_DURATION_MS = 450L
+
     private val BREAK_PUNCTUATION = setOf(
         '，', '。', '！', '？', '；', '、', '：',
         ',', '.', '!', '?', ';', ':', ' '
     )
+
+    private val BEAT_SPLIT_PUNCTUATION = setOf('。', '！', '？', '!', '?', '；', ';', '，', ',')
+    private val STRONG_PAUSE_REGEX = Regex("[。！？!?；;]")
 
     fun exportSrt(
         shots: List<StoryboardShot>,
@@ -49,21 +56,158 @@ object SrtSubtitleExporter {
             cueIndex++
         }
 
-        val parentDir = outputFile.parentFile
-        parentDir?.mkdirs()
+        return writeAtomically(builder.toString(), outputFile)
+    }
 
-        val tmpFile = File(
-            parentDir ?: File("."),
-            ".${outputFile.name}.${System.nanoTime()}.tmp"
-        )
-        try {
-            tmpFile.writeText(builder.toString(), Charsets.UTF_8)
-            moveAtomically(tmpFile, outputFile)
-        } catch (t: Throwable) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            throw t
+    fun exportEpisodeToSrt(
+        shots: List<StoryboardShot>,
+        durationResolverMs: (StoryboardShot) -> Long = { it.durationSeconds.coerceAtLeast(1) * 1000L },
+        speakerResolver: (StoryboardShot) -> String = { "" },
+        outputFile: File
+    ): File {
+        val sortedShots = shots.sortedBy { it.shotIndex }
+        val builder = StringBuilder()
+        var cursorMs = 0L
+        var cueIndex = 1
+
+        for (shot in sortedShots) {
+            val durationMs = durationResolverMs(shot).coerceAtLeast(1L)
+            val shotStartMs = cursorMs
+            val shotEndMs = cursorMs + durationMs
+            cursorMs = shotEndMs
+
+            val beats = splitDialogueForSrt(shot.dialogue, durationMs)
+            if (beats.isEmpty()) continue
+
+            val speaker = speakerResolver(shot).replace(Regex("\\s+"), " ").trim()
+            for ((beatText, startOffsetMs, endOffsetMs) in beats) {
+                val cueStartMs = shotStartMs + startOffsetMs
+                val cueEndMs = shotStartMs + endOffsetMs
+                val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
+
+                builder.append(cueIndex)
+                    .append('\n')
+                    .append(formatSrtTimestamp(cueStartMs))
+                    .append(" --> ")
+                    .append(formatSrtTimestamp(cueEndMs))
+                    .append('\n')
+                    .append(lineText)
+                    .append("\n\n")
+                cueIndex++
+            }
         }
-        return outputFile
+
+        return writeAtomically(builder.toString(), outputFile)
+    }
+
+    internal fun splitDialogueForSrt(
+        dialogue: String,
+        durationMs: Long,
+        maxCharsPerCue: Int = MAX_BEAT_CHARS
+    ): List<Triple<String, Long, Long>> {
+        val cleaned = dialogue
+            .replace("「", "")
+            .replace("」", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return emptyList()
+
+        val safeDurationMs = durationMs.coerceAtLeast(1L)
+        val limit = maxCharsPerCue.coerceAtLeast(1)
+        val hasInternalStrongPause = cleaned.length > 1 &&
+            cleaned.substring(0, cleaned.length - 1).contains(STRONG_PAUSE_REGEX)
+
+        if (cleaned.length <= limit && !hasInternalStrongPause) {
+            return listOf(Triple(cleaned, 0L, safeDurationMs))
+        }
+
+        val rawClauses = mutableListOf<String>()
+        val current = StringBuilder()
+        for (ch in cleaned) {
+            current.append(ch)
+            if (ch in BEAT_SPLIT_PUNCTUATION) {
+                val clause = current.toString().trim()
+                if (clause.isNotEmpty()) {
+                    rawClauses += clause
+                }
+                current.setLength(0)
+            }
+        }
+        val tail = current.toString().trim()
+        if (tail.isNotEmpty()) {
+            rawClauses += tail
+        }
+
+        val boundedClauses = mutableListOf<String>()
+        for (clause in rawClauses) {
+            if (clause.length <= limit) {
+                boundedClauses += clause
+            } else {
+                var idx = 0
+                while (idx < clause.length) {
+                    val end = minOf(idx + limit, clause.length)
+                    val chunk = clause.substring(idx, end).trim()
+                    if (chunk.isNotEmpty()) {
+                        boundedClauses += chunk
+                    }
+                    idx = end
+                }
+            }
+        }
+
+        if (boundedClauses.isEmpty()) {
+            return listOf(Triple(cleaned, 0L, safeDurationMs))
+        }
+
+        val merged = mutableListOf<String>()
+        for (clause in boundedClauses) {
+            if (merged.isEmpty()) {
+                merged += clause
+            } else {
+                val prev = merged.last()
+                if ((prev.length < MIN_BEAT_CHARS || clause.length < MIN_BEAT_CHARS) &&
+                    prev.length + clause.length <= limit
+                ) {
+                    merged[merged.lastIndex] = prev + clause
+                } else {
+                    merged += clause
+                }
+            }
+        }
+        if (merged.size >= 2 &&
+            merged.last().length < MIN_BEAT_CHARS &&
+            merged[merged.size - 2].length + merged.last().length <= limit
+        ) {
+            val last = merged.removeAt(merged.lastIndex)
+            merged[merged.lastIndex] = merged.last() + last
+        }
+
+        if (merged.size == 1) {
+            return listOf(Triple(merged.first(), 0L, safeDurationMs))
+        }
+
+        val minBeatMs = if (safeDurationMs >= merged.size * MIN_BEAT_DURATION_MS) {
+            MIN_BEAT_DURATION_MS
+        } else {
+            0L
+        }
+        val remainingMs = (safeDurationMs - minBeatMs * merged.size).coerceAtLeast(0L)
+        val totalWeight = merged.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
+
+        val result = ArrayList<Triple<String, Long, Long>>(merged.size)
+        var cursorMs = 0L
+        for (i in merged.indices) {
+            val startMs = cursorMs
+            val endMs = if (i == merged.lastIndex) {
+                safeDurationMs
+            } else {
+                val share = (remainingMs * merged[i].length.coerceAtLeast(1)) / totalWeight
+                (startMs + minBeatMs + share).coerceAtMost(safeDurationMs)
+            }
+            result += Triple(merged[i], startMs, endMs)
+            cursorMs = endMs
+        }
+        return result
     }
 
     fun formatSrtTimestamp(ms: Long): String {
@@ -101,6 +245,24 @@ object SrtSubtitleExporter {
         val firstLine = cleaned.substring(0, splitIndex).trim()
         val secondLine = cleaned.substring(splitIndex).trim()
         return if (secondLine.isEmpty()) firstLine else "$firstLine\n$secondLine"
+    }
+
+    private fun writeAtomically(content: String, outputFile: File): File {
+        val parentDir = outputFile.parentFile
+        parentDir?.mkdirs()
+
+        val tmpFile = File(
+            parentDir ?: File("."),
+            ".${outputFile.name}.${System.nanoTime()}.tmp"
+        )
+        try {
+            tmpFile.writeText(content, Charsets.UTF_8)
+            moveAtomically(tmpFile, outputFile)
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw t
+        }
+        return outputFile
     }
 
     private fun moveAtomically(source: File, target: File) {

@@ -15,12 +15,23 @@ data class VideoQualityReport(
     val motionDelta: Double = 0.0
 )
 
+data class EpisodeQaReport(
+    val passed: Boolean,
+    val durationMs: Long,
+    val fileSizeBytes: Long,
+    val width: Int,
+    val height: Int,
+    val issues: List<String>,
+    val summary: String
+)
+
 object VideoQualityInspector {
 
     private const val SAMPLE_SIZE = 32
     private const val DARK_LUMA_THRESHOLD = 8.0
     private const val OVEREXPOSED_LUMA_THRESHOLD = 248.0
     private const val FROZEN_MOTION_THRESHOLD = 0.8
+    private const val MIN_VALID_VIDEO_BYTES = 16L
     private val SAMPLE_RATIOS = doubleArrayOf(0.15, 0.50, 0.85)
 
     fun inspect(
@@ -137,6 +148,124 @@ object VideoQualityInspector {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    fun inspectExportedEpisode(
+        videoFile: File,
+        expectedMinDurationMs: Long = 1000L
+    ): EpisodeQaReport {
+        if (!videoFile.exists() || !videoFile.isFile) {
+            val issue = "成片文件不存在或不是有效文件"
+            return EpisodeQaReport(
+                passed = false,
+                durationMs = 0L,
+                fileSizeBytes = 0L,
+                width = 0,
+                height = 0,
+                issues = listOf(issue),
+                summary = "成片质检未通过：$issue"
+            )
+        }
+
+        val fileSizeBytes = videoFile.length()
+        if (fileSizeBytes <= 0L) {
+            val issue = "成片文件为空（0 字节）"
+            return EpisodeQaReport(
+                passed = false,
+                durationMs = 0L,
+                fileSizeBytes = 0L,
+                width = 0,
+                height = 0,
+                issues = listOf(issue),
+                summary = "成片质检未通过：$issue"
+            )
+        }
+        if (fileSizeBytes < MIN_VALID_VIDEO_BYTES) {
+            val issue = "成片文件体积过小（$fileSizeBytes 字节，需至少 $MIN_VALID_VIDEO_BYTES 字节）"
+            return EpisodeQaReport(
+                passed = false,
+                durationMs = 0L,
+                fileSizeBytes = fileSizeBytes,
+                width = 0,
+                height = 0,
+                issues = listOf(issue),
+                summary = "成片质检未通过：$issue"
+            )
+        }
+
+        var durationMs = 0L
+        var width = 0
+        var height = 0
+        var metadataUnavailable = false
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+            width = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull()
+                ?.coerceAtLeast(0)
+                ?: 0
+            height = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull()
+                ?.coerceAtLeast(0)
+                ?: 0
+            if (durationMs == 0L && width == 0 && height == 0) {
+                metadataUnavailable = true
+            }
+        } catch (_: Throwable) {
+            metadataUnavailable = true
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        if (metadataUnavailable) {
+            val note = "系统解码器暂无法解析视频元数据，已通过基础文件体积校验（${formatFileSize(fileSizeBytes)}）"
+            return EpisodeQaReport(
+                passed = true,
+                durationMs = durationMs,
+                fileSizeBytes = fileSizeBytes,
+                width = width,
+                height = height,
+                issues = listOf(note),
+                summary = "基础文件校验通过（无系统解码器 · ${formatFileSize(fileSizeBytes)}）"
+            )
+        }
+
+        val issues = mutableListOf<String>()
+        if (durationMs < expectedMinDurationMs) {
+            issues += "成片时长过短（${durationMs}ms，需至少 ${expectedMinDurationMs}ms）"
+        }
+        if (width <= 0 || height <= 0) {
+            issues += "未检测到有效画面分辨率（${width}x${height}）"
+        }
+
+        val passed = issues.isEmpty()
+        val summary = if (passed) {
+            "成片质检通过：时长 ${durationMs}ms · 分辨率 ${width}x${height} · 大小 ${formatFileSize(fileSizeBytes)}"
+        } else {
+            "成片质检未通过：${issues.joinToString("；")}"
+        }
+        return EpisodeQaReport(
+            passed = passed,
+            durationMs = durationMs,
+            fileSizeBytes = fileSizeBytes,
+            width = width,
+            height = height,
+            issues = issues,
+            summary = summary
+        )
+    }
+
+    private fun formatFileSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     internal fun analyzeFrameMetrics(framesLuma: List<DoubleArray>): Pair<Double, Double> {

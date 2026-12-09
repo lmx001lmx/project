@@ -297,7 +297,9 @@ data class VideoGenerationRequest(
     val accentColor: Long = 0xFFFFB800,
     val secondaryColor: Long = 0xFFEA580C,
     val generateAudio: Boolean = false,
-    val referenceImageUrls: List<String> = emptyList()
+    val referenceImageUrls: List<String> = emptyList(),
+    val keyframeLocalPath: String = "",
+    val cameraMovement: String = "PUSH_IN"
 )
 
 @Serializable

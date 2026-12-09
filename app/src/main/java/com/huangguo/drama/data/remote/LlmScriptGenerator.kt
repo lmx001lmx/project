@@ -3,6 +3,7 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
@@ -38,7 +39,8 @@ data class GeneratedSceneItem(
 data class GeneratedStoryboardBundle(
     val characters: List<GeneratedCharacterItem> = emptyList(),
     val scenes: List<GeneratedSceneItem> = emptyList(),
-    val episodes: List<GeneratedEpisodeItem>
+    val episodes: List<GeneratedEpisodeItem>,
+    val storyMemorySummary: String = ""
 )
 
 @Serializable
@@ -47,6 +49,7 @@ data class GeneratedEpisodeItem(
     val title: String,
     val synopsis: String,
     val hookEnding: String = "",
+    val storyMemorySummary: String = "",
     val shots: List<GeneratedShotItem>
 )
 
@@ -65,6 +68,16 @@ data class GeneratedShotItem(
 data class ScriptGenerationOutput(
     val episodes: List<Episode>,
     val shots: List<StoryboardShot>,
+    val usedRemoteLlm: Boolean,
+    val note: String,
+    val characters: List<CharacterAsset> = emptyList(),
+    val scenes: List<SceneAsset> = emptyList()
+)
+
+data class GeneratedScriptResult(
+    val episode: Episode,
+    val shots: List<StoryboardShot>,
+    val storyMemorySummary: String,
     val usedRemoteLlm: Boolean,
     val note: String,
     val characters: List<CharacterAsset> = emptyList(),
@@ -258,6 +271,381 @@ class LlmScriptGenerator(
         }
     }
 
+    suspend fun generateNextEpisodeContinuation(
+        config: LlmModelConfig,
+        project: DramaProject,
+        previousEpisodes: List<Episode>,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        previousLastShot: StoryboardShot? = null
+    ): GeneratedScriptResult {
+        val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
+        val sortedPrev = previousEpisodes.sortedBy { it.episodeNumber }
+        val latestEpisode = sortedPrev.lastOrNull()
+        val latestMemorySummary = sortedPrev
+            .mapNotNull { it.storyMemorySummary.trim().takeIf(String::isNotBlank) }
+            .lastOrNull()
+            .orEmpty()
+
+        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
+            return buildOfflineEpisodeContinuation(
+                project = project,
+                nextEpisodeNumber = nextEpisodeNumber,
+                latestEpisode = latestEpisode,
+                previousMemorySummary = latestMemorySummary,
+                characters = characters,
+                scenes = scenes,
+                previousLastShot = previousLastShot,
+                note = "未配置编剧大模型 Key，已使用黄果连载续写引擎本地生成第${nextEpisodeNumber}集"
+            )
+        }
+
+        return try {
+            val base = support.normalizeBaseUrl(config.baseUrl)
+            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
+                base
+            } else {
+                "$base/chat/completions"
+            }
+
+            val characterContext = if (characters.isEmpty()) {
+                "暂无预设角色，请沿用剧名与题材自动补全"
+            } else {
+                characters.joinToString("\n") { char ->
+                    val outfit = char.outfitState.trim().ifBlank { char.wardrobePrompt.trim() }
+                    "- ${char.name}（${char.roleTag}）：外貌=${char.appearancePrompt}；当前造型状态(outfitState)=${outfit}"
+                }
+            }
+
+            val sceneContext = if (scenes.isEmpty()) {
+                "暂无预设场景，可结合剧情延续新建或复用场景"
+            } else {
+                scenes.joinToString("\n") { scene ->
+                    "- ${scene.name}：${scene.environmentPrompt}（光影：${scene.lightingStyle}）"
+                }
+            }
+
+            val prevHistoryBlock = if (sortedPrev.isEmpty()) {
+                "当前为第1集开篇。"
+            } else {
+                sortedPrev.takeLast(3).joinToString("\n") { ep ->
+                    "第${ep.episodeNumber}集《${ep.title}》：梗概=${ep.synopsis}；结尾卡点(hookEnding)=${ep.hookEnding}"
+                }
+            }
+
+            val lastShotBlock = if (previousLastShot != null) {
+                "上集末镜画面：${previousLastShot.visualPrompt}\n上集末镜台词：${previousLastShot.dialogue}"
+            } else {
+                "上集末镜：无具体分镜记录，请直接承接上集 hookEnding。"
+            }
+
+            val systemPrompt = """
+                你是一位精通中国竖屏微短剧（红果/黄果短剧工业化连载工作流）的金牌导演与AI分镜编剧。
+                当前任务：在已有连续剧上下文基础上，严格承接上一集结尾悬念（hookEnding）与末镜画面/台词，创作第 $nextEpisodeNumber 集的强节奏分镜脚本，并输出更新后的剧情记忆总结（storyMemorySummary）。
+                核心要求：
+                1. 第 1 镜必须在 3 秒内正面承接上集 hookEnding 的悬念冲突，不能断层或吃书；
+                2. 保持角色外貌与当前 outfitState 造型连续性，优先复用已有角色与场景名称；
+                3. 本集结尾同样设置新的强卡点悬念（hookEnding），并在 storyMemorySummary 中汇总截至第 $nextEpisodeNumber 集的最新人物关系、造型变化与未解伏笔。
+                必须严格只返回纯 JSON，格式如下：
+                {
+                  "storyMemorySummary": "截至第${nextEpisodeNumber}集结束的最新剧情记忆与伏笔追踪总结",
+                  "characters": [
+                    {
+                      "name": "角色名",
+                      "roleTag": "男主|女主|反派|配角",
+                      "appearancePrompt": "角色外貌描述",
+                      "wardrobePrompt": "服装描述",
+                      "voiceStyle": "磁性低沉青年音",
+                      "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                    }
+                  ],
+                  "scenes": [
+                    {
+                      "name": "场景名",
+                      "environmentPrompt": "9:16竖屏空间环境细节",
+                      "lightingStyle": "光影氛围"
+                    }
+                  ],
+                  "episodes": [
+                    {
+                      "episodeNumber": $nextEpisodeNumber,
+                      "title": "第${nextEpisodeNumber}集：...",
+                      "synopsis": "...",
+                      "hookEnding": "...",
+                      "storyMemorySummary": "本集更新后的剧情记忆总结",
+                      "shots": [
+                        {
+                          "scale": "ECU|CU|MS|WS|OTS",
+                          "camera": "PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED",
+                          "characterName": "角色名",
+                          "sceneName": "场景名",
+                          "visualPrompt": "详细中文画面描述",
+                          "dialogue": "「短剧台词」",
+                          "emotionMood": "情绪标签",
+                          "durationSeconds": 5
+                        }
+                      ]
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val userPrompt = """
+                剧名：《${project.title}》
+                题材：${project.genre.label}
+                核心梗概：${project.logline}
+                待续写集号：第 $nextEpisodeNumber 集
+                上集标题：${latestEpisode?.title.orEmpty()}
+                上集梗概：${latestEpisode?.synopsis.orEmpty()}
+                上集强卡点悬念(hookEnding)：${latestEpisode?.hookEnding.orEmpty()}
+                累计剧情记忆(storyMemorySummary)：${latestMemorySummary.ifBlank { "无" }}
+                近期剧集脉络：
+                $prevHistoryBlock
+                $lastShotBlock
+                角色与当前造型状态(outfitState)：
+                $characterContext
+                已有场景库：
+                $sceneContext
+                请严格承接上集结尾悬念，输出第 $nextEpisodeNumber 集的 4 个高节奏分镜与更新后的 storyMemorySummary。
+            """.trimIndent()
+
+            val body = buildJsonObject {
+                put("model", config.modelName.ifBlank { "deepseek-chat" })
+                put("temperature", config.temperature.toDouble())
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                })
+            }.toString()
+
+            val resp = support.postJson(
+                url = endpoint,
+                bodyJson = body,
+                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+            )
+            if (!resp.isSuccessful) {
+                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            }
+
+            val content = JsonPathExtractor.firstNonBlank(
+                resp.parsedJson,
+                "choices[0].message.content",
+                "output.text"
+            )
+            val cleanedJson = extractJsonPayload(content)
+            val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(cleanedJson)
+            val targetEpItem = bundle.episodes.firstOrNull()
+                ?: throw AdapterException(resp.code, "LLM 返回空续集内容", resp.body)
+            if (targetEpItem.shots.isEmpty()) {
+                throw AdapterException(resp.code, "LLM 返回空续集分镜列表", resp.body)
+            }
+
+            val updatedMemory = bundle.storyMemorySummary.trim()
+                .ifBlank { targetEpItem.storyMemorySummary.trim() }
+                .ifBlank {
+                    buildUpdatedMemorySummary(
+                        previousMemory = latestMemorySummary,
+                        episodeNumber = nextEpisodeNumber,
+                        title = targetEpItem.title,
+                        synopsis = targetEpItem.synopsis,
+                        hookEnding = targetEpItem.hookEnding
+                    )
+                }
+
+            val normalizedBundle = bundle.copy(
+                episodes = listOf(
+                    targetEpItem.copy(
+                        episodeNumber = nextEpisodeNumber,
+                        storyMemorySummary = updatedMemory
+                    )
+                ),
+                storyMemorySummary = updatedMemory
+            )
+
+            val mapped = mapBundleToDomain(
+                projectId = project.id,
+                existingCharacters = characters,
+                existingScenes = scenes,
+                defaultProviderId = project.defaultProviderId,
+                bundle = normalizedBundle,
+                usedRemote = true,
+                note = "已通过 ${config.modelName} 续写第${nextEpisodeNumber}集 AI 分镜"
+            )
+            val mappedEpisode = mapped.episodes.first().copy(
+                episodeNumber = nextEpisodeNumber,
+                storyMemorySummary = updatedMemory
+            )
+            GeneratedScriptResult(
+                episode = mappedEpisode,
+                shots = mapped.shots.map { it.copy(episodeId = mappedEpisode.id) },
+                storyMemorySummary = updatedMemory,
+                usedRemoteLlm = true,
+                note = mapped.note,
+                characters = mapped.characters,
+                scenes = mapped.scenes
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            buildOfflineEpisodeContinuation(
+                project = project,
+                nextEpisodeNumber = nextEpisodeNumber,
+                latestEpisode = latestEpisode,
+                previousMemorySummary = latestMemorySummary,
+                characters = characters,
+                scenes = scenes,
+                previousLastShot = previousLastShot,
+                note = "远程LLM续写回退(${err.message?.take(60)})，已切换本地连载引擎生成第${nextEpisodeNumber}集"
+            )
+        }
+    }
+
+    private fun buildOfflineEpisodeContinuation(
+        project: DramaProject,
+        nextEpisodeNumber: Int,
+        latestEpisode: Episode?,
+        previousMemorySummary: String,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        previousLastShot: StoryboardShot?,
+        note: String
+    ): GeneratedScriptResult {
+        val newCharacters = if (characters.isEmpty()) {
+            buildDefaultOfflineCharacters(project.id, project.genre)
+        } else {
+            emptyList()
+        }
+        val activeCharacters = if (characters.isNotEmpty()) characters else newCharacters
+
+        val newScenes = if (scenes.isEmpty()) {
+            buildDefaultOfflineScenes(project.id, project.genre)
+        } else {
+            emptyList()
+        }
+        val activeScenes = if (scenes.isNotEmpty()) scenes else newScenes
+
+        val lead = activeCharacters.firstOrNull()
+        val foil = activeCharacters.getOrNull(1) ?: lead
+        val leadName = lead?.name ?: "主角"
+        val foilName = foil?.name ?: "对手"
+        val leadOutfitHint = lead?.outfitState?.trim()?.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+
+        val prevHook = latestEpisode?.hookEnding?.trim().orEmpty()
+            .ifBlank { previousLastShot?.dialogue?.trim().orEmpty() }
+            .ifBlank { "${project.title}悬念升级" }
+        val prevShotVisualHint = previousLastShot?.visualPrompt?.trim()?.take(40).orEmpty()
+
+        val epId = "ep_${UUID.randomUUID().toString().take(8)}"
+        val epTitle = "第${nextEpisodeNumber}集：承接「${prevHook.take(14)}」破局反击"
+        val epSynopsis = "紧接上集悬念「$prevHook」，${leadName}${leadOutfitHint}在绝境中亮出全新底牌，正面反制${foilName}。"
+        val nextHook = "第${nextEpisodeNumber}集终极悬念：${foilName}手机骤响，幕后真正操控者现身……"
+        val updatedMemory = buildUpdatedMemorySummary(
+            previousMemory = previousMemorySummary,
+            episodeNumber = nextEpisodeNumber,
+            title = epTitle,
+            synopsis = epSynopsis,
+            hookEnding = nextHook
+        )
+
+        val continuationBeats = listOf(
+            Triple(
+                ShotScale.ECU,
+                CameraMovement.PUSH_IN,
+                "紧接上集悬念「$prevHook」${if (prevShotVisualHint.isNotBlank()) "（承接末镜：$prevShotVisualHint）" else ""}：${leadName}${leadOutfitHint}瞳孔骤缩，眼神瞬间凌厉反击"
+            ),
+            Triple(
+                ShotScale.CU,
+                CameraMovement.ORBIT,
+                "${foilName}冷笑逼近试图压场，却在看清${leadName}手中证物后脸色剧变"
+            ),
+            Triple(
+                ShotScale.MS,
+                CameraMovement.PAN_UP,
+                "${leadName}${leadOutfitHint}缓步起身，反手亮出关键铁证，局势瞬间完成高能反转"
+            ),
+            Triple(
+                ShotScale.WS,
+                CameraMovement.PULL_OUT,
+                "全景定格：众人骇然退步，${leadName}逼视${foilName}留下一句致命卡点悬念"
+            )
+        )
+        val continuationDialogues = listOf(
+            "「你以为刚才那就是结局？真正的局，现在才算揭幕。」",
+            "「不可能！这份绝密档案怎么会在你手里？！」",
+            "「从你按下那个开关开始，主动权就已经换人了。」",
+            "「别急着求饶，看看你身后大屏幕上的名字是谁。」"
+        )
+        val continuationMoods = listOf("悬念承接", "高压逼近", "高能反转", "强卡点断章")
+
+        val shots = continuationBeats.mapIndexed { idx, (scale, camera, promptCore) ->
+            val boundScene = activeScenes[idx % activeScenes.size]
+            val charIds = when (idx % 3) {
+                0 -> listOfNotNull(lead?.id)
+                1 -> listOfNotNull(foil?.id ?: lead?.id)
+                else -> listOfNotNull(lead?.id, foil?.id).distinct()
+            }
+            StoryboardShot(
+                id = "shot_${UUID.randomUUID().toString().take(8)}",
+                episodeId = epId,
+                projectId = project.id,
+                shotIndex = idx + 1,
+                scale = scale,
+                cameraMovement = camera,
+                characterIds = charIds,
+                visualPrompt = "$promptCore，场景：${boundScene.name}（${boundScene.lightingStyle}），${project.genre.label}风格，9:16竖屏电影级光影",
+                dialogue = continuationDialogues[idx],
+                emotionMood = continuationMoods[idx],
+                durationSeconds = 5,
+                providerId = project.defaultProviderId,
+                status = ShotStatus.DRAFT,
+                sceneId = boundScene.id
+            )
+        }
+
+        val episode = Episode(
+            id = epId,
+            projectId = project.id,
+            episodeNumber = nextEpisodeNumber,
+            title = epTitle,
+            synopsis = epSynopsis,
+            hookEnding = nextHook,
+            storyMemorySummary = updatedMemory
+        )
+
+        return GeneratedScriptResult(
+            episode = episode,
+            shots = shots,
+            storyMemorySummary = updatedMemory,
+            usedRemoteLlm = false,
+            note = note,
+            characters = newCharacters,
+            scenes = newScenes
+        )
+    }
+
+    private fun buildUpdatedMemorySummary(
+        previousMemory: String,
+        episodeNumber: Int,
+        title: String,
+        synopsis: String,
+        hookEnding: String
+    ): String {
+        val currentEntry = "第${episodeNumber}集《${title}》：${synopsis}；卡点：${hookEnding}"
+        val trimmedPrev = previousMemory.trim()
+        return if (trimmedPrev.isBlank()) {
+            currentEntry
+        } else {
+            val merged = "$trimmedPrev\n$currentEntry"
+            if (merged.length > 600) merged.takeLast(600) else merged
+        }
+    }
+
     private fun extractJsonPayload(raw: String): String {
         val trimmed = raw.trim()
         val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```")
@@ -275,6 +663,7 @@ class LlmScriptGenerator(
     private fun mapBundleToDomain(
         projectId: String,
         existingCharacters: List<CharacterAsset>,
+        existingScenes: List<SceneAsset> = emptyList(),
         defaultProviderId: String,
         bundle: GeneratedStoryboardBundle,
         usedRemote: Boolean,
@@ -324,6 +713,10 @@ class LlmScriptGenerator(
             resolvedBundleCharacters.forEach { put(it.id, it) }
         }.values.toList()
 
+        val existingScenesByName = existingScenes
+            .filter { it.name.isNotBlank() }
+            .associateBy { it.name.trim().lowercase() }
+
         val parsedScenes = mutableListOf<SceneAsset>()
         val seenSceneKeys = mutableSetOf<String>()
         bundle.scenes.forEach { item ->
@@ -331,17 +724,27 @@ class LlmScriptGenerator(
             if (trimmedName.isBlank()) return@forEach
             val key = trimmedName.lowercase()
             if (!seenSceneKeys.add(key)) return@forEach
-            parsedScenes.add(
-                SceneAsset(
-                    id = "scene_${UUID.randomUUID().toString().take(8)}",
-                    projectId = projectId,
-                    name = trimmedName,
-                    environmentPrompt = item.environmentPrompt.trim()
-                        .ifBlank { "${trimmedName}，9:16竖屏电影级短剧实景空间" },
-                    lightingStyle = item.lightingStyle.trim().ifBlank { "霓虹冷青与暖金强对比" }
+            val reusedScene = existingScenesByName[key]
+            if (reusedScene != null) {
+                parsedScenes.add(reusedScene)
+            } else {
+                parsedScenes.add(
+                    SceneAsset(
+                        id = "scene_${UUID.randomUUID().toString().take(8)}",
+                        projectId = projectId,
+                        name = trimmedName,
+                        environmentPrompt = item.environmentPrompt.trim()
+                            .ifBlank { "${trimmedName}，9:16竖屏电影级短剧实景空间" },
+                        lightingStyle = item.lightingStyle.trim().ifBlank { "霓虹冷青与暖金强对比" }
+                    )
                 )
-            )
+            }
         }
+
+        val allScenesForMatching = LinkedHashMap<String, SceneAsset>().apply {
+            existingScenes.forEach { put(it.id, it) }
+            parsedScenes.forEach { put(it.id, it) }
+        }.values.toList()
 
         val episodes = mutableListOf<Episode>()
         val shots = mutableListOf<StoryboardShot>()
@@ -355,7 +758,8 @@ class LlmScriptGenerator(
                     episodeNumber = epNum,
                     title = epItem.title,
                     synopsis = epItem.synopsis,
-                    hookEnding = epItem.hookEnding
+                    hookEnding = epItem.hookEnding,
+                    storyMemorySummary = epItem.storyMemorySummary.ifBlank { bundle.storyMemorySummary }
                 )
             )
             epItem.shots.forEachIndexed { sIdx, sItem ->
@@ -367,7 +771,7 @@ class LlmScriptGenerator(
                 val matchedSceneId = resolveSceneId(
                     sceneName = sItem.sceneName,
                     visualPrompt = sItem.visualPrompt,
-                    scenes = parsedScenes
+                    scenes = allScenesForMatching
                 )
 
                 shots.add(

@@ -108,6 +108,7 @@ import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
+import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.SfxCueType
 import com.huangguo.drama.media.ShotTransitionType
 import com.huangguo.drama.ui.components.MangoGradientButton
@@ -169,6 +170,8 @@ fun ProjectStudioScreen(
     onExportJianyingZip: suspend (episodeId: String, bgmFile: File?) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置剪映草稿打包")) },
     onUpdateShotTimeline: suspend (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
     onUpdateEpisodeSubtitleStyle: suspend (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
+    onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
+    onInspectExportedEpisode: suspend (episodeId: String) -> Result<EpisodeQaReport> = { Result.failure(UnsupportedOperationException("未配置成片质检")) },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -187,6 +190,9 @@ fun ProjectStudioScreen(
     var previewClipFiles by remember { mutableStateOf<List<String>?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isGeneratingScript by remember { mutableStateOf(false) }
+    var isContinuingNextEpisode by remember { mutableStateOf(false) }
+    var isInspectingQa by remember { mutableStateOf(false) }
+    var qaReportsByEpisode by remember(project.id) { mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap()) }
     var isBatchGenerating by remember { mutableStateOf(false) }
     var isAssembling by remember { mutableStateOf(false) }
     var isExportingJianying by remember { mutableStateOf(false) }
@@ -312,6 +318,31 @@ fun ProjectStudioScreen(
                 project = project,
                 episodes = episodes,
                 isGenerating = isGeneratingScript,
+                isContinuingNext = isContinuingNextEpisode,
+                onContinueNext = {
+                    if (!isContinuingNextEpisode && !isGeneratingScript) {
+                        scope.launch {
+                            isContinuingNextEpisode = true
+                            statusBanner = "正在基于前情记忆续写下一集..."
+                            try {
+                                val res = onGenerateNextEpisode(project.id)
+                                statusBanner = res.fold(
+                                    onSuccess = { ep ->
+                                        selectedEpisodeId = ep.id
+                                        "已续写生成 ${ep.title}！"
+                                    },
+                                    onFailure = { "续写下一集失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "续写下一集失败：${e.message}"
+                            } finally {
+                                isContinuingNextEpisode = false
+                            }
+                        }
+                    }
+                },
                 onGenerate = { premise, epCount, shotsPerEp ->
                     if (!isGeneratingScript) {
                         scope.launch {
@@ -863,6 +894,32 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                isInspectingQa = isInspectingQa,
+                qaReport = qaReportsByEpisode[selectedEpisodeId],
+                onInspectQa = { epId ->
+                    if (!isInspectingQa) {
+                        scope.launch {
+                            isInspectingQa = true
+                            statusBanner = "正在执行成片发布前质检验收..."
+                            try {
+                                val res = onInspectExportedEpisode(epId)
+                                statusBanner = res.fold(
+                                    onSuccess = { report ->
+                                        qaReportsByEpisode = qaReportsByEpisode + (epId to report)
+                                        report.summary
+                                    },
+                                    onFailure = { "成片质检失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "成片质检失败：${e.message}"
+                            } finally {
+                                isInspectingQa = false
+                            }
+                        }
+                    }
+                },
                 onOpenTheater = onOpenTheater
             )
         }
@@ -881,6 +938,8 @@ private fun ScriptAndAiSplitTab(
     project: DramaProject,
     episodes: List<Episode>,
     isGenerating: Boolean,
+    isContinuingNext: Boolean,
+    onContinueNext: () -> Unit,
     onGenerate: (String, Int, Int) -> Unit,
     onJumpToStoryboard: (String) -> Unit
 ) {
@@ -991,12 +1050,25 @@ private fun ScriptAndAiSplitTab(
         }
 
         item {
-            Text(
-                text = "已生成剧集 (${episodes.size})",
-                color = HuangguoColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "已生成剧集 (${episodes.size})",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                ChipButton(
+                    label = if (isContinuingNext) "续写中..." else "续写下一集",
+                    selected = episodes.isNotEmpty(),
+                    enabled = episodes.isNotEmpty() && !isContinuingNext && !isGenerating
+                ) {
+                    onContinueNext()
+                }
+            }
         }
 
         items(episodes, key = { it.id }) { ep ->
@@ -2167,6 +2239,9 @@ private fun AssembleAndPublishTab(
     onGenerateCoverPoster: (episodeId: String) -> Unit,
     onUpdateSubtitleStyle: (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     onExportJianyingZip: (episodeId: String, bgmFile: File?) -> Unit,
+    isInspectingQa: Boolean = false,
+    qaReport: EpisodeQaReport? = null,
+    onInspectQa: (episodeId: String) -> Unit = {},
     onOpenTheater: () -> Unit
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
@@ -2345,6 +2420,13 @@ private fun AssembleAndPublishTab(
                                 onStatusMessage = onStatusMessage
                             )
                         }
+                        ChipButton(
+                            label = if (isInspectingQa) "质检验收中..." else "成片质检验收",
+                            selected = qaReport?.passed == true,
+                            enabled = !isInspectingQa
+                        ) {
+                            onInspectQa(currentEp.id)
+                        }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -2463,6 +2545,61 @@ private fun AssembleAndPublishTab(
                             color = HuangguoColors.EmeraldDone,
                             fontSize = 12.sp
                         )
+                    }
+
+                    if (qaReport != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(HuangguoColors.SurfaceDark)
+                                .border(
+                                    1.dp,
+                                    if (qaReport.passed) HuangguoColors.EmeraldDone.copy(alpha = 0.5f) else Color(0xFFF59E0B).copy(alpha = 0.6f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (qaReport.passed) "质检通过" else "质检警告",
+                                    color = if (qaReport.passed) Color(0xFF042F1E) else Color(0xFF271700),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (qaReport.passed) HuangguoColors.EmeraldDone else Color(0xFFF59E0B))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                                val resText = if (qaReport.width > 0 && qaReport.height > 0) {
+                                    "${qaReport.width}x${qaReport.height}"
+                                } else {
+                                    "未知分辨率"
+                                }
+                                Text(
+                                    text = "时长 ${qaReport.durationMs}ms · $resText · ${formatQaFileSize(qaReport.fileSizeBytes)}",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                text = qaReport.summary,
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 12.sp
+                            )
+                            qaReport.issues.forEach { issue ->
+                                Text(
+                                    text = "• $issue",
+                                    color = if (qaReport.passed) HuangguoColors.TextMuted else Color(0xFFFDE68A),
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
                     }
 
                     MangoGradientButton(
@@ -2865,6 +3002,12 @@ private fun shareFileWithSystem(
     }.onFailure { err ->
         onStatusMessage("系统分享失败或暂无可用分享目标：${err.message ?: "未知错误"}")
     }
+}
+
+private fun formatQaFileSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 private val SFX_CUE_CYCLE = listOf("", "slap", "boom", "heartbeat", "shatter", "whoosh", "none")

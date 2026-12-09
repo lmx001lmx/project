@@ -57,6 +57,7 @@ import android.media.MediaMetadataRetriever
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.SrtSubtitleExporter
+import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -600,6 +601,58 @@ class DramaRepository(
         return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
     }
 
+    suspend fun generateNextEpisode(projectId: String): Result<Episode> = runSuspendCatching {
+        val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+        val previousEpisodes = dao.getProjectEpisodes(projectId)
+            .map { it.toDomain() }
+            .sortedBy { it.episodeNumber }
+        val characters = dao.getCharacters(projectId).map { it.toDomain() }
+        val scenes = dao.getScenes(projectId).map { it.toDomain() }
+        val previousLastShot = previousEpisodes.lastOrNull()?.let { lastEp ->
+            dao.getEpisodeShots(lastEp.id)
+                .map { it.toDomain() }
+                .maxByOrNull { it.shotIndex }
+        }
+        val llmCfg = configStore.getLlmConfig()
+        val continuation = scriptGenerator.generateNextEpisodeContinuation(
+            config = llmCfg,
+            project = project,
+            previousEpisodes = previousEpisodes,
+            characters = characters,
+            scenes = scenes,
+            previousLastShot = previousLastShot
+        )
+        val maxExistingNumber = previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0
+        val rawEpisodes = continuation.episodes.sortedBy { it.episodeNumber }
+        require(rawEpisodes.isNotEmpty()) { "续写失败：未生成新剧集" }
+        val normalizedEpisodes = rawEpisodes.mapIndexed { idx, ep ->
+            val epNumber = if (ep.episodeNumber <= maxExistingNumber) {
+                maxExistingNumber + idx + 1
+            } else {
+                ep.episodeNumber
+            }
+            ep.copy(
+                projectId = projectId,
+                episodeNumber = epNumber
+            )
+        }
+        val primaryNewEpisode = normalizedEpisodes.first()
+        val validEpisodeIds = normalizedEpisodes.map { it.id }.toSet()
+        val normalizedShots = continuation.shots.mapIndexed { idx, shot ->
+            shot.copy(
+                projectId = projectId,
+                episodeId = if (shot.episodeId in validEpisodeIds) shot.episodeId else primaryNewEpisode.id,
+                shotIndex = if (shot.shotIndex > 0) shot.shotIndex else idx + 1
+            )
+        }
+        dao.saveGeneratedScriptAtomic(
+            episodes = normalizedEpisodes.map { it.toEntity() },
+            shots = normalizedShots.map { it.toEntity() },
+            project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
+        )
+        primaryNewEpisode
+    }
+
     suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> = runSuspendCatching {
         withContext(Dispatchers.IO) {
             val svc = imageService ?: error("文生图服务未初始化")
@@ -938,6 +991,9 @@ class DramaRepository(
         val episodeBadgeText = "${project?.title.orEmpty().ifBlank { "黄果短剧" }} · 第${episode.episodeNumber}集"
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
             .sortedBy { it.shotIndex }
+        val charactersById = dao.getCharacters(episode.projectId)
+            .map { it.toDomain() }
+            .associateBy { it.id }
         val readyPairs = withContext(Dispatchers.IO) {
             shots.mapNotNull { shot ->
                 if (shot.status != ShotStatus.COMPLETED) return@mapNotNull null
@@ -959,6 +1015,7 @@ class DramaRepository(
                         val audioFile = shot.localAudioPath.takeIf { it.isNotBlank() }
                             ?.let(::File)
                             ?.takeIf { it.exists() && it.length() > 0L }
+                        val leadChar = shot.characterIds.firstOrNull()?.let { charactersById[it] }
                         ShotRenderSegment(
                             videoFile = videoFile,
                             audioFile = audioFile,
@@ -971,7 +1028,9 @@ class DramaRepository(
                             transitionType = shot.transitionType.ifBlank { "cut" },
                             trimStartMs = shot.trimStartMs,
                             trimEndMs = shot.trimEndMs,
-                            audioOffsetMs = shot.audioOffsetMs
+                            audioOffsetMs = shot.audioOffsetMs,
+                            speakerName = leadChar?.name.orEmpty(),
+                            speakerColorHex = leadChar?.accentColor ?: 0L
                         )
                     }
                 }
@@ -1018,6 +1077,16 @@ class DramaRepository(
         }
         outFile.absolutePath
     }
+
+    suspend fun inspectExportedEpisode(episodeId: String): Result<EpisodeQaReport> =
+        runSuspendCatching {
+            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+            val exportedPath = episode.exportedVideoPath.trim()
+            require(exportedPath.isNotBlank()) { "当前剧集尚未合成导出成片 MP4" }
+            withContext(Dispatchers.IO) {
+                VideoQualityInspector.inspectExportedEpisode(File(exportedPath))
+            }
+        }
 
     suspend fun diagnoseEpisodePacing(episodeId: String): PacingDiagnosticReport? {
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: return null
