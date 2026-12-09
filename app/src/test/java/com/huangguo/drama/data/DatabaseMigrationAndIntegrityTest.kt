@@ -806,7 +806,7 @@ class DatabaseMigrationAndIntegrityTest {
                 VideoTaskStatusResult(submission.taskId, RemoteTaskPhase.FAILED)
 
             override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
-                ConnectionTestResult(success = true, httpStatus = 200, message = "ok", latencyMs = 1L)
+                ConnectionTestResult(success = true, httpCode = 200, message = "ok", latencyMs = 1L)
         }
 
         val repo = buildRepository(customAdapter = cancellingAdapter)
