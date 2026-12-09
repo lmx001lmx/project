@@ -187,6 +187,7 @@ fun ProjectStudioScreen(
     onEnqueueBackgroundProduction: (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
+    onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -242,6 +243,7 @@ fun ProjectStudioScreen(
         modifier = modifier
             .fillMaxSize()
             .background(HuangguoColors.ObsidianBg)
+            .imePadding()
     ) {
         // Top Header
         Row(
@@ -873,6 +875,31 @@ fun ProjectStudioScreen(
                 },
                 isEstimatingCost = isEstimatingCost,
                 productionCostEstimate = productionCostByEpisode[selectedEpisodeId],
+                onRetryFailed = { epId ->
+                    val retrier = onRetryFailedShots
+                    if (retrier != null && !isBatchGenerating) {
+                        scope.launch {
+                            isBatchGenerating = true
+                            statusBanner = "正在重试本集失败分镜..."
+                            try {
+                                retrier(epId).fold(
+                                    onSuccess = { count ->
+                                        statusBanner = if (count > 0) "已重试 $count 个失败分镜" else "本集暂无需要重试的失败分镜"
+                                    },
+                                    onFailure = { err ->
+                                        statusBanner = "重试失败分镜异常：${err.message ?: "未知错误"}"
+                                    }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "重试失败分镜异常：${e.message ?: "未知错误"}"
+                            } finally {
+                                isBatchGenerating = false
+                            }
+                        }
+                    }
+                },
                 onEstimateEpisodeCost = { epId ->
                     val estimator = onEstimateEpisodeCost
                     if (estimator == null) {
@@ -1993,6 +2020,7 @@ private fun StoryboardPipelineTab(
     onAutoOptimizePacing: (episodeId: String) -> Unit,
     isEstimatingCost: Boolean = false,
     productionCostEstimate: ProductionCostEstimate? = null,
+    onRetryFailed: (episodeId: String) -> Unit = {},
     onEstimateEpisodeCost: (episodeId: String) -> Unit = {},
     isAutoProducingAll: Boolean = false,
     onAutoProduceAllEpisodes: () -> Unit = {},
@@ -2068,6 +2096,15 @@ private fun StoryboardPipelineTab(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("加镜头", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
+                }
+                val failedShotCount = remember(shots) { shots.count { it.status == ShotStatus.FAILED } }
+                if (failedShotCount > 0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ChipButton(
+                        label = if (isBatchGenerating) "重试中..." else "重试失败分镜 ($failedShotCount)",
+                        selected = true,
+                        enabled = !isBatchGenerating
+                    ) { onRetryFailed(selectedEpisodeId) }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 val defaultProvider = remember(project.defaultProviderId) {
@@ -3244,32 +3281,7 @@ private fun AssembleAndPublishTab(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(HuangguoColors.SurfaceDark)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "本地剧场预览（次要）",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ChipButton(
-                                label = if (isPublishing) "同步中..." else "同步到剧场",
-                                selected = false,
-                                enabled = readyClips.isNotEmpty() && !isPublishing
-                            ) { onPublish(currentEp.id) }
-                            ChipButton(
-                                label = "前往剧场预览",
-                                selected = false
-                            ) { onOpenTheater() }
-                        }
-                    }
+
                 }
             }
         } else {

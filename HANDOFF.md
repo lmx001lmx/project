@@ -7,7 +7,7 @@
 * **应用定位**：纯净版 **AI 短剧创作工作台**（已移除 C 端「剧场」「刷剧」Tab，启动直达工作台，聚焦剧本拆解、资产锁定、分镜生成、多轨时间轴微调、成片混剪导出与工程备份）
 * **Package / Application ID**：`com.huangguo.drama`
 * **系统支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)
-* **代码规模**：52 个主源码 `.kt` 文件、44 个单元测试/UI 冒烟测试套件（共 **315 项自动化测试**，CI 实测 `315 passed / 0 failed / 0 ignored`）
+* **代码规模**：52 个主源码 `.kt` 文件、44 个单元测试/UI 冒烟测试套件（共 **317 项自动化测试**，CI 实测 `317 passed / 0 failed / 0 ignored`）
 * **核心技术栈**：
   * **UI**：Kotlin 2.0.21 + Jetpack Compose (BOM `2024.12.01`) + Material 3 + Navigation Compose + Coil
   * **音视频与渲染引擎**：AndroidX Media3 (`1.5.1`) — `ExoPlayer`、`PlayerView`、`Transformer`（多轨混剪、动态字幕烧录、胶片调色、转场与尾卡）+ 原生 `MediaCodec`/`MediaMuxer` + `TextToSpeech` + 自定义 PCM 响度归一化/软限幅/BGM/SFX 合成器
@@ -82,7 +82,7 @@ app/src/main/java/com/huangguo/drama/
     │   ├── ProjectStudioScreen.kt        # 四合一导演工作室（剧本拆解与小说导入 / 角色场景资产与试音换装 / 分镜出片、制片预算预估与尾帧音效转场 / 多轨时间轴微调、成片混剪质检、剪映 ZIP、海报与工程备份导出）
     │   └── VisualTimelineEditor.kt       # 四轨可视化时间轴编辑器（V1 视频 / A1 配音偏移 / T1 字幕 / FX 音效与 BGM 同步滚动，支持行内入出点裁剪、音画微调与镜次调序）
     ├── models/
-    │   └── ModelHubAndProfileScreen.kt   # AI 模型引擎中心（视频/文生图/图床/TTS/口型/LLM 配置 + 容灾策略 + 全链路一键体检 + 调用监控日志）
+    │   └── ModelHubAndProfileScreen.kt   # AI 模型引擎中心（3 大清晰 Tab：视频 & 体检 / 生图 & 图床（含分辨率预设）/ 编剧·语音 & 日志，全表单支持 imePadding）
     └── theater/                          # 遗留播放组件文件（已从 MainActivity 导航移除，仅保留类定义以维持既有组件级单测兼容）
 ```
 
@@ -138,7 +138,8 @@ app/src/main/java/com/huangguo/drama/
 ## 6. 自动化测试与 CI/CD 验证
 
 * **测试命令**：`./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain`
-* **当前验证状态**：44 个测试套件共 **315 项自动化测试全部通过**（`315 passed / 0 failed / 0 ignored`），涵盖 Room 真实迁移、加密存储、工程 JSON 备份/导入与 UUID 重映射、制片成本预估、失败分镜重试、7 大视频适配器、文生图/图床、TTS/口型、编剧/拆集/续写、自动导演编排、前置体检、Media3 混剪/调色/尾卡/动态字幕/2.5D Ken Burns、BGM/SFX/响度归一化、剪映 ZIP 导出、海报生成、WorkManager 后台队列、四轨可视化时间轴、纯工作台 3-Tab 导航与生成队列 UI 测试。
+* **当前验证状态**：44 个测试套件共 **317 项自动化测试全部通过**（`317 passed / 0 failed / 0 ignored`），涵盖 Room 真实迁移、加密存储、工程 JSON 备份/导入与 UUID 重映射、制片成本预估、失败分镜重试、7 大视频适配器、文生图/图床、TTS/口型、编剧/拆集/续写、自动导演编排、前置体检、Media3 混剪/调色/尾卡/动态字幕/2.5D Ken Burns、BGM/SFX/响度归一化、剪映 ZIP 导出、海报生成、WorkManager 后台队列、四轨可视化时间轴、纯工作台 3-Tab 导航与生成队列 UI 测试。
+* **固定调试签名与自增版本**：已提交项目专属固定调试签名 `app/debug.keystore` 并接入 `app/build.gradle.kts`，同时基于 `GITHUB_RUN_NUMBER` 自动递增 `versionCode`/`versionName`，彻底解决 CI 每次随机生成签名导致真机无法覆盖升级的问题。
 * **GitHub Actions 工作流** (`.github/workflows/android-build.yml`)：每次推送 `main` 自动运行全量单测与 Debug APK 打包，产出 `huangguo-drama-debug-apk` 与 `unit-test-reports`。
 
 ---

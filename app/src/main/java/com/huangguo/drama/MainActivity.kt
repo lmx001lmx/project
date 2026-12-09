@@ -113,7 +113,7 @@ internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): Stri
 internal fun buildStudioRoute(projectId: String): String =
     "studio/${Uri.encode(projectId.trim())}"
 
-private fun WorkInfo.toQueueTaskItem(): QueueTaskItem {
+private fun WorkInfo.toQueueTaskItem(episodeTitleById: Map<String, String> = emptyMap()): QueueTaskItem {
     val epId = progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)
         ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)
         ?: tags.firstOrNull { it.startsWith("batch_ep_") || it.startsWith("auto_produce_") }
@@ -138,7 +138,7 @@ private fun WorkInfo.toQueueTaskItem(): QueueTaskItem {
     }
     return QueueTaskItem(
         id = id.toString(),
-        title = "$titlePrefix · $epId",
+        title = "$titlePrefix · ${episodeTitleById[epId] ?: "剧集 #${epId.removePrefix("ep_").take(8)}"}",
         stateLabel = stateLabel,
         progressPercent = percent,
         isRunning = isRunning
@@ -176,10 +176,13 @@ fun HuangguoRootApp(
         }.getOrElse { flowOf(emptyList()) }
     }.collectAsState(initial = emptyList())
 
-    val queueTasks = remember(batchWorkInfos) {
+    val episodeTitleById = remember(allEpisodes) {
+        allEpisodes.associate { it.id to "第${it.episodeNumber}集 ${it.title}" }
+    }
+    val queueTasks = remember(batchWorkInfos, episodeTitleById) {
         batchWorkInfos
             .sortedByDescending { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
-            .map { it.toQueueTaskItem() }
+            .map { it.toQueueTaskItem(episodeTitleById) }
     }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -479,6 +482,9 @@ fun HuangguoRootApp(
                         },
                         onExportProjectBackup = { projId ->
                             repository.exportProjectBackupJson(projId)
+                        },
+                        onRetryFailedShots = { epId ->
+                            repository.retryFailedShotsInEpisode(epId)
                         }
                     )
                 } else {
@@ -517,12 +523,8 @@ fun HuangguoRootApp(
                     onTestProvider = { cfg -> repository.testProviderConnection(cfg) },
                     onSaveLlmConfig = { cfg -> scope.launch { repository.saveLlmConfig(cfg) } },
                     onClearLogs = { scope.launch { repository.clearTaskLogs() } },
-                    onPlayDrama = { drama ->
-                        if (drama.id.isNotBlank()) navController.navigate(buildPlayerRoute(drama.id))
-                    },
-                    onResumeDrama = { drama, epNum ->
-                        if (drama.id.isNotBlank()) navController.navigate(buildPlayerRoute(drama.id, epNum))
-                    },
+                    onPlayDrama = {},
+                    onResumeDrama = { _, _ -> },
                     imageConfig = imageConfig,
                     ttsConfig = ttsConfig,
                     lipSyncConfig = lipSyncConfig,

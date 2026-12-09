@@ -1572,4 +1572,71 @@ class HuangguoUiSmokeTest {
             "项目工程备份已导出：/tmp/huangguo_backup_ctb.json（1集 · 2角色 · 1场景 · 2镜）"
         ).assertIsDisplayed()
     }
+
+    @Test
+    fun projectStudioShowsRetryFailedShotsButtonAndOmitsLegacyTheaterPreview() {
+        val project = DramaProject(
+            id = "p_retry_1",
+            title = "失败重试测试剧",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "测试重试"
+        )
+        val ep = Episode(
+            id = "ep_retry_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集 反杀",
+            synopsis = "反杀"
+        )
+        val failedShot = StoryboardShot(
+            id = "shot_fail_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "雨夜特写",
+            dialogue = "开始反击",
+            status = ShotStatus.FAILED
+        )
+        var retriedEpisodeId: String? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = listOf(ep),
+                    allShots = listOf(failedShot),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onRetryFailedShots = { epId ->
+                        retriedEpisodeId = epId
+                        Result.success(1)
+                    }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("重试失败分镜 (1)").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ep.id, retriedEpisodeId)
+        composeRule.onNodeWithText("已重试 1 个失败分镜").assertIsDisplayed()
+
+        // Switch to Assemble tab and verify legacy theater preview strip is gone
+        composeRule.onNodeWithText("合成发布").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("前往剧场预览").assertDoesNotExist()
+        composeRule.onNodeWithText("本地剧场预览（次要）").assertDoesNotExist()
+    }
 }

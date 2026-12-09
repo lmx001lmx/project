@@ -17,6 +17,8 @@ import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.VideoModelConfig
@@ -239,5 +241,48 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.onNodeWithText("AI 模型引擎中心").assertIsDisplayed()
         composeRule.onNodeWithText("追剧与历史").assertDoesNotExist()
         composeRule.onNodeWithText("历史播放归档", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun modelHubHasDedicatedImageAndHostTabAndSavesImageSize() {
+        var savedImageConfig: ImageModelConfig? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ModelHubAndProfileScreen(
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    activeDefaultProviderId = VideoProviderType.LOCAL_DEMO.id,
+                    llmConfig = LlmModelConfig(),
+                    taskLogs = emptyList(),
+                    followedDramas = emptyList(),
+                    allDramas = emptyList(),
+                    watchHistory = emptyList(),
+                    onSaveVideoConfig = {},
+                    onSetDefaultProvider = {},
+                    onTestProvider = { throw UnsupportedOperationException() },
+                    onSaveLlmConfig = {},
+                    onClearLogs = {},
+                    onPlayDrama = {},
+                    imageConfig = ImageModelConfig(providerType = ImageProviderType.LOCAL_KEYFRAME),
+                    onSaveImageConfig = { savedImageConfig = it }
+                )
+            }
+        }
+
+        // Dedicated top-level tab for image generation & image host
+        composeRule.onNodeWithText("生图 & 图床").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("分镜文生图关键帧模型 (T2I → I2V)").assertIsDisplayed()
+        composeRule.onNodeWithText("Seedream/Flux (OpenAI兼容)").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1024x1792").performScrollTo().performClick()
+        composeRule.onNodeWithText("保存文生图配置").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(ImageProviderType.OPENAI_COMPAT, savedImageConfig?.providerType)
+        assertEquals("1024x1792", savedImageConfig?.size)
+        composeRule.onNodeWithText("文生图关键帧配置已保存").assertIsDisplayed()
     }
 }

@@ -221,22 +221,29 @@ class ImageGenerationService(
 
         val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
         val size = config.size.ifBlank { "720x1280" }
-        val body = buildJsonObject {
+        fun buildOpenAiImgBody(includeRefs: Boolean): String = buildJsonObject {
             put("model", model)
             put("prompt", prompt)
             put("size", size)
             put("n", 1)
-            if (referenceImageUrls.isNotEmpty()) {
+            if (includeRefs && referenceImageUrls.isNotEmpty()) {
                 put("image", referenceImageUrls.first())
                 put("image_urls", buildJsonArray { referenceImageUrls.forEach { add(it) } })
             }
         }.toString()
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-        val resp = try {
-            support.postJson(endpoint, body, headers)
+        var resp = try {
+            support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true), headers)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+        }
+        if (!resp.isSuccessful && referenceImageUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
+            resp = try {
+                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = false), headers)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+            }
         }
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
