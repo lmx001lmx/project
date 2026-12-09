@@ -623,7 +623,7 @@ class DramaRepository(
             previousLastShot = previousLastShot
         )
         val maxExistingNumber = previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0
-        val rawEpisodes = continuation.episodes.sortedBy { it.episodeNumber }
+        val rawEpisodes = listOf(continuation.episode)
         require(rawEpisodes.isNotEmpty()) { "续写失败：未生成新剧集" }
         val normalizedEpisodes = rawEpisodes.mapIndexed { idx, ep ->
             val epNumber = if (ep.episodeNumber <= maxExistingNumber) {
