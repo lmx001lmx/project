@@ -2028,10 +2028,19 @@ private fun StoryboardPipelineTab(
                         onUpdateShotTimeline(shot.id, shot.trimStartMs, shot.trimEndMs, nextOffset)
                     }
                     if (shot.characterIds.size >= 2) {
-                        StatusPill(
-                            text = "多角色锁定(${shot.characterIds.size}人)",
-                            color = HuangguoColors.Gold
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(HuangguoColors.MangoGold.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "多角色锁定(${shot.characterIds.size}人)",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
