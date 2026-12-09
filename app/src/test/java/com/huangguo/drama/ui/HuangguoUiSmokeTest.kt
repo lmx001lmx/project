@@ -70,6 +70,14 @@ class HuangguoUiSmokeTest {
             .onFirst()
             .performScrollToNode(hasText(text, substring = substring))
         composeRule.waitForIdle()
+        try {
+            composeRule.onAllNodesWithText(text, substring = substring)
+                .onFirst()
+                .performScrollTo()
+            composeRule.waitForIdle()
+        } catch (_: Throwable) {
+            // Best-effort secondary scroll for tall LazyColumn items
+        }
     }
 
     @Test
@@ -547,6 +555,7 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("合成发布").performClick()
             scrollLazyListToText("BGM音量(人声闪避)")
             composeRule.onNodeWithText("BGM音量(人声闪避)").assertIsDisplayed()
+            scrollLazyListToText("轻柔 20%")
             composeRule.onNodeWithText("轻柔 20%").assertIsDisplayed()
             composeRule.onNodeWithText("标准 30%").assertIsDisplayed()
             composeRule.onNodeWithText("浓郁 45%").assertIsDisplayed()
@@ -651,6 +660,7 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("合成发布").performClick()
             scrollLazyListToText("内置情绪 BGM（免版权）")
             composeRule.onNodeWithText("内置情绪 BGM（免版权）").assertIsDisplayed()
+            scrollLazyListToText("悬疑紧张")
             composeRule.onNodeWithText("悬疑紧张").performClick()
             composeRule.waitForIdle()
             assertEquals(ep.id to BgmMoodPreset.TENSE_SUSPENSE, bgmRequest)

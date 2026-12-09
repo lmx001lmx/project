@@ -2,7 +2,10 @@ package com.huangguo.drama.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -137,21 +140,21 @@ class WorkbenchPureModeAndQueueTest {
         assertTrue(workbenchClicked)
 
         // Verify quick project shortcut
-        composeRule.onAllNodes(hasScrollToNodeAction())
-            .filterToOne(hasAnyDescendant(hasText("逆袭天尊")))
+        composeRule.onAllNodes(hasScrollToIndexAction())
+            .onFirst()
             .performScrollToNode(hasText("逆袭天尊"))
-        composeRule.onNodeWithText("逆袭天尊").performClick()
+        composeRule.onNodeWithText("逆袭天尊").performScrollTo().performClick()
         assertEquals("proj_q1", openedProjectId)
 
         // Filter logs to 失败 only
-        composeRule.onAllNodes(hasScrollToNodeAction())
-            .filterToOne(hasAnyDescendant(hasText("失败")))
+        composeRule.onAllNodes(hasScrollToIndexAction())
+            .onFirst()
             .performScrollToNode(hasText("失败"))
-        composeRule.onNodeWithText("失败").performClick()
+        composeRule.onNodeWithText("失败").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onAllNodes(hasScrollToNodeAction())
-            .filterToOne(hasAnyDescendant(hasText("触发限流，请稍后重试")))
+        composeRule.onAllNodes(hasScrollToIndexAction())
+            .onFirst()
             .performScrollToNode(hasText("触发限流，请稍后重试"))
         composeRule.onNodeWithText("触发限流，请稍后重试").assertIsDisplayed()
         composeRule.onNodeWithText("分镜1云端任务提交成功").assertDoesNotExist()
