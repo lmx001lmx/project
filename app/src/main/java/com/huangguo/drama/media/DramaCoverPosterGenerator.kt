@@ -39,7 +39,7 @@ object DramaCoverPosterGenerator {
             posterBitmap = bitmap
             val canvas = Canvas(bitmap)
 
-            val decodedBackdrop = decodeBackdropSafely(backdropImageFile)
+            val decodedBackdrop = decodeBackdropSafely(backdropImageFile, width, height)
             backdropBitmap = decodedBackdrop
 
             if (decodedBackdrop != null) {
@@ -70,12 +70,39 @@ object DramaCoverPosterGenerator {
         }
     }
 
-    private fun decodeBackdropSafely(backdropImageFile: File?): Bitmap? {
-        if (backdropImageFile == null || !backdropImageFile.exists() || !backdropImageFile.isFile || backdropImageFile.length() <= 0L) {
+    private fun decodeBackdropSafely(
+        backdropImageFile: File?,
+        reqWidth: Int,
+        reqHeight: Int
+    ): Bitmap? {
+        if (backdropImageFile == null || !backdropImageFile.exists() || !backdropImageFile.isFile || !backdropImageFile.canRead() || backdropImageFile.length() <= 0L) {
             return null
         }
         val decoded = runCatching {
-            BitmapFactory.decodeFile(backdropImageFile.absolutePath)
+            val boundsOpts = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(backdropImageFile.absolutePath, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return@runCatching null
+            }
+
+            val targetW = reqWidth.coerceAtLeast(1)
+            val targetH = reqHeight.coerceAtLeast(1)
+            var inSampleSize = 1
+            if (boundsOpts.outHeight > targetH || boundsOpts.outWidth > targetW) {
+                val halfHeight = boundsOpts.outHeight / 2
+                val halfWidth = boundsOpts.outWidth / 2
+                while (halfHeight / inSampleSize >= targetH && halfWidth / inSampleSize >= targetW) {
+                    inSampleSize *= 2
+                }
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(backdropImageFile.absolutePath, decodeOpts)
         }.getOrNull()
         return if (decoded != null && decoded.width > 0 && decoded.height > 0) {
             decoded
@@ -299,12 +326,18 @@ object DramaCoverPosterGenerator {
             textSize = 34f * scale
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+        val maxLeftRight = (width * 0.62f).coerceAtLeast(marginX + padH * 2f + 1f)
         val leftTextWidth = leftTextPaint.measureText(leftLabel)
         val leftRect = RectF(
             marginX,
             topY,
-            (marginX + leftTextWidth + padH * 2f).coerceAtMost(width * 0.62f),
+            (marginX + leftTextWidth + padH * 2f).coerceIn(marginX + 1f, maxLeftRight),
             topY + badgeHeight
+        )
+        val safeLeftLabel = ellipsizeSingleLine(
+            text = leftLabel,
+            paint = leftTextPaint,
+            maxWidth = (leftRect.width() - padH * 2f).coerceAtLeast(1f)
         )
         val goldFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -329,7 +362,7 @@ object DramaCoverPosterGenerator {
 
         val leftFm = leftTextPaint.fontMetrics
         val leftBaseline = leftRect.centerY() - (leftFm.ascent + leftFm.descent) * 0.5f
-        canvas.drawText(leftLabel, leftRect.left + padH, leftBaseline, leftTextPaint)
+        canvas.drawText(safeLeftLabel, leftRect.left + padH, leftBaseline, leftTextPaint)
 
         // Top-right badge: "AI短剧 · 9:16"
         val rightLabel = "AI短剧 · 9:16"
@@ -521,9 +554,10 @@ object DramaCoverPosterGenerator {
         val titleBlockBottom = dividerY - 26f * scale
         val titleBlockTop = titleBlockBottom - titleLines.size * titleLineHeight
 
+        val safeGradientBottom = maxOf(titleBlockBottom, titleBlockTop + 1f)
         titleFillPaint.shader = LinearGradient(
             0f, titleBlockTop,
-            0f, titleBlockBottom,
+            0f, safeGradientBottom,
             intArrayOf(
                 Color.rgb(255, 248, 200),
                 Color.rgb(255, 211, 66),
@@ -565,7 +599,10 @@ object DramaCoverPosterGenerator {
                 break
             }
 
-            val count = paint.breakText(remaining, true, maxWidth, null).coerceAtLeast(1)
+            val count = adjustSurrogateBoundary(
+                text = remaining,
+                rawCount = paint.breakText(remaining, true, maxWidth, null).coerceIn(1, remaining.length)
+            )
             lines += remaining.substring(0, count).trimEnd()
             start = cleaned.length - remaining.length + count
         }
@@ -577,8 +614,20 @@ object DramaCoverPosterGenerator {
         val ellipsis = "…"
         val ellipsisWidth = paint.measureText(ellipsis)
         val availWidth = (maxWidth - ellipsisWidth).coerceAtLeast(1f)
-        val count = paint.breakText(text, true, availWidth, null).coerceAtLeast(1)
+        val count = adjustSurrogateBoundary(
+            text = text,
+            rawCount = paint.breakText(text, true, availWidth, null).coerceIn(1, text.length)
+        )
         return text.substring(0, count).trimEnd() + ellipsis
+    }
+
+    private fun adjustSurrogateBoundary(text: String, rawCount: Int): Int {
+        if (rawCount <= 0 || rawCount >= text.length) return rawCount.coerceIn(0, text.length)
+        return if (Character.isHighSurrogate(text[rawCount - 1])) {
+            if (rawCount > 1) rawCount - 1 else (rawCount + 1).coerceAtMost(text.length)
+        } else {
+            rawCount
+        }
     }
 
     private fun writePngAtomically(bitmap: Bitmap, outputFile: File) {

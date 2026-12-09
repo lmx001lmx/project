@@ -3,6 +3,7 @@ package com.huangguo.drama.media
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -39,17 +40,18 @@ object VideoQualityInspector {
         minBytes: Long = 16L,
         minDurationMs: Long = 800L
     ): VideoQualityReport {
-        if (!videoFile.exists() || !videoFile.isFile) {
+        if (!videoFile.exists() || !videoFile.isFile || !videoFile.canRead()) {
             return VideoQualityReport(
                 passed = false,
                 reason = "视频文件不存在或不是有效文件"
             )
         }
+        val effectiveMinBytes = minBytes.coerceAtLeast(1L)
         val fileBytes = videoFile.length()
-        if (fileBytes < minBytes) {
+        if (fileBytes < effectiveMinBytes) {
             return VideoQualityReport(
                 passed = false,
-                reason = "视频文件体积过小（${fileBytes} 字节，需至少 ${minBytes} 字节）"
+                reason = "视频文件体积过小（${fileBytes} 字节，需至少 ${effectiveMinBytes} 字节）"
             )
         }
 
@@ -75,7 +77,7 @@ object VideoQualityInspector {
 
             val framesLuma = mutableListOf<DoubleArray>()
             for (ratio in SAMPLE_RATIOS) {
-                val timeUs = (durationMs * ratio).toLong().coerceIn(0L, durationMs) * 1000L
+                val timeUs = (durationMs * ratio).toLong().coerceIn(0L, minOf(durationMs, Long.MAX_VALUE / 1000L)) * 1000L
                 val rawFrame = retriever.getFrameAtTime(
                     timeUs,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC
@@ -140,6 +142,8 @@ object VideoQualityInspector {
                     motionDelta = motionDelta
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             VideoQualityReport(
                 passed = true,
@@ -154,7 +158,7 @@ object VideoQualityInspector {
         videoFile: File,
         expectedMinDurationMs: Long = 1000L
     ): EpisodeQaReport {
-        if (!videoFile.exists() || !videoFile.isFile) {
+        if (!videoFile.exists() || !videoFile.isFile || !videoFile.canRead()) {
             val issue = "成片文件不存在或不是有效文件"
             return EpisodeQaReport(
                 passed = false,
@@ -218,7 +222,9 @@ object VideoQualityInspector {
             if (durationMs == 0L && width == 0 && height == 0) {
                 metadataUnavailable = true
             }
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             metadataUnavailable = true
         } finally {
             runCatching { retriever.release() }

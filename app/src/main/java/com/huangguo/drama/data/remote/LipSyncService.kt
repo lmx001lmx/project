@@ -3,7 +3,9 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -114,9 +116,15 @@ class LipSyncService(
         if (!submitResp.isSuccessful) {
             throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
         }
+        val submitJson = submitResp.parsedJson
+            ?: throw AdapterException(
+                submitResp.code,
+                "fal.ai LatentSync 返回空响应或非合法 JSON: ${submitResp.body.take(200)}",
+                submitResp.body
+            )
 
         val immediateVideoUrl = JsonPathExtractor.firstNonBlank(
-            submitResp.parsedJson,
+            submitJson,
             "video.url",
             "data.video.url",
             "output.video.url"
@@ -149,12 +157,19 @@ class LipSyncService(
 
         val attempts = maxAttempts.coerceAtLeast(1)
         for (attempt in 0 until attempts) {
+            currentCoroutineContext().ensureActive()
             val pollResp = support.get(statusUrl, headers)
             if (!pollResp.isSuccessful) {
                 throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
             }
+            val pollJson = pollResp.parsedJson
+                ?: throw AdapterException(
+                    pollResp.code,
+                    "fal.ai LatentSync 状态查询返回空响应或非合法 JSON: ${pollResp.body.take(200)}",
+                    pollResp.body
+                )
             val status = JsonPathExtractor.firstNonBlank(
-                pollResp.parsedJson,
+                pollJson,
                 "status",
                 "data.status"
             ).trim().uppercase()
@@ -193,8 +208,14 @@ class LipSyncService(
                     if (!resultResp.isSuccessful) {
                         throw AdapterException(resultResp.code, support.extractErrorMessage(resultResp), resultResp.body)
                     }
+                    val resultJson = resultResp.parsedJson
+                        ?: throw AdapterException(
+                            resultResp.code,
+                            "fal.ai LatentSync 结果查询返回空响应或非合法 JSON: ${resultResp.body.take(200)}",
+                            resultResp.body
+                        )
                     val resultVideoUrl = JsonPathExtractor.firstNonBlank(
-                        resultResp.parsedJson,
+                        resultJson,
                         "video.url",
                         "data.video.url",
                         "output.video.url"
@@ -260,7 +281,13 @@ class LipSyncService(
         if (!submitResp.isSuccessful) {
             throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
         }
-        val code = JsonPathExtractor.extractString(submitResp.parsedJson, "code").toIntOrNull() ?: 0
+        val submitJson = submitResp.parsedJson
+            ?: throw AdapterException(
+                submitResp.code,
+                "可灵对口型返回空响应或非合法 JSON: ${submitResp.body.take(200)}",
+                submitResp.body
+            )
+        val code = JsonPathExtractor.extractString(submitJson, "code").toIntOrNull() ?: 0
         if (code != 0) {
             val msg = JsonPathExtractor.extractString(submitResp.parsedJson, "message")
                 .ifBlank { "可灵对口型错误码 $code" }
@@ -274,11 +301,18 @@ class LipSyncService(
         val pollUrl = "$endpoint/$taskId"
         val attempts = maxAttempts.coerceAtLeast(1)
         for (attempt in 0 until attempts) {
+            currentCoroutineContext().ensureActive()
             val pollResp = support.get(pollUrl, headers)
             if (!pollResp.isSuccessful) {
                 throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
             }
-            val pollCode = JsonPathExtractor.extractString(pollResp.parsedJson, "code").toIntOrNull() ?: 0
+            val pollJson = pollResp.parsedJson
+                ?: throw AdapterException(
+                    pollResp.code,
+                    "可灵对口型状态查询返回空响应或非合法 JSON: ${pollResp.body.take(200)}",
+                    pollResp.body
+                )
+            val pollCode = JsonPathExtractor.extractString(pollJson, "code").toIntOrNull() ?: 0
             if (pollCode != 0) {
                 val errMsg = JsonPathExtractor.extractString(pollResp.parsedJson, "message")
                     .ifBlank { "可灵对口型轮询错误码 $pollCode" }
@@ -353,9 +387,15 @@ class LipSyncService(
         if (!submitResp.isSuccessful) {
             throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
         }
+        val submitJson = submitResp.parsedJson
+            ?: throw AdapterException(
+                submitResp.code,
+                "MuseTalk 接口返回空响应或非合法 JSON: ${submitResp.body.take(200)}",
+                submitResp.body
+            )
 
         val immediateUrl = JsonPathExtractor.firstNonBlank(
-            submitResp.parsedJson,
+            submitJson,
             "video_url",
             "data.video_url",
             "output.video_url"
@@ -377,12 +417,19 @@ class LipSyncService(
         val pollUrl = "$endpoint/$taskId"
         val attempts = maxAttempts.coerceAtLeast(1)
         for (attempt in 0 until attempts) {
+            currentCoroutineContext().ensureActive()
             val pollResp = support.get(pollUrl, headers)
             if (!pollResp.isSuccessful) {
                 throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
             }
+            val pollJson = pollResp.parsedJson
+                ?: throw AdapterException(
+                    pollResp.code,
+                    "MuseTalk 状态查询返回空响应或非合法 JSON: ${pollResp.body.take(200)}",
+                    pollResp.body
+                )
             val status = JsonPathExtractor.firstNonBlank(
-                pollResp.parsedJson,
+                pollJson,
                 "status",
                 "data.status",
                 "task_status",
@@ -446,12 +493,15 @@ class LipSyncService(
     }
 
     private suspend fun downloadVideo(videoUrl: String, shotId: String): File = withContext(Dispatchers.IO) {
+        val parsedUrl = videoUrl.trim().toHttpUrlOrNull()
+            ?: throw AdapterException(200, "对口型返回的视频地址无效: $videoUrl")
         if (!outputDir.exists()) {
             outputDir.mkdirs()
         }
-        val targetFile = File(outputDir, "lipsync_${shotId}.mp4")
-        val tmpFile = File(outputDir, "lipsync_${shotId}_${System.currentTimeMillis()}.tmp")
-        val request = Request.Builder().url(videoUrl).get().build()
+        val safeShotId = shotId.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shot" }
+        val targetFile = File(outputDir, "lipsync_${safeShotId}.mp4")
+        val tmpFile = File(outputDir, "lipsync_${safeShotId}_${System.currentTimeMillis()}.tmp")
+        val request = Request.Builder().url(parsedUrl).get().build()
         try {
             support.executeCancellable(request) { response ->
                 if (!response.isSuccessful) {

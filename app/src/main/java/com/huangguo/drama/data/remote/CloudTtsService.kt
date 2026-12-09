@@ -253,6 +253,9 @@ class CloudTtsService(
                                 runCatching { created.stop() }
                                 runCatching { created.shutdown() }
                             }
+                        } catch (ce: CancellationException) {
+                            shutdownOnce()
+                            throw ce
                         } catch (e: Exception) {
                             finish(false)
                         }
@@ -539,6 +542,11 @@ class CloudTtsService(
                 if (looksLikeJson) {
                     val rawText = rawBytes.toString(Charsets.UTF_8)
                     val parsed = JsonPathExtractor.parseOrNull(rawText)
+                        ?: throw AdapterException(
+                            httpCode = response.code,
+                            message = "CosyVoice TTS 返回非合法 JSON: ${rawText.take(240)}",
+                            rawBody = rawText
+                        )
                     val resolvedUrl = JsonPathExtractor.firstNonBlank(
                         parsed,
                         "output.audio.url",
@@ -607,6 +615,15 @@ class CloudTtsService(
             }
             val body = response.body
                 ?: throw AdapterException(response.code, "TTS 响应体为空")
+            val contentType = response.header("Content-Type").orEmpty()
+            if (contentType.contains("json", ignoreCase = true)) {
+                val errBody = body.string()
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "TTS 返回 JSON 错误而非音频流: ${errBody.take(240)}",
+                    rawBody = errBody
+                )
+            }
             writeAudioAtomically(outputBaseName, extension) { tmpFile ->
                 FileOutputStream(tmpFile).use { fos ->
                     body.byteStream().use { input ->
@@ -711,8 +728,9 @@ class CloudTtsService(
             audioDir.mkdirs()
         }
         val durationMs = estimateDurationMs(cleanedText)
-        val outFile = File(audioDir, "$outputBaseName.wav")
-        writePcm16MonoWav(outFile, durationMs)
+        val outFile = writeAudioAtomically(outputBaseName, "wav") { tmpFile ->
+            writePcm16MonoWav(tmpFile, durationMs)
+        }
         TtsSynthesisResult(
             audioFile = outFile,
             durationMs = durationMs,

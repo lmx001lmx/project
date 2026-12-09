@@ -52,6 +52,7 @@ import com.huangguo.drama.media.BuiltInSfxSynthesizer
 import com.huangguo.drama.media.DramaCoverPosterGenerator
 import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
+import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.FrameExtractorHelper
 import com.huangguo.drama.media.JianyingDraftExporter
 import android.media.MediaMetadataRetriever
@@ -62,6 +63,7 @@ import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -244,7 +246,7 @@ class DramaRepository(
             genre = genre,
             logline = logline.ifBlank { "高能反转竖屏微短剧" },
             visualStyle = visualStyle.ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16" },
-            defaultProviderId = providerId,
+            defaultProviderId = providerId.trim().ifBlank { VideoProviderType.LOCAL_DEMO.id },
             coverColorStart = palette.first,
             coverColorEnd = palette.second
         )
@@ -267,12 +269,19 @@ class DramaRepository(
     }
 
     suspend fun deleteProject(projectId: String) {
+        if (projectId.isBlank()) return
         val projectEpisodes = dao.getProjectEpisodes(projectId)
         val projectShots = dao.getProjectShots(projectId)
         val projectTakes = dao.getProjectTakes(projectId)
         val projectScenes = dao.getScenes(projectId)
-        val publishedDramaId = "user_drama_$projectId"
-        val publishedEpisodes = dao.getTheaterEpisodesByDrama(publishedDramaId)
+        val projectCharacters = dao.getCharacters(projectId)
+        val linkedDramaIds = buildList {
+            add("user_drama_$projectId")
+            dao.getTheaterDramasBySourceProject(projectId).forEach { add(it.id) }
+        }.distinct()
+        val publishedEpisodes = linkedDramaIds.flatMap { dramaId ->
+            dao.getTheaterEpisodesByDrama(dramaId)
+        }
 
         val pathsToDelete = buildSet {
             projectShots.forEach { shot ->
@@ -286,6 +295,10 @@ class DramaRepository(
             projectScenes.forEach { scene ->
                 if (scene.localImagePath.isNotBlank()) add(scene.localImagePath)
             }
+            projectCharacters.forEach { character ->
+                if (character.voiceReferencePath.startsWith("/")) add(character.voiceReferencePath)
+                if (character.referenceImageUrl.startsWith("/")) add(character.referenceImageUrl)
+            }
             projectEpisodes.forEach { ep ->
                 if (ep.exportedVideoPath.isNotBlank()) add(ep.exportedVideoPath)
             }
@@ -294,7 +307,40 @@ class DramaRepository(
             }
         }
 
-        dao.deleteProjectCascade(projectId, publishedDramaId)
+        dao.deleteProjectCascadeAll(projectId, linkedDramaIds)
+
+        if (pathsToDelete.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                pathsToDelete.forEach { path -> runCatching { File(path).delete() } }
+            }
+            _readyVideoUris.update { it - pathsToDelete }
+        }
+    }
+
+    suspend fun deleteEpisode(episodeId: String) {
+        if (episodeId.isBlank()) return
+        val episode = dao.getEpisode(episodeId) ?: return
+        val episodeShots = dao.getEpisodeShots(episodeId)
+        val episodeTakes = episodeShots.flatMap { dao.getShotTakes(it.id) }
+        val publishedTheaterEpId = "te_user_$episodeId"
+        val publishedTheaterEp = dao.getTheaterEpisode(publishedTheaterEpId)
+
+        val pathsToDelete = buildSet {
+            if (episode.exportedVideoPath.isNotBlank()) add(episode.exportedVideoPath)
+            episodeShots.forEach { shot ->
+                listOf(shot.localVideoPath, shot.keyframeLocalPath, shot.localAudioPath, shot.lipSyncedVideoPath)
+                    .filter { it.isNotBlank() }
+                    .forEach { add(it) }
+            }
+            episodeTakes.forEach { take ->
+                if (take.localVideoPath.isNotBlank()) add(take.localVideoPath)
+            }
+            if (publishedTheaterEp != null && publishedTheaterEp.videoUri.startsWith("/")) {
+                add(publishedTheaterEp.videoUri)
+            }
+        }
+
+        dao.deleteEpisodeCascade(episodeId, publishedTheaterEpId)
 
         if (pathsToDelete.isNotEmpty()) {
             withContext(Dispatchers.IO) {
@@ -309,7 +355,20 @@ class DramaRepository(
     }
 
     suspend fun deleteCharacter(characterId: String) {
+        if (characterId.isBlank()) return
+        val character = dao.getCharacter(characterId)
         dao.deleteCharacter(characterId)
+        val pathsToDelete = buildSet {
+            if (character != null) {
+                if (character.voiceReferencePath.startsWith("/")) add(character.voiceReferencePath)
+                if (character.referenceImageUrl.startsWith("/")) add(character.referenceImageUrl)
+            }
+        }
+        if (pathsToDelete.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                pathsToDelete.forEach { path -> runCatching { File(path).delete() } }
+            }
+        }
     }
 
     suspend fun updateCharacterOutfitState(
@@ -386,6 +445,7 @@ class DramaRepository(
     }
 
     suspend fun deleteScene(sceneId: String) {
+        if (sceneId.isBlank()) return
         val scene = dao.getScene(sceneId)
         dao.deleteSceneCascade(sceneId)
         val localPath = scene?.localImagePath.orEmpty()
@@ -475,6 +535,7 @@ class DramaRepository(
     }
 
     suspend fun deleteShot(shotId: String) {
+        if (shotId.isBlank()) return
         val shot = dao.getShot(shotId)
         val takes = dao.getShotTakes(shotId)
         val pathsToDelete = buildSet {
@@ -806,21 +867,11 @@ class DramaRepository(
     }
 
     suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> = runSuspendCatching {
+        require(characterId.isNotBlank()) { "角色 ID 不能为空" }
         withContext(Dispatchers.IO) {
             val svc = imageService ?: error("文生图服务未初始化")
-            val allProjects = dao.observeProjects().first()
-            var foundCharacter: CharacterAsset? = null
-            var foundProject: DramaProject? = null
-            for (projEntity in allProjects) {
-                val matched = dao.getCharacters(projEntity.id).firstOrNull { it.id == characterId }
-                if (matched != null) {
-                    foundCharacter = matched.toDomain()
-                    foundProject = projEntity.toDomain()
-                    break
-                }
-            }
-            val character = foundCharacter ?: error("未找到角色")
-            val project = foundProject ?: dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
+            val character = dao.getCharacter(characterId)?.toDomain() ?: error("未找到角色")
+            val project = dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
             val imgCfg = configStore.getImageConfig()
             val res = svc.generateCharacterPortrait(
                 config = imgCfg,
@@ -928,16 +979,8 @@ class DramaRepository(
         characterId: String,
         sampleLine: String = ""
     ): Result<File> = runSuspendCatching {
-        val allProjects = dao.observeProjects().first()
-        var foundCharacter: CharacterAsset? = null
-        for (projEntity in allProjects) {
-            val matched = dao.getCharacters(projEntity.id).firstOrNull { it.id == characterId }
-            if (matched != null) {
-                foundCharacter = matched.toDomain()
-                break
-            }
-        }
-        val character = foundCharacter ?: error("未找到角色")
+        require(characterId.isNotBlank()) { "角色 ID 不能为空" }
+        val character = dao.getCharacter(characterId)?.toDomain() ?: error("未找到角色")
         val line = sampleLine.trim().ifBlank {
             "我是${character.name.ifBlank { "主角" }}，这一局，该由我来改写规则了。"
         }
@@ -1255,14 +1298,20 @@ class DramaRepository(
         )
     }
 
-    suspend fun generateShotVideo(shotId: String, forceNewSubmit: Boolean = false): Result<StoryboardShot> =
-        coordinator.generateShot(shotId, forceNewSubmit)
+    suspend fun generateShotVideo(shotId: String, forceNewSubmit: Boolean = false): Result<StoryboardShot> {
+        if (shotId.isBlank()) {
+            return Result.failure(IllegalArgumentException("分镜 ID 不能为空"))
+        }
+        return coordinator.generateShot(shotId, forceNewSubmit)
+    }
 
     suspend fun generateAllShotsInEpisode(episodeId: String): Pair<Int, Int> {
+        if (episodeId.isBlank()) return 0 to 0
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
         var ok = 0
         var fail = 0
         for (shot in shots) {
+            currentCoroutineContext().ensureActive()
             val alreadyCompleted = shot.status == ShotStatus.COMPLETED &&
                 withContext(Dispatchers.IO) { resolveShotVideoFile(shot) != null }
             if (alreadyCompleted) {
@@ -1270,6 +1319,8 @@ class DramaRepository(
                 continue
             }
             val res = coordinator.generateShot(shot.id)
+            val err = res.exceptionOrNull()
+            if (err is CancellationException) throw err
             if (res.isSuccess) ok++ else fail++
         }
         return ok to fail
@@ -1281,8 +1332,12 @@ class DramaRepository(
         burnSubtitles: Boolean = true,
         bgmFile: File? = null,
         bgmVolume: Float = 0.25f,
+        includeCliffhangerEndCard: Boolean = false,
+        filmColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = runSuspendCatching {
+        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+        val safeBgmVolume = if (bgmVolume.isNaN()) 0.25f else bgmVolume.coerceIn(0f, 1f)
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
         val project = dao.getProject(episode.projectId)?.toDomain()
         val episodeBadgeText = "${project?.title.orEmpty().ifBlank { "黄果短剧" }} · 第${episode.episodeNumber}集"
@@ -1336,13 +1391,15 @@ class DramaRepository(
                     outputFile = outFile,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
-                    bgmVolume = bgmVolume,
+                    bgmVolume = safeBgmVolume,
                     episodeBadgeText = episodeBadgeText,
                     normalizeResolution = true,
                     hookBannerText = episode.hookEnding.trim(),
                     subtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId),
                     respectVerticalSafeArea = true,
                     coldOpenTitleText = if (episode.episodeNumber == 1) project?.title?.trim().orEmpty() else "",
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade,
                     onProgress = onProgress
                 )
             } else {
@@ -1355,7 +1412,7 @@ class DramaRepository(
                 error("成片导出失败：输出视频文件为空")
             }
         } catch (t: Throwable) {
-            withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO + NonCancellable) {
                 runCatching { if (outFile.exists()) outFile.delete() }
             }
             throw t
@@ -1571,6 +1628,7 @@ class DramaRepository(
         }
 
     suspend fun toggleFollowDrama(dramaId: String, currentlyFollowed: Boolean) {
+        if (dramaId.isBlank()) return
         dao.updateDramaFollow(dramaId, !currentlyFollowed)
     }
 
@@ -1602,7 +1660,10 @@ class DramaRepository(
     }
 
     suspend fun recordWatchHistory(dramaId: String, episodeNumber: Int) {
-        dao.upsertWatchHistory(WatchHistoryEntity(dramaId, episodeNumber, System.currentTimeMillis()))
+        if (dramaId.isBlank()) return
+        dao.upsertWatchHistory(
+            WatchHistoryEntity(dramaId, episodeNumber.coerceAtLeast(1), System.currentTimeMillis())
+        )
     }
 
     suspend fun forkDramaIntoWorkbench(drama: TheaterDramaItem, episodes: List<TheaterEpisodeItem>): DramaProject {

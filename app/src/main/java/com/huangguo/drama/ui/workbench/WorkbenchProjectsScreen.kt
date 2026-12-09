@@ -260,6 +260,7 @@ fun WorkbenchProjectsScreen(
                                     draftGenre = tpl.genre
                                     draftLogline = tpl.logline
                                     draftStyle = tpl.style
+                                    draftProviderId = activeDefaultProviderId
                                     showCreateDialog = true
                                 }
                                 .padding(12.dp)

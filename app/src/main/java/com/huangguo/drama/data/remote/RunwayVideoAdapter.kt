@@ -50,7 +50,9 @@ class RunwayVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "id", "task_id")
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "Runway 返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val taskId = JsonPathExtractor.firstNonBlank(parsed, "id", "task_id")
         if (taskId.isBlank()) {
             throw AdapterException(resp.code, "Runway 返回缺少任务 id", resp.body)
         }
@@ -72,19 +74,26 @@ class RunwayVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").trim().uppercase()
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "Runway 状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val status = JsonPathExtractor.extractString(parsed, "status").trim().uppercase()
         if (status.isBlank()) {
             throw AdapterException(resp.code, "Runway 状态查询返回缺少 status", resp.body)
         }
-        val videoUrl = JsonPathExtractor.firstNonBlank(resp.parsedJson, "output[0]", "output.url")
+        val videoUrl = JsonPathExtractor.firstNonBlank(parsed, "output[0]", "output.url").trim()
         return when (status) {
-            "SUCCEEDED" -> VideoTaskStatusResult(
-                taskId = submission.taskId,
-                phase = RemoteTaskPhase.SUCCEEDED,
-                progressPercent = 100,
-                videoUrl = videoUrl,
-                rawResponse = resp.body
-            )
+            "SUCCEEDED" -> {
+                if (videoUrl.isBlank()) {
+                    throw AdapterException(resp.code, "Runway 渲染完成但未返回视频下载地址", resp.body)
+                }
+                VideoTaskStatusResult(
+                    taskId = submission.taskId,
+                    phase = RemoteTaskPhase.SUCCEEDED,
+                    progressPercent = 100,
+                    videoUrl = videoUrl,
+                    rawResponse = resp.body
+                )
+            }
 
             "FAILED", "CANCELLED", "CANCELED" -> VideoTaskStatusResult(
                 taskId = submission.taskId,

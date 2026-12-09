@@ -23,8 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -197,7 +199,13 @@ class VideoGenerationCoordinator(
             val uploader = imageHostUploader ?: return null
             val localFile = resolveExistingLocalFile(trimmed) ?: return null
             if (!hostConfigLoaded) {
-                cachedHostConfig = runCatching { configStore.getImageHostConfig() }.getOrNull()
+                cachedHostConfig = try {
+                    configStore.getImageHostConfig()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
                 hostConfigLoaded = true
             }
             val hostCfg = cachedHostConfig ?: return null
@@ -358,6 +366,7 @@ class VideoGenerationCoordinator(
                 val maxAttempts = config.maxPollAttempts.coerceAtLeast(1)
                 var attempt = 0
                 while (attempt < maxAttempts) {
+                    coroutineContext.ensureActive()
                     attempt++
                     val pollResult = adapter.pollStatus(config, submission)
                     when (pollResult.phase) {
@@ -497,9 +506,12 @@ class VideoGenerationCoordinator(
     }
 
     private suspend fun downloadMp4ToLocal(url: String, shotId: String): File = withContext(Dispatchers.IO) {
+        val parsedUrl = url.trim().toHttpUrlOrNull()
+            ?: throw AdapterException(200, "视频下载地址无效: $url")
         if (!shotsDir.exists()) shotsDir.mkdirs()
-        val dest = File(shotsDir, "shot_${shotId}_${System.currentTimeMillis()}.mp4")
-        val req = Request.Builder().url(url).get().build()
+        val safeShotId = shotId.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shot" }
+        val dest = File(shotsDir, "shot_${safeShotId}_${System.currentTimeMillis()}.mp4")
+        val req = Request.Builder().url(parsedUrl).get().build()
         val call = downloadClient.newCall(req)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) {

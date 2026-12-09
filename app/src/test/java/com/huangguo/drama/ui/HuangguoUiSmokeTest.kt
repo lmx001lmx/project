@@ -37,6 +37,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeQaReport
+import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.isValidHttpUrl
 import com.huangguo.drama.ui.theater.TheaterScreen
@@ -1318,5 +1319,106 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("胶片调色：暖金豪门").assertIsDisplayed()
         composeRule.onNodeWithText("胶片调色已切换：暖金豪门").assertIsDisplayed()
+    }
+
+    @Test
+    fun projectStudioAssemblePassesEndCardAndFilmColorGradeOptions() {
+        val tempClip = File.createTempFile("smoke_opt_clip_", ".mp4").apply {
+            writeBytes(ByteArray(32) { 7 })
+        }
+        try {
+            val project = DramaProject(
+                id = "p_asm_opts",
+                title = "高级合成选项透传测试",
+                genre = DramaGenre.ANCIENT_MYSTERY,
+                logline = "悬疑反转"
+            )
+            val ep = Episode(
+                id = "ep_asm_opts_1",
+                projectId = project.id,
+                episodeNumber = 1,
+                title = "第1集 暗夜迷踪",
+                synopsis = "暴雨夜悬疑开场"
+            )
+            val shot = StoryboardShot(
+                id = "shot_asm_opts_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "霓虹雨巷特写",
+                dialogue = "真相就在门后。",
+                status = ShotStatus.COMPLETED,
+                localVideoPath = tempClip.absolutePath
+            )
+            var legacyAssembleCalled = false
+            var capturedEpisodeId: String? = null
+            var capturedBurnSubtitles: Boolean? = null
+            var capturedBgmFile: File? = null
+            var capturedBgmVolume: Float? = null
+            var capturedIncludeEndCard: Boolean? = null
+            var capturedColorGrade: FilmColorGrade? = null
+
+            composeRule.setContent {
+                HuangguoTheme {
+                    ProjectStudioScreen(
+                        project = project,
+                        characters = emptyList(),
+                        episodes = listOf(ep),
+                        allShots = listOf(shot),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        onBack = {},
+                        onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                        onSaveCharacter = {},
+                        onDeleteCharacter = {},
+                        onSaveShot = {},
+                        onDeleteShot = {},
+                        onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                        onBatchGenerateEpisode = { 0 to 0 },
+                        onAssembleEpisode = { _, _, _, _ ->
+                            legacyAssembleCalled = true
+                            Result.failure(UnsupportedOperationException())
+                        },
+                        onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onAssembleEpisodeWithOptions = { epId, burnSubtitles, bgmFile, bgmVolume, includeEndCard, colorGrade ->
+                            capturedEpisodeId = epId
+                            capturedBurnSubtitles = burnSubtitles
+                            capturedBgmFile = bgmFile
+                            capturedBgmVolume = bgmVolume
+                            capturedIncludeEndCard = includeEndCard
+                            capturedColorGrade = colorGrade
+                            Result.success("/tmp/out_opts.mp4")
+                        }
+                    )
+                }
+            }
+
+            composeRule.onNodeWithText("合成发布").performClick()
+            composeRule.onNodeWithText("片尾悬念尾卡：开").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("片尾悬念尾卡：关").assertIsDisplayed()
+
+            composeRule.onNodeWithText("胶片调色：自然原片").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("胶片调色：暖金豪门").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("胶片调色：冷青悬疑").assertIsDisplayed()
+
+            composeRule.onNodeWithText("轻柔 20%").performClick()
+            composeRule.onNodeWithText("合成导出 MP4").performClick()
+            composeRule.waitForIdle()
+
+            assertFalse(legacyAssembleCalled)
+            assertEquals(ep.id, capturedEpisodeId)
+            assertEquals(true, capturedBurnSubtitles)
+            assertEquals(null, capturedBgmFile)
+            assertEquals(0.20f, capturedBgmVolume ?: 0f, 0.001f)
+            assertEquals(false, capturedIncludeEndCard)
+            assertEquals(FilmColorGrade.COLD_NOIR, capturedColorGrade)
+        } finally {
+            tempClip.delete()
+        }
     }
 }

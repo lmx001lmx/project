@@ -48,12 +48,14 @@ class MiniMaxHailuoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val statusCode = JsonPathExtractor.extractString(resp.parsedJson, "base_resp.status_code").toIntOrNull() ?: 0
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "海螺返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val statusCode = JsonPathExtractor.extractString(parsed, "base_resp.status_code").toIntOrNull() ?: 0
         if (statusCode != 0) {
-            val msg = JsonPathExtractor.extractString(resp.parsedJson, "base_resp.status_msg")
+            val msg = JsonPathExtractor.extractString(parsed, "base_resp.status_msg")
             throw AdapterException(resp.code, msg.ifBlank { "海螺错误码 $statusCode" }, resp.body)
         }
-        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "task_id", "data.task_id")
+        val taskId = JsonPathExtractor.firstNonBlank(parsed, "task_id", "data.task_id")
         if (taskId.isBlank()) {
             throw AdapterException(resp.code, "海螺返回缺少 task_id", resp.body)
         }
@@ -76,18 +78,20 @@ class MiniMaxHailuoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val statusCode = JsonPathExtractor.extractString(resp.parsedJson, "base_resp.status_code").toIntOrNull() ?: 0
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "海螺状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val statusCode = JsonPathExtractor.extractString(parsed, "base_resp.status_code").toIntOrNull() ?: 0
         if (statusCode != 0) {
-            val msg = JsonPathExtractor.extractString(resp.parsedJson, "base_resp.status_msg")
+            val msg = JsonPathExtractor.extractString(parsed, "base_resp.status_msg")
             throw AdapterException(resp.code, msg.ifBlank { "海螺错误码 $statusCode" }, resp.body)
         }
 
-        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").trim().lowercase()
+        val status = JsonPathExtractor.extractString(parsed, "status").trim().lowercase()
         if (status.isBlank()) {
             throw AdapterException(resp.code, "海螺状态查询返回缺少 status", resp.body)
         }
-        var videoUrl = JsonPathExtractor.firstNonBlank(resp.parsedJson, "video_url", "file.download_url")
-        val fileId = JsonPathExtractor.extractString(resp.parsedJson, "file_id")
+        var videoUrl = JsonPathExtractor.firstNonBlank(parsed, "video_url", "file.download_url").trim()
+        val fileId = JsonPathExtractor.extractString(parsed, "file_id").trim()
 
         return when (status) {
             "success", "completed", "succeeded" -> {
@@ -99,12 +103,18 @@ class MiniMaxHailuoAdapter(
                     if (!fileResp.isSuccessful) {
                         throw AdapterException(fileResp.code, support.extractErrorMessage(fileResp), fileResp.body)
                     }
+                    val fileParsed = fileResp.parsedJson
+                        ?: throw AdapterException(
+                            fileResp.code,
+                            "海螺文件查询返回空响应或非合法 JSON: ${fileResp.body.take(200)}",
+                            fileResp.body
+                        )
                     val fileStatusCode = JsonPathExtractor.extractString(
-                        fileResp.parsedJson,
+                        fileParsed,
                         "base_resp.status_code"
                     ).toIntOrNull() ?: 0
                     if (fileStatusCode != 0) {
-                        val fileErr = JsonPathExtractor.extractString(fileResp.parsedJson, "base_resp.status_msg")
+                        val fileErr = JsonPathExtractor.extractString(fileParsed, "base_resp.status_msg")
                         throw AdapterException(
                             fileResp.code,
                             fileErr.ifBlank { "海螺文件查询错误码 $fileStatusCode" },
@@ -112,10 +122,13 @@ class MiniMaxHailuoAdapter(
                         )
                     }
                     videoUrl = JsonPathExtractor.firstNonBlank(
-                        fileResp.parsedJson,
+                        fileParsed,
                         "file.download_url",
                         "download_url"
-                    )
+                    ).trim()
+                }
+                if (videoUrl.isBlank()) {
+                    throw AdapterException(resp.code, "海螺渲染完成但未返回视频下载地址", resp.body)
                 }
                 VideoTaskStatusResult(
                     taskId = submission.taskId,

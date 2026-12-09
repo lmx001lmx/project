@@ -103,12 +103,14 @@ class KlingVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val code = JsonPathExtractor.extractString(resp.parsedJson, "code").toIntOrNull() ?: 0
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "可灵返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val code = JsonPathExtractor.extractString(parsed, "code").toIntOrNull() ?: 0
         if (code != 0) {
-            val msg = JsonPathExtractor.extractString(resp.parsedJson, "message").ifBlank { "可灵错误码 $code" }
+            val msg = JsonPathExtractor.extractString(parsed, "message").ifBlank { "可灵错误码 $code" }
             throw AdapterException(resp.code, msg, resp.body)
         }
-        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "data.task_id", "task_id")
+        val taskId = JsonPathExtractor.firstNonBlank(parsed, "data.task_id", "task_id")
         if (taskId.isBlank()) {
             throw AdapterException(resp.code, "可灵返回缺少 data.task_id", resp.body)
         }
@@ -130,13 +132,15 @@ class KlingVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val code = JsonPathExtractor.extractString(resp.parsedJson, "code").toIntOrNull() ?: 0
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "可灵状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val code = JsonPathExtractor.extractString(parsed, "code").toIntOrNull() ?: 0
         if (code != 0) {
-            val msg = JsonPathExtractor.extractString(resp.parsedJson, "message").ifBlank { "可灵错误码 $code" }
+            val msg = JsonPathExtractor.extractString(parsed, "message").ifBlank { "可灵错误码 $code" }
             throw AdapterException(resp.code, msg, resp.body)
         }
         val status = JsonPathExtractor.firstNonBlank(
-            resp.parsedJson,
+            parsed,
             "data.task_status",
             "task_status"
         ).trim().lowercase()
@@ -144,18 +148,23 @@ class KlingVideoAdapter(
             throw AdapterException(resp.code, "可灵状态查询返回缺少 data.task_status", resp.body)
         }
         val videoUrl = JsonPathExtractor.firstNonBlank(
-            resp.parsedJson,
+            parsed,
             "data.task_result.videos[0].url",
             "task_result.videos[0].url"
-        )
+        ).trim()
         return when (status) {
-            "succeed", "succeeded", "completed" -> VideoTaskStatusResult(
-                taskId = submission.taskId,
-                phase = RemoteTaskPhase.SUCCEEDED,
-                progressPercent = 100,
-                videoUrl = videoUrl,
-                rawResponse = resp.body
-            )
+            "succeed", "succeeded", "completed" -> {
+                if (videoUrl.isBlank()) {
+                    throw AdapterException(resp.code, "可灵视频渲染完成但未返回视频下载地址", resp.body)
+                }
+                VideoTaskStatusResult(
+                    taskId = submission.taskId,
+                    phase = RemoteTaskPhase.SUCCEEDED,
+                    progressPercent = 100,
+                    videoUrl = videoUrl,
+                    rawResponse = resp.body
+                )
+            }
 
             "failed", "error", "canceled", "cancelled" -> VideoTaskStatusResult(
                 taskId = submission.taskId,

@@ -18,6 +18,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -95,6 +96,9 @@ class EpisodeVideoAssembler(private val context: Context) {
                         handler.removeCallbacks(progressPoller)
                         runCatching { transformer.removeListener(listener) }
                         try {
+                            check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
+                                "视频拼接输出文件缺失或为空: ${workingOutputFile.absolutePath}"
+                            }
                             if (outputFile.exists()) {
                                 outputFile.delete()
                             }
@@ -104,6 +108,10 @@ class EpisodeVideoAssembler(private val context: Context) {
                             }
                             onProgress(100)
                             if (cont.isActive) cont.resume(outputFile)
+                        } catch (e: CancellationException) {
+                            cleanupWorkingOutput()
+                            if (cont.isActive) cont.cancel(e)
+                            throw e
                         } catch (e: Exception) {
                             cleanupWorkingOutput()
                             if (cont.isActive) cont.resumeWithException(e)
@@ -211,8 +219,11 @@ class EpisodeVideoAssembler(private val context: Context) {
     internal fun sanitizeDisplayName(rawName: String): String {
         val strippedExt = rawName.trim().removeSuffix(".mp4").removeSuffix(".MP4")
         val cleaned = strippedExt
-            .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
-            .trim('_')
+            .replace("..", "_")
+            .replace(Regex("[\\x00-\\x1F\\\\/:*?\"<>|\\s]+"), "_")
+            .trim('.', '_')
+            .take(120)
+            .trim('.', '_')
         return cleaned.ifBlank { "Huangguo_${System.currentTimeMillis()}" }
     }
 

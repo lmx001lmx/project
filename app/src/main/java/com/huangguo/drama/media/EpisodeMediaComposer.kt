@@ -36,6 +36,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.huangguo.drama.domain.model.SubtitleStylePreset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -225,9 +226,8 @@ class EpisodeMediaComposer(private val context: Context) {
                         val sfxCue = SfxCueType.fromId(segment.sfxCue)
                         val generatedSfxFile = if (sfxCue != SfxCueType.NONE) {
                             val rawSfxFile = File(gapDir, "sfx_${index}_${sfxCue.id}_${System.nanoTime()}.wav")
-                            BuiltInSfxSynthesizer.generateSfxWav(sfxCue, rawSfxFile)?.also {
-                                generatedGapFiles += it
-                            }
+                            generatedGapFiles += rawSfxFile
+                            BuiltInSfxSynthesizer.generateSfxWav(sfxCue, rawSfxFile)
                         } else {
                             null
                         }
@@ -236,39 +236,33 @@ class EpisodeMediaComposer(private val context: Context) {
                             hasReadableAudio && audio != null -> {
                                 val normalizedAudio = if (audio.extension.equals("wav", ignoreCase = true)) {
                                     val normFile = File(gapDir, "norm_${index}_${System.nanoTime()}.wav")
+                                    generatedGapFiles += normFile
                                     WavLoudnessNormalizer.normalizeWavRms(
                                         inputWav = audio,
                                         outputWav = normFile
-                                    ).also { result ->
-                                        if (result != audio) {
-                                            generatedGapFiles += result
-                                        }
-                                    }
+                                    )
                                 } else {
                                     audio
                                 }
                                 val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && normalizedAudio.extension.equals("wav", ignoreCase = true)) {
                                     val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
+                                    generatedGapFiles += offsetFile
                                     applyAudioOffsetToWav(
                                         inputWav = normalizedAudio,
                                         outputWav = offsetFile,
                                         offsetMs = segment.audioOffsetMs
-                                    ).also { result ->
-                                        if (result != normalizedAudio) {
-                                            generatedGapFiles += result
-                                        }
-                                    }
+                                    )
                                 } else {
                                     normalizedAudio
                                 }
                                 if (generatedSfxFile != null && offsetAdjustedAudio.extension.equals("wav", ignoreCase = true)) {
                                     val mixedFile = File(gapDir, "sfx_mix_${index}_${System.nanoTime()}.wav")
+                                    generatedGapFiles += mixedFile
                                     BuiltInSfxSynthesizer.mixSfxIntoWav(
                                         baseWav = offsetAdjustedAudio,
                                         sfxWav = generatedSfxFile,
                                         outputFile = mixedFile
                                     )
-                                    generatedGapFiles += mixedFile
                                     mixedFile
                                 } else {
                                     offsetAdjustedAudio
@@ -304,8 +298,8 @@ class EpisodeMediaComposer(private val context: Context) {
                             if (videoDurMs > audioDurMs + 80L) {
                                 val gapMs = videoDurMs - audioDurMs
                                 val gapFile = File(gapDir, "gap_${index}_tail_${System.nanoTime()}.wav")
-                                writeSilenceWav(gapFile, gapMs)
                                 generatedGapFiles += gapFile
+                                writeSilenceWav(gapFile, gapMs)
                                 audioItems += EditedMediaItem.Builder(
                                     MediaItem.fromUri(Uri.fromFile(gapFile))
                                 )
@@ -314,8 +308,8 @@ class EpisodeMediaComposer(private val context: Context) {
                             }
                         } else {
                             val gapFile = File(gapDir, "gap_${index}_full_${System.nanoTime()}.wav")
-                            writeSilenceWav(gapFile, videoDurMs)
                             generatedGapFiles += gapFile
+                            writeSilenceWav(gapFile, videoDurMs)
                             audioItems += EditedMediaItem.Builder(
                                 MediaItem.fromUri(Uri.fromFile(gapFile))
                             )
@@ -665,6 +659,9 @@ class EpisodeMediaComposer(private val context: Context) {
                         if (!settled.compareAndSet(false, true)) return
                         finalizeOnMain(deleteWorkingOutput = false)
                         try {
+                            check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
+                                "视频合成输出文件缺失或为空: ${workingOutputFile.absolutePath}"
+                            }
                             if (outputFile.exists()) {
                                 outputFile.delete()
                             }
@@ -674,6 +671,10 @@ class EpisodeMediaComposer(private val context: Context) {
                             }
                             onProgress(100)
                             if (cont.isActive) cont.resume(outputFile)
+                        } catch (e: CancellationException) {
+                            runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                            if (cont.isActive) cont.cancel(e)
+                            throw e
                         } catch (e: Exception) {
                             runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                             if (cont.isActive) cont.resumeWithException(e)
@@ -756,6 +757,8 @@ class EpisodeMediaComposer(private val context: Context) {
                 displayWidth = displayWidth,
                 hasVideo = hasVideo
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             MediaProbeInfo(durationMs = fallbackMs, displayWidth = 0, hasVideo = null)
         } finally {

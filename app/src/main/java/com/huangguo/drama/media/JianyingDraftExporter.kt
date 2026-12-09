@@ -38,7 +38,9 @@ class JianyingDraftExporter {
 
         val orderedShots = shots.sortedBy { it.shotIndex }
         val draftId = UUID.randomUUID().toString().uppercase()
-        val draftName = "${project.title}_第${episode.episodeNumber}集_${episode.title}"
+        val safeProjectTitle = project.title.replace(Regex("[\\r\\n\\t]+"), " ").trim().ifBlank { "未命名短剧" }
+        val safeEpisodeTitle = episode.title.replace(Regex("[\\r\\n\\t]+"), " ").trim().ifBlank { "第${episode.episodeNumber}集" }
+        val draftName = "${safeProjectTitle}_第${episode.episodeNumber}集_${safeEpisodeTitle}"
         val nowUs = System.currentTimeMillis() * 1000L
         val (canvasWidth, canvasHeight) = resolveCanvasSize(project.aspectRatio)
         val subtitlePreset = SubtitleStylePreset.fromId(episode.subtitleStyleId)
@@ -62,11 +64,13 @@ class JianyingDraftExporter {
 
         orderedShots.forEachIndexed { index, shot ->
             val baseShotKey = sanitizePathToken(shot.id, fallback = "shot_${index + 1}")
-            val uniqueShotKey = if (usedShotKeys.add(baseShotKey)) {
-                baseShotKey
-            } else {
-                "${baseShotKey}_${index + 1}".also { usedShotKeys.add(it) }
+            var candidateKey = baseShotKey
+            var suffix = index + 1
+            while (!usedShotKeys.add(candidateKey)) {
+                candidateKey = "${baseShotKey}_$suffix"
+                suffix++
             }
+            val uniqueShotKey = candidateKey
 
             val rawShotDurationMs = maxOf(
                 shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
@@ -200,7 +204,7 @@ class JianyingDraftExporter {
             timelineCursorUs += effectiveShotDurationUs
         }
 
-        if (bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.length() > 0L) {
+        if (timelineCursorUs > 0L && bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L) {
             val bgmExt = sanitizeExtension(bgmFile.extension, fallback = "wav")
             val bgmFileName = "bgm_track.$bgmExt"
             val destBgm = File(mediaDir, bgmFileName)
@@ -480,7 +484,9 @@ class JianyingDraftExporter {
     }
 
     private fun writeTextAtomically(target: File, content: String) {
-        val tempFile = File(target.parentFile, ".${target.name}.${System.nanoTime()}.tmp")
+        val parent = target.parentFile ?: File(".")
+        parent.mkdirs()
+        val tempFile = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
         try {
             tempFile.writeText(content, Charsets.UTF_8)
             if (target.exists()) {
@@ -500,6 +506,8 @@ class JianyingDraftExporter {
         val cleaned = raw.trim()
             .replace("..", "_")
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trim('.', '_')
+            .take(64)
             .trim('.', '_')
         return cleaned.ifBlank { fallback }
     }

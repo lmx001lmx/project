@@ -163,6 +163,7 @@ fun ProjectStudioScreen(
     onExportEpisodeSrt: suspend (String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置SRT导出")) },
     onAutoProduceEpisodeWithOptions: (suspend (episodeId: String, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary>)? = null,
     onAssembleEpisodeWithBgmVolume: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, onProgress: (Int) -> Unit) -> Result<String>)? = null,
+    onAssembleEpisodeWithOptions: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, filmColorGrade: FilmColorGrade) -> Result<String>)? = null,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置内置情绪BGM")) },
     onUpdateCharacterOutfitState: suspend (characterId: String, outfitState: String) -> Unit = { _, _ -> },
@@ -908,7 +909,7 @@ fun ProjectStudioScreen(
                 isPublishing = isPublishing,
                 mergeProgress = mergeProgress,
                 onPreviewSequence = { paths -> previewClipFiles = paths },
-                onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume ->
+                onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, filmColorGrade ->
                     if (!isAssembling) {
                         scope.launch {
                             isAssembling = true
@@ -917,10 +918,23 @@ fun ProjectStudioScreen(
                                 val progressCb: (Int) -> Unit = { pct ->
                                     scope.launch { mergeProgress = pct }
                                 }
-                                val res = if (onAssembleEpisodeWithBgmVolume != null) {
-                                    onAssembleEpisodeWithBgmVolume(epId, burnSubtitles, bgmFile, bgmVolume, progressCb)
-                                } else {
-                                    onAssembleEpisode(epId, burnSubtitles, bgmFile, progressCb)
+                                val res = when {
+                                    onAssembleEpisodeWithOptions != null -> {
+                                        onAssembleEpisodeWithOptions(
+                                            epId,
+                                            burnSubtitles,
+                                            bgmFile,
+                                            bgmVolume,
+                                            includeCliffhangerEndCard,
+                                            filmColorGrade
+                                        )
+                                    }
+                                    onAssembleEpisodeWithBgmVolume != null -> {
+                                        onAssembleEpisodeWithBgmVolume(epId, burnSubtitles, bgmFile, bgmVolume, progressCb)
+                                    }
+                                    else -> {
+                                        onAssembleEpisode(epId, burnSubtitles, bgmFile, progressCb)
+                                    }
                                 }
                                 statusBanner = res.fold(
                                     onSuccess = { "单集多轨 MP4（音画+字幕）已合成并保存到 Movies/HuangguoDrama！" },
@@ -2601,7 +2615,14 @@ private fun AssembleAndPublishTab(
     lastJianyingZipFile: File?,
     onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File>,
     onStatusMessage: (String) -> Unit,
-    onAssemble: (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float) -> Unit,
+    onAssemble: (
+        episodeId: String,
+        burnSubtitles: Boolean,
+        bgmFile: File?,
+        bgmVolume: Float,
+        includeCliffhangerEndCard: Boolean,
+        filmColorGrade: FilmColorGrade
+    ) -> Unit,
     onExportSrt: (episodeId: String) -> Unit,
     onExportJianying: (episodeId: String) -> Unit,
     onPublish: (episodeId: String) -> Unit,
@@ -2648,7 +2669,13 @@ private fun AssembleAndPublishTab(
                     if (copied != null) {
                         selectedBgmFile = copied
                         selectedBgmPreset = null
+                    } else {
+                        onStatusMessage("读取本地 BGM 失败")
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onStatusMessage("读取本地 BGM 失败：${e.message}")
                 } finally {
                     isCopyingBgm = false
                 }
@@ -2925,7 +2952,14 @@ private fun AssembleAndPublishTab(
                                 .background(Color(0xFF281E06))
                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                                 .clickable(enabled = readyClips.isNotEmpty() && !isMerging) {
-                                    onAssemble(currentEp.id, burnSubtitles, selectedBgmFile, bgmVolume)
+                                    onAssemble(
+                                        currentEp.id,
+                                        burnSubtitles,
+                                        selectedBgmFile,
+                                        bgmVolume,
+                                        enableSuspenseEndCard,
+                                        selectedColorGrade
+                                    )
                                 }
                                 .padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.Center,

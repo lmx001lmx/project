@@ -284,6 +284,8 @@ class LocalDramaVideoSynthesizer {
             )
 
             check(muxerStarted) { "本地视频合成失败：编码器未输出有效视频轨" }
+            outputMuxer.stop()
+            muxerStarted = false
             completedSuccessfully = true
         } finally {
             bitmap?.let { bmp ->
@@ -556,6 +558,7 @@ class LocalDramaVideoSynthesizer {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                ?.takeIf { it.width > 0 && it.height > 0 }
         }.getOrNull()
     }
 

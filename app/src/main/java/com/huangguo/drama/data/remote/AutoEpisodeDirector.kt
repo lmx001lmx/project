@@ -220,7 +220,13 @@ class AutoEpisodeDirector {
                     false to (e.message ?: "视频帧级质检异常")
                 }
             }
-            return if (isVideoValid(path)) true to "" else false to ""
+            return try {
+                if (isVideoValid(path)) true to "" else false to ""
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                false to (e.message ?: "视频校验异常")
+            }
         }
 
         val totalSteps = orderedShots.size * 3 + 1
@@ -325,9 +331,8 @@ class AutoEpisodeDirector {
                     val retryAttempt = safeCall { generateVideo(currentShot.id, true) }
                     val retryShot = retryAttempt.getOrNull()
                     val retryVideoPath = retryShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
-                    val retryPassed = retryShot != null && evaluateVideo(retryVideoPath).first
-                    if (retryPassed) {
-                        currentShot = retryShot!!
+                    if (retryShot != null && evaluateVideo(retryVideoPath).first) {
+                        currentShot = retryShot
                         videosSucceeded++
                         prevShotHasValidVideo = true
                         shotVideoReady = true

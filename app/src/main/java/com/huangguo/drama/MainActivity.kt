@@ -406,6 +406,17 @@ fun HuangguoRootApp(
                                 onProgress = onProgress
                             )
                         },
+                        onAssembleEpisodeWithOptions = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, filmColorGrade ->
+                            repository.assembleEpisodeVideo(
+                                episodeId = epId,
+                                exportToGallery = true,
+                                burnSubtitles = burnSubtitles,
+                                bgmFile = bgmFile,
+                                bgmVolume = bgmVolume,
+                                includeCliffhangerEndCard = includeCliffhangerEndCard,
+                                filmColorGrade = filmColorGrade
+                            )
+                        },
                         onReorderShot = { epId, shotId, moveUp ->
                             repository.reorderShot(epId, shotId, moveUp)
                         },

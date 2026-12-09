@@ -15,6 +15,7 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -35,6 +36,7 @@ class SecureConfigStore(
         ignoreUnknownKeys = true
         encodeDefaults = true
         coerceInputValues = true
+        isLenient = true
     }
 ) {
     private val appContext: Context = context.applicationContext ?: context
@@ -80,9 +82,9 @@ class SecureConfigStore(
     }
 
     val activeProviderIdFlow: Flow<String> = safeDataFlow.map { prefs ->
-        val raw = prefs[activeProviderIdKey]
-        if (raw != null && VideoProviderType.entries.any { it.id == raw }) {
-            raw
+        val normalized = prefs[activeProviderIdKey]?.trim().orEmpty()
+        if (normalized.isNotEmpty() && VideoProviderType.entries.any { it.id == normalized }) {
+            normalized
         } else {
             VideoProviderType.LOCAL_DEMO.id
         }
@@ -91,8 +93,10 @@ class SecureConfigStore(
     suspend fun getVideoConfigs(): List<VideoModelConfig> = videoConfigsFlow.first()
 
     suspend fun getProviderConfig(providerId: String): VideoModelConfig {
+        val normalized = providerId.trim()
         val all = getVideoConfigs()
-        return all.firstOrNull { it.providerType.id == providerId }
+        return all.firstOrNull { it.providerType.id == normalized }
+            ?: all.firstOrNull { it.providerType == VideoProviderType.LOCAL_DEMO }
             ?: VideoModelConfig(providerType = VideoProviderType.LOCAL_DEMO)
     }
 
@@ -110,7 +114,8 @@ class SecureConfigStore(
     }
 
     suspend fun setActiveDefaultProvider(providerId: String) {
-        val validId = VideoProviderType.entries.firstOrNull { it.id == providerId }?.id
+        val normalized = providerId.trim()
+        val validId = VideoProviderType.entries.firstOrNull { it.id == normalized }?.id
             ?: VideoProviderType.LOCAL_DEMO.id
         appContext.modelConfigDataStore.edit { prefs ->
             prefs[activeProviderIdKey] = validId
@@ -166,28 +171,36 @@ class SecureConfigStore(
         val stored = if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching {
-                val decoded = cipher.decrypt(raw)
-                if (decoded.isBlank()) {
+            try {
+                val decoded = cipher.decrypt(raw).trim()
+                if (decoded.isEmpty()) {
                     emptyList()
                 } else {
                     json.decodeFromString<List<VideoModelConfig>>(decoded)
                 }
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
         return mergeWithDefaults(stored)
     }
 
     private inline fun <reified T> decodeOrDefault(raw: String?, default: T): T {
         if (raw.isNullOrBlank()) return default
-        return runCatching {
-            val decoded = cipher.decrypt(raw)
-            if (decoded.isBlank()) {
+        return try {
+            val decoded = cipher.decrypt(raw).trim()
+            if (decoded.isEmpty()) {
                 default
             } else {
                 json.decodeFromString<T>(decoded)
             }
-        }.getOrDefault(default)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            default
+        }
     }
 
     private fun mergeWithDefaults(stored: List<VideoModelConfig>): List<VideoModelConfig> {

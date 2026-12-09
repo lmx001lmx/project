@@ -12,11 +12,34 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TheaterEpisodeItem
 
+data class SeedDataBundle(
+    val project: DramaProject,
+    val characters: List<CharacterAsset>,
+    val episodes: List<Episode>,
+    val shots: List<StoryboardShot>,
+    val dramas: List<TheaterDramaItem>,
+    val theaterEpisodes: List<TheaterEpisodeItem>
+)
+
 object SeedDataFactory {
 
     suspend fun seedIfEmpty(dao: DramaDao, cacheDirPath: String) {
         if (dao.countTheaterDramas() > 0 && dao.countTheaterEpisodes() > 0) return
-        val normalizedCacheDir = cacheDirPath.trimEnd('/')
+        val bundle = createSeedBundle(cacheDirPath)
+        dao.seedInitialDataAtomic(
+            project = bundle.project.toEntity(),
+            characters = bundle.characters.map { it.toEntity() },
+            episodes = bundle.episodes.map { it.toEntity() },
+            shots = bundle.shots.map { it.toEntity() },
+            dramas = bundle.dramas.map { it.toEntity() },
+            theaterEpisodes = bundle.theaterEpisodes.map { it.toEntity() }
+        )
+    }
+
+    fun createSeedBundle(cacheDirPath: String): SeedDataBundle {
+        val normalizedCacheDir = cacheDirPath.trim().trimEnd('/')
+        fun mediaUri(fileName: String): String =
+            if (normalizedCacheDir.isBlank()) fileName else "$normalizedCacheDir/$fileName"
 
         val starterProjectId = "proj_cyber_son_in_law"
         val starterProject = DramaProject(
@@ -242,7 +265,7 @@ object SeedDataFactory {
                 episodeNumber = 1,
                 title = "第1集 · 暴雨退婚夜",
                 synopsis = "「这张婚约今日作废！」话音未落，全城黑金算力灯塔瞬间为林渊点亮。",
-                videoUri = "$normalizedCacheDir/drama_cyber_1_ep1.mp4",
+                videoUri = mediaUri("drama_cyber_1_ep1.mp4"),
                 durationMs = 6000L,
                 likesCount = 184200,
                 modelLabel = "Seedance 2.0 · 9:16",
@@ -259,7 +282,7 @@ object SeedDataFactory {
                 episodeNumber = 2,
                 title = "第2集 · 接管天穹大厦",
                 synopsis = "十二辆黑金浮空车同步列队，顾倾城终于看清了男主腕表上的绝密徽章。",
-                videoUri = "$normalizedCacheDir/drama_cyber_1_ep2.mp4",
+                videoUri = mediaUri("drama_cyber_1_ep2.mp4"),
                 durationMs = 6000L,
                 likesCount = 142900,
                 modelLabel = "Seedance 2.0 · 9:16",
@@ -275,7 +298,7 @@ object SeedDataFactory {
                 episodeNumber = 3,
                 title = "第3集 · 生死赌约曝光",
                 synopsis = "董事局大屏揭开三年前真相，原来林渊才是当年救下顾氏集团的幕后之人。",
-                videoUri = "$normalizedCacheDir/drama_cyber_1_ep3.mp4",
+                videoUri = mediaUri("drama_cyber_1_ep3.mp4"),
                 durationMs = 6000L,
                 likesCount = 119500,
                 modelLabel = "Seedance 2.0 · 9:16",
@@ -290,7 +313,7 @@ object SeedDataFactory {
                 episodeNumber = 1,
                 title = "第1集 · 民政局门口捡个总裁",
                 synopsis = "「今天之内必须领证，报酬一百万。」沈念安没料到面前这个程序员能听见她全部心声。",
-                videoUri = "$normalizedCacheDir/drama_boss_2_ep1.mp4",
+                videoUri = mediaUri("drama_boss_2_ep1.mp4"),
                 durationMs = 6000L,
                 likesCount = 96400,
                 modelLabel = "可灵 Kling v2 · 9:16",
@@ -305,7 +328,7 @@ object SeedDataFactory {
                 episodeNumber = 2,
                 title = "第2集 · 家宴反杀前任",
                 synopsis = "前男友带新欢上门羞辱，总裁直接挽住男主手臂：「介绍一下，我合法丈夫。」",
-                videoUri = "$normalizedCacheDir/drama_boss_2_ep2.mp4",
+                videoUri = mediaUri("drama_boss_2_ep2.mp4"),
                 durationMs = 6000L,
                 likesCount = 87300,
                 modelLabel = "可灵 Kling v2 · 9:16",
@@ -319,7 +342,7 @@ object SeedDataFactory {
                 episodeNumber = 1,
                 title = "第1集 · 笔落惊风雨",
                 synopsis = "异兽破城之际，少年指尖金墨凌空落笔，百丈烛龙自画卷腾空而出！",
-                videoUri = "$normalizedCacheDir/drama_comic_3_ep1.mp4",
+                videoUri = mediaUri("drama_comic_3_ep1.mp4"),
                 durationMs = 6000L,
                 likesCount = 132000,
                 modelLabel = "海螺 Hailuo · AI漫剧",
@@ -334,7 +357,7 @@ object SeedDataFactory {
                 episodeNumber = 1,
                 title = "第1集 · 酉时红灯谜案",
                 synopsis = "朱雀大街万盏灯笼同时熄灭，只有一顶无人抬的红轿逆风停在县衙门前。",
-                videoUri = "$normalizedCacheDir/drama_ancient_4_ep1.mp4",
+                videoUri = mediaUri("drama_ancient_4_ep1.mp4"),
                 durationMs = 6000L,
                 likesCount = 74200,
                 modelLabel = "通义万相 2.1 · 9:16",
@@ -348,7 +371,7 @@ object SeedDataFactory {
                 episodeNumber = 1,
                 title = "第1集 · 倒计时72小时",
                 synopsis = "红色预警响彻全球穹顶，林默打开离线终端，倒计时开始跳动。",
-                videoUri = "$normalizedCacheDir/drama_scifi_5_ep1.mp4",
+                videoUri = mediaUri("drama_scifi_5_ep1.mp4"),
                 durationMs = 6000L,
                 likesCount = 61800,
                 modelLabel = "Runway Gen-4 · 9:16",
@@ -362,7 +385,7 @@ object SeedDataFactory {
                 episodeNumber = 1,
                 title = "第1集 · 手机里的亿元剧组",
                 synopsis = "被剧组踢出当天，他打开黄果短剧工作台，十分钟搓出爆款先导片。",
-                videoUri = "$normalizedCacheDir/drama_director_6_ep1.mp4",
+                videoUri = mediaUri("drama_director_6_ep1.mp4"),
                 durationMs = 6000L,
                 likesCount = 55300,
                 modelLabel = "Seedance + 可灵",
@@ -372,13 +395,13 @@ object SeedDataFactory {
             )
         )
 
-        dao.seedInitialDataAtomic(
-            project = starterProject.toEntity(),
-            characters = listOf(charHero.toEntity(), charHeroine.toEntity()),
-            episodes = listOf(ep1.toEntity(), ep2.toEntity()),
-            shots = shots.map { it.toEntity() },
-            dramas = dramas.map { it.toEntity() },
-            theaterEpisodes = sampleEpisodes.map { it.toEntity() }
+        return SeedDataBundle(
+            project = starterProject,
+            characters = listOf(charHero, charHeroine),
+            episodes = listOf(ep1, ep2),
+            shots = shots,
+            dramas = dramas,
+            theaterEpisodes = sampleEpisodes
         )
     }
 }

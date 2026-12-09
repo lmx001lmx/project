@@ -227,6 +227,9 @@ interface DramaDao {
     @Query("SELECT * FROM character_assets WHERE projectId = :projectId")
     suspend fun getCharacters(projectId: String): List<CharacterAssetEntity>
 
+    @Query("SELECT * FROM character_assets WHERE id = :characterId")
+    suspend fun getCharacter(characterId: String): CharacterAssetEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCharacter(character: CharacterAssetEntity)
 
@@ -286,6 +289,9 @@ interface DramaDao {
     @Query("DELETE FROM shot_takes WHERE shotId = :shotId")
     suspend fun deleteTakesByShot(shotId: String)
 
+    @Query("DELETE FROM shot_takes WHERE shotId IN (SELECT id FROM storyboard_shots WHERE episodeId = :episodeId)")
+    suspend fun deleteTakesByEpisode(episodeId: String)
+
     @Query("DELETE FROM shot_takes WHERE projectId = :projectId")
     suspend fun deleteTakesByProject(projectId: String)
 
@@ -304,6 +310,9 @@ interface DramaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisodes(episodes: List<EpisodeEntity>)
+
+    @Query("DELETE FROM episodes WHERE id = :episodeId")
+    suspend fun deleteEpisode(episodeId: String)
 
     @Query("DELETE FROM episodes WHERE projectId = :projectId")
     suspend fun deleteEpisodesByProject(projectId: String)
@@ -333,6 +342,9 @@ interface DramaDao {
     @Query("DELETE FROM storyboard_shots WHERE id = :shotId")
     suspend fun deleteShot(shotId: String)
 
+    @Query("DELETE FROM storyboard_shots WHERE episodeId = :episodeId")
+    suspend fun deleteShotsByEpisode(episodeId: String)
+
     @Query("DELETE FROM storyboard_shots WHERE projectId = :projectId")
     suspend fun deleteShotsByProject(projectId: String)
 
@@ -351,6 +363,9 @@ interface DramaDao {
 
     @Query("SELECT * FROM theater_dramas WHERE id = :dramaId")
     suspend fun getTheaterDrama(dramaId: String): TheaterDramaEntity?
+
+    @Query("SELECT * FROM theater_dramas WHERE sourceProjectId = :projectId")
+    suspend fun getTheaterDramasBySourceProject(projectId: String): List<TheaterDramaEntity>
 
     @Query("SELECT * FROM theater_episodes WHERE id = :episodeId")
     suspend fun getTheaterEpisode(episodeId: String): TheaterEpisodeEntity?
@@ -385,6 +400,9 @@ interface DramaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTheaterEpisodes(eps: List<TheaterEpisodeEntity>)
 
+    @Query("DELETE FROM theater_episodes WHERE id = :episodeId")
+    suspend fun deleteTheaterEpisode(episodeId: String)
+
     @Query("DELETE FROM theater_episodes WHERE dramaId = :dramaId")
     suspend fun deleteTheaterEpisodesByDrama(dramaId: String)
 
@@ -414,16 +432,39 @@ interface DramaDao {
     // Atomic transactional helpers
     @Transaction
     suspend fun deleteProjectCascade(projectId: String, publishedDramaId: String?) {
+        deleteProjectCascadeAll(
+            projectId = projectId,
+            publishedDramaIds = listOfNotNull(publishedDramaId?.takeIf { it.isNotBlank() })
+        )
+    }
+
+    @Transaction
+    suspend fun deleteProjectCascadeAll(projectId: String, publishedDramaIds: List<String>) {
         deleteTakesByProject(projectId)
         deleteShotsByProject(projectId)
         deleteEpisodesByProject(projectId)
         deleteScenesByProject(projectId)
         deleteCharactersByProject(projectId)
         deleteProject(projectId)
-        if (!publishedDramaId.isNullOrBlank()) {
-            deleteTheaterEpisodesByDrama(publishedDramaId)
-            deleteTheaterDrama(publishedDramaId)
-            deleteWatchHistory(publishedDramaId)
+        publishedDramaIds
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .forEach { dramaId ->
+                deleteTheaterEpisodesByDrama(dramaId)
+                deleteTheaterDrama(dramaId)
+                deleteWatchHistory(dramaId)
+            }
+    }
+
+    @Transaction
+    suspend fun deleteEpisodeCascade(episodeId: String, publishedTheaterEpisodeId: String? = null) {
+        deleteTakesByEpisode(episodeId)
+        deleteShotsByEpisode(episodeId)
+        deleteEpisode(episodeId)
+        if (!publishedTheaterEpisodeId.isNullOrBlank()) {
+            deleteTheaterEpisode(publishedTheaterEpisodeId)
         }
     }
 

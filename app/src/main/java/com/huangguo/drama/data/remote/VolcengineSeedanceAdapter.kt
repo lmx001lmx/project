@@ -88,7 +88,9 @@ class VolcengineSeedanceAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "id", "data.id")
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "Seedance 返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val taskId = JsonPathExtractor.firstNonBlank(parsed, "id", "data.id")
         if (taskId.isBlank()) {
             throw AdapterException(resp.code, "Seedance 返回缺少任务 id", resp.body)
         }
@@ -110,24 +112,31 @@ class VolcengineSeedanceAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val status = JsonPathExtractor.extractString(resp.parsedJson, "status").trim().lowercase()
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "Seedance 状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val status = JsonPathExtractor.extractString(parsed, "status").trim().lowercase()
         if (status.isBlank()) {
             throw AdapterException(resp.code, "Seedance 状态查询返回缺少 status", resp.body)
         }
         val videoUrl = JsonPathExtractor.firstNonBlank(
-            resp.parsedJson,
+            parsed,
             "content.video_url",
             "content[0].video_url",
             "video_url"
-        )
+        ).trim()
         return when (status) {
-            "succeeded", "completed", "success" -> VideoTaskStatusResult(
-                taskId = submission.taskId,
-                phase = RemoteTaskPhase.SUCCEEDED,
-                progressPercent = 100,
-                videoUrl = videoUrl,
-                rawResponse = resp.body
-            )
+            "succeeded", "completed", "success" -> {
+                if (videoUrl.isBlank()) {
+                    throw AdapterException(resp.code, "Seedance 渲染完成但未返回视频下载地址", resp.body)
+                }
+                VideoTaskStatusResult(
+                    taskId = submission.taskId,
+                    phase = RemoteTaskPhase.SUCCEEDED,
+                    progressPercent = 100,
+                    videoUrl = videoUrl,
+                    rawResponse = resp.body
+                )
+            }
 
             "failed", "cancelled", "canceled", "expired", "error" -> VideoTaskStatusResult(
                 taskId = submission.taskId,

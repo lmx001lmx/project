@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -20,13 +22,18 @@ object FrameExtractorHelper {
             var frameBitmap: Bitmap? = null
             var succeeded = false
             try {
+                currentCoroutineContext().ensureActive()
+                if (outputImageFile.isDirectory) {
+                    return@withContext null
+                }
                 retriever.setDataSource(videoFile.absolutePath)
                 val durationMs = retriever
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     ?.toLongOrNull()
                     ?: 0L
-                val targetTimeUs = (durationMs - 100L).coerceAtLeast(0L) * 1000L
+                val targetTimeUs = (durationMs - 100L).coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
 
+                currentCoroutineContext().ensureActive()
                 frameBitmap = retriever.getFrameAtTime(
                     targetTimeUs,
                     MediaMetadataRetriever.OPTION_CLOSEST
@@ -38,15 +45,18 @@ object FrameExtractorHelper {
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC
                 )
 
-                val bitmap = frameBitmap ?: return@withContext null
+                val bitmap = frameBitmap?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
 
+                currentCoroutineContext().ensureActive()
                 outputImageFile.parentFile?.mkdirs()
-                if (outputImageFile.exists()) {
+                if (outputImageFile.exists() && outputImageFile.isFile) {
                     outputImageFile.delete()
                 }
 
                 val compressed = FileOutputStream(outputImageFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    out.flush()
+                    ok
                 }
 
                 if (compressed && outputImageFile.exists() && outputImageFile.length() > 0L) {
@@ -67,7 +77,7 @@ object FrameExtractorHelper {
                 }
                 if (!succeeded) {
                     runCatching {
-                        if (outputImageFile.exists()) {
+                        if (outputImageFile.exists() && outputImageFile.isFile) {
                             outputImageFile.delete()
                         }
                     }

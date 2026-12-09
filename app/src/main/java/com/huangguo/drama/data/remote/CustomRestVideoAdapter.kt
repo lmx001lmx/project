@@ -68,9 +68,11 @@ class CustomRestVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "自定义接口返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
 
-        val immediateVideo = JsonPathExtractor.extractString(resp.parsedJson, tpl.videoUrlPath)
-        val extractedTaskId = JsonPathExtractor.extractString(resp.parsedJson, tpl.taskIdPath)
+        val immediateVideo = JsonPathExtractor.extractString(parsed, tpl.videoUrlPath).trim()
+        val extractedTaskId = JsonPathExtractor.extractString(parsed, tpl.taskIdPath).trim()
         val taskId = extractedTaskId.ifBlank { "sync_${System.currentTimeMillis()}" }
 
         if (immediateVideo.isBlank() && extractedTaskId.isBlank()) {
@@ -108,10 +110,19 @@ class CustomRestVideoAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "自定义接口状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
 
-        val status = JsonPathExtractor.extractString(resp.parsedJson, tpl.statusPath).trim()
+        val status = JsonPathExtractor.extractString(parsed, tpl.statusPath).trim()
         val statusLower = status.lowercase()
-        val videoUrl = JsonPathExtractor.extractString(resp.parsedJson, tpl.videoUrlPath).trim()
+        val videoUrl = JsonPathExtractor.extractString(parsed, tpl.videoUrlPath).trim()
+        if (status.isBlank() && videoUrl.isBlank()) {
+            throw AdapterException(
+                resp.code,
+                "自定义接口状态查询返回缺少 status(${tpl.statusPath}) 与 videoUrl(${tpl.videoUrlPath})",
+                resp.body
+            )
+        }
         val successSet = tpl.successValues.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         val failureSet = tpl.failureValues.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         val inProgressSet = setOf("pending", "queued", "queueing", "submitted", "processing", "running", "in_progress", "preparing")
@@ -120,18 +131,27 @@ class CustomRestVideoAdapter(
             statusLower in failureSet -> VideoTaskStatusResult(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.FAILED,
-                errorMessage = JsonPathExtractor.extractString(resp.parsedJson, tpl.errorPath)
+                errorMessage = JsonPathExtractor.extractString(parsed, tpl.errorPath)
                     .ifBlank { "自定义模型任务失败 (status=$status)" },
                 rawResponse = resp.body
             )
 
-            statusLower in successSet || (videoUrl.isNotBlank() && statusLower !in inProgressSet) -> VideoTaskStatusResult(
-                taskId = submission.taskId,
-                phase = RemoteTaskPhase.SUCCEEDED,
-                progressPercent = 100,
-                videoUrl = videoUrl,
-                rawResponse = resp.body
-            )
+            statusLower in successSet || (videoUrl.isNotBlank() && statusLower !in inProgressSet) -> {
+                if (videoUrl.isBlank()) {
+                    throw AdapterException(
+                        resp.code,
+                        "自定义接口渲染完成但未返回视频下载地址(${tpl.videoUrlPath})",
+                        resp.body
+                    )
+                }
+                VideoTaskStatusResult(
+                    taskId = submission.taskId,
+                    phase = RemoteTaskPhase.SUCCEEDED,
+                    progressPercent = 100,
+                    videoUrl = videoUrl,
+                    rawResponse = resp.body
+                )
+            }
 
             else -> VideoTaskStatusResult(
                 taskId = submission.taskId,

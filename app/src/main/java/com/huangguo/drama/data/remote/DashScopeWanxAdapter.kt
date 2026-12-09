@@ -68,7 +68,9 @@ class DashScopeWanxAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val taskId = JsonPathExtractor.firstNonBlank(resp.parsedJson, "output.task_id", "task_id")
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "通义万相返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
+        val taskId = JsonPathExtractor.firstNonBlank(parsed, "output.task_id", "task_id")
         if (taskId.isBlank()) {
             throw AdapterException(resp.code, "通义万相返回缺少 output.task_id", resp.body)
         }
@@ -90,8 +92,10 @@ class DashScopeWanxAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
+        val parsed = resp.parsedJson
+            ?: throw AdapterException(resp.code, "通义万相状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
         val status = JsonPathExtractor.firstNonBlank(
-            resp.parsedJson,
+            parsed,
             "output.task_status",
             "task_status"
         ).trim().uppercase()
@@ -99,18 +103,23 @@ class DashScopeWanxAdapter(
             throw AdapterException(resp.code, "通义万相状态查询返回缺少 output.task_status", resp.body)
         }
         val videoUrl = JsonPathExtractor.firstNonBlank(
-            resp.parsedJson,
+            parsed,
             "output.video_url",
             "output.results[0].url"
-        )
+        ).trim()
         return when (status) {
-            "SUCCEEDED" -> VideoTaskStatusResult(
-                taskId = submission.taskId,
-                phase = RemoteTaskPhase.SUCCEEDED,
-                progressPercent = 100,
-                videoUrl = videoUrl,
-                rawResponse = resp.body
-            )
+            "SUCCEEDED" -> {
+                if (videoUrl.isBlank()) {
+                    throw AdapterException(resp.code, "通义万相渲染完成但未返回视频下载地址", resp.body)
+                }
+                VideoTaskStatusResult(
+                    taskId = submission.taskId,
+                    phase = RemoteTaskPhase.SUCCEEDED,
+                    progressPercent = 100,
+                    videoUrl = videoUrl,
+                    rawResponse = resp.body
+                )
+            }
 
             "FAILED", "CANCELED", "CANCELLED", "UNKNOWN" -> VideoTaskStatusResult(
                 taskId = submission.taskId,
