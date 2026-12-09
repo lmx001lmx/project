@@ -112,7 +112,7 @@ fun ModelHubAndProfileScreen(
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("第三方视频模型", "编剧LLM & 日志", "追剧与历史")
+    val tabs = listOf("视频模型 & 全链路体检", "编剧/生图/图床/TTS/口型 & 监控")
 
     var editingProvider by remember { mutableStateOf<VideoModelConfig?>(null) }
     var testNotice by remember { mutableStateOf<String?>(null) }
@@ -137,13 +137,13 @@ fun ModelHubAndProfileScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Text(
-                text = "模型中心 & 我的空间",
+                text = "AI 模型引擎中心",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
-                text = "密钥使用 Android Keystore AES-256-GCM 本地加密保存",
+                text = "全链路体检 · 视频/生图/图床/TTS/口型/编剧模型配置 · AES-256-GCM 加密",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp
             )
@@ -185,7 +185,9 @@ fun ModelHubAndProfileScreen(
                             text = label,
                             fontSize = 12.sp,
                             fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selectedTab == idx) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
+                            color = if (selectedTab == idx) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -380,13 +382,20 @@ fun ModelHubAndProfileScreen(
                 }
             }
 
-            1 -> LlmAndLogsTab(
+            else -> LlmAndLogsTab(
                 llmConfig = llmConfig,
                 imageConfig = imageConfig,
                 ttsConfig = ttsConfig,
                 lipSyncConfig = lipSyncConfig,
                 imageHostConfig = imageHostConfig,
                 taskLogs = taskLogs,
+                followedDramas = followedDramas,
+                allDramas = allDramas,
+                watchHistory = watchHistory,
+                onPlayDrama = onPlayDrama,
+                onResumeDrama = { drama, epNum ->
+                    onResumeDrama?.invoke(drama, epNum) ?: onPlayDrama(drama)
+                },
                 onSaveLlm = {
                     onSaveLlmConfig(it)
                     testNotice = "AI 编剧模型配置已加密保存"
@@ -403,16 +412,6 @@ fun ModelHubAndProfileScreen(
                 onSaveImageHost = onSaveImageHostConfig,
                 onNotice = { testNotice = it },
                 onClearLogs = onClearLogs
-            )
-
-            2 -> FollowedAndHistoryTab(
-                followedDramas = followedDramas,
-                allDramas = allDramas,
-                watchHistory = watchHistory,
-                onPlayDrama = onPlayDrama,
-                onResumeDrama = { drama, epNum ->
-                    onResumeDrama?.invoke(drama, epNum) ?: onPlayDrama(drama)
-                }
             )
         }
     }
@@ -636,6 +635,11 @@ private fun LlmAndLogsTab(
     lipSyncConfig: LipSyncModelConfig,
     imageHostConfig: ImageHostConfig,
     taskLogs: List<TaskLogEntry>,
+    followedDramas: List<TheaterDramaItem>,
+    allDramas: List<TheaterDramaItem>,
+    watchHistory: List<WatchHistoryEntity>,
+    onPlayDrama: (TheaterDramaItem) -> Unit,
+    onResumeDrama: (TheaterDramaItem, Int) -> Unit,
     onSaveLlm: (LlmModelConfig) -> Unit,
     onSaveImage: (ImageModelConfig) -> Unit,
     onSaveTts: (TtsModelConfig) -> Unit,
@@ -667,6 +671,11 @@ private fun LlmAndLogsTab(
     var lipProvider by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.providerType) }
     var lipBaseUrl by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.baseUrl) }
     var lipKey by remember(lipSyncConfig) { mutableStateOf(lipSyncConfig.apiKey) }
+
+    var isLegacyHistoryExpanded by remember { mutableStateOf(false) }
+    val dramaMap = remember(allDramas) { allDramas.associateBy { it.id } }
+    val validHistory = remember(watchHistory, dramaMap) { watchHistory.filter { it.dramaId in dramaMap } }
+    val hasLegacyHistory = followedDramas.isNotEmpty() || validHistory.isNotEmpty()
 
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -1101,91 +1110,91 @@ private fun LlmAndLogsTab(
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun FollowedAndHistoryTab(
-    followedDramas: List<TheaterDramaItem>,
-    allDramas: List<TheaterDramaItem>,
-    watchHistory: List<WatchHistoryEntity>,
-    onPlayDrama: (TheaterDramaItem) -> Unit,
-    onResumeDrama: (TheaterDramaItem, Int) -> Unit
-) {
-    val dramaMap = remember(allDramas) { allDramas.associateBy { it.id } }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(HuangguoIcons.Bookmark, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("我的追剧 (${followedDramas.size})", color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        if (followedDramas.isEmpty()) {
-            item {
-                Text("还没有追剧收藏，去「剧场」点亮小心心吧！", color = HuangguoColors.TextMuted, fontSize = 12.sp)
-            }
-        } else {
-            items(followedDramas, key = { "fav_${it.id}" }) { drama ->
-                Row(
+        if (hasLegacyHistory) {
+            item(key = "collapsed_legacy_history") {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(HuangguoColors.SurfaceCard)
-                        .clickable { onPlayDrama(drama) }
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
                         .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("${drama.modelBadge} · 更新至${drama.updatedEpisodes}集", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isLegacyHistoryExpanded = !isLegacyHistoryExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = HuangguoIcons.History,
+                                contentDescription = null,
+                                tint = HuangguoColors.TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "历史播放归档 (${followedDramas.size + validHistory.size})",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = if (isLegacyHistoryExpanded) "收起" else "展开",
+                            color = HuangguoColors.SkyProcessing,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "续播", tint = HuangguoColors.MangoGold)
+
+                    if (isLegacyHistoryExpanded) {
+                        followedDramas.forEach { drama ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.SurfaceDark)
+                                    .clickable { onPlayDrama(drama) }
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${drama.modelBadge} · 共${drama.updatedEpisodes}集", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                }
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "预览", tint = HuangguoColors.MangoGold)
+                            }
+                        }
+                        validHistory.forEach { hist ->
+                            val drama = dramaMap[hist.dramaId]
+                            if (drama != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(HuangguoColors.SurfaceDark)
+                                        .clickable { onResumeDrama(drama, hist.lastEpisodeNumber) }
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("上次预览至第 ${hist.lastEpisodeNumber} 集", color = HuangguoColors.MangoGold, fontSize = 11.sp)
+                                    }
+                                    Text("续播 >", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
-
-        val validHistory = watchHistory.filter { it.dramaId in dramaMap }
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(HuangguoIcons.History, contentDescription = null, tint = HuangguoColors.SkyProcessing, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("最近观看记录 (${validHistory.size})", color = HuangguoColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (validHistory.isEmpty()) {
-            item(key = "empty_history") {
-                Text("暂无观看记录，去「剧场」刷一集短剧吧！", color = HuangguoColors.TextMuted, fontSize = 12.sp)
-            }
-        } else {
-        items(validHistory, key = { "hist_${it.dramaId}" }) { hist ->
-            val drama = dramaMap[hist.dramaId]
-            if (drama != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .clickable { onResumeDrama(drama, hist.lastEpisodeNumber) }
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("看到第 ${hist.lastEpisodeNumber} 集", color = HuangguoColors.MangoGold, fontSize = 11.sp)
-                    }
-                    Text("继续播放 >", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                }
-            }
-        }
         }
     }
 }

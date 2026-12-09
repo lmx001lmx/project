@@ -1,0 +1,554 @@
+package com.huangguo.drama.ui.queue
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.TaskLogEntry
+import com.huangguo.drama.ui.components.HuangguoIcons
+import com.huangguo.drama.ui.theme.HuangguoColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+typealias ModelCallLog = TaskLogEntry
+
+data class QueueTaskItem(
+    val id: String,
+    val title: String,
+    val stateLabel: String,
+    val progressPercent: Int,
+    val isRunning: Boolean
+)
+
+private enum class QueueLogFilter(val label: String) {
+    ALL("全部"),
+    SUCCESS("成功"),
+    FAILED("失败")
+}
+
+@Composable
+fun GenerationQueueScreen(
+    activeTasks: List<QueueTaskItem>,
+    taskLogs: List<ModelCallLog>,
+    projects: List<DramaProject>,
+    onCancelTask: (String) -> Unit,
+    onOpenProject: (String) -> Unit,
+    onGoToModelHub: () -> Unit,
+    onGoToWorkbench: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
+    val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    val runningCount = remember(activeTasks) { activeTasks.count { it.isRunning } }
+    val successCount = remember(taskLogs) { taskLogs.count { it.success } }
+    val failedCount = remember(taskLogs) { taskLogs.count { !it.success } }
+
+    val filteredLogs = remember(taskLogs, selectedFilter) {
+        when (selectedFilter) {
+            QueueLogFilter.ALL -> taskLogs
+            QueueLogFilter.SUCCESS -> taskLogs.filter { it.success }
+            QueueLogFilter.FAILED -> taskLogs.filter { !it.success }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(HuangguoColors.ObsidianBg),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header & Quick Navigation
+        item(key = "queue_header") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "全局生成队列",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "后台批量出片监控 · 全链路模型调用日志与排障",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+
+                // 3-Column KPI Grid
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    QueueKpiCard(
+                        label = "进行中",
+                        count = runningCount,
+                        accentColor = HuangguoColors.SkyProcessing,
+                        modifier = Modifier.weight(1f)
+                    )
+                    QueueKpiCard(
+                        label = "成功调用",
+                        count = successCount,
+                        accentColor = HuangguoColors.EmeraldDone,
+                        modifier = Modifier.weight(1f)
+                    )
+                    QueueKpiCard(
+                        label = "失败调用",
+                        count = failedCount,
+                        accentColor = HuangguoColors.CrimsonHot,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Quick Shortcut Actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF281E06))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .clickable { onGoToModelHub() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = HuangguoIcons.Speed,
+                            contentDescription = null,
+                            tint = HuangguoColors.MangoGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "前往模型体检",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                            .clickable { onGoToWorkbench() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = HuangguoIcons.MovieCreation,
+                            contentDescription = null,
+                            tint = HuangguoColors.TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "返回工作台",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Running Background Tasks Section
+        item(key = "active_tasks_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = HuangguoIcons.AutoAwesome,
+                        contentDescription = null,
+                        tint = HuangguoColors.SkyProcessing,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "后台出片任务 (${activeTasks.size})",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = if (runningCount > 0) "$runningCount 项执行中" else "当前空闲",
+                    color = if (runningCount > 0) HuangguoColors.SkyProcessing else HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        if (activeTasks.isEmpty()) {
+            item(key = "empty_active_tasks") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "暂无正在运行的后台出片任务",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "进入任意短剧分镜导演台，点击「后台批量出片」即可在此实时监控进度与取消任务。",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        } else {
+            items(activeTasks, key = { "task_${it.id}" }) { task ->
+                val clamped = task.progressPercent.coerceIn(0, 100)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(
+                            1.dp,
+                            if (task.isRunning) HuangguoColors.SkyProcessing.copy(alpha = 0.5f) else HuangguoColors.BorderSubtle,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (task.isRunning) HuangguoColors.SkyProcessing else HuangguoColors.EmeraldDone
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = task.title,
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${task.stateLabel} · $clamped%",
+                                    color = if (task.isRunning) HuangguoColors.SkyProcessing else HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+
+                        if (task.isRunning) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "取消",
+                                color = HuangguoColors.CrimsonHot,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF331018))
+                                    .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .clickable { onCancelTask(task.id) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { clamped / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (task.isRunning) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
+                        trackColor = HuangguoColors.SurfaceElevated
+                    )
+                }
+            }
+        }
+
+        // Quick Project Jump Bar
+        if (projects.isNotEmpty()) {
+            item(key = "quick_projects") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "快速进入项目导演台 (${projects.size})",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(projects, key = { "proj_${it.id}" }) { proj ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable { onOpenProject(proj.id) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = HuangguoIcons.MovieCreation,
+                                    contentDescription = null,
+                                    tint = HuangguoColors.MangoGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = proj.title,
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Model Call Logs Section + Filter Tabs
+        item(key = "logs_header") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = HuangguoIcons.Terminal,
+                            contentDescription = null,
+                            tint = HuangguoColors.MangoGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "模型调用日志 (${filteredLogs.size})",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        QueueLogFilter.entries.forEach { filter ->
+                            val selected = selectedFilter == filter
+                            Text(
+                                text = filter.label,
+                                color = if (selected) Color(0xFF1A1000) else HuangguoColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                    .border(
+                                        1.dp,
+                                        if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { selectedFilter = filter }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (filteredLogs.isEmpty()) {
+            item(key = "empty_logs") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = when (selectedFilter) {
+                            QueueLogFilter.ALL -> "暂无模型调用日志"
+                            QueueLogFilter.SUCCESS -> "暂无成功调用记录"
+                            QueueLogFilter.FAILED -> "暂无失败调用记录"
+                        },
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        } else {
+            items(filteredLogs, key = { "log_${it.id}" }) { log ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(
+                            1.dp,
+                            if (log.success) HuangguoColors.BorderSubtle else HuangguoColors.CrimsonHot.copy(alpha = 0.45f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "[${log.action}] ${log.providerName}",
+                            color = if (log.success) HuangguoColors.EmeraldDone else HuangguoColors.CrimsonHot,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${fmt.format(Date(log.timestamp))} · HTTP ${log.httpCode}",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Text(
+                        text = log.message,
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 12.sp
+                    )
+                    if (log.rawSnippet.isNotBlank()) {
+                        Text(
+                            text = log.rawSnippet,
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueKpiCard(
+    label: String,
+    count: Int,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = count.toString(),
+            color = accentColor,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            text = label,
+            color = HuangguoColors.TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}

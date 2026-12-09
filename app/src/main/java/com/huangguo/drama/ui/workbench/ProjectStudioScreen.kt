@@ -94,9 +94,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.DramaPacingDoctor
 import com.huangguo.drama.domain.PacingDiagnosticReport
+import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
@@ -183,6 +185,8 @@ fun ProjectStudioScreen(
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onUpdateShotLastFrame: suspend (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
     onEnqueueBackgroundProduction: (episodeId: String) -> String = { "" },
+    onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
+    onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -205,6 +209,10 @@ fun ProjectStudioScreen(
     var isContinuingNextEpisode by remember { mutableStateOf(false) }
     var isInspectingQa by remember { mutableStateOf(false) }
     var qaReportsByEpisode by remember(project.id) { mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap()) }
+    var isEstimatingCost by remember { mutableStateOf(false) }
+    var productionCostByEpisode by remember(project.id) { mutableStateOf<Map<String, ProductionCostEstimate>>(emptyMap()) }
+    var isExportingBackup by remember { mutableStateOf(false) }
+    var lastProjectBackup by remember(project.id) { mutableStateOf<ProjectBackupSummary?>(null) }
     var isBatchGenerating by remember { mutableStateOf(false) }
     var isBatchGeneratingAssets by remember { mutableStateOf(false) }
     var isAutoProducingAll by remember { mutableStateOf(false) }
@@ -863,6 +871,32 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                isEstimatingCost = isEstimatingCost,
+                productionCostEstimate = productionCostByEpisode[selectedEpisodeId],
+                onEstimateEpisodeCost = { epId ->
+                    val estimator = onEstimateEpisodeCost
+                    if (estimator == null) {
+                        statusBanner = "未配置出片成本预估服务"
+                    } else if (!isEstimatingCost) {
+                        scope.launch {
+                            isEstimatingCost = true
+                            statusBanner = "正在核算本集出片成本与预计耗时..."
+                            try {
+                                val estimate = estimator(epId)
+                                productionCostByEpisode = productionCostByEpisode + (epId to estimate)
+                                val costLabel = formatProductionCostCny(estimate.estimatedCostCny)
+                                val durationLabel = formatEstimatedDuration(estimate.estimatedDurationSeconds)
+                                statusBanner = "出片成本预估完成（${estimate.providerLabel}）：$costLabel · 预计 $durationLabel"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "出片成本预估失败：${e.message}"
+                            } finally {
+                                isEstimatingCost = false
+                            }
+                        }
+                    }
+                },
                 isAutoProducingAll = isAutoProducingAll,
                 onAutoProduceAllEpisodes = {
                     if (!isBatchGenerating && !isAutoProducingAll) {
@@ -1083,6 +1117,76 @@ fun ProjectStudioScreen(
                                 statusBanner = "剪映草稿 ZIP 打包失败：${e.message}"
                             } finally {
                                 isExportingZip = false
+                            }
+                        }
+                    }
+                },
+                onUpdateShotTimeline = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
+                    scope.launch {
+                        try {
+                            onUpdateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
+                            val offsetStr = if (audioOffsetMs >= 0L) "+${audioOffsetMs}ms" else "${audioOffsetMs}ms"
+                            statusBanner = "已更新分镜时间轴：入点 ${trimStartMs}ms · 口型偏移 $offsetStr"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            statusBanner = "更新时间轴失败：${e.message}"
+                        }
+                    }
+                },
+                onReorderShots = { epId, fromIndex, toIndex ->
+                    val epShots = allShots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                    if (!isReorderingShots && fromIndex in epShots.indices && toIndex in epShots.indices && fromIndex != toIndex) {
+                        val movingShotId = epShots[fromIndex].id
+                        val moveUp = toIndex < fromIndex
+                        val steps = kotlin.math.abs(toIndex - fromIndex)
+                        scope.launch {
+                            isReorderingShots = true
+                            try {
+                                var movedAny = false
+                                repeat(steps) {
+                                    if (onReorderShot(epId, movingShotId, moveUp)) {
+                                        movedAny = true
+                                    }
+                                }
+                                if (movedAny) {
+                                    statusBanner = if (moveUp) "已在时间轴上移分镜顺序" else "已在时间轴下移分镜顺序"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "调整分镜顺序失败：${e.message}"
+                            } finally {
+                                isReorderingShots = false
+                            }
+                        }
+                    }
+                },
+                isExportingBackup = isExportingBackup,
+                lastProjectBackup = lastProjectBackup,
+                onExportProjectBackup = {
+                    val exporter = onExportProjectBackup
+                    if (exporter == null) {
+                        statusBanner = "未配置项目工程备份导出服务"
+                    } else if (!isExportingBackup) {
+                        scope.launch {
+                            isExportingBackup = true
+                            statusBanner = "正在导出项目工程备份 (.json)..."
+                            try {
+                                val res = exporter(project.id)
+                                statusBanner = res.fold(
+                                    onSuccess = { summary ->
+                                        lastProjectBackup = summary
+                                        "项目工程备份已导出：${summary.filePath}（${summary.episodeCount}集 · ${summary.characterCount}角色 · ${summary.sceneCount}场景 · ${summary.shotCount}镜）"
+                                    },
+                                    onFailure = { "项目工程备份导出失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "项目工程备份导出失败：${e.message}"
+                            } finally {
+                                isExportingBackup = false
                             }
                         }
                     }
@@ -1887,6 +1991,9 @@ private fun StoryboardPipelineTab(
     onUpdateShotSfxTransition: (shotId: String, sfxCue: String, transitionType: String) -> Unit,
     isOptimizingPacing: Boolean,
     onAutoOptimizePacing: (episodeId: String) -> Unit,
+    isEstimatingCost: Boolean = false,
+    productionCostEstimate: ProductionCostEstimate? = null,
+    onEstimateEpisodeCost: (episodeId: String) -> Unit = {},
     isAutoProducingAll: Boolean = false,
     onAutoProduceAllEpisodes: () -> Unit = {},
     onPreviewShot: (String) -> Unit,
@@ -1974,7 +2081,7 @@ private fun StoryboardPipelineTab(
                         enableLipSync = enableAutoLipSync
                     )
                 }
-                if (shots.isNotEmpty()) {
+                if (currentEp != null && (shots.isNotEmpty() || productionCostEstimate != null)) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1982,22 +2089,67 @@ private fun StoryboardPipelineTab(
                             .background(Color(0xFF171923))
                             .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "预算预估：${costEstimate.shotCount}镜 / ${costEstimate.totalDurationSeconds}s · 约 ¥${String.format(Locale.US, "%.2f", costEstimate.estimatedCostCny)} · 预计 ${costEstimate.estimatedMinutes} 分钟",
-                            color = Color(0xFFFDE68A),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (costEstimate.breakdown.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "预算预估：${costEstimate.shotCount}镜 / ${costEstimate.totalDurationSeconds}s · 约 ¥${String.format(Locale.US, "%.2f", costEstimate.estimatedCostCny)} · 预计 ${costEstimate.estimatedMinutes} 分钟",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (productionCostEstimate == null && costEstimate.breakdown.isNotBlank()) {
+                                    Text(
+                                        text = costEstimate.breakdown,
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            ChipButton(
+                                label = if (isEstimatingCost) "预估中..." else "预估出片成本",
+                                selected = productionCostEstimate != null,
+                                enabled = !isEstimatingCost
+                            ) {
+                                onEstimateEpisodeCost(currentEp.id)
+                            }
+                        }
+                        if (productionCostEstimate != null) {
+                            val formattedCost = formatProductionCostCny(productionCostEstimate.estimatedCostCny)
+                            val formattedDuration = formatEstimatedDuration(productionCostEstimate.estimatedDurationSeconds)
                             Text(
-                                text = costEstimate.breakdown,
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 10.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                text = "${productionCostEstimate.providerLabel} · 预估费用 $formattedCost · 预计耗时 $formattedDuration",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
                             )
+                            val lipSyncSuffix = if (productionCostEstimate.estimatedLipSyncShots > 0) {
+                                " · 对口型 ${productionCostEstimate.estimatedLipSyncShots} 镜"
+                            } else {
+                                ""
+                            }
+                            Text(
+                                text = "待生成 ${productionCostEstimate.pendingVideoShots}/${productionCostEstimate.shotCount} 镜 (${productionCostEstimate.totalVideoSeconds}s) · 生图 ${productionCostEstimate.estimatedImageCalls} 次 · 配音 ${productionCostEstimate.estimatedTtsChars} 字$lipSyncSuffix",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 10.sp
+                            )
+                            productionCostEstimate.breakdown.forEach { detailLine ->
+                                Text(
+                                    text = "• $detailLine",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -2629,6 +2781,11 @@ private fun AssembleAndPublishTab(
     onGenerateCoverPoster: (episodeId: String) -> Unit,
     onUpdateSubtitleStyle: (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
     onExportJianyingZip: (episodeId: String, bgmFile: File?) -> Unit,
+    onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
+    onReorderShots: (episodeId: String, fromIndex: Int, toIndex: Int) -> Unit = { _, _, _ -> },
+    isExportingBackup: Boolean = false,
+    lastProjectBackup: ProjectBackupSummary? = null,
+    onExportProjectBackup: () -> Unit = {},
     isInspectingQa: Boolean = false,
     qaReport: EpisodeQaReport? = null,
     onInspectQa: (episodeId: String) -> Unit = {},
@@ -2643,6 +2800,12 @@ private fun AssembleAndPublishTab(
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
     var selectedBgmPreset by remember(currentEp?.id) { mutableStateOf<BgmMoodPreset?>(null) }
     var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
+    var selectedTimelineShotId by remember(currentEp?.id) { mutableStateOf(shots.firstOrNull()?.id) }
+    LaunchedEffect(shots) {
+        if (selectedTimelineShotId == null || shots.none { it.id == selectedTimelineShotId }) {
+            selectedTimelineShotId = shots.firstOrNull()?.id
+        }
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
@@ -2697,7 +2860,23 @@ private fun AssembleAndPublishTab(
         }
 
         if (currentEp != null) {
-            item {
+            if (shots.isNotEmpty()) {
+                item(key = "visual_timeline_${currentEp.id}") {
+                    VisualTimelineCard(
+                        shots = shots,
+                        selectedShotId = selectedTimelineShotId,
+                        hasBgm = selectedBgmFile != null,
+                        onSelectShot = { shotId -> selectedTimelineShotId = shotId },
+                        onUpdateTrimAndOffset = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
+                            onUpdateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
+                        },
+                        onMoveShot = { fromIndex, toIndex ->
+                            onReorderShots(currentEp.id, fromIndex, toIndex)
+                        }
+                    )
+                }
+            }
+            item(key = "assemble_delivery_${currentEp.id}") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2707,7 +2886,19 @@ private fun AssembleAndPublishTab(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(currentEp.title, color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(currentEp.title, color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "成片导出与工程交付",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     Text(
                         text = "已就绪分镜：${readyClips.size} / ${shots.size} 镜 · 已配音：$audioReadyCount 镜（多轨音画+字幕混剪）",
                         color = HuangguoColors.TextSecondary,
@@ -2852,6 +3043,13 @@ private fun AssembleAndPublishTab(
                         ) {
                             onInspectQa(currentEp.id)
                         }
+                        ChipButton(
+                            label = if (isExportingBackup) "导出备份中..." else "导出项目工程备份 (.json)",
+                            selected = lastProjectBackup != null,
+                            enabled = !isExportingBackup
+                        ) {
+                            onExportProjectBackup()
+                        }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -2918,6 +3116,18 @@ private fun AssembleAndPublishTab(
                         }
                     }
 
+                }
+            }
+            item(key = "assemble_actions_${currentEp.id}") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     if (isMerging || mergeProgress in 1..99) {
                         LinearProgressIndicator(
                             progress = { (mergeProgress / 100f).coerceIn(0f, 1f) },
@@ -2927,48 +3137,40 @@ private fun AssembleAndPublishTab(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(HuangguoColors.SurfaceElevated)
-                                .clickable(enabled = readyClips.isNotEmpty()) {
-                                    onPreviewSequence(readyClips.map { it.localVideoPath })
-                                }
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(HuangguoIcons.VideoLibrary, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("时间轴连播预演", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                    MangoGradientButton(
+                        text = if (isMerging) "合成导出中..." else "合成导出 MP4",
+                        enabled = readyClips.isNotEmpty() && !isMerging,
+                        onClick = {
+                            onAssemble(
+                                currentEp.id,
+                                burnSubtitles,
+                                selectedBgmFile,
+                                bgmVolume,
+                                enableSuspenseEndCard,
+                                selectedColorGrade
+                            )
+                        },
+                        icon = {
+                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = Color(0xFF1A1000), modifier = Modifier.size(18.dp))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFF281E06))
-                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                                .clickable(enabled = readyClips.isNotEmpty() && !isMerging) {
-                                    onAssemble(
-                                        currentEp.id,
-                                        burnSubtitles,
-                                        selectedBgmFile,
-                                        bgmVolume,
-                                        enableSuspenseEndCard,
-                                        selectedColorGrade
-                                    )
-                                }
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("合成导出 MP4", color = HuangguoColors.MangoGold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .clickable(enabled = readyClips.isNotEmpty()) {
+                                onPreviewSequence(readyClips.map { it.localVideoPath })
+                            }
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(HuangguoIcons.VideoLibrary, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("时间轴连播预演", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     if (currentEp.exportedVideoPath.isNotBlank() && File(currentEp.exportedVideoPath).exists()) {
@@ -3034,18 +3236,39 @@ private fun AssembleAndPublishTab(
                         }
                     }
 
-                    MangoGradientButton(
-                        text = if (isPublishing) "正在发布到剧场..." else "发布到黄果剧场（立即刷剧观看）",
-                        enabled = readyClips.isNotEmpty() && !isPublishing,
-                        onClick = { onPublish(currentEp.id) },
-                        icon = {
-                            Icon(HuangguoIcons.Publish, contentDescription = null, tint = Color(0xFF1A1000), modifier = Modifier.size(18.dp))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (lastProjectBackup != null) {
+                        Text(
+                            text = "最近工程备份：${lastProjectBackup.filePath}（${lastProjectBackup.episodeCount}集 · ${lastProjectBackup.shotCount}镜）",
+                            color = HuangguoColors.EmeraldDone,
+                            fontSize = 11.sp
+                        )
+                    }
 
-                    TextButton(onClick = onOpenTheater, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                        Text("前往黄果剧场查看作品 >", color = HuangguoColors.MangoGold)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.SurfaceDark)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "本地剧场预览（次要）",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChipButton(
+                                label = if (isPublishing) "同步中..." else "同步到剧场",
+                                selected = false,
+                                enabled = readyClips.isNotEmpty() && !isPublishing
+                            ) { onPublish(currentEp.id) }
+                            ChipButton(
+                                label = "前往剧场预览",
+                                selected = false
+                            ) { onOpenTheater() }
+                        }
                     }
                 }
             }
@@ -3440,6 +3663,20 @@ private fun formatQaFileSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
+}
+
+private fun formatProductionCostCny(costCny: Double): String =
+    if (costCny <= 0.0) "免费演练 ¥0.00" else String.format(Locale.US, "¥%.2f", costCny)
+
+private fun formatEstimatedDuration(seconds: Int): String {
+    val safeSec = seconds.coerceAtLeast(0)
+    val mins = safeSec / 60
+    val remSec = safeSec % 60
+    return when {
+        mins > 0 && remSec > 0 -> "${mins}分${remSec}秒"
+        mins > 0 -> "${mins}分钟"
+        else -> "${safeSec}秒"
+    }
 }
 
 private val SFX_CUE_CYCLE = listOf("", "slap", "boom", "heartbeat", "shatter", "whoosh", "none")

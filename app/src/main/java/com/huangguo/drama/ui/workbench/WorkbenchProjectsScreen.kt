@@ -1,6 +1,8 @@
 package com.huangguo.drama.ui.workbench
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,12 +45,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +63,11 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private data class TropeTemplate(
     val title: String,
@@ -104,14 +113,63 @@ fun WorkbenchProjectsScreen(
     onCreateProject: (title: String, genre: DramaGenre, logline: String, style: String, providerId: String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onGoToModelHub: () -> Unit,
+    onImportProjectBackup: (suspend (File) -> Result<DramaProject>)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showCreateDialog by remember { mutableStateOf(false) }
     var draftTitle by remember { mutableStateOf("") }
     var draftGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
     var draftLogline by remember { mutableStateOf("") }
     var draftStyle by remember { mutableStateOf("电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图") }
     var draftProviderId by remember(activeDefaultProviderId) { mutableStateOf(activeDefaultProviderId) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var isImportingBackup by remember { mutableStateOf(false) }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val importer = onImportProjectBackup
+        if (importer == null) {
+            statusBanner = "当前环境暂未接入项目备份导入服务"
+            return@rememberLauncherForActivityResult
+        }
+        if (isImportingBackup) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingBackup = true
+            statusBanner = "正在解析并导入项目备份 JSON..."
+            val tempFile = File(context.cacheDir, "project_backup_import_${System.currentTimeMillis()}.json")
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                        true
+                    } ?: false
+                }
+                if (!copied || !tempFile.exists() || tempFile.length() == 0L) {
+                    statusBanner = "导入失败：无法读取所选备份文件"
+                } else {
+                    val result = importer(tempFile)
+                    result.onSuccess { imported ->
+                        statusBanner = "已成功导入项目备份：${imported.title}"
+                    }.onFailure { err ->
+                        statusBanner = "导入项目备份失败：${err.message ?: "JSON 格式无效"}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                statusBanner = "导入项目备份异常：${e.message ?: "未知错误"}"
+            } finally {
+                runCatching { tempFile.delete() }
+                isImportingBackup = false
+            }
+        }
+    }
 
     val readyRemoteCount = remember(videoConfigs) {
         videoConfigs.count { it.providerType != VideoProviderType.LOCAL_DEMO && it.isReadyForRemote() }
@@ -136,7 +194,34 @@ fun WorkbenchProjectsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "AI 短剧创作工作台",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF281E06))
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                text = "项目总数 ${projects.size}",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "短剧创作工作台",
                             color = HuangguoColors.TextPrimary,
@@ -144,11 +229,12 @@ fun WorkbenchProjectsScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "剧本拆解 · 角色锁定 · 第三方视频模型出片 · 一键发布",
+                            text = "剧本拆解 · 角色锁定 · 第三方视频模型出片 · 批量生产",
                             color = HuangguoColors.TextMuted,
                             fontSize = 11.sp
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     MangoGradientButton(
                         text = "新建短剧",
                         onClick = {
@@ -170,54 +256,116 @@ fun WorkbenchProjectsScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Pipeline Status Banner
+                // Quick Workbench Action Bar (Model Engine + Import Backup)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                        .clickable { onGoToModelHub() }
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = HuangguoIcons.Tune,
-                            contentDescription = null,
-                            tint = HuangguoColors.MangoGold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = if (readyRemoteCount > 0) {
-                                    "已对接 $readyRemoteCount 个远程视频大模型"
-                                } else {
-                                    "当前默认：本地演练合成引擎 (免Key体验)"
-                                },
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                            .clickable { onGoToModelHub() }
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = HuangguoIcons.Tune,
+                                contentDescription = null,
+                                tint = HuangguoColors.MangoGold,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = "支持即梦 Seedance / 可灵 / 海螺 / 通义万相 / Runway / 自定义网关",
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = if (readyRemoteCount > 0) {
+                                        "模型引擎 · 已接入 $readyRemoteCount 路云端"
+                                    } else {
+                                        "模型引擎 · 本地演练模式"
+                                    },
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "配置 Seedance / 可灵 / 海螺 / 万相",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
+                        Text(
+                            text = "配置 >",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                    Text(
-                        text = "配置模型 >",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .clickable(enabled = !isImportingBackup) {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = HuangguoIcons.Publish,
+                            contentDescription = null,
+                            tint = HuangguoColors.SkyProcessing,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isImportingBackup) "导入中..." else "导入备份",
+                            color = HuangguoColors.SkyProcessing,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (!statusBanner.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF201A07))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = statusBanner.orEmpty(),
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "关闭",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { statusBanner = null }
+                        )
+                    }
                 }
             }
         }
@@ -342,7 +490,7 @@ fun WorkbenchProjectsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "点击右上角「新建短剧」或上方爆款模板即可一键开拍",
+                        text = "点击右上角「新建短剧」、上方爆款模板或「导入备份」即可一键开拍",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp
                     )
@@ -417,7 +565,7 @@ fun WorkbenchProjectsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(
-                                    text = "已上架剧场",
+                                    text = "已导出成片",
                                     color = HuangguoColors.EmeraldDone,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold

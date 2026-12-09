@@ -21,9 +21,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.buildPlayerRoute
+import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.domain.PacingDiagnosticReport
+import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -62,6 +64,13 @@ class HuangguoUiSmokeTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    private fun scrollLazyListToText(text: String, substring: Boolean = false) {
+        composeRule.onAllNodes(hasScrollToIndexAction())
+            .onFirst()
+            .performScrollToNode(hasText(text, substring = substring))
+        composeRule.waitForIdle()
+    }
 
     @Test
     fun theaterScreenRendersDramasAndFiltersByGenre() {
@@ -536,19 +545,23 @@ class HuangguoUiSmokeTest {
 
             // Switch to Assemble & Publish tab
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("BGM音量(人声闪避)")
             composeRule.onNodeWithText("BGM音量(人声闪避)").assertIsDisplayed()
             composeRule.onNodeWithText("轻柔 20%").assertIsDisplayed()
             composeRule.onNodeWithText("标准 30%").assertIsDisplayed()
             composeRule.onNodeWithText("浓郁 45%").assertIsDisplayed()
 
             // Export SRT
+            scrollLazyListToText("导出 SRT 字幕")
             composeRule.onNodeWithText("导出 SRT 字幕").performClick()
             composeRule.waitForIdle()
             assertEquals("ep_asm_1", srtExportedEpId)
             composeRule.onNodeWithText("SRT 字幕已导出：episode_1_subtitles.srt").assertIsDisplayed()
 
             // Select 45% BGM volume and trigger MP4 assembly
+            scrollLazyListToText("浓郁 45%")
             composeRule.onNodeWithText("浓郁 45%").performClick()
+            scrollLazyListToText("合成导出 MP4")
             composeRule.onNodeWithText("合成导出 MP4").performClick()
             composeRule.waitForIdle()
             assertEquals(0.45f, capturedBgmVolume ?: 0f, 0.001f)
@@ -636,6 +649,7 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab triggers built-in mood BGM callback and updates status banner
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("内置情绪 BGM（免版权）")
             composeRule.onNodeWithText("内置情绪 BGM（免版权）").assertIsDisplayed()
             composeRule.onNodeWithText("悬疑紧张").performClick()
             composeRule.waitForIdle()
@@ -839,12 +853,14 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab: cover poster generation + Jianying draft ZIP packaging
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("生成 9:16 封面海报")
             composeRule.onNodeWithText("生成 9:16 封面海报").performClick()
             composeRule.waitForIdle()
             assertEquals(ep.id, coverEpId)
             composeRule.onNodeWithText("9:16 封面海报已生成：${tempCover.absolutePath}").assertIsDisplayed()
             composeRule.onNodeWithText("分享封面海报").assertIsDisplayed()
 
+            scrollLazyListToText("打包剪映草稿 ZIP")
             composeRule.onNodeWithText("打包剪映草稿 ZIP").performClick()
             composeRule.waitForIdle()
             assertEquals(ep.id to null, zipCall)
@@ -924,6 +940,7 @@ class HuangguoUiSmokeTest {
 
         // Switch to Assemble tab and pick a subtitle style preset
         composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("字幕：悬疑白字红底")
         composeRule.onNodeWithText("字幕：悬疑白字红底").performClick()
         composeRule.waitForIdle()
         assertEquals("suspense_red", capturedSubtitleStyle)
@@ -1017,9 +1034,11 @@ class HuangguoUiSmokeTest {
 
         // Assemble tab: trigger pre-publish QA and verify card summary
         composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("成片质检验收")
         composeRule.onNodeWithText("成片质检验收").performClick()
         composeRule.waitForIdle()
         assertEquals(ep2.id, inspectedEpisodeId)
+        scrollLazyListToText("质检通过")
         composeRule.onNodeWithText("质检通过").assertIsDisplayed()
         composeRule.onAllNodesWithText(qaSummary).onFirst().assertIsDisplayed()
     }
@@ -1185,6 +1204,7 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab: preview exported MP4
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("预览成片 MP4")
             composeRule.onNodeWithText("预览成片 MP4").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("分镜预演 (1 段连播)").assertIsDisplayed()
@@ -1310,6 +1330,7 @@ class HuangguoUiSmokeTest {
 
         // 3. 合成发布 Tab：片尾悬念尾卡与胶片调色快捷切换
         composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("片尾悬念尾卡", substring = true)
         composeRule.onNodeWithText("片尾悬念尾卡", substring = true).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("片尾悬念尾卡：关").assertIsDisplayed()
@@ -1396,6 +1417,7 @@ class HuangguoUiSmokeTest {
             }
 
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("片尾悬念尾卡：开")
             composeRule.onNodeWithText("片尾悬念尾卡：开").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("片尾悬念尾卡：关").assertIsDisplayed()
@@ -1406,7 +1428,9 @@ class HuangguoUiSmokeTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("胶片调色：冷青悬疑").assertIsDisplayed()
 
+            scrollLazyListToText("轻柔 20%")
             composeRule.onNodeWithText("轻柔 20%").performClick()
+            scrollLazyListToText("合成导出 MP4")
             composeRule.onNodeWithText("合成导出 MP4").performClick()
             composeRule.waitForIdle()
 
@@ -1420,5 +1444,122 @@ class HuangguoUiSmokeTest {
         } finally {
             tempClip.delete()
         }
+    }
+
+    @Test
+    fun projectStudioShowsCostEstimateTimelineAndBackupExport() {
+        val project = DramaProject(
+            id = "p_cost_tl_backup",
+            title = "成本时间轴与工程备份测试",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "暴雨夜豪门对峙"
+        )
+        val ep = Episode(
+            id = "ep_ctb_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集 摊牌时刻",
+            synopsis = "主角亮明底牌"
+        )
+        val shot1 = StoryboardShot(
+            id = "shot_ctb_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "霓虹雨夜大厅全景",
+            dialogue = "今晚谁也别想走。"
+        )
+        val shot2 = StoryboardShot(
+            id = "shot_ctb_2",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 2,
+            visualPrompt = "主角特写冷笑",
+            dialogue = "证据都在这里。"
+        )
+        var estimatedEpisodeId: String? = null
+        var exportedBackupProjectId: String? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = listOf(ep),
+                    allShots = listOf(shot1, shot2),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onEstimateEpisodeCost = { epId ->
+                        estimatedEpisodeId = epId
+                        ProductionCostEstimate(
+                            episodeCount = 1,
+                            shotCount = 2,
+                            pendingVideoShots = 2,
+                            totalVideoSeconds = 10,
+                            estimatedImageCalls = 2,
+                            estimatedTtsChars = 14,
+                            estimatedLipSyncShots = 1,
+                            estimatedDurationSeconds = 95,
+                            estimatedCostCny = 12.50,
+                            providerLabel = "Seedance 2.0",
+                            breakdown = listOf(
+                                "视频生成 2镜：¥10.00",
+                                "生图与配音对口型：¥2.50"
+                            )
+                        )
+                    },
+                    onExportProjectBackup = { projId ->
+                        exportedBackupProjectId = projId
+                        Result.success(
+                            ProjectBackupSummary(
+                                projectId = projId,
+                                projectTitle = project.title,
+                                episodeCount = 1,
+                                characterCount = 2,
+                                sceneCount = 1,
+                                shotCount = 2,
+                                filePath = "/tmp/huangguo_backup_ctb.json"
+                            )
+                        )
+                    }
+                )
+            }
+        }
+
+        // 1. 分镜出片 Tab：触发「预估出片成本」并验证费用、耗时与明细展示
+        composeRule.onNodeWithText("预估出片成本").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ep.id, estimatedEpisodeId)
+        composeRule.onNodeWithText("Seedance 2.0 · 预估费用 ¥12.50 · 预计耗时 1分35秒").assertIsDisplayed()
+        composeRule.onNodeWithText("• 视频生成 2镜：¥10.00").assertIsDisplayed()
+
+        // 2. 合成发布 Tab：渲染「可视化多轨时间轴」并滚动触发「导出项目工程备份 (.json)」
+        composeRule.onNodeWithText("合成发布").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("可视化多轨时间轴").assertIsDisplayed()
+
+        composeRule.onAllNodes(hasScrollToIndexAction())
+            .onFirst()
+            .performScrollToNode(hasText("导出项目工程备份 (.json)"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("导出项目工程备份 (.json)").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(project.id, exportedBackupProjectId)
+        composeRule.onNodeWithText(
+            "项目工程备份已导出：/tmp/huangguo_backup_ctb.json（1集 · 2角色 · 1场景 · 2镜）"
+        ).assertIsDisplayed()
     }
 }

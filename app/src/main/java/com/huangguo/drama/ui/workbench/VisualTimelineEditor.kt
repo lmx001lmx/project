@@ -1,0 +1,738 @@
+package com.huangguo.drama.ui.workbench
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.media.SfxCueType
+import com.huangguo.drama.media.ShotTransitionType
+import com.huangguo.drama.ui.theme.HuangguoColors
+import java.util.Locale
+import kotlin.math.abs
+
+private const val MIN_EFFECTIVE_SHOT_MS = 200L
+private const val TRIM_STEP_MS = 500L
+private const val AUDIO_OFFSET_STEP_MS = 200L
+private const val MIN_AUDIO_OFFSET_MS = -2000L
+private const val MAX_AUDIO_OFFSET_MS = 2000L
+private const val DP_PER_SECOND = 24f
+
+private val MIN_BLOCK_WIDTH = 64.dp
+private val MAX_BLOCK_WIDTH = 180.dp
+private val BLOCK_GAP = 6.dp
+private val TRACK_LABEL_WIDTH = 44.dp
+
+private fun rawShotDurationMs(shot: StoryboardShot): Long =
+    maxOf(
+        shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
+        shot.audioDurationMs.coerceAtLeast(0L)
+    )
+
+private fun resolveSafeTrimRangeMs(shot: StoryboardShot): Pair<Long, Long> {
+    val rawMs = rawShotDurationMs(shot)
+    if (rawMs <= MIN_EFFECTIVE_SHOT_MS) return 0L to rawMs
+
+    val safeStart = shot.trimStartMs.coerceIn(0L, rawMs)
+    val safeEnd = if (shot.trimEndMs <= 0L) {
+        rawMs
+    } else {
+        shot.trimEndMs.coerceAtMost(rawMs)
+    }
+
+    if (safeEnd - safeStart >= MIN_EFFECTIVE_SHOT_MS) {
+        return safeStart to safeEnd
+    }
+
+    return if (safeStart + MIN_EFFECTIVE_SHOT_MS <= rawMs) {
+        safeStart to (safeStart + MIN_EFFECTIVE_SHOT_MS)
+    } else {
+        (rawMs - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L) to rawMs
+    }
+}
+
+internal fun effectiveShotDurationMs(shot: StoryboardShot): Long {
+    val (startMs, endMs) = resolveSafeTrimRangeMs(shot)
+    return (endMs - startMs).coerceAtLeast(MIN_EFFECTIVE_SHOT_MS)
+}
+
+internal fun formatTimelineDuration(totalMs: Long): String {
+    val safeMs = totalMs.coerceAtLeast(0L)
+    val totalTenths = safeMs / 100L
+    val tenths = (totalTenths % 10L).toInt()
+    val totalSeconds = totalTenths / 10L
+    val seconds = (totalSeconds % 60L).toInt()
+    val minutes = totalSeconds / 60L
+    return String.format(Locale.US, "%02d:%02d.%d", minutes, seconds, tenths)
+}
+
+private fun formatOffsetLabel(offsetMs: Long): String = when {
+    offsetMs > 0L -> "+${offsetMs}ms"
+    offsetMs < 0L -> "${offsetMs}ms"
+    else -> "0ms"
+}
+
+private fun formatTransitionShortLabel(transitionType: String): String =
+    when (ShotTransitionType.fromId(transitionType)) {
+        ShotTransitionType.CUT -> "硬切"
+        ShotTransitionType.FLASH_WHITE -> "闪白"
+        ShotTransitionType.FADE_BLACK -> "黑场"
+    }
+
+private fun formatSfxLabel(sfxCue: String): String {
+    val trimmed = sfxCue.trim()
+    if (trimmed.isEmpty() || trimmed.equals(SfxCueType.NONE.id, ignoreCase = true)) return ""
+    val matched = SfxCueType.fromId(trimmed)
+    return if (matched != SfxCueType.NONE) matched.label else trimmed
+}
+
+private fun shotBlockWidth(effectiveDurationMs: Long): Dp {
+    val seconds = effectiveDurationMs / 1000f
+    return (seconds * DP_PER_SECOND).dp.coerceIn(MIN_BLOCK_WIDTH, MAX_BLOCK_WIDTH)
+}
+
+private fun statusTrackColors(status: ShotStatus): Pair<Color, Color> = when (status) {
+    ShotStatus.COMPLETED -> HuangguoColors.EmeraldDone.copy(alpha = 0.20f) to HuangguoColors.EmeraldDone
+    ShotStatus.QUEUED,
+    ShotStatus.SUBMITTING,
+    ShotStatus.POLLING,
+    ShotStatus.DOWNLOADING -> HuangguoColors.MangoAmber.copy(alpha = 0.22f) to HuangguoColors.MangoAmber
+    ShotStatus.FAILED -> HuangguoColors.CrimsonHot.copy(alpha = 0.22f) to HuangguoColors.CrimsonHot
+    ShotStatus.DRAFT -> HuangguoColors.SurfaceElevated to HuangguoColors.TextMuted
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun VisualTimelineCard(
+    shots: List<StoryboardShot>,
+    selectedShotId: String?,
+    hasBgm: Boolean,
+    onSelectShot: (String) -> Unit,
+    onUpdateTrimAndOffset: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
+    onMoveShot: (fromIndex: Int, toIndex: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val effectiveDurations = remember(shots) { shots.map { effectiveShotDurationMs(it) } }
+    val totalDurationMs = remember(effectiveDurations) { effectiveDurations.sum() }
+    val blockWidths = remember(effectiveDurations) { effectiveDurations.map { shotBlockWidth(it) } }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 顶部标尺栏
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(HuangguoColors.MangoGold)
+                )
+                Text(
+                    text = "可视化多轨时间轴",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = formatTimelineDuration(totalDurationMs),
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF1F1908))
+                        .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+                Text(
+                    text = "共 ${shots.size} 镜",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        if (shots.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HuangguoColors.SurfaceDark)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 22.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "暂无分镜轨道数据，生成或添加分镜后可在此进行多轨精剪",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 12.sp
+                )
+            }
+            return@Column
+        }
+
+        val activeIndex = remember(shots, selectedShotId) {
+            val found = if (selectedShotId != null) {
+                shots.indexOfFirst { it.id == selectedShotId }
+            } else {
+                -1
+            }
+            if (found >= 0) found else 0
+        }
+        val activeShot = shots[activeIndex]
+        val scrollState = rememberScrollState()
+
+        // 4 轨同步横向滚动区域
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(HuangguoColors.SurfaceDark)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .padding(8.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            // 左侧固定轨头
+            Column(
+                modifier = Modifier.width(TRACK_LABEL_WIDTH),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TrackHeaderCell(code = "V1", subtitle = "视频", accent = HuangguoColors.MangoGold, height = 56.dp)
+                TrackHeaderCell(code = "A1", subtitle = "配音", accent = HuangguoColors.SkyProcessing, height = 36.dp)
+                TrackHeaderCell(code = "T1", subtitle = "字幕", accent = Color(0xFFFDE68A), height = 32.dp)
+                TrackHeaderCell(
+                    code = "FX",
+                    subtitle = if (hasBgm) "效/乐" else "音效",
+                    accent = Color(0xFFC084FC),
+                    height = if (hasBgm) 52.dp else 28.dp
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // 右侧同步滚动多轨区
+            val totalTrackWidth = remember(blockWidths) {
+                blockWidths.fold(0.dp) { acc, w -> acc + w } +
+                    BLOCK_GAP * (blockWidths.size - 1).coerceAtLeast(0)
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // V1 视频轨
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val isSelected = shot.id == activeShot.id
+                        val effectiveMs = effectiveDurations[index]
+                        val (bgColor, accentColor) = statusTrackColors(shot.status)
+                        val borderColor = if (isSelected) HuangguoColors.MangoGold else accentColor.copy(alpha = 0.65f)
+                        val borderWidth = if (isSelected) 2.dp else 1.dp
+
+                        Column(
+                            modifier = Modifier
+                                .width(blockWidths[index])
+                                .height(56.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSelected) {
+                                        bgColor.copy(alpha = (bgColor.alpha + 0.14f).coerceAtMost(1f))
+                                    } else {
+                                        bgColor
+                                    }
+                                )
+                                .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { onSelectShot(shot.id) }
+                                .semantics {
+                                    contentDescription = "视频轨分镜#${shot.shotIndex}"
+                                }
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "#${shot.shotIndex}",
+                                    color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%.1fs", effectiveMs / 1000f),
+                                    color = accentColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = formatTransitionShortLabel(shot.transitionType),
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0x880A0B0F))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+
+                // A1 配音轨
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val hasAudio = shot.localAudioPath.isNotBlank()
+                        val isSelected = shot.id == activeShot.id
+                        Box(
+                            modifier = Modifier
+                                .width(blockWidths[index])
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (hasAudio) {
+                                        HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.24f else 0.14f)
+                                    } else {
+                                        HuangguoColors.ObsidianBg.copy(alpha = 0.55f)
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasAudio) {
+                                        HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.85f else 0.45f)
+                                    } else {
+                                        HuangguoColors.BorderSubtle.copy(alpha = 0.5f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectShot(shot.id) }
+                                .padding(horizontal = 5.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (hasAudio) {
+                                WaveformBars(
+                                    seed = shot.id.hashCode(),
+                                    color = HuangguoColors.SkyProcessing.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                )
+                                val offsetText = if (shot.audioOffsetMs != 0L) {
+                                    formatOffsetLabel(shot.audioOffsetMs)
+                                } else {
+                                    "配音"
+                                }
+                                Text(
+                                    text = offsetText,
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xB30A0B0F))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "无配音",
+                                    color = HuangguoColors.TextMuted.copy(alpha = 0.7f),
+                                    fontSize = 9.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // T1 字幕轨
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val dialogueText = shot.dialogue.trim()
+                        val hasDialogue = dialogueText.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .width(blockWidths[index])
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (hasDialogue) Color(0xFF262010) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasDialogue) {
+                                        HuangguoColors.MangoGold.copy(alpha = 0.35f)
+                                    } else {
+                                        HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectShot(shot.id) }
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = if (hasDialogue) dialogueText else "无台词",
+                                color = if (hasDialogue) Color(0xFFFDE68A) else HuangguoColors.TextMuted.copy(alpha = 0.65f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // FX 音效 / BGM 轨
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        shots.forEachIndexed { index, shot ->
+                            val sfxLabel = formatSfxLabel(shot.sfxCue)
+                            val hasSfx = sfxLabel.isNotEmpty()
+                            Box(
+                                modifier = Modifier
+                                    .width(blockWidths[index])
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (hasSfx) Color(0xFF2A1838) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (hasSfx) {
+                                            Color(0xFFC084FC).copy(alpha = 0.55f)
+                                        } else {
+                                            HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+                                        },
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onSelectShot(shot.id) }
+                                    .padding(horizontal = 5.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = if (hasSfx) sfxLabel else "—",
+                                    color = if (hasSfx) Color(0xFFE9D5FF) else HuangguoColors.TextMuted.copy(alpha = 0.6f),
+                                    fontSize = 9.sp,
+                                    fontWeight = if (hasSfx) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (hasBgm) {
+                        Box(
+                            modifier = Modifier
+                                .width(totalTrackWidth.coerceAtLeast(MIN_BLOCK_WIDTH))
+                                .height(20.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color(0xFF312E81),
+                                            Color(0xFF4C1D95),
+                                            Color(0xFF7C2D12)
+                                        )
+                                    )
+                                )
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "BGM 铺底音轨（贯通全集）",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 选中分镜快捷微调条（无弹窗）
+        val (safeTrimStart, safeTrimEnd) = resolveSafeTrimRangeMs(activeShot)
+        val rawMs = rawShotDurationMs(activeShot)
+        val canTrimStartPlus = safeTrimStart + MIN_EFFECTIVE_SHOT_MS < safeTrimEnd
+        val canTrimEndMinus = safeTrimEnd - MIN_EFFECTIVE_SHOT_MS > safeTrimStart
+        val canMovePrev = activeIndex > 0
+        val canMoveNext = activeIndex < shots.lastIndex
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(HuangguoColors.SurfaceElevated)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "精剪镜 #${activeShot.shotIndex} · 裁剪 ${
+                        String.format(Locale.US, "%.1fs~%.1fs", safeTrimStart / 1000f, safeTrimEnd / 1000f)
+                    }",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "音画 ${formatOffsetLabel(activeShot.audioOffsetMs)}",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TimelineActionChip(
+                    label = "入点+0.5s",
+                    enabled = canTrimStartPlus,
+                    accent = HuangguoColors.MangoGold,
+                    onClick = {
+                        val maxStart = (safeTrimEnd - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L)
+                        val nextStart = (safeTrimStart + TRIM_STEP_MS).coerceIn(0L, maxStart)
+                        val nextEnd = if (activeShot.trimEndMs > 0L) safeTrimEnd else 0L
+                        onUpdateTrimAndOffset(activeShot.id, nextStart, nextEnd, activeShot.audioOffsetMs)
+                    }
+                )
+                TimelineActionChip(
+                    label = "重置裁剪",
+                    enabled = activeShot.trimStartMs > 0L || activeShot.trimEndMs > 0L,
+                    accent = HuangguoColors.TextSecondary,
+                    onClick = {
+                        onUpdateTrimAndOffset(activeShot.id, 0L, 0L, activeShot.audioOffsetMs)
+                    }
+                )
+                TimelineActionChip(
+                    label = "出点-0.5s",
+                    enabled = canTrimEndMinus,
+                    accent = HuangguoColors.MangoGold,
+                    onClick = {
+                        val minEnd = (safeTrimStart + MIN_EFFECTIVE_SHOT_MS).coerceAtMost(rawMs)
+                        val nextEnd = (safeTrimEnd - TRIM_STEP_MS).coerceIn(minEnd, rawMs)
+                        onUpdateTrimAndOffset(activeShot.id, safeTrimStart, nextEnd, activeShot.audioOffsetMs)
+                    }
+                )
+                TimelineActionChip(
+                    label = "音画-0.2s",
+                    enabled = activeShot.audioOffsetMs > MIN_AUDIO_OFFSET_MS,
+                    accent = HuangguoColors.SkyProcessing,
+                    onClick = {
+                        val nextOffset = (activeShot.audioOffsetMs - AUDIO_OFFSET_STEP_MS)
+                            .coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+                        onUpdateTrimAndOffset(activeShot.id, activeShot.trimStartMs, activeShot.trimEndMs, nextOffset)
+                    }
+                )
+                TimelineActionChip(
+                    label = "音画+0.2s",
+                    enabled = activeShot.audioOffsetMs < MAX_AUDIO_OFFSET_MS,
+                    accent = HuangguoColors.SkyProcessing,
+                    onClick = {
+                        val nextOffset = (activeShot.audioOffsetMs + AUDIO_OFFSET_STEP_MS)
+                            .coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+                        onUpdateTrimAndOffset(activeShot.id, activeShot.trimStartMs, activeShot.trimEndMs, nextOffset)
+                    }
+                )
+                TimelineActionChip(
+                    label = "前移",
+                    enabled = canMovePrev,
+                    accent = HuangguoColors.EmeraldDone,
+                    onClick = {
+                        if (activeIndex > 0) {
+                            onMoveShot(activeIndex, activeIndex - 1)
+                        }
+                    }
+                )
+                TimelineActionChip(
+                    label = "后移",
+                    enabled = canMoveNext,
+                    accent = HuangguoColors.EmeraldDone,
+                    onClick = {
+                        if (activeIndex < shots.lastIndex) {
+                            onMoveShot(activeIndex, activeIndex + 1)
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackHeaderCell(
+    code: String,
+    subtitle: String,
+    accent: Color,
+    height: Dp
+) {
+    Column(
+        modifier = Modifier
+            .width(TRACK_LABEL_WIDTH)
+            .height(height)
+            .clip(RoundedCornerShape(6.dp))
+            .background(HuangguoColors.ObsidianBg)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(6.dp)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = code,
+            color = accent,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+        Text(
+            text = subtitle,
+            color = HuangguoColors.TextMuted,
+            fontSize = 8.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun WaveformBars(
+    seed: Int,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val barCount = (size.width / 6.dp.toPx()).toInt().coerceIn(5, 28)
+        val spacing = size.width / barCount
+        val barWidth = (spacing * 0.45f).coerceAtLeast(2f)
+        for (i in 0 until barCount) {
+            val hash = abs((seed * 31 + i * 17) % 100)
+            val ratio = 0.25f + (hash / 100f) * 0.7f
+            val barHeight = size.height * ratio
+            val top = (size.height - barHeight) / 2f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(i * spacing + spacing * 0.25f, top),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(2f, 2f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineActionChip(
+    label: String,
+    enabled: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val bgColor = if (enabled) HuangguoColors.SurfaceDark else HuangguoColors.SurfaceDark.copy(alpha = 0.45f)
+    val borderColor = if (enabled) accent.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+    val textColor = if (enabled) HuangguoColors.TextPrimary else HuangguoColors.TextMuted.copy(alpha = 0.55f)
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}

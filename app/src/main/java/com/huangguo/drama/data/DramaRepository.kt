@@ -16,13 +16,14 @@ import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LipSyncService
 import com.huangguo.drama.data.remote.LlmScriptGenerator
-import com.huangguo.drama.data.remote.ProductionCostEstimate
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.DramaPacingDoctor
 import com.huangguo.drama.domain.PacingDiagnosticReport
+import com.huangguo.drama.domain.ProductionCostEstimate
+import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.DramaGenre
@@ -1178,7 +1179,7 @@ class DramaRepository(
 
     suspend fun estimateEpisodeProductionCost(
         episodeId: String,
-        enableAutoLipSync: Boolean = false
+        enableAutoLipSync: Boolean = true
     ): ProductionCostEstimate {
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
         val activeProviderId = configStore.activeProviderIdFlow.first()
@@ -1191,15 +1192,70 @@ class DramaRepository(
             ?: VideoProviderType.LOCAL_DEMO
         val imgCfg = configStore.getImageConfig()
         val ttsCfg = configStore.getTtsConfig()
-        val hasRemoteImage = imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && imgCfg.apiKey.isNotBlank()
-        val hasRemoteTts = ttsCfg.providerType != TtsProviderType.LOCAL_SYNTH_TTS && ttsCfg.apiKey.isNotBlank()
-        return AutoEpisodeDirector.estimateEpisodeCost(
+        val lipSyncCfg = configStore.getLipSyncConfig()
+        return ProductionCostEstimator.estimateEpisode(
             shots = shots,
             videoProvider = videoProvider,
-            hasRemoteImage = hasRemoteImage,
-            hasRemoteTts = hasRemoteTts,
-            enableLipSync = enableAutoLipSync
+            imageProvider = imgCfg.providerType,
+            ttsProvider = ttsCfg.providerType,
+            lipSyncProvider = lipSyncCfg.providerType,
+            includeLipSync = enableAutoLipSync
         )
+    }
+
+    suspend fun exportProjectBackupJson(
+        projectId: String,
+        outputDir: File? = null
+    ): Result<ProjectBackupSummary> = runSuspendCatching {
+        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
+        val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+        val characters = dao.getCharacters(projectId).map { it.toDomain() }
+        val scenes = dao.getScenes(projectId).map { it.toDomain() }
+        val episodes = dao.getProjectEpisodes(projectId)
+            .map { it.toDomain() }
+            .sortedBy { it.episodeNumber }
+        val shots = dao.getProjectShots(projectId)
+            .map { it.toDomain() }
+            .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
+        val takes = dao.getProjectTakes(projectId).map { it.toDomain() }
+        val targetDir = outputDir ?: File(exportsDir, "backups")
+        withContext(Dispatchers.IO) {
+            ProjectBackupManager.exportProjectBackup(
+                project = project,
+                characters = characters,
+                scenes = scenes,
+                episodes = episodes,
+                shots = shots,
+                takes = takes,
+                outputDir = targetDir
+            )
+        }
+    }
+
+    suspend fun importProjectBackupJson(backupFile: File): Result<DramaProject> = runSuspendCatching {
+        val remapped = withContext(Dispatchers.IO) {
+            ProjectBackupManager.importProjectBackup(backupFile)
+        }
+        try {
+            dao.upsertProject(remapped.project.toEntity())
+            if (remapped.characters.isNotEmpty()) {
+                dao.upsertCharacters(remapped.characters.map { it.toEntity() })
+            }
+            remapped.scenes.forEach { dao.upsertScene(it.toEntity()) }
+            if (remapped.episodes.isNotEmpty()) {
+                dao.upsertEpisodes(remapped.episodes.map { it.toEntity() })
+            }
+            if (remapped.shots.isNotEmpty()) {
+                dao.upsertShots(remapped.shots.map { it.toEntity() })
+            }
+            remapped.takes.forEach { dao.upsertShotTake(it.toEntity()) }
+            remapped.project
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                runCatching { dao.deleteProjectCascadeAll(remapped.project.id, emptyList()) }
+            }
+            throw t
+        }
     }
 
     suspend fun produceEpisodeAuto(
@@ -1324,6 +1380,29 @@ class DramaRepository(
             if (res.isSuccess) ok++ else fail++
         }
         return ok to fail
+    }
+
+    suspend fun retryFailedShotsInEpisode(episodeId: String): Result<Int> = runSuspendCatching {
+        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+        dao.getEpisode(episodeId) ?: error("剧集不存在")
+        val failedShots = dao.getEpisodeShots(episodeId)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+            .filter { it.status == ShotStatus.FAILED }
+        if (failedShots.isEmpty()) {
+            return@runSuspendCatching 0
+        }
+        var recoveredCount = 0
+        for (shot in failedShots) {
+            currentCoroutineContext().ensureActive()
+            val res = generateShotVideo(shot.id, forceNewSubmit = true)
+            val err = res.exceptionOrNull()
+            if (err is CancellationException) throw err
+            if (res.isSuccess) {
+                recoveredCount++
+            }
+        }
+        recoveredCount
     }
 
     suspend fun assembleEpisodeVideo(

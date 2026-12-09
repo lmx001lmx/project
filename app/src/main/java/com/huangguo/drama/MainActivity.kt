@@ -14,17 +14,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
-import com.huangguo.drama.ui.components.HuangguoIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -41,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,24 +49,30 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.huangguo.drama.data.DramaRepository
-import androidx.compose.ui.platform.LocalContext
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
-import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
-import com.huangguo.drama.ui.theater.TheaterScreen
+import com.huangguo.drama.ui.queue.GenerationQueueScreen
+import com.huangguo.drama.ui.queue.QueueTaskItem
 import com.huangguo.drama.ui.theater.VerticalPlayerScreen
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
+import com.huangguo.drama.work.BatchGenerationScheduler
+import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,11 +93,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
-    THEATER("theater", "剧场", Icons.Rounded.Home),
-    FEED("feed", "刷剧", HuangguoIcons.PlayCircle),
+internal enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
     WORKBENCH("workbench", "工作台", HuangguoIcons.MovieCreation),
-    MODELS("models", "模型与我", HuangguoIcons.Tune)
+    QUEUE("queue", "生成队列", HuangguoIcons.AutoAwesome),
+    MODELS("models", "模型引擎", HuangguoIcons.Tune)
 }
 
 private val TOP_TAB_ROUTES: Set<String> = TopTab.entries.map { it.route }.toSet()
@@ -110,6 +113,37 @@ internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): Stri
 internal fun buildStudioRoute(projectId: String): String =
     "studio/${Uri.encode(projectId.trim())}"
 
+private fun WorkInfo.toQueueTaskItem(): QueueTaskItem {
+    val epId = progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)
+        ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)
+        ?: tags.firstOrNull { it.startsWith("batch_ep_") || it.startsWith("auto_produce_") }
+            ?.removePrefix("batch_ep_")
+            ?.removePrefix("auto_produce_")
+        ?: id.toString().take(8)
+    val isAutoProduce = tags.any { it.startsWith("auto_produce_") }
+    val titlePrefix = if (isAutoProduce) "全自动出片" else "批量分镜生成"
+    val stage = progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
+    val defaultProgress = if (state == WorkInfo.State.SUCCEEDED) 100 else 0
+    val percent = progress.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT, defaultProgress).coerceIn(0, 100)
+    val isRunning = state == WorkInfo.State.RUNNING ||
+        state == WorkInfo.State.ENQUEUED ||
+        state == WorkInfo.State.BLOCKED
+    val stateLabel = when (state) {
+        WorkInfo.State.ENQUEUED -> "排队等待中"
+        WorkInfo.State.RUNNING -> if (stage.isNotBlank()) "执行中 · $stage" else "执行中"
+        WorkInfo.State.SUCCEEDED -> "已完成"
+        WorkInfo.State.FAILED -> "执行失败"
+        WorkInfo.State.BLOCKED -> "等待依赖"
+        WorkInfo.State.CANCELLED -> "已取消"
+    }
+    return QueueTaskItem(
+        id = id.toString(),
+        title = "$titlePrefix · $epId",
+        stateLabel = stateLabel,
+        progressPercent = percent,
+        isRunning = isRunning
+    )
+}
 
 @Composable
 fun HuangguoRootApp(
@@ -134,6 +168,19 @@ fun HuangguoRootApp(
     val activeProviderId by repository.activeProviderIdFlow.collectAsState(initial = VideoProviderType.LOCAL_DEMO.id)
     val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
     val readyVideoUris by repository.readyVideoUris.collectAsState()
+
+    val batchWorkInfos by remember(context) {
+        runCatching {
+            WorkManager.getInstance(context)
+                .getWorkInfosByTagFlow(BatchGenerationWorker::class.java.name)
+        }.getOrElse { flowOf(emptyList()) }
+    }.collectAsState(initial = emptyList())
+
+    val queueTasks = remember(batchWorkInfos) {
+        batchWorkInfos
+            .sortedByDescending { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+            .map { it.toQueueTaskItem() }
+    }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -161,27 +208,26 @@ fun HuangguoRootApp(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = TopTab.THEATER.route,
+            startDestination = TopTab.WORKBENCH.route,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
         ) {
-            composable(TopTab.THEATER.route) {
-                TheaterScreen(
-                    dramas = dramas,
-                    onPlayDrama = { drama ->
-                        if (drama.id.isNotBlank()) navController.navigate(buildPlayerRoute(drama.id))
+            composable(TopTab.WORKBENCH.route) {
+                WorkbenchProjectsScreen(
+                    projects = projects,
+                    videoConfigs = videoConfigs,
+                    activeDefaultProviderId = activeProviderId,
+                    onOpenProject = { projectId ->
+                        if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
                     },
-                    onToggleFollow = { drama ->
-                        scope.launch { repository.toggleFollowDrama(drama.id, drama.isFollowed) }
-                    },
-                    onRemixToWorkbench = { drama ->
+                    onCreateProject = { title, genre, logline, style, providerId ->
                         if (!isCreatingProject) {
                             scope.launch {
                                 isCreatingProject = true
                                 try {
-                                    val eps = allEpisodes.filter { it.dramaId == drama.id }
-                                    val created = repository.forkDramaIntoWorkbench(drama, eps)
+                                    val created = repository.createProject(title, genre, logline, style, providerId)
+                                    repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
                                     navController.navigate(buildStudioRoute(created.id))
                                 } catch (e: CancellationException) {
                                     throw e
@@ -192,50 +238,31 @@ fun HuangguoRootApp(
                             }
                         }
                     },
-                    onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) }
+                    onDeleteProject = { id ->
+                        scope.launch { repository.deleteProject(id) }
+                    },
+                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                    onImportProjectBackup = { backupFile ->
+                        repository.importProjectBackupJson(backupFile)
+                    }
                 )
             }
 
-            composable(TopTab.FEED.route) {
-                VerticalPlayerScreen(
-                    dramas = dramas,
-                    allEpisodes = allEpisodes,
-                    readyVideoUris = readyVideoUris,
-                    initialDramaId = null,
-                    showBackButton = false,
-                    onBack = {},
-                    onToggleFollow = { drama ->
-                        scope.launch { repository.toggleFollowDrama(drama.id, drama.isFollowed) }
-                    },
-                    onToggleLikeEpisode = { ep ->
-                        scope.launch { repository.toggleLikeEpisode(ep) }
-                    },
-                    onSendDanmaku = { ep, text ->
-                        scope.launch { repository.appendDanmaku(ep, text) }
-                    },
-                    onRecordWatch = { dramaId, epNum ->
-                        scope.launch { repository.recordWatchHistory(dramaId, epNum) }
-                    },
-                    onRemixToWorkbench = { drama ->
-                        if (!isCreatingProject) {
-                            scope.launch {
-                                isCreatingProject = true
-                                try {
-                                    val eps = allEpisodes.filter { it.dramaId == drama.id }
-                                    val created = repository.forkDramaIntoWorkbench(drama, eps)
-                                    navController.navigate(buildStudioRoute(created.id))
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                } finally {
-                                    isCreatingProject = false
-                                }
-                            }
+            composable(TopTab.QUEUE.route) {
+                GenerationQueueScreen(
+                    activeTasks = queueTasks,
+                    taskLogs = taskLogs,
+                    projects = projects,
+                    onCancelTask = { taskId ->
+                        runCatching {
+                            WorkManager.getInstance(context).cancelWorkById(UUID.fromString(taskId))
                         }
                     },
-                    onEnsureEpisodeReady = { ep ->
-                        scope.launch { repository.ensureTheaterEpisodeReady(ep) }
-                    }
+                    onOpenProject = { projectId ->
+                        if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
+                    },
+                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                    onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) }
                 )
             }
 
@@ -294,38 +321,6 @@ fun HuangguoRootApp(
                 )
             }
 
-            composable(TopTab.WORKBENCH.route) {
-                WorkbenchProjectsScreen(
-                    projects = projects,
-                    videoConfigs = videoConfigs,
-                    activeDefaultProviderId = activeProviderId,
-                    onOpenProject = { projectId ->
-                        if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
-                    },
-                    onCreateProject = { title, genre, logline, style, providerId ->
-                        if (!isCreatingProject) {
-                            scope.launch {
-                                isCreatingProject = true
-                                try {
-                                    val created = repository.createProject(title, genre, logline, style, providerId)
-                                    repository.generateScriptAndStoryboard(created.id, logline, 2, 4)
-                                    navController.navigate(buildStudioRoute(created.id))
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                } finally {
-                                    isCreatingProject = false
-                                }
-                            }
-                        }
-                    },
-                    onDeleteProject = { id ->
-                        scope.launch { repository.deleteProject(id) }
-                    },
-                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) }
-                )
-            }
-
             composable(
                 route = "studio/{projectId}",
                 arguments = listOf(navArgument("projectId") { type = NavType.StringType })
@@ -370,7 +365,7 @@ fun HuangguoRootApp(
                         },
                         onSpeakDialogue = onSpeakDialogue,
                         onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
-                        onOpenTheater = { navigateTopTab(TopTab.THEATER.route) },
+                        onOpenTheater = { navigateTopTab(TopTab.WORKBENCH.route) },
                         scenes = scenes,
                         takes = takes,
                         onSaveScene = { sc -> scope.launch { repository.saveScene(sc) } },
@@ -478,6 +473,12 @@ fun HuangguoRootApp(
                         },
                         onEnqueueBackgroundProduction = { epId ->
                             BatchGenerationScheduler.enqueueAutoProduceEpisode(context, epId)
+                        },
+                        onEstimateEpisodeCost = { epId ->
+                            repository.estimateEpisodeProductionCost(epId)
+                        },
+                        onExportProjectBackup = { projId ->
+                            repository.exportProjectBackupJson(projId)
                         }
                     )
                 } else {
