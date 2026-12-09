@@ -113,7 +113,9 @@ class VideoGenerationCoordinator(
             val msg = primaryError.message ?: "视频生成异常"
             logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
 
-            val fallbackConfig = if (enableFailover && primaryConfig.providerType != VideoProviderType.LOCAL_DEMO) {
+            val shouldFailover = primaryError is IOException ||
+                (primaryError is AdapterException && (primaryError.httpCode == 429 || primaryError.httpCode == 408 || primaryError.httpCode >= 500))
+            val fallbackConfig = if (enableFailover && shouldFailover && primaryConfig.providerType != VideoProviderType.LOCAL_DEMO) {
                 selectFallbackConfig(primaryConfig)
             } else {
                 null
