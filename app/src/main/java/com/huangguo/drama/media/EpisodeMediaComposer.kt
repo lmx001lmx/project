@@ -19,7 +19,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
-import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -140,7 +140,7 @@ class EpisodeMediaComposer(private val context: Context) {
 
         val totalVideoDurationMs = segmentDurationsMs.sum().coerceAtLeast(1000L)
 
-        val subtitleOverlaySettings = StaticOverlaySettings.Builder()
+        val subtitleOverlaySettings = OverlaySettings.Builder()
             .setOverlayFrameAnchor(0f, -1f)
             .setBackgroundFrameAnchor(0f, -0.78f)
             .build()
