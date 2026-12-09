@@ -468,13 +468,13 @@ class TtsAndLipSyncServiceTest {
         assertEquals("/v1/t2a_v2", recorded.path)
         assertEquals("Bearer minimax-key-001", recorded.getHeader("Authorization"))
         val reqBody = recorded.body.readUtf8()
-        assertTrue(reqBody.contains(""model":"speech-02-hd""))
-        assertTrue(reqBody.contains(""text":"滚出去，别碰我！""))
-        assertTrue(reqBody.contains(""stream":false"))
-        assertTrue(reqBody.contains(""voice_id":"male-qn-qingse""))
-        assertTrue(reqBody.contains(""emotion":"angry""))
-        assertTrue(reqBody.contains(""format":"mp3""))
-        assertTrue(reqBody.contains(""sample_rate":32000"))
+        assertTrue(reqBody.contains("\"model\":\"speech-02-hd\""))
+        assertTrue(reqBody.contains("\"text\":\"滚出去，别碰我！\""))
+        assertTrue(reqBody.contains("\"stream\":false"))
+        assertTrue(reqBody.contains("\"voice_id\":\"male-qn-qingse\""))
+        assertTrue(reqBody.contains("\"emotion\":\"angry\""))
+        assertTrue(reqBody.contains("\"format\":\"mp3\""))
+        assertTrue(reqBody.contains("\"sample_rate\":32000"))
     }
 
     @Test
@@ -511,7 +511,7 @@ class TtsAndLipSyncServiceTest {
         }
 
         val recorded = server.takeRequest()
-        assertTrue(recorded.body.readUtf8().contains(""emotion":"sad""))
+        assertTrue(recorded.body.readUtf8().contains("\"emotion\":\"sad\""))
     }
 
     @Test
@@ -557,12 +557,12 @@ class TtsAndLipSyncServiceTest {
         assertEquals("/api/v1/services/aigc/multimodal-generation/generation", genReq.path)
         assertEquals("Bearer sk-dashscope-test", genReq.getHeader("Authorization"))
         val genBody = genReq.body.readUtf8()
-        assertTrue(genBody.contains(""model":"cosyvoice-v2""))
-        assertTrue(genBody.contains(""text":"什么？！竟然是你！""))
-        assertTrue(genBody.contains(""voice":"longxiaochun""))
-        assertTrue(genBody.contains(""emotion":"surprised""))
-        assertTrue(genBody.contains(""format":"mp3""))
-        assertTrue(genBody.contains(""speech_rate""))
+        assertTrue(genBody.contains("\"model\":\"cosyvoice-v2\""))
+        assertTrue(genBody.contains("\"text\":\"什么？！竟然是你！\""))
+        assertTrue(genBody.contains("\"voice\":\"longxiaochun\""))
+        assertTrue(genBody.contains("\"emotion\":\"surprised\""))
+        assertTrue(genBody.contains("\"format\":\"mp3\""))
+        assertTrue(genBody.contains("\"speech_rate\""))
 
         val dlReq = server.takeRequest()
         assertEquals("/audio/cosyvoice_out.mp3", dlReq.path)
@@ -599,6 +599,6 @@ class TtsAndLipSyncServiceTest {
         assertEquals(1, server.requestCount)
 
         val genReq = server.takeRequest()
-        assertTrue(genReq.body.readUtf8().contains(""emotion":"happy""))
+        assertTrue(genReq.body.readUtf8().contains("\"emotion\":\"happy\""))
     }
 }
