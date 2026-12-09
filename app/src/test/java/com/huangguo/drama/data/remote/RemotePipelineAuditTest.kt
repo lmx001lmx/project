@@ -178,21 +178,20 @@ class RemotePipelineAuditTest {
         }
 
         // 4) Cancellation inside applyLipSync
+        val lipShot = sampleShot(
+            id = "c_lip",
+            dialogue = "口型取消测试",
+            scale = ShotScale.CU,
+            localAudioPath = validAudio.absolutePath,
+            localVideoPath = validVideo.absolutePath
+        )
         try {
             director.produceEpisodeEndToEnd(
-                shots = listOf(
-                    sampleShot(
-                        id = "c_lip",
-                        dialogue = "口型取消测试",
-                        scale = ShotScale.CU,
-                        localAudioPath = validAudio.absolutePath,
-                        localVideoPath = validVideo.absolutePath
-                    )
-                ),
-                generateAudio = { Result.success(sampleShot(id = "c_lip")) },
-                generateKeyframe = { Result.success(sampleShot(id = "c_lip", keyframeLocalPath = "/k.png")) },
+                shots = listOf(lipShot),
+                generateAudio = { Result.success(lipShot) },
+                generateKeyframe = { Result.success(lipShot.copy(keyframeLocalPath = "/k.png")) },
                 extractPrevTailFrame = { Result.failure(IllegalStateException("unused")) },
-                generateVideo = { _, _ -> Result.success(sampleShot(id = "c_lip", localVideoPath = validVideo.absolutePath)) },
+                generateVideo = { _, _ -> Result.success(lipShot) },
                 assembleEpisode = { fail("should not reach assemble"); Result.failure(AssertionError()) },
                 enableAutoLipSync = true,
                 applyLipSync = { throw CancellationException("cancel in lipsync") }

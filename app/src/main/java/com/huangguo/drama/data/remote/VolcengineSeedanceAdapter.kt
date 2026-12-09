@@ -6,6 +6,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -88,7 +89,7 @@ class VolcengineSeedanceAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val parsed = resp.parsedJson
+        val parsed = resp.parsedJson as? JsonObject
             ?: throw AdapterException(resp.code, "Seedance 返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
         val taskId = JsonPathExtractor.firstNonBlank(parsed, "id", "data.id")
         if (taskId.isBlank()) {
@@ -112,7 +113,7 @@ class VolcengineSeedanceAdapter(
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
         }
-        val parsed = resp.parsedJson
+        val parsed = resp.parsedJson as? JsonObject
             ?: throw AdapterException(resp.code, "Seedance 状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
         val status = JsonPathExtractor.extractString(parsed, "status").trim().lowercase()
         if (status.isBlank()) {
