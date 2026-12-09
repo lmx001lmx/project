@@ -117,8 +117,10 @@ object BuiltInSfxSynthesizer {
 
         if (baseFrameCount > 0 && sfxFrameCount > 0 && gain > 0.0) {
             val basePcm = ByteBuffer.wrap(mixedBytes, WAV_HEADER_SIZE, baseHeader.dataSize)
+                .slice()
                 .order(ByteOrder.LITTLE_ENDIAN)
             val sfxPcm = ByteBuffer.wrap(sfxBytes, WAV_HEADER_SIZE, sfxHeader.dataSize)
+                .slice()
                 .order(ByteOrder.LITTLE_ENDIAN)
 
             val rateRatio = sfxHeader.sampleRate.toDouble() / baseHeader.sampleRate.toDouble()

@@ -101,7 +101,7 @@ class SfxAndTransitionComposerTest {
                 assertEquals("fmt ", String(bytes, 12, 4, Charsets.US_ASCII))
                 assertEquals("data", String(bytes, 36, 4, Charsets.US_ASCII))
 
-                val header = ByteBuffer.wrap(bytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+                val header = ByteBuffer.wrap(bytes, 0, 44).slice().order(ByteOrder.LITTLE_ENDIAN)
                 val dataSize = header.getInt(40)
                 assertEquals(44 + dataSize, bytes.size)
                 assertEquals(36 + dataSize, header.getInt(4))
@@ -119,7 +119,7 @@ class SfxAndTransitionComposerTest {
                     durationMs in 450L..1100L
                 )
 
-                val pcmBuf = ByteBuffer.wrap(bytes, 44, dataSize).order(ByteOrder.LITTLE_ENDIAN)
+                val pcmBuf = ByteBuffer.wrap(bytes, 44, dataSize).slice().order(ByteOrder.LITTLE_ENDIAN)
                 val sampleCount = dataSize / 2
                 var sumSq = 0.0
                 var peak = 0
@@ -173,9 +173,9 @@ class SfxAndTransitionComposerTest {
             assertFalse(File(outDir, ".${mixedOut.name}.tmp").exists())
 
             val mixedBytes = mixedOut.readBytes()
-            val sfxDataSize = ByteBuffer.wrap(sfxWav.readBytes(), 0, 44).order(ByteOrder.LITTLE_ENDIAN).getInt(40)
+            val sfxDataSize = ByteBuffer.wrap(sfxWav.readBytes(), 0, 44).slice().order(ByteOrder.LITTLE_ENDIAN).getInt(40)
             val sfxSamples = sfxDataSize / 2
-            val mixedPcm = ByteBuffer.wrap(mixedBytes, 44, mixedBytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
+            val mixedPcm = ByteBuffer.wrap(mixedBytes, 44, mixedBytes.size - 44).slice().order(ByteOrder.LITTLE_ENDIAN)
 
             var headSumSq = 0.0
             for (i in 0 until sfxSamples) {
@@ -203,7 +203,7 @@ class SfxAndTransitionComposerTest {
 
             BuiltInSfxSynthesizer.mixSfxIntoWav(hotBase, hotSfx, clampedOut, sfxGain = 1.0f)
             val clampedBytes = clampedOut.readBytes()
-            val clampedPcm = ByteBuffer.wrap(clampedBytes, 44, clampedBytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
+            val clampedPcm = ByteBuffer.wrap(clampedBytes, 44, clampedBytes.size - 44).slice().order(ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until 1_000) {
                 assertEquals(Short.MAX_VALUE, clampedPcm.getShort(i * 2))
             }
@@ -304,7 +304,7 @@ class SfxAndTransitionComposerTest {
 
     private fun writeConstantPcm16Wav(file: File, sampleValue: Short, sampleCount: Int) {
         val dataSize = sampleCount * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+        val header = ByteBuffer.allocate(44).slice().order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray(Charsets.US_ASCII))
             putInt(36 + dataSize)
             put("WAVE".toByteArray(Charsets.US_ASCII))
@@ -319,7 +319,7 @@ class SfxAndTransitionComposerTest {
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(dataSize)
         }.array()
-        val payload = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+        val payload = ByteBuffer.allocate(dataSize).slice().order(ByteOrder.LITTLE_ENDIAN).apply {
             repeat(sampleCount) { putShort(sampleValue) }
         }.array()
         file.writeBytes(header + payload)

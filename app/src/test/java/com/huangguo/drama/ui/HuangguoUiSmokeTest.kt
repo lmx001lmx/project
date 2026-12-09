@@ -347,7 +347,8 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("一键生成本集 (2镜)").assertIsDisplayed()
 
         // Edit dialog opens shot 1 cleanly without stale data
-        composeRule.onAllNodesWithText("编辑").onFirst().performClick()
+        composeRule.onAllNodesWithText("编辑").onFirst().performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("编辑镜 #1").assertIsDisplayed()
         composeRule.onNodeWithText("取消").performClick()
     }
