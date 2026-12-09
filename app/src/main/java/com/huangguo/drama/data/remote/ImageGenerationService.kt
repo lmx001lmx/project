@@ -755,7 +755,7 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址或鉴权头无效: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${e.message ?: uploadUrl}")
         }
 
         return executeUploadCall(request) { resp, raw ->
@@ -802,7 +802,7 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址或鉴权头无效: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${e.message ?: uploadUrl}")
         }
 
         return executeUploadCall(request) { resp, raw ->
