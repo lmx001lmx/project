@@ -1263,7 +1263,7 @@ class DramaRepositoryAndStoreTest {
                 config: VideoModelConfig,
                 request: VideoGenerationRequest
             ): VideoTaskSubmission {
-                throw AdapterException(429, "HTTP 429: Rate limit exceeded", "{"code":429}")
+                throw AdapterException(429, "HTTP 429: Rate limit exceeded", "{\"code\":429}")
             }
 
             override suspend fun pollStatus(
