@@ -51,6 +51,11 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            all {
+                it.testLogging {
+                    events("started", "passed", "failed", "skipped")
+                }
+            }
         }
     }
 
