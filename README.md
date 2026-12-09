@@ -1,37 +1,47 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# 黄果短剧 · AI 短剧创作工作台 (Android)
+# 小说 AI 影视工作台 (Android)
 
-集**黄果短剧式竖屏沉浸追剧体验**与**多第三方视频大模型导演工作台**于一体的原生 Android 客户端（Kotlin + Jetpack Compose + Material 3 + Media3 ExoPlayer / Transformer + Room + OkHttp）。
+面向**长篇小说 → 忠实原著真人 AI 长视频**全生命周期的原生 Android 影视制片工作台（Kotlin + Jetpack Compose + Material 3 + Media3 ExoPlayer / Transformer + Room v5 + WorkManager + DataStore + OkHttp）。
 
-## 核心功能
+采用**清爽浅色 / 冷灰极简工作室风格**与纯工作台 3-Tab 架构（**项目书架** / **生成队列** / **模型与配置**），默认输出 `16:9` 宽屏影视画幅（支持 `21:9` 电影宽银幕与 `9:16` 竖屏）。
 
-### 1. 黄果短剧剧场 & 竖屏沉浸刷剧 (`剧场` / `刷剧`)
-- **暗黑流光芒果金视觉风格**：深邃暗夜影院底色搭配高饱和芒果金/活力橙高亮渐变。
-- **剧场发现页**：今日强推轮播、热播飙升榜（TOP 1-3 徽章）、题材分类筛选（AI漫剧、霸总甜宠、战神逆袭、古装悬疑、末世脑洞、我的作品）、搜索与一键「工作台二创」。
-- **9:16 竖屏沉浸播放器 (`VerticalPager` + Media3 `ExoPlayer`)**：
-  - 上下滑动无缝切集、单击暂停/播放、双击红心点赞动效
-  - 实时滚动弹幕（支持发送弹幕与开关）
-  - `0.75x - 2.0x` 倍速切换、进度条拖拽、选集抽屉 BottomSheet、追剧收藏与观看记录
+## 核心能力
 
-### 2. AI 短剧导演工作台 (`工作台`)
-- **剧本与智能分镜拆解**：支持接入 OpenAI 兼容编剧大模型（DeepSeek / Qwen / GPT 等）按「黄金3秒钩子 + 强反转卡点」拆解剧集与分镜；未配置 Key 时自动启用内置爽剧节拍引擎。
-- **角色一致性锁定库**：管理主角/反派外貌特征锚点、固定服饰与参考图 URL，生成镜头时自动注入防止「串脸」。
-- **分镜批量出片流水线**：支持单镜或整集一键批量调度，逐镜切换不同第三方视频模型、设置首尾帧图生视频、景别与运镜指令，内置 Android `TextToSpeech` 台词试听。
-- **时间轴预演与成片合成发布**：通过 `Media3 Transformer` 将多段分镜 MP4（支持跨模型混剪）合成完整单集 MP4 导出到系统 `Movies/HuangguoDrama`，并可一键发布到「黄果剧场」直接刷剧观看。
+### 1. 长篇小说整本导入与忠实原著拆镜
+- **多格式整本解析与系统直达**：支持 `.txt` / `.epub` / `.docx` / `.md` 导入及微信/文件管理器 `ACTION_VIEW`、`ACTION_SEND` 分享直达，内置网文杂质清洗、短章自动合并、在线原著校对、对半拆章、与下章合并及批量删章。
+- **超长单章忠实拆镜与连贯性控制**：`> 3,200` 字超长单章自动按段落分段忠实拆镜；内置离线**原著忠实度核对**（对白覆盖率、漏绑角色与镜头密度诊断）、**跨章剧情记忆 (`storyMemorySummary`)** 手工编辑、**全书设定圣经 (Story Bible)**，以及项目级**多音字读音词典、全局负向词、片头/片尾视频挂载**。
 
-### 3. 第三方视频模型对接中心 (`模型与我`)
-内置统一异步任务适配器 (`VideoModelAdapter`) 与调用日志监控台，所有 API Key 经 `AndroidKeyStore` AES-256-GCM 加密后持久化：
-- **即梦 / 火山方舟 Seedance** (`VolcengineSeedanceAdapter` - `/api/v3/contents/generations/tasks`)
-- **可灵 AI (Kling)** (`KlingVideoAdapter` - 支持直接 Token 或 AccessKey+SecretKey 自动签发 HS256 JWT)
-- **海螺 AI (MiniMax Hailuo)** (`MiniMaxHailuoAdapter` - 含 `file_id` 下载地址自动解析)
-- **通义万相 (DashScope Wanx)** (`DashScopeWanxAdapter` - `X-DashScope-Async` 异步合成)
-- **Runway Gen-3 / Gen-4** (`RunwayVideoAdapter` - `/v1/image_to_video` & `text_to_video`)
-- **自定义 REST / 中转网关** (`CustomRestVideoAdapter` - 可视化编辑 JSON 请求模板 `{{prompt}}` 与结果 JSON 路径提取)
-- **本地演练合成引擎 (免 Key)** (`LocalDramaVideoSynthesizer` - 基于 `MediaCodec` + `MediaMuxer` 本地实时生成 9:16 H.264 竖屏演练片源)
+### 2. 角色、场景资产库与视觉一致性
+- **角色与场景管理**：支持按画幅一键生成角色定妆照与场景概念图、重复角色合并（自动迁移分镜引用）、角色登场章节索引、智能角色分音色、场景时段变体派生，以及孤儿/未引用资产扫描与一键清理。
+- **全链路提示词编译 (`PromptCompiler`)**：自动注入角色外貌与服装锚点、场景环境、Story Bible 与自定义负向词，支持单镜最终提示词预演。
+
+### 3. 分镜精剪、可视化时间轴与多轨合成
+- **精细化单镜控制**：支持分镜状态筛选、单镜配音试听、克隆分镜、绑定本地视频、承接上一镜尾帧作为首帧、**Take 历史（最多保留 5 版）一键回滚**以及**定稿锁定**（批量重生成自动跳过）。
+- **审片与时间轴**：内嵌 `InlineCinemaPreviewPlayer`（进度拖动、`0.75x–2.0x` 倍速、`±5s` 快进退）与四轨 `VisualTimelineEditor`（`0.5x / 1.0x / 2.0x` 缩放、总时长与锁镜标尺）。
+- **端侧多轨混剪 (`EpisodeMediaComposer`)**：支持 `720p 快速审片` / `1080p 电影正式版` 画质档位、角落审片水印、片头片尾视频拼接、底部电影字幕、章节片头卡、胶片调色、2.5D Ken Burns 动效、音画时长自检校准、渲染期屏幕常亮（`FLAG_KEEP_SCREEN_ON`），内置多情绪 BGM 与 **11 种端侧音效**（含雨夜/闷雷/拔剑/脚步/推门/夜风 6 种电影环境拟音）。
+
+### 4. 多格式成片交付与跨设备迁移
+- 支持单集/多集 MP4 导出至系统相册、**单章与多章合集剪映草稿 `.zip`**（含章节分段标记）、**有声剧 `.wav + .lrc`**、双轨 `.srt` / `.ass` / `.vtt` 字幕及修改后 SRT 回导、自包含**图文分镜导演表 `.html`**、自定义标题/副标题/角标的横屏合集封面、**发布运营物料包**，以及 Room v5 JSON 备份与含媒体资产的**跨设备工程包 `.zip`**。
+
+### 5. 6 大 AI 引擎对接、后台连制与运维监控
+所有 API Key 均经 `AndroidKeyStore` AES-256-GCM 加密存储于 `SecureConfigStore`：
+- **7 大视频引擎适配器**：即梦 / 火山方舟 Seedance、可灵 AI (Kling，支持 AK+SK 自动签发 HS256 JWT)、海螺 AI (MiniMax Hailuo)、通义万相 (DashScope Wanx)、Runway Gen-3 / Gen-4、自定义 REST / 中转网关，以及免 Key **本地演练合成引擎**。
+- **全链路配套引擎**：OpenAI 兼容编剧 LLM（含离线兜底）、文生图 & 3 模式图床直传、云端 TTS & 干声克隆、口型同步（fal.ai LatentSync / 可灵 / MuseTalk）。
+- **生产管控与后台队列**：6 引擎全量连通性实测、一键切换「低成本草稿 / 电影精制」档位、视频并发限流 (`1..3`) 与 `429/503` 指数退避、脱敏配置 JSON 导入导出、API 调用统计看板、WorkManager Android 14/15 `dataSync` 前台保活多章连制与**预算熔断**、低磁盘空间预警、本地存储清理与真机崩溃日志诊断。
+
+## 环境要求与构建
+
+- **Android 支持**：Android 8.0 (`minSdk = 26`) ~ Android 15 (`targetSdk = 35` / `compileSdk = 35`)
+- **构建环境**：JDK 17、Gradle 8.9
+- **常用命令**：
+  ```bash
+  ./gradlew testDebugUnitTest   # 运行全部 402 个单元测试与 Compose UI 测试
+  ./gradlew assembleDebug       # 构建 Debug APK
+  ```
 
 ## 云端 CI 编译与 APK 获取
 
-仓库已配置 GitHub Actions 工作流 [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml)。每次推送到 `main` 分支后，云端自动执行单元测试 (`testDebugUnitTest`) 并打包 `app-debug.apk` 上传至 Actions Artifact (`huangguo-drama-debug-apk`)。
+仓库已配置 GitHub Actions 工作流 [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml)。每次推送到 `main` 分支后，云端自动执行全部单元测试 (`testDebugUnitTest`) 并打包 `app-debug.apk` 上传至 Actions Artifact (`huangguo-drama-debug-apk`)。
 
-> 详细架构设计、第三方接口字段规范、测试说明与接手指南请参阅 [项目交接文档 (`HANDOFF.md`)](HANDOFF.md)。
+> 详细目录架构、Room v5 迁移、工程避坑规范与最新 CI 验收记录请参阅 [项目交接文档 (`HANDOFF.md`)](HANDOFF.md)。
