@@ -15,6 +15,7 @@ import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LipSyncService
 import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.data.remote.ProductionCostEstimate
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
@@ -26,6 +27,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
@@ -36,8 +38,11 @@ import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.TheaterEpisodeItem
 import com.huangguo.drama.domain.model.TtsModelConfig
+import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.BgmMoodPreset
+import com.huangguo.drama.media.BuiltInBgmSynthesizer
 import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.FrameExtractorHelper
@@ -46,6 +51,7 @@ import android.media.MediaMetadataRetriever
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.SrtSubtitleExporter
+import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -296,6 +302,21 @@ class DramaRepository(
 
     suspend fun saveShot(shot: StoryboardShot) {
         dao.upsertShot(shot.copy(updatedAt = System.currentTimeMillis()).toEntity())
+    }
+
+    suspend fun reorderShot(episodeId: String, shotId: String, moveUp: Boolean): Boolean {
+        val shots = dao.getEpisodeShots(episodeId).sortedBy { it.shotIndex }
+        val idx = shots.indexOfFirst { it.id == shotId }
+        if (idx < 0) return false
+        val targetIdx = if (moveUp) idx - 1 else idx + 1
+        if (targetIdx !in shots.indices) return false
+        val current = shots[idx]
+        val target = shots[targetIdx]
+        val now = System.currentTimeMillis()
+        val updatedCurrent = current.copy(shotIndex = target.shotIndex, updatedAt = now)
+        val updatedTarget = target.copy(shotIndex = current.shotIndex, updatedAt = now)
+        dao.upsertShots(listOf(updatedCurrent, updatedTarget))
+        return true
     }
 
     suspend fun deleteShot(shotId: String) {
@@ -678,6 +699,47 @@ class DramaRepository(
         updated
     }
 
+    suspend fun generateBuiltInBgm(episodeId: String, preset: BgmMoodPreset): Result<File> =
+        runSuspendCatching {
+            withContext(Dispatchers.IO) {
+                val shots = dao.getEpisodeShots(episodeId)
+                val totalDurationMs = shots.sumOf { shot ->
+                    shot.audioDurationMs.takeIf { it > 0L }
+                        ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L)
+                }
+                val targetDurationMs = totalDurationMs.coerceAtLeast(10_000L)
+                if (!exportsDir.exists()) exportsDir.mkdirs()
+                val outFile = File(exportsDir, "bgm_${episodeId}_${preset.id}.wav")
+                BuiltInBgmSynthesizer.generatePresetWav(preset, targetDurationMs, outFile)
+            }
+        }
+
+    suspend fun estimateEpisodeProductionCost(
+        episodeId: String,
+        enableAutoLipSync: Boolean = false
+    ): ProductionCostEstimate {
+        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+        val activeProviderId = configStore.activeProviderIdFlow.first()
+        val resolvedProviderId = if (activeProviderId != VideoProviderType.LOCAL_DEMO.id) {
+            activeProviderId
+        } else {
+            shots.firstOrNull { it.providerId.isNotBlank() }?.providerId ?: activeProviderId
+        }
+        val videoProvider = VideoProviderType.entries.firstOrNull { it.id == resolvedProviderId }
+            ?: VideoProviderType.LOCAL_DEMO
+        val imgCfg = configStore.getImageConfig()
+        val ttsCfg = configStore.getTtsConfig()
+        val hasRemoteImage = imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && imgCfg.apiKey.isNotBlank()
+        val hasRemoteTts = ttsCfg.providerType != TtsProviderType.LOCAL_SYNTH_TTS && ttsCfg.apiKey.isNotBlank()
+        return AutoEpisodeDirector.estimateEpisodeCost(
+            shots = shots,
+            videoProvider = videoProvider,
+            hasRemoteImage = hasRemoteImage,
+            hasRemoteTts = hasRemoteTts,
+            enableLipSync = enableAutoLipSync
+        )
+    }
+
     suspend fun produceEpisodeAuto(
         episodeId: String,
         burnSubtitles: Boolean = true,
@@ -708,6 +770,10 @@ class DramaRepository(
                 dao.getShot(shotId)?.let {
                     dao.upsertShot(it.copy(durationSeconds = sec, updatedAt = System.currentTimeMillis()))
                 }
+            },
+            videoQualityChecker = { file ->
+                val report = VideoQualityInspector.inspect(file)
+                report.passed to report.reason
             },
             onProgress = onProgress
         )
@@ -742,6 +808,8 @@ class DramaRepository(
         onProgress: (Int) -> Unit = {}
     ): Result<String> = runSuspendCatching {
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+        val project = dao.getProject(episode.projectId)?.toDomain()
+        val episodeBadgeText = "${project?.title.orEmpty().ifBlank { "黄果短剧" }} · 第${episode.episodeNumber}集"
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
             .sortedBy { it.shotIndex }
         val readyPairs = withContext(Dispatchers.IO) {
@@ -780,6 +848,8 @@ class DramaRepository(
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
                     bgmVolume = bgmVolume,
+                    episodeBadgeText = episodeBadgeText,
+                    normalizeResolution = true,
                     onProgress = onProgress
                 )
             } else {

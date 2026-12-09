@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -16,11 +18,14 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -63,6 +68,8 @@ class EpisodeMediaComposer(private val context: Context) {
         burnSubtitles: Boolean = true,
         bgmFile: File? = null,
         bgmVolume: Float = 0.25f,
+        episodeBadgeText: String = "",
+        normalizeResolution: Boolean = false,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -79,8 +86,9 @@ class EpisodeMediaComposer(private val context: Context) {
         }
         val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() }
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
+        val hasEpisodeBadge = episodeBadgeText.isNotBlank()
 
-        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate) {
+        if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
@@ -183,30 +191,62 @@ class EpisodeMediaComposer(private val context: Context) {
 
             totalVideoDurationMs = probeResults.sumOf { it.durationMs }.coerceAtLeast(1000L)
 
-            val referenceWidth = probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: SUBTITLE_CANVAS_WIDTH
+            val referenceWidth = if (normalizeResolution) {
+                NORMALIZED_VIDEO_WIDTH
+            } else {
+                probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: SUBTITLE_CANVAS_WIDTH
+            }
             val overlayScale = computeSubtitleOverlayScale(referenceWidth)
             val subtitleOverlaySettings = OverlaySettings.Builder()
                 .setOverlayFrameAnchor(0f, -1f)
                 .setBackgroundFrameAnchor(0f, -0.78f)
                 .setScale(overlayScale, overlayScale)
                 .build()
+            val badgeOverlaySettings = OverlaySettings.Builder()
+                .setOverlayFrameAnchor(-1f, 1f)
+                .setBackgroundFrameAnchor(-0.92f, 0.92f)
+                .setScale(overlayScale, overlayScale)
+                .build()
 
-            val videoEditedItems = validSegments.map { segment ->
+            val videoEditedItems = validSegments.mapIndexed { index, segment ->
                 val itemBuilder = EditedMediaItem.Builder(
                     MediaItem.fromUri(Uri.fromFile(segment.videoFile))
                 )
                 if (hasAudioTrack) {
                     itemBuilder.setRemoveAudio(true)
                 }
+
+                val videoEffects = mutableListOf<Effect>()
+                if (normalizeResolution) {
+                    videoEffects += Presentation.createForWidthAndHeight(
+                        NORMALIZED_VIDEO_WIDTH,
+                        NORMALIZED_VIDEO_HEIGHT,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    )
+                }
+
+                val overlays = mutableListOf<TextureOverlay>()
                 if (burnSubtitles && segment.dialogue.isNotBlank()) {
                     val subtitleBitmap = renderSubtitleBitmap(segment.dialogue.trim())
                     subtitleBitmaps += subtitleBitmap
-                    val overlay = BitmapOverlay.createStaticBitmapOverlay(
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(
                         subtitleBitmap,
                         subtitleOverlaySettings
                     )
-                    val overlayEffect = OverlayEffect(listOf(overlay))
-                    itemBuilder.setEffects(Effects(emptyList(), listOf(overlayEffect)))
+                }
+                if (index == 0 && hasEpisodeBadge) {
+                    val badgeBitmap = renderEpisodeBadgeBitmap(episodeBadgeText.trim())
+                    subtitleBitmaps += badgeBitmap
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(
+                        badgeBitmap,
+                        badgeOverlaySettings
+                    )
+                }
+                if (overlays.isNotEmpty()) {
+                    videoEffects += OverlayEffect(overlays)
+                }
+                if (videoEffects.isNotEmpty()) {
+                    itemBuilder.setEffects(Effects(emptyList(), videoEffects))
                 }
                 itemBuilder.build()
             }
@@ -608,9 +648,107 @@ class EpisodeMediaComposer(private val context: Context) {
         return bitmap
     }
 
+    internal fun renderEpisodeBadgeBitmap(badgeText: String): Bitmap {
+        val canvasWidth = BADGE_CANVAS_WIDTH
+        val canvasHeight = BADGE_CANVAS_HEIGHT
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
+        val normalized = badgeText.replace(Regex("\\s+"), " ").trim()
+        val text = normalized.ifEmpty { "第1集" }
+
+        val inset = 4f
+        val badgeRect = RectF(inset, inset, canvasWidth - inset, canvasHeight - inset)
+        val cornerRadius = (canvasHeight - inset * 2f) / 2f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                badgeRect.left,
+                badgeRect.top,
+                badgeRect.right,
+                badgeRect.bottom,
+                Color.argb(232, 38, 28, 12),
+                Color.argb(232, 16, 14, 12),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = Color.parseColor("#E6B84C")
+        }
+        canvas.drawRoundRect(badgeRect, cornerRadius, cornerRadius, bgPaint)
+        canvas.drawRoundRect(badgeRect, cornerRadius, cornerRadius, borderPaint)
+
+        // Left golden accent bar
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#FFD54F")
+        }
+        val accentRect = RectF(26f, 26f, 36f, canvasHeight - 26f)
+        canvas.drawRoundRect(accentRect, 5f, 5f, accentPaint)
+
+        val textLeft = 52f
+        val textRightPadding = 24f
+        val maxTextWidth = (canvasWidth - textLeft - textRightPadding).toInt().coerceAtLeast(100)
+
+        lateinit var fillPaint: TextPaint
+        lateinit var strokePaint: TextPaint
+        lateinit var fillLayout: StaticLayout
+        lateinit var strokeLayout: StaticLayout
+
+        val candidateSizes = floatArrayOf(34f, 28f, 24f)
+        for (size in candidateSizes) {
+            fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#FFE082")
+                textSize = size
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isSubpixelText = true
+            }
+            strokePaint = TextPaint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+                strokeJoin = Paint.Join.ROUND
+                color = Color.parseColor("#1A140A")
+            }
+            fillLayout = StaticLayout.Builder
+                .obtain(text, 0, text.length, fillPaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .setMaxLines(1)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            strokeLayout = StaticLayout.Builder
+                .obtain(text, 0, text.length, strokePaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .setMaxLines(1)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            if (fillPaint.measureText(text) <= maxTextWidth) {
+                break
+            }
+        }
+
+        val textTop = (canvasHeight - fillLayout.height) / 2f
+        canvas.save()
+        canvas.translate(textLeft, textTop)
+        strokeLayout.draw(canvas)
+        fillLayout.draw(canvas)
+        canvas.restore()
+
+        return bitmap
+    }
+
     companion object {
         private const val SUBTITLE_CANVAS_WIDTH = 1080
         private const val SUBTITLE_CANVAS_HEIGHT = 260
+        private const val NORMALIZED_VIDEO_WIDTH = 1080
+        private const val NORMALIZED_VIDEO_HEIGHT = 1920
+        private const val BADGE_CANVAS_WIDTH = 420
+        private const val BADGE_CANVAS_HEIGHT = 92
         private const val MAX_SILENCE_DURATION_MS = 600_000L
         private const val MAX_BGM_LOOP_SEGMENTS = 120
         private const val MIN_EXPORT_TIMEOUT_MS = 180_000L

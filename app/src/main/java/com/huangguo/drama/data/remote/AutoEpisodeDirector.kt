@@ -2,11 +2,14 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.util.Locale
 import kotlin.math.ceil
+import kotlin.math.round
 
 data class AutoProductionProgress(
     val stage: String,
@@ -22,6 +25,14 @@ data class AutoProductionSummary(
     val videosFailed: Int,
     val exportedVideoPath: String?,
     val lipSyncedShots: Int = 0
+)
+
+data class ProductionCostEstimate(
+    val shotCount: Int,
+    val totalDurationSeconds: Int,
+    val estimatedCostCny: Double,
+    val estimatedMinutes: Int,
+    val breakdown: String
 )
 
 typealias AutoDirectorProgress = AutoProductionProgress
@@ -42,6 +53,7 @@ class AutoEpisodeDirector {
         applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
         updateShotDuration: (suspend (String, Int) -> Unit)? = null,
         assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
+        videoQualityChecker: ((File) -> Pair<Boolean, String>)? = null,
         onProgress: (AutoDirectorProgress) -> Unit = {}
     ): AutoDirectorReport {
         val shots = loadShots(episodeId)
@@ -53,6 +65,7 @@ class AutoEpisodeDirector {
             generateVideo = { shotId, _ -> generateVideo(shotId) },
             assembleEpisode = { assembleEpisode(episodeId, burnSubtitles, bgmFile) { _ -> } },
             isVideoValid = ::defaultIsVideoValid,
+            videoQualityChecker = videoQualityChecker,
             onProgress = onProgress,
             enableAutoLipSync = enableAutoLipSync,
             applyLipSync = applyLipSync,
@@ -68,6 +81,7 @@ class AutoEpisodeDirector {
         generateVideo: suspend (shotId: String, forceNewSubmit: Boolean) -> Result<StoryboardShot>,
         assembleEpisode: suspend () -> Result<String>,
         isVideoValid: (String) -> Boolean = ::defaultIsVideoValid,
+        videoQualityChecker: ((File) -> Pair<Boolean, String>)? = null,
         onProgress: (AutoProductionProgress) -> Unit = {},
         enableAutoLipSync: Boolean = false,
         applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
@@ -84,6 +98,20 @@ class AutoEpisodeDirector {
                 exportedVideoPath = null,
                 lipSyncedShots = 0
             )
+        }
+
+        fun evaluateVideo(path: String): Pair<Boolean, String> {
+            if (path.isBlank()) return false to "视频路径为空"
+            if (videoQualityChecker != null) {
+                return try {
+                    videoQualityChecker(File(path))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    false to (e.message ?: "视频帧级质检异常")
+                }
+            }
+            return if (isVideoValid(path)) true to "" else false to ""
         }
 
         val totalSteps = orderedShots.size * 3 + 1
@@ -157,7 +185,7 @@ class AutoEpisodeDirector {
             onProgress(AutoProductionProgress("$shotLabel：视频生成与质检", currentStep, totalSteps))
             var shotVideoReady = false
             val existingVideoPath = currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }
-            if (isVideoValid(existingVideoPath)) {
+            if (existingVideoPath.isNotBlank() && evaluateVideo(existingVideoPath).first) {
                 videosSucceeded++
                 prevShotHasValidVideo = true
                 shotVideoReady = true
@@ -165,21 +193,32 @@ class AutoEpisodeDirector {
                 val firstAttempt = safeCall { generateVideo(currentShot.id, false) }
                 val firstShot = firstAttempt.getOrNull()
                 val firstVideoPath = firstShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
-                if (firstShot != null && isVideoValid(firstVideoPath)) {
+                val (firstPassed, firstReason) = if (firstShot != null) {
+                    evaluateVideo(firstVideoPath)
+                } else {
+                    false to (firstAttempt.exceptionOrNull()?.message.orEmpty())
+                }
+                if (firstShot != null && firstPassed) {
                     currentShot = firstShot
                     videosSucceeded++
                     prevShotHasValidVideo = true
                     shotVideoReady = true
                 } else {
                     currentCoroutineContext().ensureActive()
+                    val retryMsg = if (firstReason.isNotBlank()) {
+                        "$shotLabel：视频质检未通过（$firstReason），自动重试"
+                    } else {
+                        "$shotLabel：视频质检未通过，自动重试"
+                    }
                     onProgress(
-                        AutoProductionProgress("$shotLabel：视频质检未通过，自动重试", currentStep, totalSteps)
+                        AutoProductionProgress(retryMsg, currentStep, totalSteps)
                     )
                     val retryAttempt = safeCall { generateVideo(currentShot.id, true) }
                     val retryShot = retryAttempt.getOrNull()
                     val retryVideoPath = retryShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
-                    if (retryShot != null && isVideoValid(retryVideoPath)) {
-                        currentShot = retryShot
+                    val retryPassed = retryShot != null && evaluateVideo(retryVideoPath).first
+                    if (retryPassed) {
+                        currentShot = retryShot!!
                         videosSucceeded++
                         prevShotHasValidVideo = true
                         shotVideoReady = true
@@ -203,7 +242,7 @@ class AutoEpisodeDirector {
                 val syncedShot = lipResult.getOrNull()
                 if (syncedShot != null &&
                     syncedShot.lipSyncedVideoPath.isNotBlank() &&
-                    isVideoValid(syncedShot.lipSyncedVideoPath)
+                    evaluateVideo(syncedShot.lipSyncedVideoPath).first
                 ) {
                     currentShot = syncedShot
                     lipSyncedShots++
@@ -287,6 +326,85 @@ class AutoEpisodeDirector {
 
     companion object {
         const val MIN_VALID_VIDEO_BYTES = 16L
+        private const val REMOTE_IMAGE_UNIT_PRICE_CNY = 0.15
+        private const val REMOTE_TTS_UNIT_PRICE_CNY = 0.03
+        private const val LIP_SYNC_UNIT_PRICE_CNY = 0.80
         private val LIP_SYNC_ELIGIBLE_SCALES = setOf(ShotScale.ECU, ShotScale.CU, ShotScale.MS)
+
+        fun estimateEpisodeCost(
+            shots: List<StoryboardShot>,
+            videoProvider: VideoProviderType,
+            hasRemoteImage: Boolean = false,
+            hasRemoteTts: Boolean = false,
+            enableLipSync: Boolean = false
+        ): ProductionCostEstimate {
+            val shotCount = shots.size
+            val totalDurationSeconds = shots.sumOf { it.durationSeconds.coerceAtLeast(0) }
+            if (shotCount == 0) {
+                return ProductionCostEstimate(
+                    shotCount = 0,
+                    totalDurationSeconds = 0,
+                    estimatedCostCny = 0.0,
+                    estimatedMinutes = 0,
+                    breakdown = "暂无分镜，预计费用 ¥0.00，预计耗时 0 分钟"
+                )
+            }
+
+            val videoUnitPrice = when (videoProvider) {
+                VideoProviderType.LOCAL_DEMO -> 0.0
+                VideoProviderType.WANX -> 1.20
+                VideoProviderType.CUSTOM_REST -> 1.50
+                VideoProviderType.SEEDANCE -> 1.80
+                VideoProviderType.HAILUO -> 2.00
+                VideoProviderType.KLING -> 2.40
+                VideoProviderType.RUNWAY -> 2.80
+            }
+
+            val videoCost = shotCount * videoUnitPrice
+            val imageCost = if (hasRemoteImage) shotCount * REMOTE_IMAGE_UNIT_PRICE_CNY else 0.0
+            val ttsCost = if (hasRemoteTts) shotCount * REMOTE_TTS_UNIT_PRICE_CNY else 0.0
+            val lipSyncCost = if (enableLipSync) shotCount * LIP_SYNC_UNIT_PRICE_CNY else 0.0
+            val totalCost = round((videoCost + imageCost + ttsCost + lipSyncCost) * 100.0) / 100.0
+
+            val videoSecondsPerShot = when (videoProvider) {
+                VideoProviderType.LOCAL_DEMO -> 4.0
+                VideoProviderType.WANX, VideoProviderType.SEEDANCE -> 45.0
+                VideoProviderType.HAILUO, VideoProviderType.KLING, VideoProviderType.RUNWAY, VideoProviderType.CUSTOM_REST -> 60.0
+            }
+            val imageSecondsPerShot = if (hasRemoteImage) 8.0 else 1.0
+            val ttsSecondsPerShot = if (hasRemoteTts) 3.0 else 1.0
+            val lipSyncSecondsPerShot = if (enableLipSync) 40.0 else 0.0
+            val totalSeconds = shotCount * (videoSecondsPerShot + imageSecondsPerShot + ttsSecondsPerShot + lipSyncSecondsPerShot)
+            val estimatedMinutes = ceil(totalSeconds / 60.0).toInt().coerceAtLeast(1)
+
+            val parts = mutableListOf<String>()
+            parts.add("共 ${shotCount} 镜（${totalDurationSeconds}秒）")
+            if (videoProvider == VideoProviderType.LOCAL_DEMO) {
+                parts.add("视频(${videoProvider.shortBadge}) ¥0.00")
+            } else {
+                parts.add("视频(${videoProvider.shortBadge}) ¥${formatCny(videoCost)}")
+            }
+            if (hasRemoteImage) {
+                parts.add("云端生图 ¥${formatCny(imageCost)}")
+            }
+            if (hasRemoteTts) {
+                parts.add("云端配音 ¥${formatCny(ttsCost)}")
+            }
+            if (enableLipSync) {
+                parts.add("对口型 ¥${formatCny(lipSyncCost)}")
+            }
+            parts.add("合计 ¥${formatCny(totalCost)}，预计 ${estimatedMinutes} 分钟")
+
+            return ProductionCostEstimate(
+                shotCount = shotCount,
+                totalDurationSeconds = totalDurationSeconds,
+                estimatedCostCny = totalCost,
+                estimatedMinutes = estimatedMinutes,
+                breakdown = parts.joinToString("｜")
+            )
+        }
+
+        private fun formatCny(amount: Double): String =
+            String.format(Locale.US, "%.2f", amount)
     }
 }

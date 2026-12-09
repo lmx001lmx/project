@@ -23,6 +23,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.isValidHttpUrl
 import com.huangguo.drama.ui.theater.TheaterScreen
@@ -538,6 +539,95 @@ class HuangguoUiSmokeTest {
             assertEquals(0.45f, capturedBgmVolume ?: 0f, 0.001f)
         } finally {
             tempClip.delete()
+        }
+    }
+
+    @Test
+    fun projectStudioReorderCostEstimateAndBuiltInBgmWork() {
+        val tempBgm = File.createTempFile("smoke_bgm_", ".wav").apply {
+            writeBytes(ByteArray(32) { 2 })
+        }
+        try {
+            val project = DramaProject(
+                id = "p_order_bgm",
+                title = "调序与内置BGM测试",
+                genre = DramaGenre.ANCIENT_MYSTERY,
+                logline = "悬疑反转"
+            )
+            val ep = Episode(
+                id = "ep_order_1",
+                projectId = project.id,
+                episodeNumber = 1,
+                title = "第1集 暗室迷局",
+                synopsis = "深夜密室揭秘"
+            )
+            val shot1 = StoryboardShot(
+                id = "shot_order_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "烛火摇曳的密室推镜头",
+                dialogue = "门后藏着真相。"
+            )
+            val shot2 = StoryboardShot(
+                id = "shot_order_2",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 2,
+                visualPrompt = "主角回眸特写",
+                dialogue = "原来是你。"
+            )
+            var reorderedCall: Triple<String, String, Boolean>? = null
+            var bgmRequest: Pair<String, BgmMoodPreset>? = null
+
+            composeRule.setContent {
+                HuangguoTheme {
+                    ProjectStudioScreen(
+                        project = project,
+                        characters = emptyList(),
+                        episodes = listOf(ep),
+                        allShots = listOf(shot1, shot2),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        onBack = {},
+                        onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                        onSaveCharacter = {},
+                        onDeleteCharacter = {},
+                        onSaveShot = {},
+                        onDeleteShot = {},
+                        onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                        onBatchGenerateEpisode = { 0 to 0 },
+                        onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                        onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onReorderShot = { epId, shotId, moveUp ->
+                            reorderedCall = Triple(epId, shotId, moveUp)
+                            true
+                        },
+                        onGenerateBuiltInBgm = { epId, preset ->
+                            bgmRequest = epId to preset
+                            Result.success(tempBgm)
+                        }
+                    )
+                }
+            }
+
+            // Storyboard tab displays pre-production cost estimate bar and triggers reorder callback
+            composeRule.onNodeWithText("预算预估：", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithText("下移").onFirst().performClick()
+            composeRule.waitForIdle()
+            assertEquals(Triple(ep.id, shot1.id, false), reorderedCall)
+
+            // Assemble & Publish tab triggers built-in mood BGM callback and updates status banner
+            composeRule.onNodeWithText("合成发布").performClick()
+            composeRule.onNodeWithText("内置情绪 BGM（免版权）").assertIsDisplayed()
+            composeRule.onNodeWithText("悬疑紧张").performClick()
+            composeRule.waitForIdle()
+            assertEquals(ep.id to BgmMoodPreset.TENSE_SUSPENSE, bgmRequest)
+            composeRule.onNodeWithText("已选用内置情绪 BGM：悬疑紧张（支持人声闪避）").assertIsDisplayed()
+        } finally {
+            tempBgm.delete()
         }
     }
 }

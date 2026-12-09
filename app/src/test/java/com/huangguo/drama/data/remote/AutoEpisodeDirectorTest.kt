@@ -3,6 +3,7 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -463,6 +464,107 @@ class AutoEpisodeDirectorTest {
             assertEquals(1, summary.videosSucceeded)
             assertEquals(0, summary.videosFailed)
             assertEquals("/mock/ep_qc_ok.mp4", summary.exportedVideoPath)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun estimateEpisodeCost_localDemoZeroCost_vs_cloudWithLipSync() {
+        val shots = listOf(
+            createShot(id = "shot_1", shotIndex = 1, durationSeconds = 5),
+            createShot(id = "shot_2", shotIndex = 2, durationSeconds = 6),
+            createShot(id = "shot_3", shotIndex = 3, durationSeconds = 5),
+            createShot(id = "shot_4", shotIndex = 4, durationSeconds = 4)
+        )
+
+        val localEstimate = AutoEpisodeDirector.estimateEpisodeCost(
+            shots = shots,
+            videoProvider = VideoProviderType.LOCAL_DEMO
+        )
+        assertEquals(4, localEstimate.shotCount)
+        assertEquals(20, localEstimate.totalDurationSeconds)
+        assertEquals(0.0, localEstimate.estimatedCostCny, 0.001)
+        assertTrue(localEstimate.estimatedMinutes >= 1)
+        assertTrue(localEstimate.breakdown.contains("¥0.00"))
+
+        val cloudEstimate = AutoEpisodeDirector.estimateEpisodeCost(
+            shots = shots,
+            videoProvider = VideoProviderType.KLING,
+            hasRemoteImage = true,
+            hasRemoteTts = true,
+            enableLipSync = true
+        )
+        assertEquals(4, cloudEstimate.shotCount)
+        assertEquals(20, cloudEstimate.totalDurationSeconds)
+        // 4 * (2.40 + 0.15 + 0.03 + 0.80) = 13.52
+        assertEquals(13.52, cloudEstimate.estimatedCostCny, 0.001)
+        assertTrue(cloudEstimate.estimatedMinutes > localEstimate.estimatedMinutes)
+        assertTrue(cloudEstimate.breakdown.contains("可灵AI"))
+        assertTrue(cloudEstimate.breakdown.contains("云端生图"))
+        assertTrue(cloudEstimate.breakdown.contains("云端配音"))
+        assertTrue(cloudEstimate.breakdown.contains("对口型"))
+
+        val emptyEstimate = AutoEpisodeDirector.estimateEpisodeCost(
+            shots = emptyList(),
+            videoProvider = VideoProviderType.SEEDANCE,
+            hasRemoteImage = true,
+            hasRemoteTts = true,
+            enableLipSync = true
+        )
+        assertEquals(0, emptyEstimate.shotCount)
+        assertEquals(0, emptyEstimate.totalDurationSeconds)
+        assertEquals(0.0, emptyEstimate.estimatedCostCny, 0.001)
+        assertEquals(0, emptyEstimate.estimatedMinutes)
+    }
+
+    @Test
+    fun produceEpisodeEndToEnd_videoQualityChecker_interceptsBlackFrameAndTriggersAutoRetry() = runTest {
+        val tempDir = Files.createTempDirectory("huangguo_director_frame_qc_test").toFile()
+        try {
+            val blackFrameFile = File(tempDir, "shot_1_black_frame.mp4").apply {
+                writeBytes(ByteArray(64) { 0 })
+            }
+            val cleanVideoFile = File(tempDir, "shot_1_clean.mp4").apply {
+                writeBytes(ByteArray(64) { (it + 1).toByte() })
+            }
+            val shot1 = createShot(id = "shot_1", shotIndex = 1, dialogue = "")
+            val videoCalls = mutableListOf<Pair<String, Boolean>>()
+            val checkedFiles = mutableListOf<String>()
+            val progressEvents = mutableListOf<AutoProductionProgress>()
+
+            val summary = AutoEpisodeDirector().produceEpisodeEndToEnd(
+                shots = listOf(shot1),
+                generateAudio = { Result.success(shot1) },
+                generateKeyframe = { Result.success(shot1.copy(firstFrameUrl = "https://example.com/kf.png")) },
+                extractPrevTailFrame = { Result.failure(UnsupportedOperationException()) },
+                generateVideo = { shotId, forceNew ->
+                    videoCalls.add(shotId to forceNew)
+                    val outFile = if (!forceNew) blackFrameFile else cleanVideoFile
+                    Result.success(shot1.copy(localVideoPath = outFile.absolutePath))
+                },
+                assembleEpisode = { Result.success("/mock/ep_qc_retry_ok.mp4") },
+                videoQualityChecker = { file ->
+                    checkedFiles.add(file.name)
+                    if (file.name.contains("black_frame")) {
+                        false to "检测到黑屏/死帧"
+                    } else {
+                        true to "帧级质检通过"
+                    }
+                },
+                onProgress = { progressEvents.add(it) }
+            )
+
+            assertEquals(listOf("shot_1" to false, "shot_1" to true), videoCalls)
+            assertEquals(listOf("shot_1_black_frame.mp4", "shot_1_clean.mp4"), checkedFiles)
+            assertTrue(
+                progressEvents.any {
+                    it.stage.contains("检测到黑屏/死帧") && it.stage.contains("自动重试")
+                }
+            )
+            assertEquals(1, summary.videosSucceeded)
+            assertEquals(0, summary.videosFailed)
+            assertEquals("/mock/ep_qc_retry_ok.mp4", summary.exportedVideoPath)
         } finally {
             tempDir.deleteRecursively()
         }

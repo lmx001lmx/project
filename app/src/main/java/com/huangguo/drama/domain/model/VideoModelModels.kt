@@ -145,6 +145,18 @@ enum class TtsProviderType(
         defaultBaseUrl = "https://api.fish.audio",
         defaultModel = "speech-1.6"
     ),
+    MINIMAX_TTS(
+        id = "minimax_tts",
+        displayName = "MiniMax Speech-02 情感配音",
+        defaultBaseUrl = "https://api.minimaxi.chat/v1",
+        defaultModel = "speech-02-hd"
+    ),
+    DASHSCOPE_COSYVOICE(
+        id = "dashscope_cosyvoice",
+        displayName = "阿里百炼 CosyVoice",
+        defaultBaseUrl = "https://dashscope.aliyuncs.com/api/v1",
+        defaultModel = "cosyvoice-v2"
+    ),
     LOCAL_SYNTH_TTS(
         id = "local_synth_tts",
         displayName = "本地 Android TTS 录音导出 (免Key)",

@@ -412,4 +412,193 @@ class TtsAndLipSyncServiceTest {
         val downloadReq = server.takeRequest()
         assertEquals("/media/musetalk_out.mp4", downloadReq.path)
     }
+
+    @Test
+    fun `inferEmotionFromDialogue classifies angry surprised sad happy and neutral`() {
+        val service = CloudTtsService(httpClient, tempDir)
+        assertEquals("angry", service.inferEmotionFromDialogue("滚出去，别再让我看见你！"))
+        assertEquals("angry", service.inferEmotionFromDialogue("放肆，竟敢如此无礼"))
+        assertEquals("angry", service.inferEmotionFromDialogue("站住！"))
+        assertEquals("surprised", service.inferEmotionFromDialogue("什么？！这不可能！"))
+        assertEquals("surprised", service.inferEmotionFromDialogue("你怎么会在这里"))
+        assertEquals("sad", service.inferEmotionFromDialogue("对不起，我必须离开"))
+        assertEquals("sad", service.inferEmotionFromDialogue("别哭了，原谅我好吗"))
+        assertEquals("happy", service.inferEmotionFromDialogue("哈哈，太好了！"))
+        assertEquals("happy", service.inferEmotionFromDialogue("恭喜你，终于如愿以偿"))
+        assertEquals("neutral", service.inferEmotionFromDialogue("今晚八点在会议室集合。"))
+        assertEquals("neutral", service.inferEmotionFromDialogue("   "))
+    }
+
+    @Test
+    fun `minimax tts decodes hex audio sends inferred emotion and writes mp3`() = runTest {
+        val expectedBytes = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02, 0x03)
+        val hexAudio = "4944330300010203"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"base_resp":{"status_code":0,"status_msg":"success"},"data":{"audio":"$hexAudio"}}"""
+                )
+        )
+
+        val service = CloudTtsService(httpClient, tempDir)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.MINIMAX_TTS,
+            baseUrl = server.url("/v1").toString(),
+            modelName = "speech-02-hd",
+            apiKey = "minimax-key-001",
+            speed = 1.1f
+        )
+
+        val result = service.synthesizeDialogue(
+            config = config,
+            text = "「滚出去，别碰我！」",
+            voiceId = "male-qn-qingse",
+            outputBaseName = "shot_minimax_ok"
+        )
+
+        assertTrue(result.usedRemote)
+        assertTrue(result.audioFile.exists())
+        assertEquals("shot_minimax_ok.mp3", result.audioFile.name)
+        assertArrayEquals(expectedBytes, result.audioFile.readBytes())
+        assertFalse(File(tempDir, "shot_minimax_ok.mp3.tmp").exists())
+
+        val recorded = server.takeRequest()
+        assertEquals("/v1/t2a_v2", recorded.path)
+        assertEquals("Bearer minimax-key-001", recorded.getHeader("Authorization"))
+        val reqBody = recorded.body.readUtf8()
+        assertTrue(reqBody.contains(""model":"speech-02-hd""))
+        assertTrue(reqBody.contains(""text":"滚出去，别碰我！""))
+        assertTrue(reqBody.contains(""stream":false"))
+        assertTrue(reqBody.contains(""voice_id":"male-qn-qingse""))
+        assertTrue(reqBody.contains(""emotion":"angry""))
+        assertTrue(reqBody.contains(""format":"mp3""))
+        assertTrue(reqBody.contains(""sample_rate":32000"))
+    }
+
+    @Test
+    fun `minimax tts fails on non-zero business status_code and cleans up files`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"base_resp":{"status_code":1004,"status_msg":"insufficient balance"},"data":{}}"""
+                )
+        )
+
+        val service = CloudTtsService(httpClient, tempDir)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.MINIMAX_TTS,
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "minimax-key-err"
+        )
+
+        try {
+            service.synthesizeDialogue(
+                config = config,
+                text = "测试失败场景",
+                voiceId = "female-shaonv",
+                outputBaseName = "shot_minimax_err",
+                emotion = "sad"
+            )
+            fail("Expected AdapterException on non-zero MiniMax status_code")
+        } catch (e: AdapterException) {
+            assertTrue(e.message.contains("insufficient balance"))
+            assertFalse(File(tempDir, "shot_minimax_err.mp3").exists())
+            assertFalse(File(tempDir, "shot_minimax_err.mp3.tmp").exists())
+        }
+
+        val recorded = server.takeRequest()
+        assertTrue(recorded.body.readUtf8().contains(""emotion":"sad""))
+    }
+
+    @Test
+    fun `dashscope cosyvoice downloads audio from json output url and writes mp3`() = runTest {
+        val fakeMp3 = byteArrayOf(0x49, 0x44, 0x33, 0x04, 0x10, 0x20, 0x30)
+        val downloadUrl = server.url("/audio/cosyvoice_out.mp3").toString()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"output":{"audio":{"url":"$downloadUrl"}}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "audio/mpeg")
+                .setBody(Buffer().write(fakeMp3))
+        )
+
+        val service = CloudTtsService(httpClient, tempDir)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
+            baseUrl = server.url("/api/v1").toString(),
+            modelName = "cosyvoice-v2",
+            apiKey = "sk-dashscope-test",
+            speed = 1.05f
+        )
+
+        val result = service.synthesizeDialogue(
+            config = config,
+            text = "「什么？！竟然是你！」",
+            voiceId = "longxiaochun",
+            outputBaseName = "shot_cosy_url"
+        )
+
+        assertTrue(result.usedRemote)
+        assertTrue(result.audioFile.exists())
+        assertEquals("shot_cosy_url.mp3", result.audioFile.name)
+        assertArrayEquals(fakeMp3, result.audioFile.readBytes())
+        assertFalse(File(tempDir, "shot_cosy_url.mp3.tmp").exists())
+
+        val genReq = server.takeRequest()
+        assertEquals("/api/v1/services/aigc/multimodal-generation/generation", genReq.path)
+        assertEquals("Bearer sk-dashscope-test", genReq.getHeader("Authorization"))
+        val genBody = genReq.body.readUtf8()
+        assertTrue(genBody.contains(""model":"cosyvoice-v2""))
+        assertTrue(genBody.contains(""text":"什么？！竟然是你！""))
+        assertTrue(genBody.contains(""voice":"longxiaochun""))
+        assertTrue(genBody.contains(""emotion":"surprised""))
+        assertTrue(genBody.contains(""format":"mp3""))
+        assertTrue(genBody.contains(""speech_rate""))
+
+        val dlReq = server.takeRequest()
+        assertEquals("/audio/cosyvoice_out.mp3", dlReq.path)
+    }
+
+    @Test
+    fun `dashscope cosyvoice writes direct binary audio stream to mp3`() = runTest {
+        val fakeMp3 = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64, 0x55, 0x66)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "audio/mpeg")
+                .setBody(Buffer().write(fakeMp3))
+        )
+
+        val service = CloudTtsService(httpClient, tempDir)
+        val config = TtsModelConfig(
+            providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
+            baseUrl = server.url("/api/v1").toString(),
+            apiKey = "sk-dashscope-stream"
+        )
+
+        val result = service.synthesizeDialogue(
+            config = config,
+            text = "「哈哈，太好了！」",
+            voiceId = "longxiaochun",
+            outputBaseName = "shot_cosy_stream"
+        )
+
+        assertTrue(result.usedRemote)
+        assertTrue(result.audioFile.exists())
+        assertEquals("shot_cosy_stream.mp3", result.audioFile.name)
+        assertArrayEquals(fakeMp3, result.audioFile.readBytes())
+        assertEquals(1, server.requestCount)
+
+        val genReq = server.takeRequest()
+        assertTrue(genReq.body.readUtf8().contains(""emotion":"happy""))
+    }
 }

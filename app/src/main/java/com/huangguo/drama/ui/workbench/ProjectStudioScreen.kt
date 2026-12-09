@@ -1,11 +1,14 @@
 package com.huangguo.drama.ui.workbench
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
+import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
 import androidx.activity.compose.BackHandler
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -99,6 +104,7 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -107,6 +113,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 @Composable
@@ -147,6 +154,8 @@ fun ProjectStudioScreen(
     onExportEpisodeSrt: suspend (String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置SRT导出")) },
     onAutoProduceEpisodeWithOptions: (suspend (episodeId: String, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary>)? = null,
     onAssembleEpisodeWithBgmVolume: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, onProgress: (Int) -> Unit) -> Result<String>)? = null,
+    onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
+    onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置内置情绪BGM")) },
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -170,6 +179,8 @@ fun ProjectStudioScreen(
     var isExportingJianying by remember { mutableStateOf(false) }
     var isExportingSrt by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
+    var isReorderingShots by remember { mutableStateOf(false) }
+    var lastExportedSrtFile by remember(selectedEpisodeId) { mutableStateOf<File?>(null) }
     var busyShotActions by remember { mutableStateOf(emptySet<String>()) }
     var busyAssetActions by remember { mutableStateOf(emptySet<String>()) }
     var mergeProgress by remember { mutableIntStateOf(0) }
@@ -540,6 +551,26 @@ fun ProjectStudioScreen(
                     onEnqueueBackgroundBatch(epId)
                     statusBanner = "已加入 WorkManager 后台队列，切后台/锁屏也能继续出片！"
                 },
+                isReorderingShots = isReorderingShots,
+                onReorderShot = { epId, shotId, moveUp ->
+                    if (!isReorderingShots) {
+                        scope.launch {
+                            isReorderingShots = true
+                            try {
+                                val moved = onReorderShot(epId, shotId, moveUp)
+                                if (moved) {
+                                    statusBanner = if (moveUp) "已上移分镜顺序" else "已下移分镜顺序"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "调整分镜顺序失败：${e.message}"
+                            } finally {
+                                isReorderingShots = false
+                            }
+                        }
+                    }
+                },
                 onPreviewShot = { path -> previewClipFiles = listOf(path) },
                 onSpeakDialogue = onSpeakDialogue
             )
@@ -584,6 +615,9 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                lastExportedSrtFile = lastExportedSrtFile,
+                onGenerateBuiltInBgm = onGenerateBuiltInBgm,
+                onStatusMessage = { msg -> statusBanner = msg },
                 onExportSrt = { epId ->
                     if (!isExportingSrt) {
                         scope.launch {
@@ -592,7 +626,12 @@ fun ProjectStudioScreen(
                             try {
                                 val res = onExportEpisodeSrt(epId)
                                 statusBanner = res.fold(
-                                    onSuccess = { file -> "SRT 字幕已导出：${file.name}" },
+                                    onSuccess = { file ->
+                                        if (selectedEpisodeId == epId) {
+                                            lastExportedSrtFile = file
+                                        }
+                                        "SRT 字幕已导出：${file.name}"
+                                    },
                                     onFailure = { "SRT 导出失败：${it.message}" }
                                 )
                             } catch (e: CancellationException) {
@@ -1169,6 +1208,8 @@ private fun StoryboardPipelineTab(
     onAutoProduceEpisode: (String, Boolean) -> Unit,
     onSelectTake: (String, ShotTake) -> Unit,
     onEnqueueBackgroundBatch: (String) -> Unit,
+    isReorderingShots: Boolean,
+    onReorderShot: (episodeId: String, shotId: String, moveUp: Boolean) -> Unit,
     onPreviewShot: (String) -> Unit,
     onSpeakDialogue: (String) -> Unit
 ) {
@@ -1240,6 +1281,45 @@ private fun StoryboardPipelineTab(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+                val defaultProvider = remember(project.defaultProviderId) {
+                    VideoProviderType.entries.firstOrNull { it.id == project.defaultProviderId }
+                        ?: VideoProviderType.LOCAL_DEMO
+                }
+                val costEstimate = remember(shots, project.defaultProviderId, enableAutoLipSync) {
+                    AutoEpisodeDirector.estimateEpisodeCost(
+                        shots = shots,
+                        videoProvider = defaultProvider,
+                        enableLipSync = enableAutoLipSync
+                    )
+                }
+                if (shots.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF171923))
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "预算预估：${costEstimate.shotCount}镜 / ${costEstimate.totalDurationSeconds}s · 约 ¥${String.format(Locale.US, "%.2f", costEstimate.estimatedCostCny)} · 预计 ${costEstimate.estimatedMinutes} 分钟",
+                            color = Color(0xFFFDE68A),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (costEstimate.breakdown.isNotBlank()) {
+                            Text(
+                                text = costEstimate.breakdown,
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 10.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1321,11 +1401,13 @@ private fun StoryboardPipelineTab(
             }
         }
 
-        items(shots, key = { it.id }) { shot ->
+        itemsIndexed(shots, key = { _, it -> it.id }) { index, shot ->
             val providerCfg = videoConfigs.firstOrNull { it.providerType.id == shot.providerId }
             val providerBadge = providerCfg?.providerType?.shortBadge ?: shot.providerId
             val isBusy = shot.status in listOf(ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING) ||
                 "video:${shot.id}" in busyShotActions
+            val canMoveUp = index > 0
+            val canMoveDown = index < shots.lastIndex
 
             Column(
                 modifier = Modifier
@@ -1341,7 +1423,11 @@ private fun StoryboardPipelineTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = "镜 #${shot.shotIndex}",
                             color = HuangguoColors.MangoGold,
@@ -1351,10 +1437,31 @@ private fun StoryboardPipelineTab(
                         Text(
                             text = "${shot.scale.label} · ${shot.cameraMovement.label} · ${shot.durationSeconds}s",
                             color = HuangguoColors.TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    ShotStatusBadge(status = shot.status, progressPercent = shot.progressPercent)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ChipButton(
+                            label = "上移",
+                            selected = false,
+                            enabled = canMoveUp && !isReorderingShots
+                        ) {
+                            onReorderShot(selectedEpisodeId, shot.id, true)
+                        }
+                        ChipButton(
+                            label = "下移",
+                            selected = false,
+                            enabled = canMoveDown && !isReorderingShots
+                        ) {
+                            onReorderShot(selectedEpisodeId, shot.id, false)
+                        }
+                        ShotStatusBadge(status = shot.status, progressPercent = shot.progressPercent)
+                    }
                 }
 
                 if (isBusy) {
@@ -1623,6 +1730,9 @@ private fun AssembleAndPublishTab(
     isPublishing: Boolean,
     mergeProgress: Int,
     onPreviewSequence: (List<String>) -> Unit,
+    lastExportedSrtFile: File?,
+    onGenerateBuiltInBgm: suspend (episodeId: String, preset: BgmMoodPreset) -> Result<File>,
+    onStatusMessage: (String) -> Unit,
     onAssemble: (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float) -> Unit,
     onExportSrt: (episodeId: String) -> Unit,
     onExportJianying: (episodeId: String) -> Unit,
@@ -1634,10 +1744,12 @@ private fun AssembleAndPublishTab(
     val audioReadyCount = shots.count { it.localAudioPath.isNotBlank() && File(it.localAudioPath).exists() }
     var burnSubtitles by remember(currentEp?.id) { mutableStateOf(currentEp?.burnSubtitles ?: true) }
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
+    var selectedBgmPreset by remember(currentEp?.id) { mutableStateOf<BgmMoodPreset?>(null) }
     var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
+    var isGeneratingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && !isCopyingBgm) {
             scope.launch {
@@ -1657,7 +1769,10 @@ private fun AssembleAndPublishTab(
                             null
                         }
                     }
-                    if (copied != null) selectedBgmFile = copied
+                    if (copied != null) {
+                        selectedBgmFile = copied
+                        selectedBgmPreset = null
+                    }
                 } finally {
                     isCopyingBgm = false
                 }
@@ -1722,6 +1837,79 @@ private fun AssembleAndPublishTab(
                             selected = false,
                             enabled = shots.isNotEmpty() && !isExportingJianying
                         ) { onExportJianying(currentEp.id) }
+                        val exportedMp4File = currentEp.exportedVideoPath
+                            .takeIf { it.isNotBlank() }
+                            ?.let { File(it) }
+                        val hasExportedMp4 = exportedMp4File != null && exportedMp4File.exists() && exportedMp4File.length() > 0L
+                        val hasExportedSrt = lastExportedSrtFile != null && lastExportedSrtFile.exists() && lastExportedSrtFile.length() > 0L
+                        ChipButton(
+                            label = "分享成片 MP4",
+                            selected = hasExportedMp4
+                        ) {
+                            shareFileWithSystem(
+                                context = context,
+                                file = exportedMp4File,
+                                mimeType = "video/mp4",
+                                chooserTitle = "分享成片 MP4",
+                                missingFileMessage = "尚未生成可分享的成片 MP4，请先点击「合成导出 MP4」",
+                                onStatusMessage = onStatusMessage
+                            )
+                        }
+                        ChipButton(
+                            label = "分享 SRT 字幕",
+                            selected = hasExportedSrt
+                        ) {
+                            shareFileWithSystem(
+                                context = context,
+                                file = lastExportedSrtFile,
+                                mimeType = "application/x-subrip",
+                                chooserTitle = "分享 SRT 字幕",
+                                missingFileMessage = "尚未导出 SRT 字幕，请先点击「导出 SRT 字幕」",
+                                onStatusMessage = onStatusMessage
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isGeneratingBgm) "内置情绪 BGM（生成中...）" else "内置情绪 BGM（免版权）",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(BgmMoodPreset.entries, key = { it.name }) { preset ->
+                                ChipButton(
+                                    label = preset.uiLabel(),
+                                    selected = selectedBgmPreset == preset && selectedBgmFile != null,
+                                    enabled = !isGeneratingBgm && !isCopyingBgm
+                                ) {
+                                    if (!isGeneratingBgm) {
+                                        scope.launch {
+                                            isGeneratingBgm = true
+                                            onStatusMessage("正在生成内置情绪 BGM：${preset.uiLabel()}...")
+                                            try {
+                                                val res = onGenerateBuiltInBgm(currentEp.id, preset)
+                                                res.fold(
+                                                    onSuccess = { file ->
+                                                        selectedBgmFile = file
+                                                        selectedBgmPreset = preset
+                                                        onStatusMessage("已选用内置情绪 BGM：${preset.uiLabel()}（支持人声闪避）")
+                                                    },
+                                                    onFailure = { err ->
+                                                        onStatusMessage("内置情绪 BGM 生成失败：${err.message}")
+                                                    }
+                                                )
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                onStatusMessage("内置情绪 BGM 生成失败：${e.message}")
+                                            } finally {
+                                                isGeneratingBgm = false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -2159,5 +2347,45 @@ private fun resolveImageModel(raw: String): Any? {
         trimmed
     } else {
         File(trimmed)
+    }
+}
+
+private fun BgmMoodPreset.uiLabel(): String = when (this) {
+    BgmMoodPreset.TENSE_SUSPENSE -> "悬疑紧张"
+    BgmMoodPreset.EPIC_REVENGE -> "战神燃向"
+    BgmMoodPreset.SWEET_ROMANCE -> "甜宠钢琴"
+    BgmMoodPreset.CYBER_PULSE -> "赛博脉冲"
+}
+
+private fun shareFileWithSystem(
+    context: Context,
+    file: File?,
+    mimeType: String,
+    chooserTitle: String,
+    missingFileMessage: String,
+    onStatusMessage: (String) -> Unit
+) {
+    if (file == null || !file.exists() || file.length() <= 0L) {
+        onStatusMessage(missingFileMessage)
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+    }.onFailure { err ->
+        onStatusMessage("系统分享失败或暂无可用分享目标：${err.message ?: "未知错误"}")
     }
 }

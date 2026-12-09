@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -529,13 +530,18 @@ private fun LlmAndLogsTab(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("分角色情感配音 TTS (CosyVoice / Fish Speech / OpenAI)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("分角色情感配音 TTS (MiniMax / 百炼 CosyVoice / Fish Speech / OpenAI)", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     TtsProviderType.entries.forEach { p ->
                         val active = p == ttsProvider
                         Text(
                             text = when (p) {
-                                TtsProviderType.OPENAI_COMPAT_TTS -> "OpenAI/CosyVoice"
+                                TtsProviderType.MINIMAX_TTS -> "MiniMax Speech-02"
+                                TtsProviderType.DASHSCOPE_COSYVOICE -> "百炼 CosyVoice"
+                                TtsProviderType.OPENAI_COMPAT_TTS -> "OpenAI兼容"
                                 TtsProviderType.FISH_SPEECH -> "Fish Speech"
                                 TtsProviderType.LOCAL_SYNTH_TTS -> "本地WAV兜底"
                             },

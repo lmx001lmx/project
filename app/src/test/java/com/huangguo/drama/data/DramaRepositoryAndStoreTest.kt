@@ -42,6 +42,7 @@ import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.async
@@ -750,5 +751,160 @@ class DramaRepositoryAndStoreTest {
                 if (shot.sceneId.isNotBlank()) assertTrue(shot.sceneId in p2SceneIds)
             }
         }
+    }
+
+    @Test
+    fun `reorderShot swaps shot indices up and down and returns false on boundaries`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("分镜调序测试", DramaGenre.GOD_OF_WAR, "高燃反转", "写实", "local_demo")
+        val ep = Episode("ep_reorder_1", project.id, 1, "第1集", "开场")
+        dao.upsertEpisode(ep.toEntity())
+
+        val s1 = StoryboardShot(id = "shot_r_1", episodeId = ep.id, projectId = project.id, shotIndex = 1, visualPrompt = "镜1")
+        val s2 = StoryboardShot(id = "shot_r_2", episodeId = ep.id, projectId = project.id, shotIndex = 2, visualPrompt = "镜2")
+        val s3 = StoryboardShot(id = "shot_r_3", episodeId = ep.id, projectId = project.id, shotIndex = 3, visualPrompt = "镜3")
+        repo.saveShot(s1)
+        repo.saveShot(s2)
+        repo.saveShot(s3)
+
+        // Boundary cases return false without mutating order
+        assertFalse(repo.reorderShot(ep.id, s1.id, moveUp = true))
+        assertFalse(repo.reorderShot(ep.id, s3.id, moveUp = false))
+        assertFalse(repo.reorderShot(ep.id, "non_existent_shot", moveUp = true))
+        assertEquals(listOf(s1.id, s2.id, s3.id), dao.getEpisodeShots(ep.id).map { it.id })
+
+        // Move second shot up -> [s2, s1, s3]
+        assertTrue(repo.reorderShot(ep.id, s2.id, moveUp = true))
+        val afterUp = dao.getEpisodeShots(ep.id)
+        assertEquals(listOf(s2.id, s1.id, s3.id), afterUp.map { it.id })
+        assertEquals(listOf(1, 2, 3), afterUp.map { it.shotIndex })
+
+        // Move s2 back down -> [s1, s2, s3]
+        assertTrue(repo.reorderShot(ep.id, s2.id, moveUp = false))
+        val afterDown = dao.getEpisodeShots(ep.id)
+        assertEquals(listOf(s1.id, s2.id, s3.id), afterDown.map { it.id })
+        assertEquals(listOf(1, 2, 3), afterDown.map { it.shotIndex })
+    }
+
+    @Test
+    fun `generateBuiltInBgm writes valid RIFF WAVE file for episode`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("内置配乐测试", DramaGenre.CYBER_SCI_FI, "赛博追击", "赛博", "local_demo")
+        val ep = Episode("ep_bgm_1", project.id, 1, "第1集", "夜雨追击")
+        dao.upsertEpisode(ep.toEntity())
+
+        repo.saveShot(
+            StoryboardShot(
+                id = "shot_bgm_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "霓虹雨夜",
+                durationSeconds = 4
+            )
+        )
+        repo.saveShot(
+            StoryboardShot(
+                id = "shot_bgm_2",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 2,
+                visualPrompt = "天台对峙",
+                durationSeconds = 3
+            )
+        )
+
+        val res = repo.generateBuiltInBgm(ep.id, BgmMoodPreset.TENSE_SUSPENSE)
+        assertTrue("Expected generateBuiltInBgm to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        val wavFile = res.getOrThrow()
+        assertEquals("bgm_${ep.id}_${BgmMoodPreset.TENSE_SUSPENSE.id}.wav", wavFile.name)
+        assertTrue("Expected WAV file to exist and exceed 44-byte header", wavFile.exists() && wavFile.length() > 44L)
+
+        val header = wavFile.inputStream().use { input ->
+            ByteArray(12).also { buf ->
+                assertEquals(12, input.read(buf))
+            }
+        }
+        assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun `estimateEpisodeProductionCost returns zero cost for local demo and non-empty breakdown`() = runTest {
+        val configStore = SecureConfigStore(context)
+        configStore.setActiveDefaultProvider(VideoProviderType.LOCAL_DEMO.id)
+        configStore.saveImageConfig(ImageModelConfig())
+        configStore.saveTtsConfig(TtsModelConfig())
+        val repo = buildRepository(configStore = configStore)
+        val dao = db.dramaDao()
+
+        val project = repo.createProject("成本预估测试", DramaGenre.DOMINEERING_CEO, "甜宠反转", "暖光", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("ep_cost_1", project.id, 1, "第1集", "初遇")
+        dao.upsertEpisode(ep.toEntity())
+        repo.saveShot(
+            StoryboardShot(
+                id = "shot_cost_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "咖啡馆特写",
+                dialogue = "「好久不见。」",
+                durationSeconds = 5,
+                providerId = VideoProviderType.LOCAL_DEMO.id
+            )
+        )
+        repo.saveShot(
+            StoryboardShot(
+                id = "shot_cost_2",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 2,
+                visualPrompt = "回眸一笑",
+                dialogue = "「这一次不会再放手。」",
+                durationSeconds = 5,
+                providerId = VideoProviderType.LOCAL_DEMO.id
+            )
+        )
+
+        val estimate = repo.estimateEpisodeProductionCost(ep.id, enableAutoLipSync = false)
+        assertNotNull(estimate)
+
+        val estimateClass = estimate.javaClass
+        val costMethod = estimateClass.methods.firstOrNull { m ->
+            m.parameterCount == 0 &&
+                Number::class.java.isAssignableFrom(
+                    when (m.returnType) {
+                        Double::class.javaPrimitiveType -> Double::class.javaObjectType
+                        Float::class.javaPrimitiveType -> Float::class.javaObjectType
+                        Int::class.javaPrimitiveType -> Int::class.javaObjectType
+                        Long::class.javaPrimitiveType -> Long::class.javaObjectType
+                        else -> m.returnType
+                    }
+                ) &&
+                m.name.startsWith("get") &&
+                (m.name.contains("Cost", ignoreCase = true) ||
+                    m.name.contains("Yuan", ignoreCase = true) ||
+                    m.name.contains("Cny", ignoreCase = true) ||
+                    m.name.contains("Rmb", ignoreCase = true))
+        }
+        assertNotNull("Expected ProductionCostEstimate to expose a cost getter", costMethod)
+        val localCost = (costMethod!!.invoke(estimate) as Number).toDouble()
+        assertEquals(0.0, localCost, 0.0001)
+
+        val breakdownMethod = estimateClass.methods.firstOrNull { m ->
+            m.parameterCount == 0 &&
+                m.name.startsWith("get") &&
+                m.name.contains("Breakdown", ignoreCase = true)
+        }
+        assertNotNull("Expected ProductionCostEstimate to expose a breakdown getter", breakdownMethod)
+        val breakdownValue = breakdownMethod!!.invoke(estimate)
+        val breakdownNotEmpty = when (breakdownValue) {
+            is Collection<*> -> breakdownValue.isNotEmpty()
+            is CharSequence -> breakdownValue.isNotBlank()
+            else -> false
+        }
+        assertTrue("Expected non-empty breakdown in ProductionCostEstimate", breakdownNotEmpty)
     }
 }

@@ -9,8 +9,6 @@ import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,19 +16,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.PI
 import kotlin.math.min
@@ -48,6 +45,7 @@ class CloudTtsService(
     private val context: Context? = null
 ) {
 
+    private val httpSupport = HttpAdapterSupport(httpClient)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val androidTtsMutex = Mutex()
 
@@ -55,7 +53,8 @@ class CloudTtsService(
         config: TtsModelConfig,
         text: String,
         voiceId: String,
-        outputBaseName: String
+        outputBaseName: String,
+        emotion: String = ""
     ): TtsSynthesisResult {
         val cleanedText = text.replace("「", "").replace("」", "").trim()
         if (cleanedText.isBlank()) {
@@ -66,6 +65,8 @@ class CloudTtsService(
             .replace(Regex("[/\\\\:*?\"<>|]"), "_")
             .ifBlank { "tts_${System.currentTimeMillis()}" }
         val resolvedVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
+        val resolvedEmotion = emotion.trim().lowercase(Locale.ROOT)
+            .ifBlank { inferEmotionFromDialogue(cleanedText) }
 
         return when {
             config.providerType == TtsProviderType.OPENAI_COMPAT_TTS && config.apiKey.isNotBlank() -> {
@@ -76,6 +77,14 @@ class CloudTtsService(
                 synthesizeFishSpeech(config, cleanedText, resolvedVoice, safeBaseName)
             }
 
+            config.providerType == TtsProviderType.MINIMAX_TTS && config.apiKey.isNotBlank() -> {
+                synthesizeMiniMaxTts(config, cleanedText, resolvedVoice, safeBaseName, resolvedEmotion)
+            }
+
+            config.providerType == TtsProviderType.DASHSCOPE_COSYVOICE && config.apiKey.isNotBlank() -> {
+                synthesizeDashScopeCosyVoice(config, cleanedText, resolvedVoice, safeBaseName, resolvedEmotion)
+            }
+
             else -> {
                 if (canUseAndroidDeviceTts()) {
                     synthesizeWithAndroidTts(cleanedText, safeBaseName, config.speed)
@@ -84,6 +93,20 @@ class CloudTtsService(
                     synthesizeLocalWav(cleanedText, safeBaseName)
                 }
             }
+        }
+    }
+
+    internal fun inferEmotionFromDialogue(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return "neutral"
+        return when {
+            ANGRY_KEYWORDS.any { trimmed.contains(it) } -> "angry"
+            SURPRISED_KEYWORDS.any { trimmed.contains(it) } ||
+                trimmed.contains("？！") || trimmed.contains("?!") -> "surprised"
+            SAD_KEYWORDS.any { trimmed.contains(it) } -> "sad"
+            HAPPY_KEYWORDS.any { trimmed.contains(it) } -> "happy"
+            trimmed.contains("！") || trimmed.contains("!") -> "angry"
+            else -> "neutral"
         }
     }
 
@@ -236,7 +259,7 @@ class CloudTtsService(
         voiceId: String,
         outputBaseName: String
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
-        val base = config.baseUrl.trim().trimEnd('/').ifBlank {
+        val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
             TtsProviderType.OPENAI_COMPAT_TTS.defaultBaseUrl
         }
         val endpoint = if (base.endsWith("/audio/speech", ignoreCase = true)) {
@@ -273,7 +296,7 @@ class CloudTtsService(
         voiceId: String,
         outputBaseName: String
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
-        val base = config.baseUrl.trim().trimEnd('/').ifBlank {
+        val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
             TtsProviderType.FISH_SPEECH.defaultBaseUrl
         }
         val endpoint = when {
@@ -302,6 +325,212 @@ class CloudTtsService(
         )
     }
 
+    private suspend fun synthesizeMiniMaxTts(
+        config: TtsModelConfig,
+        cleanedText: String,
+        voiceId: String,
+        outputBaseName: String,
+        emotion: String
+    ): TtsSynthesisResult = withContext(Dispatchers.IO) {
+        val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
+            TtsProviderType.MINIMAX_TTS.defaultBaseUrl
+        }
+        val endpoint = if (base.endsWith("/t2a_v2", ignoreCase = true)) {
+            base
+        } else {
+            "$base/t2a_v2"
+        }
+
+        val payload = buildJsonObject {
+            put("model", config.modelName.ifBlank { TtsProviderType.MINIMAX_TTS.defaultModel })
+            put("text", cleanedText)
+            put("stream", false)
+            putJsonObject("voice_setting") {
+                put("voice_id", voiceId)
+                put("speed", config.speed.coerceIn(0.5f, 2.0f))
+                put("emotion", emotion)
+            }
+            putJsonObject("audio_setting") {
+                put("format", "mp3")
+                put("sample_rate", 32000)
+            }
+        }.toString()
+
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .header("Content-Type", "application/json")
+            .post(payload.toRequestBody(jsonMediaType))
+            .build()
+
+        val audioBytes = httpSupport.executeCancellable(request) { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "MiniMax TTS 请求失败 HTTP ${response.code}: ${rawBody.take(240)}",
+                    rawBody = rawBody
+                )
+            }
+            val parsed = JsonPathExtractor.parseOrNull(rawBody)
+                ?: throw AdapterException(
+                    httpCode = response.code,
+                    message = "MiniMax TTS 返回非合法 JSON: ${rawBody.take(240)}",
+                    rawBody = rawBody
+                )
+            val statusCode = JsonPathExtractor.extractString(parsed, "base_resp.status_code").toIntOrNull()
+            if (statusCode != 0) {
+                val errMsg = JsonPathExtractor.firstNonBlank(
+                    parsed,
+                    "base_resp.status_msg",
+                    "error.message",
+                    "message"
+                ).ifBlank { rawBody.take(240) }
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "MiniMax TTS 业务错误 (status_code=${statusCode ?: "missing"}): $errMsg",
+                    rawBody = rawBody
+                )
+            }
+            val audioHex = JsonPathExtractor.extractString(parsed, "data.audio").trim()
+            if (audioHex.isBlank()) {
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "MiniMax TTS 未返回音频数据 (data.audio 为空)",
+                    rawBody = rawBody
+                )
+            }
+            decodeHexAudio(audioHex, response.code, rawBody)
+        }
+
+        val outFile = writeAudioAtomically(outputBaseName, "mp3") { tmpFile ->
+            FileOutputStream(tmpFile).use { fos ->
+                fos.write(audioBytes)
+            }
+        }
+        TtsSynthesisResult(
+            audioFile = outFile,
+            durationMs = resolveAudioDurationMs(outFile, cleanedText),
+            usedRemote = true
+        )
+    }
+
+    private suspend fun synthesizeDashScopeCosyVoice(
+        config: TtsModelConfig,
+        cleanedText: String,
+        voiceId: String,
+        outputBaseName: String,
+        emotion: String
+    ): TtsSynthesisResult = withContext(Dispatchers.IO) {
+        val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
+            TtsProviderType.DASHSCOPE_COSYVOICE.defaultBaseUrl
+        }
+        val suffix = "/services/aigc/multimodal-generation/generation"
+        val endpoint = if (base.endsWith(suffix, ignoreCase = true)) {
+            base
+        } else {
+            "$base$suffix"
+        }
+
+        val payload = buildJsonObject {
+            put("model", config.modelName.ifBlank { TtsProviderType.DASHSCOPE_COSYVOICE.defaultModel })
+            putJsonObject("input") {
+                put("text", cleanedText)
+                put("voice", voiceId)
+                put("emotion", emotion)
+            }
+            putJsonObject("parameters") {
+                put("format", "mp3")
+                put("speech_rate", config.speed.coerceIn(0.5f, 2.0f))
+            }
+        }.toString()
+
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer ${config.apiKey.trim()}")
+            .header("Content-Type", "application/json")
+            .post(payload.toRequestBody(jsonMediaType))
+            .build()
+
+        var downloadUrl: String? = null
+        var directFile: File? = null
+
+        httpSupport.executeCancellable(request) { response ->
+            if (!response.isSuccessful) {
+                val errBody = response.body?.string().orEmpty()
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "CosyVoice TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
+                    rawBody = errBody
+                )
+            }
+            val body = response.body
+                ?: throw AdapterException(response.code, "CosyVoice TTS 响应体为空")
+            val contentType = response.header("Content-Type").orEmpty()
+            val isBinaryAudioHeader = contentType.startsWith("audio/", ignoreCase = true) ||
+                contentType.contains("octet-stream", ignoreCase = true)
+
+            if (isBinaryAudioHeader) {
+                directFile = writeAudioAtomically(outputBaseName, "mp3") { tmpFile ->
+                    FileOutputStream(tmpFile).use { fos ->
+                        body.byteStream().use { input ->
+                            input.copyTo(fos)
+                        }
+                    }
+                }
+            } else {
+                val rawBytes = body.bytes()
+                if (rawBytes.isEmpty()) {
+                    throw AdapterException(response.code, "CosyVoice TTS 返回音频数据为空")
+                }
+                val looksLikeJson = contentType.contains("json", ignoreCase = true) ||
+                    rawBytes.firstOrNull { !it.toInt().toChar().isWhitespace() } == '{'.code.toByte()
+                if (looksLikeJson) {
+                    val rawText = rawBytes.toString(Charsets.UTF_8)
+                    val parsed = JsonPathExtractor.parseOrNull(rawText)
+                    val resolvedUrl = JsonPathExtractor.firstNonBlank(
+                        parsed,
+                        "output.audio.url",
+                        "output.audio_url",
+                        "data.url"
+                    )
+                    if (resolvedUrl.isBlank()) {
+                        val errMsg = JsonPathExtractor.firstNonBlank(
+                            parsed,
+                            "message",
+                            "output.message",
+                            "code",
+                            "error.message"
+                        ).ifBlank { rawText.take(240) }
+                        throw AdapterException(
+                            httpCode = response.code,
+                            message = "CosyVoice TTS 未返回音频地址: $errMsg",
+                            rawBody = rawText
+                        )
+                    }
+                    downloadUrl = resolvedUrl
+                } else {
+                    directFile = writeAudioAtomically(outputBaseName, "mp3") { tmpFile ->
+                        FileOutputStream(tmpFile).use { fos ->
+                            fos.write(rawBytes)
+                        }
+                    }
+                }
+            }
+        }
+
+        val outFile = directFile ?: downloadAudioAtomically(
+            url = downloadUrl ?: throw AdapterException(200, "CosyVoice TTS 未返回有效音频"),
+            outputBaseName = outputBaseName,
+            extension = "mp3"
+        )
+        TtsSynthesisResult(
+            audioFile = outFile,
+            durationMs = resolveAudioDurationMs(outFile, cleanedText),
+            usedRemote = true
+        )
+    }
+
     private suspend fun postAndWriteAudio(
         endpoint: String,
         payload: String,
@@ -309,9 +538,6 @@ class CloudTtsService(
         outputBaseName: String,
         extension: String
     ): File {
-        if (!audioDir.exists()) {
-            audioDir.mkdirs()
-        }
         val request = Request.Builder()
             .url(endpoint)
             .header("Authorization", "Bearer $apiKey")
@@ -319,32 +545,69 @@ class CloudTtsService(
             .post(payload.toRequestBody(jsonMediaType))
             .build()
 
-        val outFile = File(audioDir, "$outputBaseName.$extension")
-        val tmpFile = File(audioDir, "$outputBaseName.$extension.tmp")
-        val call = httpClient.newCall(request)
-        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                call.cancel()
+        return httpSupport.executeCancellable(request) { response ->
+            if (!response.isSuccessful) {
+                val errBody = response.body?.string().orEmpty()
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
+                    rawBody = errBody
+                )
             }
-        }
-        try {
-            call.execute().use { response ->
-                if (!response.isSuccessful) {
-                    val errBody = response.body?.string().orEmpty()
-                    throw AdapterException(
-                        httpCode = response.code,
-                        message = "TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
-                        rawBody = errBody
-                    )
-                }
-                val body = response.body
-                    ?: throw AdapterException(response.code, "TTS 响应体为空")
+            val body = response.body
+                ?: throw AdapterException(response.code, "TTS 响应体为空")
+            writeAudioAtomically(outputBaseName, extension) { tmpFile ->
                 FileOutputStream(tmpFile).use { fos ->
                     body.byteStream().use { input ->
                         input.copyTo(fos)
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun downloadAudioAtomically(
+        url: String,
+        outputBaseName: String,
+        extension: String
+    ): File {
+        val downloadRequest = Request.Builder()
+            .url(url)
+            .get()
+            .build()
+        return httpSupport.executeCancellable(downloadRequest) { response ->
+            if (!response.isSuccessful) {
+                val errBody = response.body?.string().orEmpty()
+                throw AdapterException(
+                    httpCode = response.code,
+                    message = "TTS 音频下载失败 HTTP ${response.code}: ${errBody.take(240)}",
+                    rawBody = errBody
+                )
+            }
+            val body = response.body
+                ?: throw AdapterException(response.code, "TTS 下载响应体为空")
+            writeAudioAtomically(outputBaseName, extension) { tmpFile ->
+                FileOutputStream(tmpFile).use { fos ->
+                    body.byteStream().use { input ->
+                        input.copyTo(fos)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeAudioAtomically(
+        outputBaseName: String,
+        extension: String,
+        writer: (File) -> Unit
+    ): File {
+        if (!audioDir.exists()) {
+            audioDir.mkdirs()
+        }
+        val outFile = File(audioDir, "$outputBaseName.$extension")
+        val tmpFile = File(audioDir, "$outputBaseName.$extension.tmp")
+        try {
+            writer(tmpFile)
             if (!tmpFile.exists() || tmpFile.length() == 0L) {
                 throw AdapterException(200, "TTS 返回音频数据为空")
             }
@@ -356,18 +619,37 @@ class CloudTtsService(
                 tmpFile.delete()
             }
             return outFile
-        } catch (e: IOException) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            if (!coroutineContext.isActive) {
-                throw CancellationException("TTS request cancelled", e)
-            }
-            throw e
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
             throw t
-        } finally {
-            cancelHandle?.dispose()
         }
+    }
+
+    private fun decodeHexAudio(hex: String, httpCode: Int, rawBody: String): ByteArray {
+        val cleanHex = hex.removePrefix("0x").removePrefix("0X").trim()
+        if (cleanHex.isEmpty() || cleanHex.length % 2 != 0) {
+            throw AdapterException(
+                httpCode = httpCode,
+                message = "MiniMax TTS 返回的十六进制音频长度非法",
+                rawBody = rawBody
+            )
+        }
+        val result = ByteArray(cleanHex.length / 2)
+        var i = 0
+        while (i < cleanHex.length) {
+            val high = Character.digit(cleanHex[i], 16)
+            val low = Character.digit(cleanHex[i + 1], 16)
+            if (high == -1 || low == -1) {
+                throw AdapterException(
+                    httpCode = httpCode,
+                    message = "MiniMax TTS 返回的十六进制音频包含非法字符",
+                    rawBody = rawBody
+                )
+            }
+            result[i / 2] = ((high shl 4) + low).toByte()
+            i += 2
+        }
+        return result
     }
 
     private suspend fun synthesizeLocalWav(
@@ -457,5 +739,9 @@ class CloudTtsService(
     companion object {
         private const val ANDROID_TTS_TIMEOUT_MS = 8000L
         private const val WAV_HEADER_SIZE_BYTES = 44L
+        private val ANGRY_KEYWORDS = listOf("滚", "闭嘴", "住手", "放肆", "杀", "愤怒")
+        private val SURPRISED_KEYWORDS = listOf("什么", "不可能", "竟然", "怎么会")
+        private val SAD_KEYWORDS = listOf("对不起", "哭", "再见", "离开", "原谅", "痛")
+        private val HAPPY_KEYWORDS = listOf("哈哈", "太好了", "恭喜", "爱你", "终于")
     }
 }

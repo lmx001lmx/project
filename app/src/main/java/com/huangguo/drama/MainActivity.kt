@@ -405,6 +405,12 @@ fun HuangguoRootApp(
                                 bgmVolume = bgmVolume,
                                 onProgress = onProgress
                             )
+                        },
+                        onReorderShot = { epId, shotId, moveUp ->
+                            repository.reorderShot(epId, shotId, moveUp)
+                        },
+                        onGenerateBuiltInBgm = { epId, preset ->
+                            repository.generateBuiltInBgm(epId, preset)
                         }
                     )
                 } else {
