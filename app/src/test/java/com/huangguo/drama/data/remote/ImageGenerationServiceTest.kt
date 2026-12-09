@@ -1,8 +1,12 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
+import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -444,6 +448,184 @@ class ImageGenerationServiceTest {
         assertEquals("", result.remoteUrl)
         assertTrue(result.localFile.exists())
         assertTrue(result.localFile.length() > 0L)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `generateCharacterPortrait compiles turnaround prompt and passes referenceImageUrl`() = runTest {
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x21, 0x22, 0x23, 0x24
+        )
+        val portraitDownloadUrl = server.url("/cdn/char_sheet_ly.png").toString()
+        val refUrl = "https://img.cdn.example.com/base_face_ly.png"
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"data":[{"url":"$portraitDownloadUrl"}]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            modelName = "doubao-seedream-3-0-t2i-250415",
+            apiKey = "sk-portrait-key",
+            size = "720x1280"
+        )
+        val character = CharacterAsset(
+            id = "char_ly",
+            projectId = "proj_1",
+            name = "林渊",
+            roleTag = "男主",
+            appearancePrompt = "27岁剑眉星目冷峻青年",
+            wardrobePrompt = "玄黑金线立领风衣",
+            referenceImageUrl = refUrl
+        )
+        val project = DramaProject(
+            id = "proj_1",
+            title = "战神归来",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "暴雨夜亮黑金令",
+            visualStyle = "电影级暗金写实短剧质感"
+        )
+
+        val result: ImageGenerationResult = service.generateCharacterPortrait(
+            config = config,
+            character = character,
+            project = project,
+            outputFileName = "char_portrait_ly"
+        )
+
+        assertTrue(result.usedRemote)
+        assertEquals(portraitDownloadUrl, result.remoteUrl)
+        assertEquals("char_portrait_ly.png", result.localFile.name)
+        assertArrayEquals(fakePngBytes, result.localFile.readBytes())
+
+        val genReq = server.takeRequest()
+        val genBody = genReq.body.readUtf8()
+        assertTrue(genBody.contains("三视图设定表"))
+        assertTrue(genBody.contains("林渊"))
+        assertTrue(genBody.contains("27岁剑眉星目冷峻青年"))
+        assertTrue(genBody.contains("玄黑金线立领风衣"))
+        assertTrue(genBody.contains("电影级暗金写实短剧质感"))
+        assertTrue(genBody.contains("无任何水印"))
+        assertTrue(genBody.contains("\"image\":\"$refUrl\""))
+        assertTrue(genBody.contains("\"image_urls\":[\"$refUrl\"]"))
+    }
+
+    @Test
+    fun `generateSceneConceptArt compiles empty 9_16 scene prompt and passes referenceImageUrl`() = runTest {
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x31, 0x32, 0x33, 0x34
+        )
+        val conceptDownloadUrl = server.url("/cdn/scene_rooftop.png").toString()
+        val refUrl = "https://img.cdn.example.com/scene_ref_rooftop.png"
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"data":[{"url":"$conceptDownloadUrl"}]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            modelName = "doubao-seedream-3-0-t2i-250415",
+            apiKey = "sk-scene-key",
+            size = "720x1280"
+        )
+        val scene = SceneAsset(
+            id = "scene_01",
+            projectId = "proj_1",
+            name = "暴雨天穹大厦门口",
+            environmentPrompt = "金融中心大理石正门，暴雨倾盆与霓虹倒影",
+            lightingStyle = "冷青雨夜与暖金大厅逆光",
+            referenceImageUrl = refUrl
+        )
+        val project = DramaProject(
+            id = "proj_1",
+            title = "战神归来",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "暴雨夜亮黑金令",
+            visualStyle = "电影级暗金写实短剧质感"
+        )
+
+        val result: ImageGenerationResult = service.generateSceneConceptArt(
+            config = config,
+            scene = scene,
+            project = project,
+            outputFileName = "scene_concept_01"
+        )
+
+        assertTrue(result.usedRemote)
+        assertEquals(conceptDownloadUrl, result.remoteUrl)
+        assertEquals("scene_concept_01.png", result.localFile.name)
+        assertArrayEquals(fakePngBytes, result.localFile.readBytes())
+
+        val genReq = server.takeRequest()
+        val genBody = genReq.body.readUtf8()
+        assertTrue(genBody.contains("9:16"))
+        assertTrue(genBody.contains("空镜场景概念图"))
+        assertTrue(genBody.contains("无人物占位"))
+        assertTrue(genBody.contains("无任何水印"))
+        assertTrue(genBody.contains("暴雨天穹大厦门口"))
+        assertTrue(genBody.contains("冷青雨夜与暖金大厅逆光"))
+        assertTrue(genBody.contains("电影级暗金写实短剧质感"))
+        assertTrue(genBody.contains("\"image\":\"$refUrl\""))
+    }
+
+    @Test
+    fun `character portrait and scene concept art fall back locally when api key blank`() = runTest {
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            apiKey = ""
+        )
+        val project = DramaProject(
+            id = "proj_local",
+            title = "离线短剧",
+            genre = DramaGenre.ANCIENT_MYSTERY,
+            logline = "长安迷案"
+        )
+        val character = CharacterAsset(
+            id = "char_1",
+            projectId = "proj_local",
+            name = "谢无咎",
+            roleTag = "男主",
+            appearancePrompt = "玄衣少卿",
+            wardrobePrompt = "暗纹飞鱼服"
+        )
+        val scene = SceneAsset(
+            id = "scene_1",
+            projectId = "proj_local",
+            name = "雨夜朱雀古街",
+            environmentPrompt = "青石板长街与红灯笼"
+        )
+
+        val portraitRes = service.generateCharacterPortrait(config, character, project, "local_char_1")
+        val sceneRes = service.generateSceneConceptArt(config, scene, project, "local_scene_1")
+
+        assertFalse(portraitRes.usedRemote)
+        assertTrue(portraitRes.localFile.exists() && portraitRes.localFile.length() > 0L)
+        assertFalse(sceneRes.usedRemote)
+        assertTrue(sceneRes.localFile.exists() && sceneRes.localFile.length() > 0L)
         assertEquals(0, server.requestCount)
     }
 }

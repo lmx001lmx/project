@@ -1,10 +1,12 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
+import kotlin.math.ceil
 
 data class AutoProductionProgress(
     val stage: String,
@@ -18,10 +20,45 @@ data class AutoProductionSummary(
     val keyframesReady: Int,
     val videosSucceeded: Int,
     val videosFailed: Int,
-    val exportedVideoPath: String?
+    val exportedVideoPath: String?,
+    val lipSyncedShots: Int = 0
 )
 
+typealias AutoDirectorProgress = AutoProductionProgress
+typealias AutoDirectorReport = AutoProductionSummary
+
 class AutoEpisodeDirector {
+
+    suspend fun produceEpisodeEndToEnd(
+        episodeId: String,
+        burnSubtitles: Boolean = true,
+        bgmFile: File? = null,
+        enableAutoLipSync: Boolean = false,
+        loadShots: suspend (String) -> List<StoryboardShot>,
+        generateAudio: suspend (String) -> Result<StoryboardShot>,
+        generateKeyframe: suspend (String) -> Result<StoryboardShot>,
+        extractPrevTailFrame: suspend (String) -> Result<StoryboardShot>,
+        generateVideo: suspend (String) -> Result<StoryboardShot>,
+        applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
+        updateShotDuration: (suspend (String, Int) -> Unit)? = null,
+        assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
+        onProgress: (AutoDirectorProgress) -> Unit = {}
+    ): AutoDirectorReport {
+        val shots = loadShots(episodeId)
+        return produceEpisodeEndToEnd(
+            shots = shots,
+            generateAudio = generateAudio,
+            generateKeyframe = generateKeyframe,
+            extractPrevTailFrame = extractPrevTailFrame,
+            generateVideo = { shotId, _ -> generateVideo(shotId) },
+            assembleEpisode = { assembleEpisode(episodeId, burnSubtitles, bgmFile) { _ -> } },
+            isVideoValid = ::defaultIsVideoValid,
+            onProgress = onProgress,
+            enableAutoLipSync = enableAutoLipSync,
+            applyLipSync = applyLipSync,
+            updateShotDuration = updateShotDuration
+        )
+    }
 
     suspend fun produceEpisodeEndToEnd(
         shots: List<StoryboardShot>,
@@ -30,10 +67,11 @@ class AutoEpisodeDirector {
         extractPrevTailFrame: suspend (String) -> Result<StoryboardShot>,
         generateVideo: suspend (shotId: String, forceNewSubmit: Boolean) -> Result<StoryboardShot>,
         assembleEpisode: suspend () -> Result<String>,
-        isVideoValid: (String) -> Boolean = { path ->
-            path.isNotBlank() && File(path).let { it.exists() && it.length() >= 1024L }
-        },
-        onProgress: (AutoProductionProgress) -> Unit = {}
+        isVideoValid: (String) -> Boolean = ::defaultIsVideoValid,
+        onProgress: (AutoProductionProgress) -> Unit = {},
+        enableAutoLipSync: Boolean = false,
+        applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
+        updateShotDuration: (suspend (String, Int) -> Unit)? = null
     ): AutoProductionSummary {
         val orderedShots = shots.sortedBy { it.shotIndex }
         if (orderedShots.isEmpty()) {
@@ -43,7 +81,8 @@ class AutoEpisodeDirector {
                 keyframesReady = 0,
                 videosSucceeded = 0,
                 videosFailed = 0,
-                exportedVideoPath = null
+                exportedVideoPath = null,
+                lipSyncedShots = 0
             )
         }
 
@@ -53,6 +92,7 @@ class AutoEpisodeDirector {
         var keyframesReady = 0
         var videosSucceeded = 0
         var videosFailed = 0
+        var lipSyncedShots = 0
         var prevShotHasValidVideo = false
 
         orderedShots.forEachIndexed { index, initialShot ->
@@ -70,6 +110,15 @@ class AutoEpisodeDirector {
                     if (updated.localAudioPath.isNotBlank()) {
                         audioGenerated++
                     }
+                }
+            }
+
+            // 1.5) Align video duration to audio duration so dialogue is never truncated
+            if (currentShot.audioDurationMs > 0L && updateShotDuration != null) {
+                val recommendedSec = ceil(currentShot.audioDurationMs / 1000.0).toInt().coerceIn(5, 10)
+                if (recommendedSec > currentShot.durationSeconds) {
+                    safeUnitCall { updateShotDuration(currentShot.id, recommendedSec) }
+                    currentShot = currentShot.copy(durationSeconds = recommendedSec)
                 }
             }
 
@@ -106,10 +155,12 @@ class AutoEpisodeDirector {
             currentCoroutineContext().ensureActive()
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：视频生成与质检", currentStep, totalSteps))
+            var shotVideoReady = false
             val existingVideoPath = currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }
             if (isVideoValid(existingVideoPath)) {
                 videosSucceeded++
                 prevShotHasValidVideo = true
+                shotVideoReady = true
             } else {
                 val firstAttempt = safeCall { generateVideo(currentShot.id, false) }
                 val firstShot = firstAttempt.getOrNull()
@@ -118,6 +169,7 @@ class AutoEpisodeDirector {
                     currentShot = firstShot
                     videosSucceeded++
                     prevShotHasValidVideo = true
+                    shotVideoReady = true
                 } else {
                     currentCoroutineContext().ensureActive()
                     onProgress(
@@ -130,6 +182,7 @@ class AutoEpisodeDirector {
                         currentShot = retryShot
                         videosSucceeded++
                         prevShotHasValidVideo = true
+                        shotVideoReady = true
                     } else {
                         if (retryShot != null) {
                             currentShot = retryShot
@@ -139,6 +192,21 @@ class AutoEpisodeDirector {
                         videosFailed++
                         prevShotHasValidVideo = false
                     }
+                }
+            }
+
+            // 5) Optional automated lip-sync for speaking close/medium shots (safe fallback on failure)
+            if (shotVideoReady && enableAutoLipSync && applyLipSync != null && isEligibleForLipSync(currentShot)) {
+                currentCoroutineContext().ensureActive()
+                onProgress(AutoProductionProgress("$shotLabel：人物口型同步", currentStep, totalSteps))
+                val lipResult = safeCall { applyLipSync(currentShot.id) }
+                val syncedShot = lipResult.getOrNull()
+                if (syncedShot != null &&
+                    syncedShot.lipSyncedVideoPath.isNotBlank() &&
+                    isVideoValid(syncedShot.lipSyncedVideoPath)
+                ) {
+                    currentShot = syncedShot
+                    lipSyncedShots++
                 }
             }
         }
@@ -161,13 +229,25 @@ class AutoEpisodeDirector {
             keyframesReady = keyframesReady,
             videosSucceeded = videosSucceeded,
             videosFailed = videosFailed,
-            exportedVideoPath = exportedVideoPath
+            exportedVideoPath = exportedVideoPath,
+            lipSyncedShots = lipSyncedShots
         )
+    }
+
+    private fun defaultIsVideoValid(path: String): Boolean {
+        return path.isNotBlank() && File(path).let { it.exists() && it.length() >= MIN_VALID_VIDEO_BYTES }
     }
 
     private fun hasValidLocalAudio(shot: StoryboardShot): Boolean {
         return shot.localAudioPath.isNotBlank() &&
             File(shot.localAudioPath).let { it.exists() && it.length() > 0L }
+    }
+
+    private fun isEligibleForLipSync(shot: StoryboardShot): Boolean {
+        return shot.dialogue.isNotBlank() &&
+            hasValidLocalAudio(shot) &&
+            shot.scale in LIP_SYNC_ELIGIBLE_SCALES &&
+            shot.lipSyncedVideoPath.isBlank()
     }
 
     private fun hasValidKeyframe(shot: StoryboardShot): Boolean {
@@ -193,5 +273,20 @@ class AutoEpisodeDirector {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private suspend inline fun safeUnitCall(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Non-critical hook failure should not interrupt episode production
+        }
+    }
+
+    companion object {
+        const val MIN_VALID_VIDEO_BYTES = 16L
+        private val LIP_SYNC_ELIGIBLE_SCALES = setOf(ShotScale.ECU, ShotScale.CU, ShotScale.MS)
     }
 }

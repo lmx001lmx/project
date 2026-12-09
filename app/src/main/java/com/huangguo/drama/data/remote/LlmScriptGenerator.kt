@@ -5,6 +5,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -17,7 +18,26 @@ import kotlinx.serialization.json.put
 import java.util.UUID
 
 @Serializable
+data class GeneratedCharacterItem(
+    val name: String,
+    val roleTag: String = "配角",
+    val appearancePrompt: String = "",
+    val wardrobePrompt: String = "",
+    val voiceStyle: String = "磁性低沉青年音",
+    val voiceId: String = ""
+)
+
+@Serializable
+data class GeneratedSceneItem(
+    val name: String,
+    val environmentPrompt: String = "",
+    val lightingStyle: String = "霓虹冷青与暖金强对比"
+)
+
+@Serializable
 data class GeneratedStoryboardBundle(
+    val characters: List<GeneratedCharacterItem> = emptyList(),
+    val scenes: List<GeneratedSceneItem> = emptyList(),
     val episodes: List<GeneratedEpisodeItem>
 )
 
@@ -35,6 +55,7 @@ data class GeneratedShotItem(
     val scale: String = "MS",
     val camera: String = "PUSH_IN",
     val characterName: String = "",
+    val sceneName: String = "",
     val visualPrompt: String,
     val dialogue: String,
     val emotionMood: String = "强反转",
@@ -45,7 +66,9 @@ data class ScriptGenerationOutput(
     val episodes: List<Episode>,
     val shots: List<StoryboardShot>,
     val usedRemoteLlm: Boolean,
-    val note: String
+    val note: String,
+    val characters: List<CharacterAsset> = emptyList(),
+    val scenes: List<SceneAsset> = emptyList()
 )
 
 class LlmScriptGenerator(
@@ -89,17 +112,52 @@ class LlmScriptGenerator(
             } else {
                 "$base/chat/completions"
             }
+            val isNovelAdaptationMode = premise.length >= NOVEL_ADAPTATION_MIN_LENGTH
             val charSummary = if (characters.isEmpty()) {
-                "主角（青年）、反派（豪门/对手）"
+                "请从创意/原文中自动提取核心主角与关键对手角色"
             } else {
                 characters.joinToString("；") { "${it.name}(${it.roleTag}): ${it.appearancePrompt}" }
             }
 
+            val adaptationRuleBlock = if (isNovelAdaptationMode) {
+                """
+                【网文章节改编模式已启用】
+                - 必须提炼并保留原著中的核心冲突对话与高能反转金句，禁止平铺直叙的流水账总结。
+                - 自动从原著中拆解提取完整角色库（characters）与核心场景库（scenes），并确保每个分镜绑定准确的 characterName 与 sceneName。
+                """.trimIndent()
+            } else {
+                """
+                【一句话创意扩写模式】
+                - 自动补全立体主角/反派角色设定（characters）与高辨识度核心场景（scenes），每个分镜绑定对应的 characterName 与 sceneName。
+                """.trimIndent()
+            }
+
             val systemPrompt = """
-                你是一位精通中国竖屏微短剧（红果/黄果短剧风格）的金牌导演与AI分镜编剧。
-                要求：黄金3秒强钩子开场、节奏极快、每集末尾有强悬念卡点。
+                你是一位精通中国竖屏微短剧（红果/黄果短剧工业化工作流）的金牌导演与AI分镜编剧。
+                核心节拍要求：
+                1. 黄金 3 秒强冲突钩子开场，第 1 镜即引爆视觉与情绪冲击；
+                2. 每镜具备清晰情绪张力推进，镜头景别与运镜交替服务爽点节奏；
+                3. 每集末尾必须设置强悬念卡点断章（hookEnding），勾住观众追更下一集。
+                $adaptationRuleBlock
                 必须严格只返回纯 JSON，格式如下：
                 {
+                  "characters": [
+                    {
+                      "name": "角色名",
+                      "roleTag": "男主|女主|反派|配角",
+                      "appearancePrompt": "角色外貌与年龄气质锚点描述",
+                      "wardrobePrompt": "标志性定妆服装与配饰",
+                      "voiceStyle": "磁性低沉青年音",
+                      "voiceId": "zh_male_calm|zh_male_boss|zh_female_cold|zh_female_sweet"
+                    }
+                  ],
+                  "scenes": [
+                    {
+                      "name": "场景名",
+                      "environmentPrompt": "9:16竖屏空间环境与美术陈设细节",
+                      "lightingStyle": "光影色彩与氛围风格"
+                    }
+                  ],
                   "episodes": [
                     {
                       "episodeNumber": 1,
@@ -111,6 +169,7 @@ class LlmScriptGenerator(
                           "scale": "ECU|CU|MS|WS|OTS",
                           "camera": "PUSH_IN|PULL_OUT|ORBIT|FOLLOW|PAN_UP|FIXED",
                           "characterName": "角色名",
+                          "sceneName": "对应 scenes 中的场景名",
                           "visualPrompt": "用于视频生成模型的详细中文画面描述（含光影、构图、人物动作）",
                           "dialogue": "「短剧台词」",
                           "emotionMood": "情绪标签",
@@ -127,12 +186,17 @@ class LlmScriptGenerator(
             } else {
                 ""
             }
+            val premiseSection = if (isNovelAdaptationMode) {
+                "网文/小说章节原文（请按网文章节改编模式拆解，保留原著核心冲突对话）：\n$premise"
+            } else {
+                "核心创意/梗概：$premise"
+            }
             val userPrompt = """
                 剧名：《$title》
                 题材：${genre.label}
-                核心创意/梗概：$premise
-                主要角色：$charSummary
-                ${memoryBlock}请生成 $episodeCount 集，每集 $shotsPerEpisode 个连续镜头分镜。
+                $premiseSection
+                已有角色参考：$charSummary
+                ${memoryBlock}请提取角色库与场景库，并生成 $episodeCount 集，每集 $shotsPerEpisode 个连续镜头分镜（每个镜头务必填写 sceneName 与 characterName）。
             """.trimIndent()
 
             val body = buildJsonObject {
@@ -171,7 +235,7 @@ class LlmScriptGenerator(
             }
             mapBundleToDomain(
                 projectId = projectId,
-                characters = characters,
+                existingCharacters = characters,
                 defaultProviderId = defaultProviderId,
                 bundle = bundle,
                 usedRemote = true,
@@ -210,12 +274,75 @@ class LlmScriptGenerator(
 
     private fun mapBundleToDomain(
         projectId: String,
-        characters: List<CharacterAsset>,
+        existingCharacters: List<CharacterAsset>,
         defaultProviderId: String,
         bundle: GeneratedStoryboardBundle,
         usedRemote: Boolean,
         note: String
     ): ScriptGenerationOutput {
+        val existingByName = existingCharacters
+            .filter { it.name.isNotBlank() }
+            .associateBy { it.name.trim().lowercase() }
+
+        val resolvedBundleCharacters = mutableListOf<CharacterAsset>()
+        val seenCharKeys = mutableSetOf<String>()
+        bundle.characters.forEachIndexed { idx, item ->
+            val trimmedName = item.name.trim()
+            if (trimmedName.isBlank()) return@forEachIndexed
+            val key = trimmedName.lowercase()
+            if (!seenCharKeys.add(key)) return@forEachIndexed
+
+            val reused = existingByName[key]
+            if (reused != null) {
+                resolvedBundleCharacters.add(reused)
+            } else {
+                val roleTag = item.roleTag.trim().ifBlank { if (idx == 0) "主角" else "配角" }
+                val voiceStyle = item.voiceStyle.trim().ifBlank { defaultVoiceStyleForRole(roleTag) }
+                val voiceId = item.voiceId.trim().ifBlank { inferVoiceId(roleTag, voiceStyle) }
+                val appearance = item.appearancePrompt.trim()
+                    .ifBlank { "${trimmedName}，立体五官，竖屏微短剧主演质感" }
+                val wardrobe = item.wardrobePrompt.trim()
+                    .ifBlank { "${trimmedName}标志性定妆服饰" }
+                resolvedBundleCharacters.add(
+                    CharacterAsset(
+                        id = "char_${UUID.randomUUID().toString().take(8)}",
+                        projectId = projectId,
+                        name = trimmedName,
+                        roleTag = roleTag,
+                        appearancePrompt = appearance,
+                        wardrobePrompt = wardrobe,
+                        voiceStyle = voiceStyle,
+                        accentColor = DEFAULT_CHARACTER_COLORS[idx % DEFAULT_CHARACTER_COLORS.size],
+                        voiceId = voiceId
+                    )
+                )
+            }
+        }
+
+        val allCharactersForMatching = LinkedHashMap<String, CharacterAsset>().apply {
+            existingCharacters.forEach { put(it.id, it) }
+            resolvedBundleCharacters.forEach { put(it.id, it) }
+        }.values.toList()
+
+        val parsedScenes = mutableListOf<SceneAsset>()
+        val seenSceneKeys = mutableSetOf<String>()
+        bundle.scenes.forEach { item ->
+            val trimmedName = item.name.trim()
+            if (trimmedName.isBlank()) return@forEach
+            val key = trimmedName.lowercase()
+            if (!seenSceneKeys.add(key)) return@forEach
+            parsedScenes.add(
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = trimmedName,
+                    environmentPrompt = item.environmentPrompt.trim()
+                        .ifBlank { "${trimmedName}，9:16竖屏电影级短剧实景空间" },
+                    lightingStyle = item.lightingStyle.trim().ifBlank { "霓虹冷青与暖金强对比" }
+                )
+            )
+        }
+
         val episodes = mutableListOf<Episode>()
         val shots = mutableListOf<StoryboardShot>()
         bundle.episodes.forEachIndexed { idx, epItem ->
@@ -232,10 +359,17 @@ class LlmScriptGenerator(
                 )
             )
             epItem.shots.forEachIndexed { sIdx, sItem ->
-                val matchedCharIds = characters.filter {
+                val matchedCharIds = allCharactersForMatching.filter {
                     it.name.isNotBlank() &&
                         (sItem.characterName.contains(it.name) || sItem.visualPrompt.contains(it.name))
-                }.map { it.id }
+                }.map { it.id }.distinct()
+
+                val matchedSceneId = resolveSceneId(
+                    sceneName = sItem.sceneName,
+                    visualPrompt = sItem.visualPrompt,
+                    scenes = parsedScenes
+                )
+
                 shots.add(
                     StoryboardShot(
                         id = "shot_${UUID.randomUUID().toString().take(8)}",
@@ -252,12 +386,270 @@ class LlmScriptGenerator(
                         emotionMood = sItem.emotionMood,
                         durationSeconds = sItem.durationSeconds.coerceIn(4, 10),
                         providerId = defaultProviderId,
-                        status = ShotStatus.DRAFT
+                        status = ShotStatus.DRAFT,
+                        sceneId = matchedSceneId
                     )
                 )
             }
         }
-        return ScriptGenerationOutput(episodes, shots, usedRemote, note)
+        return ScriptGenerationOutput(
+            episodes = episodes,
+            shots = shots,
+            usedRemoteLlm = usedRemote,
+            note = note,
+            characters = resolvedBundleCharacters,
+            scenes = parsedScenes
+        )
+    }
+
+    private fun resolveSceneId(
+        sceneName: String,
+        visualPrompt: String,
+        scenes: List<SceneAsset>
+    ): String {
+        if (scenes.isEmpty()) return ""
+        val target = sceneName.trim()
+        if (target.isNotBlank()) {
+            scenes.firstOrNull { it.name.equals(target, ignoreCase = true) }?.let { return it.id }
+            scenes.firstOrNull {
+                it.name.contains(target, ignoreCase = true) || target.contains(it.name, ignoreCase = true)
+            }?.let { return it.id }
+        }
+        return scenes.firstOrNull { it.name.isNotBlank() && visualPrompt.contains(it.name) }?.id.orEmpty()
+    }
+
+    private fun defaultVoiceStyleForRole(roleTag: String): String {
+        return when {
+            roleTag.contains("女") || roleTag.contains("千金") || roleTag.contains("夫人") -> "清冷御姐女声"
+            roleTag.contains("总") || roleTag.contains("反派") || roleTag.contains("王") -> "低沉压迫感霸总音"
+            else -> "磁性低沉青年音"
+        }
+    }
+
+    private fun inferVoiceId(roleTag: String, voiceStyle: String): String {
+        val combined = "$roleTag $voiceStyle"
+        return when {
+            combined.contains("甜") || combined.contains("少女") -> "zh_female_sweet"
+            combined.contains("女") || combined.contains("御姐") || combined.contains("千金") -> "zh_female_cold"
+            combined.contains("霸总") || combined.contains("反派") || combined.contains("威严") -> "zh_male_boss"
+            else -> "zh_male_calm"
+        }
+    }
+
+    private fun buildDefaultOfflineCharacters(
+        projectId: String,
+        genre: DramaGenre
+    ): List<CharacterAsset> {
+        return when (genre) {
+            DramaGenre.DOMINEERING_CEO -> listOf(
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "沈砚舟",
+                    roleTag = "男主",
+                    appearancePrompt = "28岁冷峻禁欲系总裁，剑眉星目，轮廓立体",
+                    wardrobePrompt = "定制黑色高定西装配暗金领带夹",
+                    voiceStyle = "低沉磁性霸总音",
+                    accentColor = 0xFFFFB800,
+                    voiceId = "zh_male_boss"
+                ),
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "苏晚晴",
+                    roleTag = "女主",
+                    appearancePrompt = "24岁清冷倔强美人，明眸微冷，气质脱俗",
+                    wardrobePrompt = "香槟丝绸礼服外披珍珠披肩",
+                    voiceStyle = "清冷御姐女声",
+                    accentColor = 0xFFEC4899,
+                    voiceId = "zh_female_cold"
+                )
+            )
+            DramaGenre.ANCIENT_MYSTERY -> listOf(
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "谢无咎",
+                    roleTag = "男主",
+                    appearancePrompt = "26岁玄衣大理寺少卿，眉宇凌厉，眼神深沉",
+                    wardrobePrompt = "暗纹墨黑飞鱼服配青铜令牌",
+                    voiceStyle = "沉稳冷冽青年音",
+                    accentColor = 0xFFFFB800,
+                    voiceId = "zh_male_calm"
+                ),
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "云璃",
+                    roleTag = "女主",
+                    appearancePrompt = "22岁机敏古装奇女子，束发英气，神色沉静",
+                    wardrobePrompt = "朱红刺绣劲装配玉佩短刃",
+                    voiceStyle = "清亮果决女声",
+                    accentColor = 0xFFEA580C,
+                    voiceId = "zh_female_cold"
+                )
+            )
+            DramaGenre.CYBER_SCI_FI -> listOf(
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "林渊",
+                    roleTag = "男主",
+                    appearancePrompt = "25岁赛博觉醒黑客，冷峻锐利，眼眸微泛蓝光",
+                    wardrobePrompt = "机能黑金战术风衣与发光神经接口",
+                    voiceStyle = "冷静克制青年音",
+                    accentColor = 0xFF06B6D4,
+                    voiceId = "zh_male_calm"
+                ),
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "白霜",
+                    roleTag = "对手",
+                    appearancePrompt = "26岁财阀安全局冷艳长官，银灰短发，气场凌厉",
+                    wardrobePrompt = "纯白高领战术制服与全息单片镜",
+                    voiceStyle = "冷傲御姐女声",
+                    accentColor = 0xFF8B5CF6,
+                    voiceId = "zh_female_cold"
+                )
+            )
+            DramaGenre.AI_COMIC -> listOf(
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "陆燃",
+                    roleTag = "男主",
+                    appearancePrompt = "19岁国漫高燃少年，碎发飞扬，金瞳炽烈",
+                    wardrobePrompt = "黑红流光战甲风衣与星纹护腕",
+                    voiceStyle = "热血少年音",
+                    accentColor = 0xFFFFB800,
+                    voiceId = "zh_male_calm"
+                ),
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "洛星河",
+                    roleTag = "女主",
+                    appearancePrompt = "19岁银发高冷圣女，长发飘逸，星光环绕",
+                    wardrobePrompt = "星蓝渐变轻纱礼裙配银色法杖",
+                    voiceStyle = "清灵少女音",
+                    accentColor = 0xFF38BDF8,
+                    voiceId = "zh_female_sweet"
+                )
+            )
+            else -> listOf(
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "叶尘",
+                    roleTag = "男主",
+                    appearancePrompt = "27岁隐世战神青年，目光如炬，气场沉稳威严",
+                    wardrobePrompt = "玄黑修身风衣配黑金龙纹令牌",
+                    voiceStyle = "磁性低沉青年音",
+                    accentColor = 0xFFFFB800,
+                    voiceId = "zh_male_calm"
+                ),
+                CharacterAsset(
+                    id = "char_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "顾明轩",
+                    roleTag = "反派",
+                    appearancePrompt = "29岁嚣张豪门公子，眉眼轻蔑，油头精致",
+                    wardrobePrompt = "酒红丝绒礼服西装配名贵腕表",
+                    voiceStyle = "傲慢挑衅男声",
+                    accentColor = 0xFFEF4444,
+                    voiceId = "zh_male_boss"
+                )
+            )
+        }
+    }
+
+    private fun buildDefaultOfflineScenes(
+        projectId: String,
+        genre: DramaGenre
+    ): List<SceneAsset> {
+        return when (genre) {
+            DramaGenre.DOMINEERING_CEO -> listOf(
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "顶层落地窗总裁办",
+                    environmentPrompt = "百米高空摩天大楼顶层总裁办公室，整面落地玻璃俯瞰璀璨城市夜景，黑曜石办公桌与冷峻极简陈设",
+                    lightingStyle = "冷青城市霓虹逆光与室内暖金台灯强对比"
+                ),
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "豪门水晶晚宴大厅",
+                    environmentPrompt = "奢华挑高水晶吊灯宴会厅，香槟塔、大理石长廊与红毯主舞台，9:16竖屏纵深构图",
+                    lightingStyle = "高奢暖金主光配合冷调环境轮廓光"
+                )
+            )
+            DramaGenre.ANCIENT_MYSTERY -> listOf(
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "雨夜朱雀古街",
+                    environmentPrompt = "青石板湿润反光的古代长安长街，檐下红灯笼随风摇曳，薄雾弥漫的雕花楼阁",
+                    lightingStyle = "冷蓝夜雨月光与猩红灯笼暖光交织"
+                ),
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "大理寺密卷公堂",
+                    environmentPrompt = "庄严肃穆的古风木质公堂，高悬明镜匾额，案几上陈列密卷烛台与青铜法器",
+                    lightingStyle = "摇曳烛火暖橙顶光与深邃暗影对比"
+                )
+            )
+            DramaGenre.CYBER_SCI_FI -> listOf(
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "霓虹雨夜核心算力塔",
+                    environmentPrompt = "未来赛博都市高空连廊，巨型全息投影广告与悬浮数据矩阵，雨水打在金属护栏上泛起电光",
+                    lightingStyle = "赛博青紫霓虹与冷白全息扫描光束"
+                ),
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "地下反抗军全息指挥室",
+                    environmentPrompt = "硬核工业风地下掩体，环绕式量子终端屏幕与漂浮星图模型，金属管线交错",
+                    lightingStyle = "深蓝冷色调底光配琥珀警报高亮"
+                )
+            )
+            DramaGenre.AI_COMIC -> listOf(
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "浮空秘境觉醒广场",
+                    environmentPrompt = "云海之上的宏伟玄幻浮空石台，古老符文阵法闪烁金光，远景可见断裂神殿与流云",
+                    lightingStyle = "高饱和史诗丁达尔圣光与暮紫天际线"
+                ),
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "星辉次元神殿",
+                    environmentPrompt = "星河穹顶下的琉璃立柱神殿，悬浮水晶法阵与流动星尘，极具国漫史诗纵深感",
+                    lightingStyle = "星蓝流光与金色能量粒子强对比"
+                )
+            )
+            else -> listOf(
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "暴雨天穹大厦门口",
+                    environmentPrompt = "都市金融中心奢华大厦正门，暴雨倾盆地面霓虹倒影斑驳，黑伞与豪车列队营造强烈压迫感",
+                    lightingStyle = "暴雨冷青夜色与鎏金大厅逆光强对比"
+                ),
+                SceneAsset(
+                    id = "scene_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    name = "顶层家族议事厅",
+                    environmentPrompt = "气势恢宏的现代豪门议事大厅，环形阶梯与巨幅落地窗，极具权力对峙戏剧张力",
+                    lightingStyle = "电影级暖金顶光与高对比冷暗阴影"
+                )
+            )
+        }
     }
 
     fun buildStructuredOfflineScript(
@@ -271,13 +663,22 @@ class LlmScriptGenerator(
         defaultProviderId: String,
         note: String
     ): ScriptGenerationOutput {
-        val leadName = characters.firstOrNull()?.name ?: "主角"
-        val foilName = characters.getOrNull(1)?.name ?: "对手"
-        val leadId = characters.firstOrNull()?.id
-        val foilId = characters.getOrNull(1)?.id
+        val generatedCharacters = if (characters.isEmpty()) {
+            buildDefaultOfflineCharacters(projectId, genre)
+        } else {
+            emptyList()
+        }
+        val activeCharacters = if (characters.isNotEmpty()) characters else generatedCharacters
+        val generatedScenes = buildDefaultOfflineScenes(projectId, genre)
+
+        val leadName = activeCharacters.firstOrNull()?.name ?: "主角"
+        val foilName = activeCharacters.getOrNull(1)?.name ?: "对手"
+        val leadId = activeCharacters.firstOrNull()?.id
+        val foilId = activeCharacters.getOrNull(1)?.id
+        val compactPremise = premise.trim().let { if (it.length > 80) "${it.take(80)}…" else it }
 
         val beatTemplates = listOf(
-            Triple(ShotScale.ECU, CameraMovement.PUSH_IN, "黄金三秒强冲突开场：$premise ，霓虹与高光打在${leadName}冷峻脸庞上"),
+            Triple(ShotScale.ECU, CameraMovement.PUSH_IN, "黄金三秒强冲突开场：$compactPremise ，霓虹与高光打在${leadName}冷峻脸庞上"),
             Triple(ShotScale.CU, CameraMovement.ORBIT, "${foilName}当众冷笑挑衅，周围人群目光聚焦，气氛瞬间剑拔弩张"),
             Triple(ShotScale.MS, CameraMovement.PAN_UP, "${leadName}缓缓抬眸释放压迫感，隐藏身份或神秘底牌触发金色光效反转"),
             Triple(ShotScale.WS, CameraMovement.PULL_OUT, "全景爆发名场面：全场震惊失色，${leadName}留下一句悬念金句转身离场")
@@ -306,17 +707,19 @@ class LlmScriptGenerator(
                     projectId = projectId,
                     episodeNumber = epIdx,
                     title = epTitle,
-                    synopsis = "$premise（第${epIdx}集：冲突升级与身份揭晓）",
+                    synopsis = "$compactPremise（第${epIdx}集：冲突升级与身份揭晓）",
                     hookEnding = "镜头定格：神秘来电显示一行绝密编号……"
                 )
             )
-            for (sIdx in 0 until shotsPerEpisode.coerceIn(2, 6)) {
+            val totalShotsInEp = shotsPerEpisode.coerceIn(2, 6)
+            for (sIdx in 0 until totalShotsInEp) {
                 val (scale, cam, promptTpl) = beatTemplates[sIdx % beatTemplates.size]
                 val charIds = when (sIdx % 3) {
                     0 -> listOfNotNull(leadId)
                     1 -> listOfNotNull(foilId ?: leadId)
                     else -> listOfNotNull(leadId, foilId)
                 }
+                val boundScene = generatedScenes[sIdx % generatedScenes.size]
                 shots.add(
                     StoryboardShot(
                         id = "shot_${UUID.randomUUID().toString().take(8)}",
@@ -326,16 +729,35 @@ class LlmScriptGenerator(
                         scale = scale,
                         cameraMovement = cam,
                         characterIds = charIds,
-                        visualPrompt = "$promptTpl，${genre.label}风格，9:16竖屏电影级光影",
+                        visualPrompt = "$promptTpl，场景：${boundScene.name}（${boundScene.lightingStyle}），${genre.label}风格，9:16竖屏电影级光影",
                         dialogue = dialogueTemplates[sIdx % dialogueTemplates.size],
                         emotionMood = moods[sIdx % moods.size],
                         durationSeconds = 5,
                         providerId = defaultProviderId,
-                        status = ShotStatus.DRAFT
+                        status = ShotStatus.DRAFT,
+                        sceneId = boundScene.id
                     )
                 )
             }
         }
-        return ScriptGenerationOutput(episodes, shots, usedRemoteLlm = false, note = note)
+        return ScriptGenerationOutput(
+            episodes = episodes,
+            shots = shots,
+            usedRemoteLlm = false,
+            note = note,
+            characters = generatedCharacters,
+            scenes = generatedScenes
+        )
+    }
+
+    companion object {
+        private const val NOVEL_ADAPTATION_MIN_LENGTH = 120
+        private val DEFAULT_CHARACTER_COLORS = listOf(
+            0xFFFFB800L,
+            0xFFEC4899L,
+            0xFF06B6D4L,
+            0xFF8B5CF6L,
+            0xFFEA580CL
+        )
     }
 }

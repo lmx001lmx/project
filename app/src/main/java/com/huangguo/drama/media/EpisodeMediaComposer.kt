@@ -62,6 +62,7 @@ class EpisodeMediaComposer(private val context: Context) {
         outputFile: File,
         burnSubtitles: Boolean = true,
         bgmFile: File? = null,
+        bgmVolume: Float = 0.25f,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -223,7 +224,20 @@ class EpisodeMediaComposer(private val context: Context) {
                     totalVideoDurationMs = totalVideoDurationMs
                 )
                 if (bgmClips.isNotEmpty()) {
-                    val bgmEditedItems = bgmClips.map { clipMs ->
+                    val segmentDurationsMs = probeResults.map { it.durationMs }
+                    val segmentHasVoiceover = validSegments.map { seg ->
+                        val audio = seg.audioFile
+                        audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
+                    }
+                    val duckingIntervalsMs = computeDialogueDuckingIntervalsMs(
+                        durationsMs = segmentDurationsMs,
+                        hasVoiceover = segmentHasVoiceover
+                    )
+                    val resolvedBaseGain = bgmVolume.coerceIn(0.05f, 1.0f)
+                    val resolvedDuckedGain = (bgmVolume * 0.45f).coerceIn(0.03f, 0.5f)
+
+                    var clipOffsetMs = 0L
+                    val bgmEditedItems = bgmClips.mapIndexed { index, clipMs ->
                         val bgmMediaItem = if (clipMs < bgmDurationMs) {
                             MediaItem.Builder()
                                 .setUri(Uri.fromFile(bgmFile))
@@ -236,8 +250,35 @@ class EpisodeMediaComposer(private val context: Context) {
                         } else {
                             MediaItem.fromUri(Uri.fromFile(bgmFile))
                         }
+
+                        val clipDuckingIntervals = if (bgmClips.size == 1) {
+                            duckingIntervalsMs
+                        } else {
+                            val clipEndMs = clipOffsetMs + clipMs
+                            duckingIntervalsMs.mapNotNull { range ->
+                                if (range.last < clipOffsetMs || range.first > clipEndMs) {
+                                    null
+                                } else {
+                                    val localStart = (range.first - clipOffsetMs).coerceAtLeast(0L)
+                                    val localEnd = (range.last - clipOffsetMs).coerceAtMost(clipMs)
+                                    if (localEnd >= localStart) localStart..localEnd else null
+                                }
+                            }
+                        }
+
+                        val bgmProcessor = GainAndFadeAudioProcessor(
+                            baseGain = resolvedBaseGain,
+                            duckedGain = resolvedDuckedGain,
+                            fadeInMs = if (index == 0) 800L else 0L,
+                            fadeOutMs = if (index == bgmClips.lastIndex) 1000L else 0L,
+                            totalDurationMs = if (bgmClips.size == 1) totalVideoDurationMs else clipMs,
+                            duckingIntervalsMs = clipDuckingIntervals
+                        )
+                        clipOffsetMs += clipMs
+
                         EditedMediaItem.Builder(bgmMediaItem)
                             .setRemoveVideo(true)
+                            .setEffects(Effects(listOf(bgmProcessor), emptyList()))
                             .build()
                     }
                     sequences += EditedMediaItemSequence.Builder(bgmEditedItems).build()
@@ -395,6 +436,32 @@ class EpisodeMediaComposer(private val context: Context) {
             remaining -= clip
         }
         return clips
+    }
+
+    internal fun computeDialogueDuckingIntervalsMs(
+        durationsMs: List<Long>,
+        hasVoiceover: List<Boolean>
+    ): List<LongRange> {
+        val count = minOf(durationsMs.size, hasVoiceover.size)
+        if (count == 0) return emptyList()
+
+        val intervals = mutableListOf<LongRange>()
+        var cursorMs = 0L
+        for (i in 0 until count) {
+            val dur = durationsMs[i].coerceAtLeast(0L)
+            val start = cursorMs
+            val end = cursorMs + dur
+            if (hasVoiceover[i] && dur > 0L) {
+                val previous = intervals.lastOrNull()
+                if (previous != null && previous.last == start) {
+                    intervals[intervals.lastIndex] = previous.first..end
+                } else {
+                    intervals += start..end
+                }
+            }
+            cursorMs = end
+        }
+        return intervals
     }
 
     internal fun computeSubtitleOverlayScale(videoWidthPx: Int): Float {

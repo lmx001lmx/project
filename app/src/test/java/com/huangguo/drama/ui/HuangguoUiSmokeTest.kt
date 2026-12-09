@@ -12,10 +12,13 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.buildStudioRoute
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.VideoModelConfig
@@ -31,6 +34,7 @@ import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.io.File
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -363,5 +367,177 @@ class HuangguoUiSmokeTest {
         assertFalse(isValidHttpUrl("https://bad host.com"))
         assertTrue(isValidHttpUrl("https://api.klingai.com"))
         assertTrue(isValidHttpUrl("http://127.0.0.1:8000"))
+    }
+
+    @Test
+    fun projectStudioNovelModeAndCharacterSceneArtCallbacksWork() {
+        val project = DramaProject(
+            id = "p_workflow",
+            title = "工业化短剧工作流测试",
+            genre = DramaGenre.GOD_OF_WAR,
+            logline = "豪门反转"
+        )
+        val lead = CharacterAsset(
+            id = "char_1",
+            projectId = project.id,
+            name = "陆沉舟",
+            roleTag = "男主",
+            appearancePrompt = "剑眉星目，黑色西装",
+            wardrobePrompt = "定制黑西装"
+        )
+        val scene = SceneAsset(
+            id = "scene_1",
+            projectId = project.id,
+            name = "暴雨天穹大厦门口",
+            environmentPrompt = "玻璃幕墙大厦前广场大雨滂沱"
+        )
+        var portraitRequestedId: String? = null
+        var sceneArtRequestedId: String? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = listOf(lead),
+                    scenes = listOf(scene),
+                    episodes = emptyList(),
+                    allShots = emptyList(),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onGenerateCharacterPortrait = { charId ->
+                        portraitRequestedId = charId
+                        Result.success(lead.copy(referenceImageUrl = "https://cdn.example.com/portrait_1.png"))
+                    },
+                    onGenerateSceneConceptArt = { sceneId ->
+                        sceneArtRequestedId = sceneId
+                        Result.success(scene.copy(referenceImageUrl = "https://cdn.example.com/scene_1.png"))
+                    }
+                )
+            }
+        }
+
+        // Switch to script workshop tab and toggle novel chapter mode
+        composeRule.onNodeWithText("剧本拆解").performClick()
+        composeRule.onNodeWithText("一句话创意").assertIsDisplayed()
+        composeRule.onNodeWithText("网文/小说章节拆解").performClick()
+        composeRule.onNodeWithText("自动提取角色库、场景库、黄金 3 秒钩子与卡点断章", substring = true)
+            .assertIsDisplayed()
+
+        // Switch to character & scene tab and trigger portrait / concept art callbacks
+        composeRule.onNodeWithText("角色场景").performClick()
+        composeRule.onNodeWithText("一键定妆照").performClick()
+        composeRule.waitForIdle()
+        assertEquals("char_1", portraitRequestedId)
+        composeRule.onNodeWithText("角色「陆沉舟」定妆照已生成！").assertIsDisplayed()
+
+        composeRule.onNodeWithText("一键概念图").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("scene_1", sceneArtRequestedId)
+        composeRule.onNodeWithText("场景「暴雨天穹大厦门口」概念图已生成！").assertIsDisplayed()
+    }
+
+    @Test
+    fun projectStudioAssembleSrtExportAndBgmVolumeSelectionWork() {
+        val tempClip = File.createTempFile("smoke_clip_", ".mp4").apply {
+            writeBytes(ByteArray(32) { 1 })
+        }
+        try {
+            val project = DramaProject(
+                id = "p_assemble",
+                title = "合成发布测试项目",
+                genre = DramaGenre.SWEET_ROMANCE,
+                logline = "高甜反转"
+            )
+            val ep = Episode(
+                id = "ep_asm_1",
+                projectId = project.id,
+                episodeNumber = 1,
+                title = "第1集 顶楼重逢",
+                synopsis = "暴雨重逢"
+            )
+            val shot = StoryboardShot(
+                id = "shot_asm_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "顶楼霓虹夜景特写",
+                dialogue = "好久不见。",
+                status = ShotStatus.COMPLETED,
+                localVideoPath = tempClip.absolutePath
+            )
+            var srtExportedEpId: String? = null
+            var capturedBgmVolume: Float? = null
+
+            composeRule.setContent {
+                HuangguoTheme {
+                    ProjectStudioScreen(
+                        project = project,
+                        characters = emptyList(),
+                        episodes = listOf(ep),
+                        allShots = listOf(shot),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        onBack = {},
+                        onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                        onSaveCharacter = {},
+                        onDeleteCharacter = {},
+                        onSaveShot = {},
+                        onDeleteShot = {},
+                        onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                        onBatchGenerateEpisode = { 0 to 0 },
+                        onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                        onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onExportEpisodeSrt = { epId ->
+                            srtExportedEpId = epId
+                            Result.success(File("episode_1_subtitles.srt"))
+                        },
+                        onAssembleEpisodeWithBgmVolume = { _, _, _, bgmVolume, _ ->
+                            capturedBgmVolume = bgmVolume
+                            Result.success("/tmp/out.mp4")
+                        }
+                    )
+                }
+            }
+
+            // Verify auto lip-sync toggle on Storyboard tab
+            composeRule.onNodeWithText("自动对口型：关").performClick()
+            composeRule.onNodeWithText("自动对口型：开").assertIsDisplayed()
+            composeRule.onNodeWithText("自动为近景/特写台词镜触发口型同步").assertIsDisplayed()
+
+            // Switch to Assemble & Publish tab
+            composeRule.onNodeWithText("合成发布").performClick()
+            composeRule.onNodeWithText("BGM音量(人声闪避)").assertIsDisplayed()
+            composeRule.onNodeWithText("轻柔 20%").assertIsDisplayed()
+            composeRule.onNodeWithText("标准 30%").assertIsDisplayed()
+            composeRule.onNodeWithText("浓郁 45%").assertIsDisplayed()
+
+            // Export SRT
+            composeRule.onNodeWithText("导出 SRT 字幕").performClick()
+            composeRule.waitForIdle()
+            assertEquals("ep_asm_1", srtExportedEpId)
+            composeRule.onNodeWithText("SRT 字幕已导出：episode_1_subtitles.srt").assertIsDisplayed()
+
+            // Select 45% BGM volume and trigger MP4 assembly
+            composeRule.onNodeWithText("浓郁 45%").performClick()
+            composeRule.onNodeWithText("合成导出 MP4").performClick()
+            composeRule.waitForIdle()
+            assertEquals(0.45f, capturedBgmVolume ?: 0f, 0.001f)
+        } finally {
+            tempClip.delete()
+        }
     }
 }

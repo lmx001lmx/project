@@ -16,12 +16,14 @@ import com.huangguo.drama.data.local.TheaterEpisodeEntity
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.LocalDemoVideoAdapter
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.CameraMovement
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -115,6 +117,7 @@ class DramaRepositoryAndStoreTest {
             episodeAssembler = EpisodeVideoAssembler(context),
             theaterCacheDir = theaterCacheDir,
             exportsDir = exportsDir,
+            imageService = ImageGenerationService(httpSupport, keyframesDir),
             imageHostUploader = ImageHostUploader(okHttpClient),
             keyframesDir = keyframesDir
         )
@@ -547,5 +550,199 @@ class DramaRepositoryAndStoreTest {
 
         SeedDataFactory.seedIfEmpty(dao, testRootDir.absolutePath)
         assertEquals(9, dao.countTheaterEpisodes())
+    }
+
+    @Test
+    fun `generateCharacterPortrait creates local portrait fallback and persists referenceImageUrl`() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("定妆照测试剧", DramaGenre.CYBER_SCI_FI, "雨夜反击", "赛博电影感", "local_demo")
+        val character = CharacterAsset(
+            id = "char_portrait_1",
+            projectId = project.id,
+            name = "林渊",
+            roleTag = "男主",
+            appearancePrompt = "冷峻东亚青年，轮廓立体",
+            wardrobePrompt = "暗黑高定风衣"
+        )
+        repo.saveCharacter(character)
+
+        val res = repo.generateCharacterPortrait(character.id)
+        assertTrue("Expected generateCharacterPortrait to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        val updated = res.getOrThrow()
+        assertTrue(updated.referenceImageUrl.isNotBlank())
+        val portraitFile = File(updated.referenceImageUrl)
+        assertTrue("Expected local portrait file to exist", portraitFile.exists() && portraitFile.length() > 0L)
+
+        val persisted = db.dramaDao().getCharacters(project.id).firstOrNull { it.id == character.id }
+        assertNotNull(persisted)
+        assertEquals(updated.referenceImageUrl, persisted?.referenceImageUrl)
+
+        val missingRes = repo.generateCharacterPortrait("non_existent_character")
+        assertTrue(missingRes.isFailure)
+    }
+
+    @Test
+    fun `generateSceneConceptArt creates local concept image fallback and persists localImagePath`() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("概念图测试剧", DramaGenre.ANCIENT_MYSTERY, "长安夜雨", "新中式暗调", "local_demo")
+        val scene = SceneAsset(
+            id = "scene_concept_1",
+            projectId = project.id,
+            name = "雨夜朱雀大街",
+            environmentPrompt = "古风青石长街，灯笼映雨",
+            lightingStyle = "暖金灯笼与冷蓝雨幕对比"
+        )
+        repo.saveScene(scene)
+
+        val res = repo.generateSceneConceptArt(scene.id)
+        assertTrue("Expected generateSceneConceptArt to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        val updated = res.getOrThrow()
+        assertTrue(updated.localImagePath.isNotBlank())
+        val conceptFile = File(updated.localImagePath)
+        assertTrue("Expected local concept art file to exist", conceptFile.exists() && conceptFile.length() > 0L)
+
+        val persisted = db.dramaDao().getScene(scene.id)
+        assertNotNull(persisted)
+        assertEquals(updated.localImagePath, persisted?.localImagePath)
+
+        val missingRes = repo.generateSceneConceptArt("non_existent_scene")
+        assertTrue(missingRes.isFailure)
+    }
+
+    @Test
+    fun `exportEpisodeSrt writes srt file with fallback shot durations and rejects empty episode`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("字幕导出测试", DramaGenre.GOD_OF_WAR, "高燃对决", "写实", "local_demo")
+        val ep = Episode("ep_srt_1", project.id, 1, "第1集", "开场")
+        dao.upsertEpisode(ep.toEntity())
+
+        val shot1 = StoryboardShot(
+            id = "shot_srt_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "开场特写",
+            dialogue = "「三分钟后，游戏结束。」",
+            durationSeconds = 4
+        )
+        val shot2 = StoryboardShot(
+            id = "shot_srt_2",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 2,
+            visualPrompt = "反派震惊",
+            dialogue = "「你究竟是谁？」",
+            durationSeconds = 6
+        )
+        repo.saveShot(shot1)
+        repo.saveShot(shot2)
+
+        val res = repo.exportEpisodeSrt(ep.id)
+        assertTrue("Expected exportEpisodeSrt to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        val srtFile = res.getOrThrow()
+        assertEquals("Huangguo_${ep.id}.srt", srtFile.name)
+        assertTrue(srtFile.exists() && srtFile.length() > 0L)
+        val content = srtFile.readText()
+        assertTrue(content.contains("-->"))
+        assertTrue(content.contains("三分钟后，游戏结束"))
+        assertTrue(content.contains("你究竟是谁"))
+
+        val emptyRes = repo.exportEpisodeSrt("ep_without_shots")
+        assertTrue(emptyRes.isFailure)
+    }
+
+    @Test
+    fun `generateScriptAndStoryboard persists extracted characters and scenes with case-insensitive deduplication`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("自动入库测试", DramaGenre.CYBER_SCI_FI, "暴雨天台逆袭", "赛博电影感", "local_demo")
+
+        val batch1 = repo.generateScriptAndStoryboard(project.id, "暴雨天台绝地亮牌", episodeCount = 1, shotsPerEpisode = 3)
+        val charsAfter1 = dao.getCharacters(project.id)
+        val scenesAfter1 = dao.getScenes(project.id)
+
+        if (batch1.characters.isNotEmpty()) {
+            assertEquals(
+                batch1.characters.map { it.name.trim().lowercase() }.filter { it.isNotBlank() }.distinct().size,
+                charsAfter1.size
+            )
+        }
+        if (batch1.scenes.isNotEmpty()) {
+            assertEquals(
+                batch1.scenes.map { it.name.trim().lowercase() }.filter { it.isNotBlank() }.distinct().size,
+                scenesAfter1.size
+            )
+        }
+
+        // Second generation in the same project must not create duplicate characters or scenes by trimmed case-insensitive name
+        repo.generateScriptAndStoryboard(project.id, "暴雨天台绝地亮牌", episodeCount = 1, shotsPerEpisode = 3)
+        val charsAfter2 = dao.getCharacters(project.id)
+        val scenesAfter2 = dao.getScenes(project.id)
+        assertEquals(charsAfter2.map { it.name.trim().lowercase() }.distinct().size, charsAfter2.size)
+        assertEquals(scenesAfter2.map { it.name.trim().lowercase() }.distinct().size, scenesAfter2.size)
+
+        // All shot references must point to valid persisted IDs (no dangling IDs after deduplication)
+        val validCharIds = charsAfter2.map { it.id }.toSet()
+        val validSceneIds = scenesAfter2.map { it.id }.toSet()
+        val allShots = dao.getProjectShots(project.id).map { it.toDomain() }
+        assertTrue(allShots.isNotEmpty())
+        allShots.forEach { shot ->
+            shot.characterIds.forEach { cid ->
+                assertTrue("Shot references unknown characterId: $cid", cid in validCharIds)
+            }
+            if (shot.sceneId.isNotBlank()) {
+                assertTrue("Shot references unknown sceneId: ${shot.sceneId}", shot.sceneId in validSceneIds)
+            }
+        }
+
+        // Explicit pre-existing asset with whitespace + case difference should be reused and remapped
+        if (batch1.characters.isNotEmpty() || batch1.scenes.isNotEmpty()) {
+            val project2 = repo.createProject("去重映射测试", DramaGenre.CYBER_SCI_FI, "暴雨天台逆袭", "赛博电影感", "local_demo")
+            val preCharName = batch1.characters.firstOrNull()?.name
+            if (!preCharName.isNullOrBlank()) {
+                repo.saveCharacter(
+                    CharacterAsset(
+                        id = "pre_char_id",
+                        projectId = project2.id,
+                        name = "  ${preCharName.uppercase()}  ",
+                        roleTag = "预设主角",
+                        appearancePrompt = "预设外貌",
+                        wardrobePrompt = "预设服装"
+                    )
+                )
+            }
+            val preSceneName = batch1.scenes.firstOrNull()?.name
+            if (!preSceneName.isNullOrBlank()) {
+                repo.saveScene(
+                    SceneAsset(
+                        id = "pre_scene_id",
+                        projectId = project2.id,
+                        name = "  ${preSceneName.uppercase()}  ",
+                        environmentPrompt = "预设场景"
+                    )
+                )
+            }
+
+            repo.generateScriptAndStoryboard(project2.id, "暴雨天台绝地亮牌", episodeCount = 1, shotsPerEpisode = 3)
+            val p2Chars = dao.getCharacters(project2.id)
+            val p2Scenes = dao.getScenes(project2.id)
+            if (!preCharName.isNullOrBlank()) {
+                val matchingChars = p2Chars.filter { it.name.trim().equals(preCharName.trim(), ignoreCase = true) }
+                assertEquals(1, matchingChars.size)
+                assertEquals("pre_char_id", matchingChars.first().id)
+            }
+            if (!preSceneName.isNullOrBlank()) {
+                val matchingScenes = p2Scenes.filter { it.name.trim().equals(preSceneName.trim(), ignoreCase = true) }
+                assertEquals(1, matchingScenes.size)
+                assertEquals("pre_scene_id", matchingScenes.first().id)
+            }
+            val p2CharIds = p2Chars.map { it.id }.toSet()
+            val p2SceneIds = p2Scenes.map { it.id }.toSet()
+            dao.getProjectShots(project2.id).map { it.toDomain() }.forEach { shot ->
+                shot.characterIds.forEach { cid -> assertTrue(cid in p2CharIds) }
+                if (shot.sceneId.isNotBlank()) assertTrue(shot.sceneId in p2SceneIds)
+            }
+        }
     }
 }

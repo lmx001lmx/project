@@ -42,13 +42,16 @@ import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.FrameExtractorHelper
 import com.huangguo.drama.media.JianyingDraftExporter
+import android.media.MediaMetadataRetriever
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.ShotRenderSegment
+import com.huangguo.drama.media.SrtSubtitleExporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -344,6 +347,7 @@ class DramaRepository(
         val safeEpCount = episodeCount.coerceAtLeast(1)
         val safeShotsPerEp = shotsPerEpisode.coerceAtLeast(1)
         val chars = dao.getCharacters(projectId).map { it.toDomain() }
+        val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
         val existingEpisodes = dao.getProjectEpisodes(projectId).map { it.toDomain() }
         val memorySummary = PromptCompiler.buildStoryMemorySummary(existingEpisodes)
         val llmCfg = configStore.getLlmConfig()
@@ -360,6 +364,73 @@ class DramaRepository(
             storyMemorySummary = memorySummary
         )
 
+        val charNameToId = mutableMapOf<String, String>()
+        chars.forEach { existing ->
+            val key = existing.name.trim().lowercase()
+            if (key.isNotBlank()) {
+                charNameToId.putIfAbsent(key, existing.id)
+            }
+        }
+        val charIdRemap = mutableMapOf<String, String>()
+        val newCharactersToInsert = mutableListOf<CharacterAsset>()
+        rawResult.characters.forEach { genChar ->
+            val key = genChar.name.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val existingId = charNameToId[key]
+            if (existingId != null) {
+                if (genChar.id != existingId) {
+                    charIdRemap[genChar.id] = existingId
+                }
+            } else {
+                val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
+                charNameToId[key] = normalizedChar.id
+                newCharactersToInsert.add(normalizedChar)
+            }
+        }
+
+        val sceneNameToId = mutableMapOf<String, String>()
+        existingScenes.forEach { existing ->
+            val key = existing.name.trim().lowercase()
+            if (key.isNotBlank()) {
+                sceneNameToId.putIfAbsent(key, existing.id)
+            }
+        }
+        val sceneIdRemap = mutableMapOf<String, String>()
+        val newScenesToInsert = mutableListOf<SceneAsset>()
+        rawResult.scenes.forEach { genScene ->
+            val key = genScene.name.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val existingId = sceneNameToId[key]
+            if (existingId != null) {
+                if (genScene.id != existingId) {
+                    sceneIdRemap[genScene.id] = existingId
+                }
+            } else {
+                val normalizedScene = if (genScene.projectId == projectId) genScene else genScene.copy(projectId = projectId)
+                sceneNameToId[key] = normalizedScene.id
+                newScenesToInsert.add(normalizedScene)
+            }
+        }
+
+        val normalizedShots = if (charIdRemap.isEmpty() && sceneIdRemap.isEmpty()) {
+            rawResult.shots
+        } else {
+            rawResult.shots.map { shot ->
+                val remappedCharIds = shot.characterIds
+                    .map { cid -> charIdRemap[cid] ?: cid }
+                    .distinct()
+                val remappedSceneId = if (shot.sceneId.isNotBlank()) {
+                    sceneIdRemap[shot.sceneId] ?: shot.sceneId
+                } else {
+                    shot.sceneId
+                }
+                shot.copy(
+                    characterIds = remappedCharIds,
+                    sceneId = remappedSceneId
+                )
+            }
+        }
+
         val maxExistingNumber = existingEpisodes.maxOfOrNull { it.episodeNumber } ?: 0
         val normalizedEpisodes = if (maxExistingNumber > 0 && rawResult.episodes.any { it.episodeNumber <= maxExistingNumber }) {
             rawResult.episodes.sortedBy { it.episodeNumber }.mapIndexed { idx, ep ->
@@ -372,12 +443,90 @@ class DramaRepository(
             rawResult.episodes.map { it.copy(storyMemorySummary = memorySummary) }
         }
 
+        if (newCharactersToInsert.isNotEmpty()) {
+            dao.upsertCharacters(newCharactersToInsert.map { it.toEntity() })
+        }
+        if (newScenesToInsert.isNotEmpty()) {
+            newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
+        }
         dao.saveGeneratedScriptAtomic(
             episodes = normalizedEpisodes.map { it.toEntity() },
-            shots = rawResult.shots.map { it.toEntity() },
+            shots = normalizedShots.map { it.toEntity() },
             project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
         )
-        return rawResult.copy(episodes = normalizedEpisodes)
+        return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
+    }
+
+    suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> = runSuspendCatching {
+        withContext(Dispatchers.IO) {
+            val svc = imageService ?: error("文生图服务未初始化")
+            val allProjects = dao.observeProjects().first()
+            var foundCharacter: CharacterAsset? = null
+            var foundProject: DramaProject? = null
+            for (projEntity in allProjects) {
+                val matched = dao.getCharacters(projEntity.id).firstOrNull { it.id == characterId }
+                if (matched != null) {
+                    foundCharacter = matched.toDomain()
+                    foundProject = projEntity.toDomain()
+                    break
+                }
+            }
+            val character = foundCharacter ?: error("未找到角色")
+            val project = foundProject ?: dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
+            val imgCfg = configStore.getImageConfig()
+            val res = svc.generateCharacterPortrait(
+                config = imgCfg,
+                character = character,
+                project = project,
+                outputFileName = "char_${character.id}_${System.currentTimeMillis()}"
+            )
+            var publicUrl = res.remoteUrl
+            if (publicUrl.isBlank()) {
+                val hostCfg = configStore.getImageHostConfig()
+                val uploader = imageHostUploader
+                if (hostCfg.uploadUrl.isNotBlank() && uploader != null) {
+                    publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
+                }
+            }
+            val resolvedRefUrl = publicUrl.ifBlank { res.localFile.absolutePath }
+            val latestCharacter = dao.getCharacters(project.id)
+                .firstOrNull { it.id == characterId }
+                ?.toDomain()
+                ?: character
+            val updated = latestCharacter.copy(referenceImageUrl = resolvedRefUrl)
+            dao.upsertCharacter(updated.toEntity())
+            updated
+        }
+    }
+
+    suspend fun generateSceneConceptArt(sceneId: String): Result<SceneAsset> = runSuspendCatching {
+        withContext(Dispatchers.IO) {
+            val svc = imageService ?: error("文生图服务未初始化")
+            val scene = dao.getScene(sceneId)?.toDomain() ?: error("未找到场景")
+            val project = dao.getProject(scene.projectId)?.toDomain() ?: error("项目不存在")
+            val imgCfg = configStore.getImageConfig()
+            val res = svc.generateSceneConceptArt(
+                config = imgCfg,
+                scene = scene,
+                project = project,
+                outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}"
+            )
+            var publicUrl = res.remoteUrl
+            if (publicUrl.isBlank()) {
+                val hostCfg = configStore.getImageHostConfig()
+                val uploader = imageHostUploader
+                if (hostCfg.uploadUrl.isNotBlank() && uploader != null) {
+                    publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
+                }
+            }
+            val latestScene = dao.getScene(sceneId)?.toDomain() ?: scene
+            val updated = latestScene.copy(
+                localImagePath = res.localFile.absolutePath,
+                referenceImageUrl = publicUrl.ifBlank { latestScene.referenceImageUrl }
+            )
+            dao.upsertScene(updated.toEntity())
+            updated
+        }
     }
 
     suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> = runSuspendCatching {
@@ -533,6 +682,7 @@ class DramaRepository(
         episodeId: String,
         burnSubtitles: Boolean = true,
         bgmFile: File? = null,
+        enableAutoLipSync: Boolean = false,
         onProgress: (AutoProductionProgress) -> Unit = {}
     ): Result<AutoProductionSummary> = runSuspendCatching {
         dao.getEpisode(episodeId) ?: error("剧集不存在")
@@ -551,6 +701,13 @@ class DramaRepository(
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile
                 )
+            },
+            enableAutoLipSync = enableAutoLipSync,
+            applyLipSync = { shotId -> applyLipSyncToShot(shotId) },
+            updateShotDuration = { shotId, sec ->
+                dao.getShot(shotId)?.let {
+                    dao.upsertShot(it.copy(durationSeconds = sec, updatedAt = System.currentTimeMillis()))
+                }
             },
             onProgress = onProgress
         )
@@ -581,6 +738,7 @@ class DramaRepository(
         exportToGallery: Boolean = true,
         burnSubtitles: Boolean = true,
         bgmFile: File? = null,
+        bgmVolume: Float = 0.25f,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = runSuspendCatching {
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
@@ -621,6 +779,7 @@ class DramaRepository(
                     outputFile = outFile,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
                     onProgress = onProgress
                 )
             } else {
@@ -663,6 +822,36 @@ class DramaRepository(
             jianyingExporter.exportDraftBundle(project, episode, shots, File(exportsDir, "jianying"))
         }
         draftDir.absolutePath
+    }
+
+    suspend fun exportEpisodeSrt(episodeId: String): Result<File> = runSuspendCatching {
+        withContext(Dispatchers.IO) {
+            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+            require(shots.isNotEmpty()) { "当前剧集暂无分镜，无法导出字幕" }
+            if (!exportsDir.exists()) exportsDir.mkdirs()
+            val outFile = File(exportsDir, "Huangguo_${episodeId}.srt")
+            SrtSubtitleExporter.exportSrt(
+                shots = shots,
+                durationResolverMs = { shot ->
+                    val fallbackMs = shot.durationSeconds.coerceAtLeast(1) * 1000L
+                    val videoFile = resolveShotVideoFile(shot) ?: return@exportSrt fallbackMs
+                    runCatching {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(videoFile.absolutePath)
+                            retriever
+                                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()
+                                ?.takeIf { it > 0L }
+                                ?: fallbackMs
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }.getOrDefault(fallbackMs)
+                },
+                outputFile = outFile
+            )
+        }
     }
 
     suspend fun publishEpisodeToTheater(projectId: String, episodeId: String): Result<TheaterDramaItem> =

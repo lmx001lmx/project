@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -141,6 +142,11 @@ fun ProjectStudioScreen(
     onSelectShotTake: (String, ShotTake) -> Unit = { _, _ -> },
     onEnqueueBackgroundBatch: (String) -> Unit = {},
     onExportJianyingDraft: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
+    onGenerateCharacterPortrait: suspend (String) -> Result<CharacterAsset> = { Result.failure(UnsupportedOperationException("未配置定妆照服务")) },
+    onGenerateSceneConceptArt: suspend (String) -> Result<SceneAsset> = { Result.failure(UnsupportedOperationException("未配置场景生图服务")) },
+    onExportEpisodeSrt: suspend (String) -> Result<File> = { Result.failure(UnsupportedOperationException("未配置SRT导出")) },
+    onAutoProduceEpisodeWithOptions: (suspend (episodeId: String, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary>)? = null,
+    onAssembleEpisodeWithBgmVolume: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -162,8 +168,10 @@ fun ProjectStudioScreen(
     var isBatchGenerating by remember { mutableStateOf(false) }
     var isAssembling by remember { mutableStateOf(false) }
     var isExportingJianying by remember { mutableStateOf(false) }
+    var isExportingSrt by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
     var busyShotActions by remember { mutableStateOf(emptySet<String>()) }
+    var busyAssetActions by remember { mutableStateOf(emptySet<String>()) }
     var mergeProgress by remember { mutableIntStateOf(0) }
 
     Column(
@@ -303,10 +311,55 @@ fun ProjectStudioScreen(
                 projectId = project.id,
                 characters = characters,
                 scenes = scenes,
+                busyAssetActions = busyAssetActions,
                 onSaveCharacter = onSaveCharacter,
                 onDeleteCharacter = onDeleteCharacter,
                 onSaveScene = onSaveScene,
-                onDeleteScene = onDeleteScene
+                onDeleteScene = onDeleteScene,
+                onGenerateCharacterPortrait = { charId ->
+                    val lockKey = "portrait:$charId"
+                    if (lockKey !in busyAssetActions) {
+                        scope.launch {
+                            busyAssetActions = busyAssetActions + lockKey
+                            statusBanner = "正在生成角色定妆照..."
+                            try {
+                                val res = onGenerateCharacterPortrait(charId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "角色「${it.name}」定妆照已生成！" },
+                                    onFailure = { "定妆照生成失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "定妆照生成失败：${e.message}"
+                            } finally {
+                                busyAssetActions = busyAssetActions - lockKey
+                            }
+                        }
+                    }
+                },
+                onGenerateSceneConceptArt = { sceneId ->
+                    val lockKey = "scene_art:$sceneId"
+                    if (lockKey !in busyAssetActions) {
+                        scope.launch {
+                            busyAssetActions = busyAssetActions + lockKey
+                            statusBanner = "正在生成场景概念图..."
+                            try {
+                                val res = onGenerateSceneConceptArt(sceneId)
+                                statusBanner = res.fold(
+                                    onSuccess = { "场景「${it.name}」概念图已生成！" },
+                                    onFailure = { "概念图生成失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "概念图生成失败：${e.message}"
+                            } finally {
+                                busyAssetActions = busyAssetActions - lockKey
+                            }
+                        }
+                    }
+                }
             )
 
             2 -> StoryboardPipelineTab(
@@ -451,15 +504,20 @@ fun ProjectStudioScreen(
                     }
                 },
                 onUploadLocalImage = onUploadLocalImage,
-                onAutoProduceEpisode = { epId ->
+                onAutoProduceEpisode = { epId, enableAutoLipSync ->
                     if (!isBatchGenerating) {
                         scope.launch {
                             isBatchGenerating = true
                             try {
-                                val res = onAutoProduceEpisode(epId) { prog ->
+                                val progressCb: (AutoProductionProgress) -> Unit = { prog ->
                                     scope.launch {
                                         statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
                                     }
+                                }
+                                val res = if (onAutoProduceEpisodeWithOptions != null) {
+                                    onAutoProduceEpisodeWithOptions(epId, enableAutoLipSync, progressCb)
+                                } else {
+                                    onAutoProduceEpisode(epId, progressCb)
                                 }
                                 statusBanner = res.fold(
                                     onSuccess = { s ->
@@ -493,17 +551,23 @@ fun ProjectStudioScreen(
                 shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
                 isMerging = isAssembling,
                 isExportingJianying = isExportingJianying,
+                isExportingSrt = isExportingSrt,
                 isPublishing = isPublishing,
                 mergeProgress = mergeProgress,
                 onPreviewSequence = { paths -> previewClipFiles = paths },
-                onAssemble = { epId, burnSubtitles, bgmFile ->
+                onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume ->
                     if (!isAssembling) {
                         scope.launch {
                             isAssembling = true
                             mergeProgress = 0
                             try {
-                                val res = onAssembleEpisode(epId, burnSubtitles, bgmFile) { pct ->
+                                val progressCb: (Int) -> Unit = { pct ->
                                     scope.launch { mergeProgress = pct }
+                                }
+                                val res = if (onAssembleEpisodeWithBgmVolume != null) {
+                                    onAssembleEpisodeWithBgmVolume(epId, burnSubtitles, bgmFile, bgmVolume, progressCb)
+                                } else {
+                                    onAssembleEpisode(epId, burnSubtitles, bgmFile, progressCb)
                                 }
                                 statusBanner = res.fold(
                                     onSuccess = { "单集多轨 MP4（音画+字幕）已合成并保存到 Movies/HuangguoDrama！" },
@@ -516,6 +580,27 @@ fun ProjectStudioScreen(
                             } finally {
                                 isAssembling = false
                                 mergeProgress = 0
+                            }
+                        }
+                    }
+                },
+                onExportSrt = { epId ->
+                    if (!isExportingSrt) {
+                        scope.launch {
+                            isExportingSrt = true
+                            statusBanner = "正在导出 SRT 字幕文件..."
+                            try {
+                                val res = onExportEpisodeSrt(epId)
+                                statusBanner = res.fold(
+                                    onSuccess = { file -> "SRT 字幕已导出：${file.name}" },
+                                    onFailure = { "SRT 导出失败：${it.message}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "SRT 导出失败：${e.message}"
+                            } finally {
+                                isExportingSrt = false
                             }
                         }
                     }
@@ -583,6 +668,7 @@ private fun ScriptAndAiSplitTab(
     onJumpToStoryboard: (String) -> Unit
 ) {
     var premise by remember(project.id) { mutableStateOf(project.logline) }
+    var isNovelMode by remember(project.id) { mutableStateOf(false) }
     var epCount by remember { mutableIntStateOf(2) }
     var shotsPerEp by remember { mutableIntStateOf(4) }
 
@@ -607,11 +693,40 @@ private fun ScriptAndAiSplitTab(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChipButton(
+                        label = "一句话创意",
+                        selected = !isNovelMode
+                    ) { isNovelMode = false }
+                    ChipButton(
+                        label = "网文/小说章节拆解",
+                        selected = isNovelMode
+                    ) { isNovelMode = true }
+                }
+                if (isNovelMode) {
+                    Text(
+                        text = "网文拆解模式：将自动提取角色库、场景库、黄金 3 秒钩子与卡点断章，建议粘贴章节正文。",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp
+                    )
+                }
                 OutlinedTextField(
                     value = premise,
                     onValueChange = { premise = it },
-                    label = { Text("输入故事核心爽点 / 反转设定") },
-                    minLines = 3,
+                    label = {
+                        Text(
+                            if (isNovelMode) {
+                                "粘贴网文/小说章节正文（自动拆解为竖屏短剧分集分镜）"
+                            } else {
+                                "输入故事核心爽点 / 反转设定"
+                            }
+                        )
+                    },
+                    minLines = if (isNovelMode) 6 else 3,
                     colors = studioFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -715,10 +830,13 @@ private fun CharacterAssetsTab(
     projectId: String,
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
+    busyAssetActions: Set<String>,
     onSaveCharacter: (CharacterAsset) -> Unit,
     onDeleteCharacter: (String) -> Unit,
     onSaveScene: (SceneAsset) -> Unit,
-    onDeleteScene: (String) -> Unit
+    onDeleteScene: (String) -> Unit,
+    onGenerateCharacterPortrait: (String) -> Unit,
+    onGenerateSceneConceptArt: (String) -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var showAddSceneDialog by remember { mutableStateOf(false) }
@@ -773,6 +891,8 @@ private fun CharacterAssetsTab(
         }
 
         items(characters, key = { it.id }) { char ->
+            val portraitModel = resolveImageModel(char.referenceImageUrl)
+            val portraitBusy = "portrait:${char.id}" in busyAssetActions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -784,9 +904,20 @@ private fun CharacterAssetsTab(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(Color(char.accentColor)),
+                        .size(54.dp)
+                        .clip(if (portraitModel != null) RoundedCornerShape(10.dp) else CircleShape)
+                        .background(Color(char.accentColor))
+                        .then(
+                            if (portraitModel != null) {
+                                Modifier.border(
+                                    1.dp,
+                                    HuangguoColors.MangoGold.copy(alpha = 0.5f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -795,6 +926,14 @@ private fun CharacterAssetsTab(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
+                    if (portraitModel != null) {
+                        AsyncImage(
+                            model = portraitModel,
+                            contentDescription = "${char.name}定妆照",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -814,6 +953,17 @@ private fun CharacterAssetsTab(
                     Text("服饰造型：${char.wardrobePrompt} · 音色ID：${char.voiceId}", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                     if (char.referenceImageUrl.isNotBlank()) {
                         Text("参考图：${char.referenceImageUrl}", color = HuangguoColors.SkyProcessing, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChipButton(
+                            label = if (portraitBusy) "生成定妆照中..." else "一键定妆照",
+                            selected = portraitModel != null,
+                            enabled = !portraitBusy
+                        ) { onGenerateCharacterPortrait(char.id) }
                     }
                 }
                 IconButton(onClick = { onDeleteCharacter(char.id) }) {
@@ -857,6 +1007,8 @@ private fun CharacterAssetsTab(
         }
 
         items(scenes, key = { it.id }) { sc ->
+            val sceneImageModel = resolveImageModel(sc.localImagePath.ifBlank { sc.referenceImageUrl })
+            val sceneArtBusy = "scene_art:${sc.id}" in busyAssetActions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -866,10 +1018,34 @@ private fun CharacterAssetsTab(
                     .padding(12.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (sceneImageModel != null) {
+                    AsyncImage(
+                        model = sceneImageModel,
+                        contentDescription = "${sc.name}概念图",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(72.dp)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(sc.name, color = HuangguoColors.MangoGold, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Text("环境：${sc.environmentPrompt}", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                     Text("布光：${sc.lightingStyle}", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChipButton(
+                            label = if (sceneArtBusy) "生成概念图中..." else "一键概念图",
+                            selected = sceneImageModel != null,
+                            enabled = !sceneArtBusy
+                        ) { onGenerateSceneConceptArt(sc.id) }
+                    }
                 }
                 IconButton(onClick = { onDeleteScene(sc.id) }) {
                     Icon(Icons.Rounded.Delete, contentDescription = "删除场景", tint = HuangguoColors.TextMuted)
@@ -990,13 +1166,14 @@ private fun StoryboardPipelineTab(
     onGenerateShotAudio: (String) -> Unit,
     onApplyLipSync: (String) -> Unit,
     onUploadLocalImage: suspend (File) -> Result<String>,
-    onAutoProduceEpisode: (String) -> Unit,
+    onAutoProduceEpisode: (String, Boolean) -> Unit,
     onSelectTake: (String, ShotTake) -> Unit,
     onEnqueueBackgroundBatch: (String) -> Unit,
     onPreviewShot: (String) -> Unit,
     onSpeakDialogue: (String) -> Unit
 ) {
     var editingShot by remember { mutableStateOf<StoryboardShot?>(null) }
+    var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
@@ -1070,7 +1247,7 @@ private fun StoryboardPipelineTab(
                         .background(Color(0xFF281E06))
                         .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                         .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
-                            onAutoProduceEpisode(selectedEpisodeId)
+                            onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
                         }
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -1082,6 +1259,26 @@ private fun StoryboardPipelineTab(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChipButton(
+                        label = if (enableAutoLipSync) "自动对口型：开" else "自动对口型：关",
+                        selected = enableAutoLipSync,
+                        enabled = !isBatchGenerating
+                    ) { enableAutoLipSync = !enableAutoLipSync }
+                    if (enableAutoLipSync) {
+                        Text(
+                            text = "自动为近景/特写台词镜触发口型同步",
+                            color = Color(0xFFFDE68A),
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
@@ -1413,6 +1610,7 @@ private fun StoryboardPipelineTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AssembleAndPublishTab(
     episodes: List<Episode>,
@@ -1421,10 +1619,12 @@ private fun AssembleAndPublishTab(
     shots: List<StoryboardShot>,
     isMerging: Boolean,
     isExportingJianying: Boolean,
+    isExportingSrt: Boolean,
     isPublishing: Boolean,
     mergeProgress: Int,
     onPreviewSequence: (List<String>) -> Unit,
-    onAssemble: (episodeId: String, burnSubtitles: Boolean, bgmFile: File?) -> Unit,
+    onAssemble: (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float) -> Unit,
+    onExportSrt: (episodeId: String) -> Unit,
     onExportJianying: (episodeId: String) -> Unit,
     onPublish: (episodeId: String) -> Unit,
     onOpenTheater: () -> Unit
@@ -1434,6 +1634,7 @@ private fun AssembleAndPublishTab(
     val audioReadyCount = shots.count { it.localAudioPath.isNotBlank() && File(it.localAudioPath).exists() }
     var burnSubtitles by remember(currentEp?.id) { mutableStateOf(currentEp?.burnSubtitles ?: true) }
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
+    var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
@@ -1494,7 +1695,10 @@ private fun AssembleAndPublishTab(
                         color = HuangguoColors.TextSecondary,
                         fontSize = 12.sp
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         ChipButton(
                             label = if (burnSubtitles) "烧录黄果描边字幕：开" else "烧录黄果描边字幕：关",
                             selected = burnSubtitles
@@ -1509,10 +1713,37 @@ private fun AssembleAndPublishTab(
                             enabled = !isCopyingBgm
                         ) { bgmPicker.launch("audio/*") }
                         ChipButton(
+                            label = if (isExportingSrt) "导出SRT中..." else "导出 SRT 字幕",
+                            selected = false,
+                            enabled = shots.isNotEmpty() && !isExportingSrt
+                        ) { onExportSrt(currentEp.id) }
+                        ChipButton(
                             label = if (isExportingJianying) "导出中..." else "导出剪映草稿包",
                             selected = false,
                             enabled = shots.isNotEmpty() && !isExportingJianying
                         ) { onExportJianying(currentEp.id) }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "BGM音量(人声闪避)",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                "轻柔 20%" to 0.20f,
+                                "标准 30%" to 0.30f,
+                                "浓郁 45%" to 0.45f
+                            ).forEach { (label, level) ->
+                                ChipButton(
+                                    label = label,
+                                    selected = kotlin.math.abs(bgmVolume - level) < 0.01f
+                                ) { bgmVolume = level }
+                            }
+                        }
                     }
 
                     if (isMerging || mergeProgress in 1..99) {
@@ -1549,7 +1780,7 @@ private fun AssembleAndPublishTab(
                                 .background(Color(0xFF281E06))
                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                                 .clickable(enabled = readyClips.isNotEmpty() && !isMerging) {
-                                    onAssemble(currentEp.id, burnSubtitles, selectedBgmFile)
+                                    onAssemble(currentEp.id, burnSubtitles, selectedBgmFile, bgmVolume)
                                 }
                                 .padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.Center,
@@ -1915,3 +2146,18 @@ private fun studioFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = HuangguoColors.TextPrimary,
     cursorColor = HuangguoColors.MangoGold
 )
+
+private fun resolveImageModel(raw: String): Any? {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return null
+    return if (
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("content://", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true)
+    ) {
+        trimmed
+    } else {
+        File(trimmed)
+    }
+}

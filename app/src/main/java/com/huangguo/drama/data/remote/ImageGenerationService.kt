@@ -12,9 +12,12 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
+import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,10 +46,105 @@ data class GeneratedKeyframeResult(
     val usedRemote: Boolean = false
 )
 
+typealias ImageGenerationResult = GeneratedKeyframeResult
+
 class ImageGenerationService(
     private val support: HttpAdapterSupport,
     private val keyframesDir: File
 ) {
+
+    suspend fun generateCharacterPortrait(
+        config: ImageModelConfig,
+        character: CharacterAsset,
+        project: DramaProject,
+        outputFileName: String
+    ): ImageGenerationResult {
+        val prompt = buildCharacterPortraitPrompt(character, project)
+        val refUrls = listOfNotNull(
+            character.referenceImageUrl.trim().takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+        )
+        val displayName = character.name.trim().ifBlank { character.roleTag.ifBlank { "未命名角色" } }
+        return generateKeyframe(
+            config = config,
+            prompt = prompt,
+            shotLabel = "角色定妆 · $displayName",
+            outputName = outputFileName,
+            accentColor = character.accentColor,
+            secondaryColor = project.coverColorEnd,
+            referenceImageUrls = refUrls
+        )
+    }
+
+    suspend fun generateSceneConceptArt(
+        config: ImageModelConfig,
+        scene: SceneAsset,
+        project: DramaProject,
+        outputFileName: String
+    ): ImageGenerationResult {
+        val prompt = buildSceneConceptArtPrompt(scene, project)
+        val refUrls = listOfNotNull(
+            scene.referenceImageUrl.trim().takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+        )
+        val displayName = scene.name.trim().ifBlank { "未命名场景" }
+        return generateKeyframe(
+            config = config,
+            prompt = prompt,
+            shotLabel = "场景概念 · $displayName",
+            outputName = outputFileName,
+            accentColor = project.coverColorStart,
+            secondaryColor = project.coverColorEnd,
+            referenceImageUrls = refUrls
+        )
+    }
+
+    internal fun buildCharacterPortraitPrompt(
+        character: CharacterAsset,
+        project: DramaProject
+    ): String {
+        val namePart = character.name.trim().ifBlank { "核心角色" }
+        val rolePart = character.roleTag.trim().ifBlank { "主演" }
+        val appearancePart = character.appearancePrompt.trim()
+            .ifBlank { "五官立体清晰、气质鲜明的微短剧主演" }
+        val wardrobePart = character.wardrobePrompt.trim()
+            .ifBlank { "角色标志性高定定妆服饰" }
+        val stylePart = project.visualStyle.trim()
+            .ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图" }
+
+        return buildString {
+            append("影视级短剧角色定妆照与三视图设定表（正面半身、侧面轮廓、面部特写参考），")
+            append("角色：").append(namePart).append("（").append(rolePart).append("），")
+            append("外貌特征锁定：").append(appearancePart).append("，")
+            append("服装与造型锁定：").append(wardrobePart).append("，")
+            append("项目画风：").append(stylePart).append("，题材：").append(project.genre.label).append("，")
+            append("干净影棚与剧集氛围光影，面部五官高度一致清晰，无任何水印、无文字、无字幕、无logo、无多余路人。")
+        }
+    }
+
+    internal fun buildSceneConceptArtPrompt(
+        scene: SceneAsset,
+        project: DramaProject
+    ): String {
+        val namePart = scene.name.trim().ifBlank { "核心场景" }
+        val envPart = scene.environmentPrompt.trim()
+            .ifBlank { "电影级微短剧实景空间，建筑与陈设层次丰富" }
+        val lightingPart = scene.lightingStyle.trim()
+            .ifBlank { "霓虹冷青与暖金强对比" }
+        val stylePart = project.visualStyle.trim()
+            .ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图" }
+
+        return buildString {
+            append("9:16 竖屏空镜场景概念图（影视美术环境设定），")
+            append("场景名称：").append(namePart).append("，")
+            append("环境与陈设描述：").append(envPart).append("，")
+            append("光影与氛围：").append(lightingPart).append("，")
+            append("项目画风：").append(stylePart).append("，题材：").append(project.genre.label).append("，")
+            append("纯空镜环境参考，无人物占位、无人影、无任何水印、无文字、无字幕、无logo。")
+        }
+    }
 
     suspend fun generateKeyframe(
         config: ImageModelConfig,

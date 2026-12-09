@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
@@ -10,21 +11,27 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class AutoEpisodeDirectorTest {
 
     private fun createShot(
         id: String,
         shotIndex: Int,
-        dialogue: String = "台词 $shotIndex"
+        dialogue: String = "台词 $shotIndex",
+        scale: ShotScale = ShotScale.MS,
+        durationSeconds: Int = 5
     ): StoryboardShot {
         return StoryboardShot(
             id = id,
             episodeId = "ep_1",
             projectId = "proj_1",
             shotIndex = shotIndex,
+            scale = scale,
             visualPrompt = "视觉提示词 $shotIndex",
-            dialogue = dialogue
+            dialogue = dialogue,
+            durationSeconds = durationSeconds
         )
     }
 
@@ -272,5 +279,192 @@ class AutoEpisodeDirectorTest {
         assertEquals(1, summary.videosSucceeded)
         assertEquals(1, summary.videosFailed)
         assertEquals("/mock/partial_ep.mp4", summary.exportedVideoPath)
+    }
+
+    @Test
+    fun produceEpisodeEndToEnd_alignsShotDurationFromAudioDurationMs() = runTest {
+        val director = AutoEpisodeDirector()
+        val shot1 = createShot(id = "shot_1", shotIndex = 1, durationSeconds = 5)
+        val shot2 = createShot(id = "shot_2", shotIndex = 2, durationSeconds = 5)
+        val shot3 = createShot(id = "shot_3", shotIndex = 3, durationSeconds = 6)
+
+        val durationUpdates = mutableListOf<Pair<String, Int>>()
+        val stateMap = mutableMapOf(
+            shot1.id to shot1,
+            shot2.id to shot2,
+            shot3.id to shot3
+        )
+
+        director.produceEpisodeEndToEnd(
+            shots = listOf(shot1, shot2, shot3),
+            generateAudio = { id ->
+                val durationMs = when (id) {
+                    "shot_1" -> 7200L   // ceil -> 8s (> 5s, should update to 8)
+                    "shot_2" -> 14500L  // ceil -> 15s -> clamped to 10s (> 5s, should update to 10)
+                    else -> 4200L       // ceil -> 5s (<= 6s, should not shrink)
+                }
+                val updated = stateMap.getValue(id).copy(
+                    localAudioPath = "/mock/$id.wav",
+                    audioDurationMs = durationMs
+                )
+                stateMap[id] = updated
+                Result.success(updated)
+            },
+            generateKeyframe = { id ->
+                val updated = stateMap.getValue(id).copy(keyframeLocalPath = "/mock/$id.png")
+                stateMap[id] = updated
+                Result.success(updated)
+            },
+            extractPrevTailFrame = { id ->
+                val updated = stateMap.getValue(id).copy(keyframeLocalPath = "/mock/${id}_tail.png")
+                stateMap[id] = updated
+                Result.success(updated)
+            },
+            generateVideo = { id, _ ->
+                val updated = stateMap.getValue(id).copy(localVideoPath = "/mock/$id.mp4")
+                stateMap[id] = updated
+                Result.success(updated)
+            },
+            assembleEpisode = { Result.success("/mock/ep_aligned.mp4") },
+            isVideoValid = { it.endsWith(".mp4") },
+            updateShotDuration = { id, newSec -> durationUpdates.add(id to newSec) }
+        )
+
+        assertEquals(
+            listOf("shot_1" to 8, "shot_2" to 10),
+            durationUpdates
+        )
+    }
+
+    @Test
+    fun produceEpisodeEndToEnd_episodeOverload_appliesAutoLipSyncOnlyForEligibleShotsAndDegradesGracefully() = runTest {
+        val tempDir = Files.createTempDirectory("huangguo_director_lipsync_test").toFile()
+        try {
+            fun makeValidFile(name: String, bytes: Int = 32): File =
+                File(tempDir, name).apply { writeBytes(ByteArray(bytes) { (it + 1).toByte() }) }
+
+            val existingLipSyncedVideo = makeValidFile("shot5_already_synced.mp4")
+            val shot1 = createShot(id = "shot_1", shotIndex = 1, dialogue = "近景特写台词", scale = ShotScale.CU)
+            val shot2 = createShot(id = "shot_2", shotIndex = 2, dialogue = "全景大场面台词", scale = ShotScale.WS)
+            val shot3 = createShot(id = "shot_3", shotIndex = 3, dialogue = "大特写对口型失败降级", scale = ShotScale.ECU)
+            val shot4 = createShot(id = "shot_4", shotIndex = 4, dialogue = "", scale = ShotScale.MS)
+            val shot5 = createShot(id = "shot_5", shotIndex = 5, dialogue = "已对口型跳过", scale = ShotScale.MS).copy(
+                lipSyncedVideoPath = existingLipSyncedVideo.absolutePath,
+                localVideoPath = existingLipSyncedVideo.absolutePath
+            )
+
+            val stateMap = mutableMapOf(
+                shot1.id to shot1,
+                shot2.id to shot2,
+                shot3.id to shot3,
+                shot4.id to shot4,
+                shot5.id to shot5
+            )
+            val lipSyncCalls = mutableListOf<String>()
+            var capturedAssembleArgs: Triple<String, Boolean, File?>? = null
+            val bgmFile = makeValidFile("bgm.mp3")
+
+            val report: AutoDirectorReport = AutoEpisodeDirector().produceEpisodeEndToEnd(
+                episodeId = "ep_contract_1",
+                burnSubtitles = false,
+                bgmFile = bgmFile,
+                enableAutoLipSync = true,
+                loadShots = { listOf(shot1, shot2, shot3, shot4, shot5) },
+                generateAudio = { id ->
+                    val audioFile = makeValidFile("$id.wav")
+                    val updated = stateMap.getValue(id).copy(
+                        localAudioPath = audioFile.absolutePath,
+                        audioDurationMs = 6100L
+                    )
+                    stateMap[id] = updated
+                    Result.success(updated)
+                },
+                generateKeyframe = { id ->
+                    val kfFile = makeValidFile("$id.png")
+                    val updated = stateMap.getValue(id).copy(keyframeLocalPath = kfFile.absolutePath)
+                    stateMap[id] = updated
+                    Result.success(updated)
+                },
+                extractPrevTailFrame = { id ->
+                    val tailFile = makeValidFile("${id}_tail.png")
+                    val updated = stateMap.getValue(id).copy(keyframeLocalPath = tailFile.absolutePath)
+                    stateMap[id] = updated
+                    Result.success(updated)
+                },
+                generateVideo = { id ->
+                    val videoFile = makeValidFile("$id.mp4")
+                    val updated = stateMap.getValue(id).copy(
+                        localVideoPath = videoFile.absolutePath,
+                        status = ShotStatus.COMPLETED
+                    )
+                    stateMap[id] = updated
+                    Result.success(updated)
+                },
+                applyLipSync = { id ->
+                    lipSyncCalls.add(id)
+                    if (id == "shot_1") {
+                        val syncedFile = makeValidFile("${id}_lipsynced.mp4")
+                        val updated = stateMap.getValue(id).copy(
+                            lipSyncedVideoPath = syncedFile.absolutePath,
+                            localVideoPath = syncedFile.absolutePath
+                        )
+                        stateMap[id] = updated
+                        Result.success(updated)
+                    } else {
+                        Result.failure(RuntimeException("lip sync provider timeout"))
+                    }
+                },
+                updateShotDuration = { id, sec ->
+                    stateMap[id] = stateMap.getValue(id).copy(durationSeconds = sec)
+                },
+                assembleEpisode = { epId, burn, bgm, _ ->
+                    capturedAssembleArgs = Triple(epId, burn, bgm)
+                    Result.success(makeValidFile("final_ep.mp4").absolutePath)
+                }
+            )
+
+            // Only CU/ECU with dialogue, valid audio, and not yet lip-synced should invoke applyLipSync
+            assertEquals(listOf("shot_1", "shot_3"), lipSyncCalls)
+            assertEquals(1, report.lipSyncedShots)
+            assertEquals(5, report.videosSucceeded)
+            assertEquals(0, report.videosFailed)
+            assertTrue(report.exportedVideoPath?.endsWith("final_ep.mp4") == true)
+            assertEquals(Triple("ep_contract_1", false, bgmFile), capturedAssembleArgs)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun produceEpisodeEndToEnd_defaultQualityGateRetriesTinyFileAndAcceptsMinValidBytes() = runTest {
+        val tempDir = Files.createTempDirectory("huangguo_director_qc_test").toFile()
+        try {
+            val tinyCorruptFile = File(tempDir, "tiny.mp4").apply { writeBytes(ByteArray(4) { 1 }) }
+            val validMinFile = File(tempDir, "valid_16b.mp4").apply {
+                writeBytes(ByteArray(AutoEpisodeDirector.MIN_VALID_VIDEO_BYTES.toInt()) { 7 })
+            }
+            val shot1 = createShot(id = "shot_1", shotIndex = 1, dialogue = "")
+            var attempts = 0
+
+            val summary = AutoEpisodeDirector().produceEpisodeEndToEnd(
+                shots = listOf(shot1),
+                generateAudio = { Result.success(shot1) },
+                generateKeyframe = { Result.success(shot1.copy(firstFrameUrl = "https://example.com/kf.png")) },
+                extractPrevTailFrame = { Result.failure(UnsupportedOperationException()) },
+                generateVideo = { _, forceNew ->
+                    attempts++
+                    val outFile = if (!forceNew) tinyCorruptFile else validMinFile
+                    Result.success(shot1.copy(localVideoPath = outFile.absolutePath))
+                },
+                assembleEpisode = { Result.success("/mock/ep_qc_ok.mp4") }
+            )
+
+            assertEquals(2, attempts)
+            assertEquals(1, summary.videosSucceeded)
+            assertEquals(0, summary.videosFailed)
+            assertEquals("/mock/ep_qc_ok.mp4", summary.exportedVideoPath)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

@@ -56,6 +56,37 @@ class LlmScriptGeneratorTest {
         assertEquals(2, output.episodes.size)
         assertEquals(8, output.shots.size)
         assertTrue(output.shots.first().visualPrompt.contains("叶尘"))
+        assertTrue(output.characters.isEmpty())
+        assertEquals(2, output.scenes.size)
+        val sceneIds = output.scenes.map { it.id }.toSet()
+        assertTrue(output.shots.all { it.sceneId in sceneIds })
+    }
+
+    @Test
+    fun `offline beat engine auto generates characters with voiceId and genre scenes when characters empty`() = runTest {
+        val output = generator.generateEpisodesAndShots(
+            projectId = "p_offline_auto",
+            title = "顶楼契约",
+            genre = DramaGenre.DOMINEERING_CEO,
+            premise = "替嫁新娘当场撕毁婚书反杀全场",
+            characters = emptyList(),
+            episodeCount = 1,
+            shotsPerEpisode = 4,
+            defaultProviderId = "local_demo",
+            llmConfig = LlmModelConfig(apiKey = "")
+        )
+
+        assertFalse(output.usedRemoteLlm)
+        assertEquals(2, output.characters.size)
+        assertTrue(output.characters.all { it.projectId == "p_offline_auto" && it.voiceId.isNotBlank() })
+        assertEquals(2, output.scenes.size)
+        assertTrue(output.scenes.all { it.projectId == "p_offline_auto" && it.environmentPrompt.isNotBlank() })
+
+        val charIds = output.characters.map { it.id }.toSet()
+        val sceneIds = output.scenes.map { it.id }.toSet()
+        assertTrue(output.shots.all { shot ->
+            shot.sceneId in sceneIds && shot.characterIds.isNotEmpty() && shot.characterIds.all { it in charIds }
+        })
     }
 
     @Test
@@ -127,6 +158,141 @@ class LlmScriptGeneratorTest {
     }
 
     @Test
+    fun `novel adaptation mode activates for long premise extracts characters scenes and deduplicates existing characters`() = runTest {
+        val longNovelChapter = """
+            暴雨倾盆，天穹大厦门口霓虹倒影破碎。林渊穿着湿透的外卖服站在旋转门前，手里紧攥着一枚刻有龙纹的黑金令牌。
+            宴会厅内，苏晚正被顾明轩逼着签下股权转让协议，全场宾客冷嘲热讽：「一个送外卖的废物，也配踏进顶层水晶宴会大厅？」
+            林渊推开大门，水珠从下颌滑落，冷声开口：「三分钟内，顾氏集团所有资产归零，现在开始倒计时。」
+        """.trimIndent()
+        assertTrue(longNovelChapter.length >= 120)
+
+        val mockReply = """
+            {
+              "characters": [
+                {
+                  "name": "林渊",
+                  "roleTag": "男主",
+                  "appearancePrompt": "冷峻青年",
+                  "voiceStyle": "磁性低沉青年音",
+                  "voiceId": "zh_male_calm"
+                },
+                {
+                  "name": "苏晚",
+                  "roleTag": "女主",
+                  "appearancePrompt": "24岁清冷倔强千金",
+                  "wardrobePrompt": "白色高定长裙",
+                  "voiceStyle": "清冷御姐女声",
+                  "voiceId": "zh_female_cold"
+                }
+              ],
+              "scenes": [
+                {
+                  "name": "天穹大厦门口",
+                  "environmentPrompt": "暴雨中的摩天大楼正门与霓虹地面倒影",
+                  "lightingStyle": "冷青雨夜与暖金门廊强对比"
+                },
+                {
+                  "name": "顶层水晶宴会大厅",
+                  "environmentPrompt": "挑高水晶吊灯奢华宴会厅与长桌舞台",
+                  "lightingStyle": "高奢暖金主光"
+                }
+              ],
+              "episodes": [
+                {
+                  "episodeNumber": 1,
+                  "title": "第1集：暴雨黑金令",
+                  "synopsis": "林渊亮牌逆转股权逼宫",
+                  "hookEnding": "全场手机同时弹出顾氏破产推送",
+                  "shots": [
+                    {
+                      "scale": "ECU",
+                      "camera": "PUSH_IN",
+                      "characterName": "林渊",
+                      "sceneName": "天穹大厦门口",
+                      "visualPrompt": "林渊推开旋转门，黑金令牌反射冷光",
+                      "dialogue": "「三分钟内，顾氏集团所有资产归零。」",
+                      "emotionMood": "黄金钩子",
+                      "durationSeconds": 5
+                    },
+                    {
+                      "scale": "CU",
+                      "camera": "ORBIT",
+                      "characterName": "苏晚",
+                      "sceneName": "顶层水晶宴会大厅",
+                      "visualPrompt": "苏晚震惊抬头望向门口，手中钢笔滑落",
+                      "dialogue": "「你到底是什么人？」",
+                      "emotionMood": "强反转",
+                      "durationSeconds": 6
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val wrappedChatResponse = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "content": ${kotlinx.serialization.json.JsonPrimitive(mockReply)}
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(wrappedChatResponse))
+
+        val existingLead = CharacterAsset(
+            id = "c_existing_ly",
+            projectId = "p_novel",
+            name = "林渊",
+            roleTag = "男主",
+            appearancePrompt = "已有冷峻定妆",
+            wardrobePrompt = "黑色战神风衣"
+        )
+
+        val out = generator.generateEpisodesAndShots(
+            projectId = "p_novel",
+            title = "天穹龙主",
+            genre = DramaGenre.GOD_OF_WAR,
+            premise = longNovelChapter,
+            characters = listOf(existingLead),
+            episodeCount = 1,
+            shotsPerEpisode = 2,
+            defaultProviderId = "seedance",
+            llmConfig = LlmModelConfig(
+                baseUrl = server.url("/v1").toString(),
+                modelName = "deepseek-chat",
+                apiKey = "sk-test-novel"
+            )
+        )
+
+        val reqBody = server.takeRequest().body.readUtf8()
+        assertTrue(reqBody.contains("网文章节改编模式"))
+        assertTrue(reqBody.contains("黄金 3 秒"))
+        assertTrue(reqBody.contains("sceneName"))
+
+        assertTrue(out.usedRemoteLlm)
+        assertEquals(2, out.characters.size)
+        val lyChar = out.characters.first { it.name == "林渊" }
+        val swChar = out.characters.first { it.name == "苏晚" }
+        assertEquals("c_existing_ly", lyChar.id)
+        assertTrue(swChar.id.startsWith("char_"))
+        assertEquals("zh_female_cold", swChar.voiceId)
+
+        assertEquals(2, out.scenes.size)
+        val doorScene = out.scenes.first { it.name == "天穹大厦门口" }
+        val hallScene = out.scenes.first { it.name == "顶层水晶宴会大厅" }
+
+        assertEquals(2, out.shots.size)
+        assertEquals(doorScene.id, out.shots[0].sceneId)
+        assertEquals(listOf("c_existing_ly"), out.shots[0].characterIds)
+        assertEquals(hallScene.id, out.shots[1].sceneId)
+        assertEquals(listOf(swChar.id), out.shots[1].characterIds)
+    }
+
+    @Test
     fun `falls back to offline engine when remote llm returns empty episodes list`() = runTest {
         val emptyBundleJson = """{"episodes":[]}"""
         val wrappedChatResponse = """
@@ -161,6 +327,8 @@ class LlmScriptGeneratorTest {
         assertFalse(out.usedRemoteLlm)
         assertEquals(1, out.episodes.size)
         assertEquals(2, out.shots.size)
+        assertEquals(2, out.characters.size)
+        assertEquals(2, out.scenes.size)
     }
 
     @Test

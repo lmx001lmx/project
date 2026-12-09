@@ -385,7 +385,27 @@ fun HuangguoRootApp(
                         },
                         onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
                         onEnqueueBackgroundBatch = { epId -> BatchGenerationScheduler.enqueueEpisode(context, epId) },
-                        onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) }
+                        onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) },
+                        onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
+                        onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
+                        onExportEpisodeSrt = { epId -> repository.exportEpisodeSrt(epId) },
+                        onAutoProduceEpisodeWithOptions = { epId, enableAutoLipSync, onProg ->
+                            repository.produceEpisodeAuto(
+                                episodeId = epId,
+                                enableAutoLipSync = enableAutoLipSync,
+                                onProgress = onProg
+                            )
+                        },
+                        onAssembleEpisodeWithBgmVolume = { epId, burnSubtitles, bgmFile, bgmVolume, onProgress ->
+                            repository.assembleEpisodeVideo(
+                                episodeId = epId,
+                                exportToGallery = true,
+                                burnSubtitles = burnSubtitles,
+                                bgmFile = bgmFile,
+                                bgmVolume = bgmVolume,
+                                onProgress = onProgress
+                            )
+                        }
                     )
                 } else {
                     Box(
