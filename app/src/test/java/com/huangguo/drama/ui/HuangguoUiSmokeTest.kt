@@ -182,7 +182,6 @@ class HuangguoUiSmokeTest {
         scrollLazyListToText("测试连通")
         composeRule.onNodeWithText("测试连通").performClick()
         composeRule.waitForIdle()
-        scrollLazyListToText("Seedance 测试异常：模拟超时")
         composeRule.onNodeWithText("Seedance 测试异常：模拟超时").assertIsDisplayed()
 
         composeRule.onNodeWithText("配置 Key / 模型").performClick()

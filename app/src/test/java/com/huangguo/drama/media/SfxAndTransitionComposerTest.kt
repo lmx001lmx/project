@@ -139,7 +139,7 @@ class SfxAndTransitionComposerTest {
                 signatures += signature
             }
 
-            assertEquals("All 5 SFX cues should produce distinct waveforms", 5, signatures.size)
+            assertEquals("All 11 SFX cues should produce distinct waveforms", 11, signatures.size)
         } finally {
             outDir.deleteRecursively()
         }
