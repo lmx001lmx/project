@@ -1,5 +1,9 @@
 package com.huangguo.drama.ui.models
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -109,10 +113,13 @@ fun ModelHubAndProfileScreen(
     var testNotice by remember { mutableStateOf<String?>(null) }
     var testingProviders by remember { mutableStateOf(emptySet<String>()) }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(HuangguoColors.ObsidianBg)
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         Column(
             modifier = Modifier
@@ -369,6 +376,7 @@ fun ModelHubAndProfileScreen(
                 testNotice = "${updated.providerType.displayName} 配置已保存"
             }
         )
+    }
     }
 }
 
@@ -786,17 +794,44 @@ private fun ProviderEditDialog(
     var statusPath by remember(providerKey) { mutableStateOf(config.customTemplate.statusPath) }
     var videoUrlPath by remember(providerKey) { mutableStateOf(config.customTemplate.videoUrlPath) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceDark,
-        title = {
-            Text(config.providerType.displayName, color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        },
-        text = {
+    BackHandler { onDismiss() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB8000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
+            .padding(horizontal = 18.dp, vertical = 24.dp)
+            .imePadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = HuangguoColors.SurfaceDark,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(config.providerType.displayName, color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("API Base URL") }, singleLine = true, colors = hubFieldColors())
                 OutlinedTextField(value = modelName, onValueChange = { modelName = it }, label = { Text("模型名称 / 接入点 ID") }, singleLine = true, colors = hubFieldColors())
                 if (config.providerType.requiresApiKey) {
@@ -867,9 +902,12 @@ private fun ProviderEditDialog(
                     )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+                TextButton(onClick = {
                 val trimmedUrl = baseUrl.trim()
                 val trimmedModel = modelName.trim()
                 val isRemote = config.providerType != VideoProviderType.LOCAL_DEMO
@@ -905,14 +943,13 @@ private fun ProviderEditDialog(
                         )
                     }
                 }
-            }) {
-                Text("保存配置", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }) {
+                    Text("保存配置", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
         }
-    )
+        }
+    }
 }
 
 @Composable

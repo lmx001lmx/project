@@ -8,6 +8,10 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -994,6 +998,7 @@ private fun StoryboardPipelineTab(
 ) {
     var editingShot by remember { mutableStateOf<StoryboardShot?>(null) }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1405,6 +1410,7 @@ private fun StoryboardPipelineTab(
             }
         )
     }
+    }
 }
 
 @Composable
@@ -1660,15 +1666,44 @@ private fun EditShotDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceDark,
-        title = { Text("编辑镜 #${shot.shotIndex}", color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Bold) },
-        text = {
+    BackHandler { onDismiss() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB8000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
+            .padding(horizontal = 18.dp, vertical = 24.dp)
+            .imePadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = HuangguoColors.SurfaceDark,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text("编辑镜 #${shot.shotIndex}", color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("字幕台词") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
@@ -1734,9 +1769,12 @@ private fun EditShotDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+                TextButton(onClick = {
                 onSave(
                     shot.copy(
                         visualPrompt = visualPrompt,
@@ -1750,14 +1788,13 @@ private fun EditShotDialog(
                         characterIds = selectedCharIds.toList()
                     )
                 )
-            }) {
-                Text("保存", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }) {
+                    Text("保存", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
         }
-    )
+        }
+    }
 }
 
 @Composable
