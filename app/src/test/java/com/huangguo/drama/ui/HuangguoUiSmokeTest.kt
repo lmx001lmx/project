@@ -457,7 +457,7 @@ class HuangguoUiSmokeTest {
             val project = DramaProject(
                 id = "p_assemble",
                 title = "合成发布测试项目",
-                genre = DramaGenre.SWEET_ROMANCE,
+                genre = DramaGenre.DOMINEERING_CEO,
                 logline = "高甜反转"
             )
             val ep = Episode(
