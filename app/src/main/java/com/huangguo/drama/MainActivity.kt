@@ -114,6 +114,11 @@ import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoModelConfig
+import kotlinx.coroutines.CoroutineScope
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.queue.GenerationQueueScreen
@@ -774,1166 +779,24 @@ fun HuangguoRootApp(
                 route = "studio/{projectId}",
                 arguments = listOf(navArgument("projectId") { type = NavType.StringType })
             ) { entry ->
-                val projectId = entry.arguments?.getString("projectId").orEmpty()
-                val project by repository.observeProject(projectId).collectAsState(initial = null)
-                val chars by repository.observeCharacters(projectId).collectAsState(initial = emptyList())
-                val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
-                val takes by repository.observeProjectTakes(projectId).collectAsState(initial = emptyList())
-                val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
-                val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
-                var bookRemainingCost by remember(projectId) { mutableStateOf<ProductionCostEstimate?>(null) }
-                var projectActualCostCny by remember(projectId) { mutableStateOf<Double?>(null) }
-                var longFormReadinessItems by remember(projectId) { mutableStateOf<List<PreflightCheckItem>>(emptyList()) }
-                var lockedShotIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
-                var availableDiskSpaceBytes by remember(projectId) { mutableLongStateOf(-1L) }
-                var characterAppearanceIndex by remember(projectId) {
-                    mutableStateOf<Map<String, Pair<List<Int>, Int>>>(emptyMap())
-                }
-                var unusedProjectAssets by remember(projectId) { mutableStateOf<UnusedProjectAssets?>(null) }
-                var projectGlossary by remember(projectId) { mutableStateOf<ProjectGlossaryConfig?>(null) }
-                val initialEpisodeId = remember(projectId) {
-                    if (projectId.isNotBlank()) repository.getLastActiveEpisodeId(projectId) else null
-                }
-
-                DisposableEffect(projectId) {
-                    onDispose { onRenderingActiveChanged(false) }
-                }
-
-                LaunchedEffect(projectId, eps.size, shots.size, chars.size, scenes.size) {
-                    if (projectId.isNotBlank()) {
-                        bookRemainingCost = runCatching {
-                            repository.estimateBookRemainingCost(projectId)
-                        }.getOrNull()
-                        projectActualCostCny = runCatching {
-                            repository.getProjectActualCostCny(projectId)
-                        }.getOrNull()
-                        longFormReadinessItems = runCatching {
-                            repository.checkProjectLongFormReadiness(projectId)
-                        }.getOrElse { emptyList() }
-                        lockedShotIds = runCatching {
-                            repository.getLockedShotIds()
-                        }.getOrElse { emptySet() }
-                        availableDiskSpaceBytes = runCatching {
-                            repository.checkAvailableDiskSpaceBytes()
-                        }.getOrDefault(-1L)
-                        characterAppearanceIndex = runCatching {
-                            repository.buildCharacterAppearanceIndex(projectId)
-                        }.getOrElse { emptyMap() }
-                        unusedProjectAssets = runCatching {
-                            repository.findUnusedProjectAssets(projectId)
-                        }.getOrNull()
-                        projectGlossary = runCatching {
-                            repository.getProjectGlossary(projectId)
-                        }.getOrNull()
-                    }
-                }
-
-                val activeProj = project
-                if (activeProj != null) {
-                    var wave3RefreshTick by remember(projectId) { mutableIntStateOf(0) }
-                    var wave3ContinuityItems by remember(projectId) { mutableStateOf<List<ContinuityStateUiItem>>(emptyList()) }
-                    var wave3ContinuityWarningCount by remember(projectId) { mutableIntStateOf(0) }
-                    var wave3ContinuityWarningSummary by remember(projectId) { mutableStateOf("") }
-                    var wave3PromptPresets by remember(projectId) { mutableStateOf<List<PromptPresetUiItem>>(emptyList()) }
-                    var wave3CharAnalyticsSummary by remember(projectId) { mutableStateOf("") }
-                    var activeStudioEpisodeId by remember(projectId) { mutableStateOf(initialEpisodeId.orEmpty()) }
-                    var undoStateVersion by remember(projectId) { mutableIntStateOf(0) }
-                    var wave5PromptLintSummary by remember(projectId) { mutableStateOf("") }
-                    var wave5PromptRiskyCount by remember(projectId) { mutableIntStateOf(0) }
-                    var wave5PromptHighRiskCount by remember(projectId) { mutableIntStateOf(0) }
-                    var wave5PacingScore by remember(projectId) { mutableStateOf<Int?>(null) }
-                    var wave5PacingSummary by remember(projectId) { mutableStateOf("") }
-                    val currentEpisodeIdForUndo = activeStudioEpisodeId.ifBlank { eps.firstOrNull()?.id.orEmpty() }
-                    val undoRedoState = remember(currentEpisodeIdForUndo, undoStateVersion) {
-                        if (currentEpisodeIdForUndo.isNotBlank()) {
-                            undoRedoManager.getState(currentEpisodeIdForUndo)
-                        } else {
-                            UndoRedoState()
-                        }
-                    }
-
-                    LaunchedEffect(projectId, eps.size, shots.size, chars.size, wave3RefreshTick) {
-                        val cStore = repository.continuityStore(context.filesDir)
-                        val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
-                        val entries = cStore.listEntries(projectId)
-                        val warnings = cStore.detectContinuityWarnings(projectId, epEntities)
-                        wave3ContinuityWarningCount = warnings.size
-                        wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
-                        wave3ContinuityItems = entries.map { entry ->
-                            ContinuityStateUiItem(
-                                id = entry.id,
-                                category = when (entry.category) {
-                                    ContinuityCategory.COSTUME -> ContinuityCategoryUi.COSTUME
-                                    ContinuityCategory.INJURY_MAKEUP -> ContinuityCategoryUi.INJURY
-                                    ContinuityCategory.PROP -> ContinuityCategoryUi.PROP
-                                    ContinuityCategory.WEATHER_TIME -> ContinuityCategoryUi.WEATHER
-                                    ContinuityCategory.LOCATION_STATE -> ContinuityCategoryUi.OTHER
-                                },
-                                subject = entry.subjectName,
-                                description = entry.description,
-                                startEpisodeIndex = entry.startEpisodeIndex,
-                                endEpisodeIndex = entry.endEpisodeIndex,
-                                isWarning = warnings.any { w -> w.detail.contains(entry.subjectName) },
-                                warningMessage = warnings.firstOrNull { w -> w.detail.contains(entry.subjectName) }?.detail.orEmpty()
-                            )
-                        }
-                        val pStore = repository.presetStore(context.filesDir)
-                        wave3PromptPresets = pStore.listAllPresets().map { p ->
-                            PromptPresetUiItem(
-                                id = p.id,
-                                name = p.name,
-                                category = p.category.label,
-                                promptSnippet = p.promptSuffix,
-                                cameraSpec = listOf(p.lensSpec, p.lightingSpec).filter { it.isNotBlank() }.joinToString(" · "),
-                                isBuiltIn = p.isBuiltIn
-                            )
-                        }
-                        wave3CharAnalyticsSummary = runCatching {
-                            repository.analyzeProjectCharacterRelations(projectId).summaryText
-                        }.getOrDefault("")
-                    }
-                    val episodeProgressById by repository
-                        .observeProjectEpisodeProgress(activeProj.id)
-                        .collectAsState(initial = emptyMap())
-                    ProjectStudioScreen(
-                        project = activeProj,
-                        characters = chars,
-                        episodes = eps,
-                        allShots = shots,
-                        videoConfigs = videoConfigs,
-                        onBack = { navController.popBackStack() },
-                        onGenerateScript = { premise, epCount, shotsPerEp ->
-                            repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
-                        },
-                        onSaveCharacter = { ch -> scope.launch { repository.saveCharacter(ch) } },
-                        onDeleteCharacter = { chId -> scope.launch { repository.deleteCharacter(chId) } },
-                        onSaveShot = { shot ->
-                            val epId = shot.episodeId
-                            val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                            val afterShots = beforeShots.map { if (it.id == shot.id) shot else it }
-                            if (epId.isNotBlank() && beforeShots.isNotEmpty() && beforeShots != afterShots) {
-                                undoRedoManager.recordEdit(
-                                    episodeId = epId,
-                                    label = "编辑分镜 #${shot.shotIndex}",
-                                    beforeShots = beforeShots,
-                                    afterShots = afterShots
-                                )
-                                activeStudioEpisodeId = epId
-                                undoStateVersion++
-                            }
-                            scope.launch { repository.saveShot(shot) }
-                        },
-                        onDeleteShot = { shotId ->
-                            val target = shots.firstOrNull { it.id == shotId }
-                            if (target != null) {
-                                val epId = target.episodeId
-                                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                                val afterShots = beforeShots.filterNot { it.id == shotId }
-                                if (epId.isNotBlank() && beforeShots != afterShots) {
-                                    undoRedoManager.recordEdit(
-                                        episodeId = epId,
-                                        label = "删除分镜 #${target.shotIndex}",
-                                        beforeShots = beforeShots,
-                                        afterShots = afterShots
-                                    )
-                                    activeStudioEpisodeId = epId
-                                    undoStateVersion++
-                                }
-                            }
-                            scope.launch { repository.deleteShot(shotId) }
-                        },
-                        onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
-                        onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
-                        onAssembleEpisode = { epId, burnSubtitles, bgmFile, onProgress ->
-                            repository.assembleEpisodeVideo(
-                                episodeId = epId,
-                                exportToGallery = true,
-                                burnSubtitles = burnSubtitles,
-                                bgmFile = bgmFile,
-                                onProgress = onProgress
-                            )
-                        },
-                        onPublishToTheater = { epId ->
-                            repository.publishEpisodeToTheater(projectId, epId).map { }
-                        },
-                        onSpeakDialogue = onSpeakDialogue,
-                        onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
-                        onOpenTheater = { navigateTopTab(TopTab.WORKBENCH.route) },
-                        scenes = scenes,
-                        takes = takes,
-                        onSaveScene = { sc -> scope.launch { repository.saveScene(sc) } },
-                        onDeleteScene = { scId -> scope.launch { repository.deleteScene(scId) } },
-                        onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
-                        onExtractPrevTailFrame = { shotId -> repository.extractPreviousTailFrameToShot(shotId) },
-                        onGenerateShotAudio = { shotId -> repository.generateShotAudio(shotId) },
-                        onApplyLipSync = { shotId -> repository.applyLipSyncToShot(shotId) },
-                        onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
-                        onAutoProduceEpisode = { epId, onProg ->
-                            repository.produceEpisodeAuto(episodeId = epId, onProgress = onProg)
-                        },
-                        onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
-                        onEnqueueBackgroundBatch = { epId ->
-                            BatchGenerationScheduler.enqueueEpisode(context, epId, policy = backgroundPolicy)
-                        },
-                        onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) },
-                        onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
-                        onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
-                        onExportEpisodeSrt = { epId -> repository.exportEpisodeSrt(epId) },
-                        onAutoProduceEpisodeWithOptions = { epId, enableAutoLipSync, onProg ->
-                            repository.produceEpisodeAuto(
-                                episodeId = epId,
-                                enableAutoLipSync = enableAutoLipSync,
-                                onProgress = onProg
-                            )
-                        },
-                        onAssembleEpisodeWithBgmVolume = { epId, burnSubtitles, bgmFile, bgmVolume, onProgress ->
-                            repository.assembleEpisodeVideo(
-                                episodeId = epId,
-                                exportToGallery = true,
-                                burnSubtitles = burnSubtitles,
-                                bgmFile = bgmFile,
-                                bgmVolume = bgmVolume,
-                                onProgress = onProgress
-                            )
-                        },
-                        onAssembleEpisodeWithOptions = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, filmColorGrade ->
-                            repository.assembleEpisodeVideo(
-                                episodeId = epId,
-                                exportToGallery = true,
-                                burnSubtitles = burnSubtitles,
-                                bgmFile = bgmFile,
-                                bgmVolume = bgmVolume,
-                                includeCliffhangerEndCard = includeCliffhangerEndCard,
-                                filmColorGrade = filmColorGrade
-                            )
-                        },
-                        onReorderShot = { epId, shotId, moveUp ->
-                            val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                            repository.reorderShot(epId, shotId, moveUp).also { res ->
-                                if (res && beforeShots.isNotEmpty()) {
-                                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                                    if (beforeShots != afterShots) {
-                                        undoRedoManager.recordEdit(
-                                            episodeId = epId,
-                                            label = if (moveUp) "上移分镜" else "下移分镜",
-                                            beforeShots = beforeShots,
-                                            afterShots = afterShots
-                                        )
-                                        activeStudioEpisodeId = epId
-                                        undoStateVersion++
-                                    }
-                                }
-                            }
-                        },
-                        onGenerateBuiltInBgm = { epId, preset ->
-                            repository.generateBuiltInBgm(epId, preset)
-                        },
-                        onUpdateCharacterOutfitState = { charId, outfitState ->
-                            repository.updateCharacterOutfitState(projectId, charId, outfitState)
-                        },
-                        onBindCharacterVoiceRef = { charId, audioFile ->
-                            repository.bindCharacterVoiceReference(projectId, charId, audioFile)
-                        },
-                        onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
-                            repository.updateShotSfxAndTransition(shotId, sfxCue, transitionType)
-                        },
-                        onGenerateCoverPoster = { epId ->
-                            repository.generateEpisodeCoverPoster(epId)
-                        },
-                        onExportJianyingZip = { epId, bgmFile ->
-                            repository.exportJianyingDraftZip(epId, bgmFile)
-                        },
-                        onUpdateShotTimeline = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
-                            repository.updateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
-                        },
-                        onUpdateEpisodeSubtitleStyle = { epId, styleId ->
-                            repository.updateEpisodeSubtitleStyle(epId, styleId)
-                        },
-                        onUpdateEpisodeBgmPath = { epId, bgmPath ->
-                            repository.updateEpisodeBgmPath(epId, bgmPath)
-                        },
-                        onLoadEpisodeBgmPath = { epId -> repository.getEpisodeBgmPath(epId) },
-                        onGenerateNextEpisode = { projId ->
-                            repository.generateNextEpisode(projId)
-                        },
-                        onInspectExportedEpisode = { epId ->
-                            repository.inspectExportedEpisode(epId)
-                        },
-                        onApplyLiveActionPreset = { projId ->
-                            repository.applyLiveActionStylePreset(projId)
-                        },
-                        onBatchGenerateCharactersAndScenes = { projId ->
-                            repository.generateAllProjectCharacterPortraitsAndScenes(projId)
-                        },
-                        onAutoProduceAllEpisodes = { projId, burnSubtitles, enableAutoLipSync, onProg ->
-                            repository.autoProduceAllEpisodes(
-                                projectId = projId,
-                                burnSubtitles = burnSubtitles,
-                                enableAutoLipSync = enableAutoLipSync,
-                                onProgress = onProg
-                            )
-                        },
-                        onAuditionCharacterVoice = { charId, sampleLine ->
-                            repository.auditionCharacterVoice(charId, sampleLine)
-                        },
-                        onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
-                            repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
-                        },
-                        onUpdateShotLastFrame = { shotId, lastFrameUrl ->
-                            repository.updateShotLastFrame(shotId, lastFrameUrl)
-                        },
-                        onEnqueueBackgroundProduction = { epId ->
-                            BatchGenerationScheduler.enqueueAutoProduceEpisode(
-                                context = context,
-                                episodeId = epId,
-                                policy = backgroundPolicy
-                            )
-                        },
-                        onEstimateEpisodeCost = { epId ->
-                            repository.estimateEpisodeProductionCost(epId)
-                        },
-                        onExportProjectBackup = { projId ->
-                            repository.exportProjectBackupJson(projId)
-                        },
-                        onRetryFailedShots = { epId ->
-                            repository.retryFailedShotsInEpisode(epId)
-                        },
-                        onImportNovelFile = { projId, file ->
-                            repository.importNovelFile(projId, file).map { book ->
-                                "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"
-                            }
-                        },
-                        onUpdateProjectSettings = { projId, aspectRatio, narratorVoiceId, storyBibleNotes ->
-                            scope.launch {
-                                repository.updateProjectProductionSettings(
-                                    projId,
-                                    aspectRatio,
-                                    narratorVoiceId,
-                                    storyBibleNotes
-                                )
-                            }
-                        },
-                        onAdaptChapterFaithfully = { epId, targetShotCount ->
-                            repository.adaptImportedChapterFaithfully(epId, targetShotCount)
-                        },
-                        onExtractStoryBible = { projId ->
-                            repository.extractStoryBibleFromNovel(projId)
-                        },
-                        onMergeChaptersToLongFilm = { projId, episodeIds ->
-                            repository.mergeChaptersToLongFilm(projId, episodeIds)
-                        },
-                        onCleanupProjectCache = { projId ->
-                            repository.cleanupCompletedEpisodeTempCache(projId)
-                        },
-                        onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount ->
-                            repository.batchAdaptChaptersFaithfully(
-                                projectId = projId,
-                                episodeIds = episodeIds,
-                                targetShotCount = targetShotCount
-                            )
-                        },
-                        onBuildLongFilmChapters = { projId, episodeIds ->
-                            repository.buildLongFilmChapterTimestamps(projId, episodeIds)
-                        },
-                        onBatchGenerateVisualAssets = { projId ->
-                            repository.batchGenerateProjectVisualAssets(
-                                projectId = projId
-                            )
-                        },
-                        onUpdateEpisodeNovelSource = { epId, title, sourceNovelText ->
-                            repository.updateEpisodeNovelSource(
-                                episodeId = epId,
-                                title = title,
-                                sourceNovelText = sourceNovelText
-                            )
-                        },
-                        onBindCharacterRefImage = { charId, localImageFile ->
-                            repository.bindCharacterReferenceImage(
-                                projectId = projectId,
-                                characterId = charId,
-                                localImageFile = localImageFile
-                            )
-                        },
-                        onBindSceneRefImage = { sceneId, localImageFile ->
-                            repository.bindSceneReferenceImage(
-                                projectId = projectId,
-                                sceneId = sceneId,
-                                localImageFile = localImageFile
-                            )
-                        },
-                        onInsertStoryboardShot = { epId, afterShotNumber, narration, dialogue, visualPrompt ->
-                            repository.insertStoryboardShot(
-                                episodeId = epId,
-                                afterShotNumber = afterShotNumber,
-                                narration = narration,
-                                dialogue = dialogue,
-                                visualPrompt = visualPrompt
-                            )
-                        },
-                        onUpdateShotAssetBindings = { shotId, characterIds, sceneId ->
-                            repository.updateShotAssetBindings(
-                                shotId = shotId,
-                                characterIds = characterIds,
-                                sceneId = sceneId
-                            )
-                        },
-                        onExportStoryboardMarkdown = { projId, epId ->
-                            repository.exportStoryboardScriptMarkdown(
-                                projectId = projId,
-                                episodeId = epId
-                            )
-                        },
-                        onExportLongFilmToGallery = { videoPath, displayTitle ->
-                            repository.exportLongFilmToGallery(
-                                videoPath = videoPath,
-                                displayTitle = displayTitle
-                            )
-                        },
-                        onEnqueueAutoProduceProject = { projId, episodeIds ->
-                            repository.enqueueAutoProduceProjectWork(
-                                projectId = projId,
-                                episodeIds = episodeIds,
-                                policy = backgroundPolicy
-                            )
-                        },
-                        onPreviewNarratorVoice = { sampleText, _ ->
-                            onSpeakDialogue(sampleText)
-                        },
-                        onAssembleEpisodeFull = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, onProgress ->
-                            repository.assembleEpisodeVideo(
-                                episodeId = epId,
-                                exportToGallery = true,
-                                burnSubtitles = burnSubtitles,
-                                bgmFile = bgmFile,
-                                bgmVolume = bgmVolume,
-                                includeCliffhangerEndCard = includeCliffhangerEndCard,
-                                filmColorGrade = filmColorGrade,
-                                includeChapterTitleCard = includeChapterTitleCard,
-                                onProgress = onProgress
-                            )
-                        },
-                        bookRemainingCost = bookRemainingCost,
-                        projectActualCostCny = projectActualCostCny,
-                        longFormReadinessItems = longFormReadinessItems,
-                        lockedShotIds = lockedShotIds,
-                        onToggleShotLocked = { shotId ->
-                            val locked = repository.toggleShotLocked(shotId)
-                            lockedShotIds = repository.getLockedShotIds()
-                            locked
-                        },
-                        onSplitEpisodeInHalf = { epId ->
-                            repository.splitEpisodeInHalf(epId)
-                        },
-                        onMergeEpisodeWithNext = { epId ->
-                            repository.mergeEpisodeWithNext(epId)
-                        },
-                        onMergeCharacters = { projId, sourceCharacterId, targetCharacterId ->
-                            repository.mergeCharacters(
-                                projectId = projId,
-                                sourceCharacterId = sourceCharacterId,
-                                targetCharacterId = targetCharacterId
-                            )
-                        },
-                        onAutoAssignCharacterVoices = { projId ->
-                            repository.autoAssignCharacterVoices(projId)
-                        },
-                        onEnqueueAutoProduceProjectWithBudget = { projId, episodeIds, maxBudgetCny ->
-                            repository.enqueueAutoProduceProjectWork(
-                                projectId = projId,
-                                episodeIds = episodeIds,
-                                maxBudgetCny = maxBudgetCny,
-                                policy = backgroundPolicy
-                            )
-                        },
-                        onExportPortableZip = { projId ->
-                            repository.exportPortableProjectZip(projId)
-                        },
-                        initialEpisodeId = initialEpisodeId,
-                        onActiveEpisodeChanged = { epId ->
-                            if (activeStudioEpisodeId != epId) {
-                                activeStudioEpisodeId = epId
-                                wave5PromptLintSummary = ""
-                                wave5PromptRiskyCount = 0
-                                wave5PromptHighRiskCount = 0
-                                wave5PacingScore = null
-                                wave5PacingSummary = ""
-                            }
-                            if (projectId.isNotBlank()) {
-                                repository.saveLastActiveEpisodeId(projectId, epId)
-                            }
-                        },
-                        availableDiskSpaceBytes = availableDiskSpaceBytes,
-                        characterAppearanceIndex = characterAppearanceIndex,
-                        unusedProjectAssets = unusedProjectAssets,
-                        onCleanupUnusedAssets = { projId ->
-                            repository.cleanupUnusedProjectAssets(projId).also {
-                                unusedProjectAssets = runCatching {
-                                    repository.findUnusedProjectAssets(projId)
-                                }.getOrNull()
-                            }
-                        },
-                        onDuplicateShot = { shotId ->
-                            val srcShot = shots.firstOrNull { it.id == shotId }
-                            val epId = srcShot?.episodeId.orEmpty()
-                            val beforeShots = if (epId.isNotBlank()) shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex } else emptyList()
-                            repository.duplicateStoryboardShot(shotId).also { res ->
-                                if (res.isSuccess && epId.isNotBlank()) {
-                                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                                    if (beforeShots != afterShots) {
-                                        undoRedoManager.recordEdit(
-                                            episodeId = epId,
-                                            label = "克隆分镜 #${srcShot?.shotIndex ?: 0}",
-                                            beforeShots = beforeShots,
-                                            afterShots = afterShots
-                                        )
-                                        activeStudioEpisodeId = epId
-                                        undoStateVersion++
-                                    }
-                                }
-                            }
-                        },
-                        onBindLocalShotVideo = { shotId, videoFile ->
-                            repository.bindLocalShotVideo(shotId, videoFile)
-                        },
-                        onApplyPrevShotLastFrame = { shotId ->
-                            repository.applyPreviousShotLastFrameAsStartFrame(shotId)
-                        },
-                        onListShotTakes = { shotId ->
-                            repository.listShotTakes(shotId)
-                        },
-                        onRestoreShotTake = { shotId, takePath ->
-                            repository.restoreShotTake(shotId, takePath)
-                        },
-                        onPreviewCompiledPrompt = { projId, shotId ->
-                            repository.previewCompiledShotPrompt(projId, shotId)
-                        },
-                        onAnalyzeNovelFidelity = { epId ->
-                            repository.analyzeEpisodeNovelFidelity(epId)
-                        },
-                        onUpdateEpisodeStoryMemory = { epId, summary ->
-                            repository.updateEpisodeStoryMemory(epId, summary)
-                        },
-                        onBatchDeleteEpisodes = { projId, episodeIds ->
-                            repository.batchDeleteEpisodes(projId, episodeIds)
-                        },
-                        onDeriveSceneVariant = { projId, sceneId, variantLabel ->
-                            repository.deriveSceneVariant(projId, sceneId, variantLabel)
-                        },
-                        projectGlossary = projectGlossary,
-                        onSaveProjectGlossary = { projId, config ->
-                            repository.saveProjectGlossary(projId, config)
-                            projectGlossary = runCatching {
-                                repository.getProjectGlossary(projId)
-                            }.getOrNull()
-                        },
-                        onInspectAudioVideoSync = { epId ->
-                            repository.inspectAudioVideoDurationSync(epId)
-                        },
-                        onCalibrateShotDurations = { epId ->
-                            repository.calibrateShotDurationsToAudio(epId)
-                        },
-                        onExportAudiobook = { epId ->
-                            repository.exportEpisodeAudiobook(epId)
-                        },
-                        onExportWebVtt = { epId ->
-                            repository.exportEpisodeWebVtt(epId)
-                        },
-                        onImportEditedSrt = { epId, srtContent ->
-                            repository.importEditedSrtToEpisode(epId, srtContent)
-                        },
-                        onExportStoryboardHtml = { epId ->
-                            repository.exportStoryboardHtml(epId)
-                        },
-                        onExportMultiChapterJianying = { projId, episodeIds ->
-                            repository.exportMultiChapterJianyingDraft(projId, episodeIds)
-                        },
-                        onGenerateCustomLongFilmCover = { projId, customTitle, customSubtitle, badgeText ->
-                            repository.generateCustomLongFilmCover(projId, customTitle, customSubtitle, badgeText)
-                        },
-                        onBuildPublishMetadataKit = { projId, episodeIds ->
-                            repository.buildPublishMetadataKit(projId, episodeIds)
-                        },
-                        onAssembleEpisodePro = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, onProgress ->
-                            repository.assembleEpisodeVideo(
-                                episodeId = epId,
-                                exportToGallery = true,
-                                burnSubtitles = burnSubtitles,
-                                bgmFile = bgmFile,
-                                bgmVolume = bgmVolume,
-                                includeCliffhangerEndCard = includeCliffhangerEndCard,
-                                filmColorGrade = filmColorGrade,
-                                includeChapterTitleCard = includeChapterTitleCard,
-                                watermarkText = watermarkText,
-                                qualityPreset = qualityPreset,
-                                onProgress = onProgress
-                            )
-                        },
-                        onRenderingActiveChanged = onRenderingActiveChanged,
-                        episodeProgressById = episodeProgressById,
-                        onImportAudioFirstChapter = { title, audioFile, subtitleText, subtitleFormat ->
-                            repository.importAudioFirstChapter(
-                                projectId = activeProj.id,
-                                title = title,
-                                audioFile = audioFile,
-                                subtitleText = subtitleText,
-                                subtitleFormat = subtitleFormat
-                            )
-                        },
-                        onAssembleEpisodeWithCache = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged, onProgress ->
-                            repository.assembleEpisodeVideo(
-                                episodeId = epId,
-                                exportToGallery = true,
-                                burnSubtitles = burnSubtitles,
-                                bgmFile = bgmFile,
-                                bgmVolume = bgmVolume,
-                                includeCliffhangerEndCard = includeCliffhangerEndCard,
-                                filmColorGrade = filmColorGrade,
-                                includeChapterTitleCard = includeChapterTitleCard,
-                                watermarkText = watermarkText,
-                                qualityPreset = qualityPreset,
-                                onProgress = onProgress,
-                                reuseCachedIfUnchanged = reuseCachedIfUnchanged
-                            )
-                        },
-                        wave2Actions = ProjectStudioWave2Actions(
-                            onLoadEpisodeReviewNotes = { epId ->
-                                repository.getShotReviewNotesForEpisode(epId)
-                            },
-                            onAddShotReviewNote = { projId, epId, shotId, tag, comment ->
-                                repository.addShotReviewNote(projId, epId, shotId, tag, comment)
-                            },
-                            onToggleShotReviewNoteResolved = { noteId, resolved ->
-                                repository.toggleShotReviewNoteResolved(noteId, resolved)
-                            },
-                            onDeleteShotReviewNote = { noteId ->
-                                repository.deleteShotReviewNote(noteId)
-                            },
-                            onGenerateCharacterTurnaround = { projId, charId ->
-                                repository.generateCharacterTurnaroundSheet(projId, charId)
-                            },
-                            onLoadTurnaroundCharacterIds = { projId ->
-                                repository.getTurnaroundCharacterIds(projId)
-                            },
-                            onLoadEpisodeSnapshots = { epId ->
-                                repository.listEpisodeSnapshots(epId)
-                            },
-                            onSaveEpisodeSnapshot = { projId, epId, label ->
-                                repository.saveEpisodeSnapshot(projId, epId, label)
-                            },
-                            onRestoreEpisodeSnapshot = { epId, snapshotId ->
-                                repository.restoreEpisodeSnapshot(epId, snapshotId)
-                            },
-                            onDeleteEpisodeSnapshot = { epId, snapshotId ->
-                                repository.deleteEpisodeSnapshot(epId, snapshotId)
-                            },
-                            onPreviewBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
-                                repository.previewBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
-                            },
-                            onApplyBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
-                                repository.applyBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
-                            },
-                            onLoadStyleControls = { projId ->
-                                repository.getProjectStyleControls(projId)
-                            },
-                            onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
-                                repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
-                            },
-                            onLoadCharacterVoiceSpeeds = {
-                                repository.getCharacterVoiceSpeedMap()
-                            },
-                            onUpdateCharacterVoiceSpeed = { charId, speed ->
-                                repository.updateCharacterVoiceSpeed(charId, speed)
-                            },
-                            onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
-                                repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
-                            }
-                        ),
-                        wave3Actions = ProjectStudioWave3Actions(
-                            continuityStates = wave3ContinuityItems,
-                            continuityWarningsCount = wave3ContinuityWarningCount,
-                            continuityWarningSummary = wave3ContinuityWarningSummary,
-                            onAddContinuityState = { projId, epId, catUi, subject, desc ->
-                                try {
-                                    val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: 1
-                                    val mappedCat = when (catUi) {
-                                        ContinuityCategoryUi.COSTUME -> ContinuityCategory.COSTUME
-                                        ContinuityCategoryUi.INJURY -> ContinuityCategory.INJURY_MAKEUP
-                                        ContinuityCategoryUi.PROP -> ContinuityCategory.PROP
-                                        ContinuityCategoryUi.WEATHER -> ContinuityCategory.WEATHER_TIME
-                                        ContinuityCategoryUi.OTHER -> ContinuityCategory.LOCATION_STATE
-                                    }
-                                    repository.continuityStore(context.filesDir).upsertEntry(
-                                        ContinuityEntry(
-                                            id = "cont_${System.currentTimeMillis()}",
-                                            projectId = projId,
-                                            category = mappedCat,
-                                            subjectName = subject.trim(),
-                                            description = desc.trim(),
-                                            startEpisodeIndex = epIdx
-                                        )
-                                    )
-                                    wave3RefreshTick++
-                                    Result.success(Unit)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onDeleteContinuityState = { stateId ->
-                                try {
-                                    repository.continuityStore(context.filesDir).deleteEntry(projectId, stateId)
-                                    wave3RefreshTick++
-                                    Result.success(Unit)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onAutoExtractContinuity = { projId, epId ->
-                                try {
-                                    val ep = eps.firstOrNull { it.id == epId }
-                                    val rawText = ep?.sourceNovelText?.ifBlank { ep.synopsis }.orEmpty()
-                                    val cStore = repository.continuityStore(context.filesDir)
-                                    val candidates = cStore.extractRuleBasedCandidates(
-                                        projectId = projId,
-                                        episodeIndex = ep?.episodeNumber ?: 1,
-                                        chapterText = rawText,
-                                        characterNames = chars.map { it.name }
-                                    )
-                                    candidates.forEach { cStore.upsertEntry(it) }
-                                    wave3RefreshTick++
-                                    Result.success(candidates.size)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            promptPresets = wave3PromptPresets,
-                            onApplyPresetToShot = { shotId, presetUi ->
-                                try {
-                                    val shot = shots.firstOrNull { it.id == shotId }
-                                        ?: error("未找到指定分镜")
-                                    val pStore = repository.presetStore(context.filesDir)
-                                    val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
-                                        id = presetUi.id,
-                                        name = presetUi.name,
-                                        category = PresetCategory.CUSTOM,
-                                        lensSpec = presetUi.cameraSpec,
-                                        lightingSpec = "",
-                                        colorGradeSpec = "",
-                                        promptSuffix = presetUi.promptSnippet
-                                    )
-                                    val isLocked = repository.isShotLocked(shotId)
-                                    if (isLocked) {
-                                        error("该分镜已定稿锁定，请先解锁后再套用预设")
-                                    }
-                                    val beforeShots = shots.filter { it.episodeId == shot.episodeId }.sortedBy { it.shotIndex }
-                                    val updated = pStore.applyPresetToShot(shot, preset, isLocked = false)
-                                    repository.saveShot(updated)
-                                    val afterShots = beforeShots.map { if (it.id == updated.id) updated else it }
-                                    if (beforeShots != afterShots) {
-                                        undoRedoManager.recordEdit(
-                                            episodeId = shot.episodeId,
-                                            label = "套用预设「${preset.name}」",
-                                            beforeShots = beforeShots,
-                                            afterShots = afterShots
-                                        )
-                                        activeStudioEpisodeId = shot.episodeId
-                                        undoStateVersion++
-                                    }
-                                    Result.success(updated)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onApplyPresetToEpisode = { epId, presetUi ->
-                                try {
-                                    val pStore = repository.presetStore(context.filesDir)
-                                    val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
-                                        id = presetUi.id,
-                                        name = presetUi.name,
-                                        category = PresetCategory.CUSTOM,
-                                        lensSpec = presetUi.cameraSpec,
-                                        lightingSpec = "",
-                                        colorGradeSpec = "",
-                                        promptSuffix = presetUi.promptSnippet
-                                    )
-                                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                                    val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset)
-                                    if (count > 0) {
-                                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                                        if (beforeShots != afterShots) {
-                                            undoRedoManager.recordEdit(
-                                                episodeId = epId,
-                                                label = "全集套用预设「${preset.name}」",
-                                                beforeShots = beforeShots,
-                                                afterShots = afterShots
-                                            )
-                                            activeStudioEpisodeId = epId
-                                            undoStateVersion++
-                                        }
-                                    }
-                                    Result.success(count)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onSaveCustomPresetFromShot = { _, name, _, snippet ->
-                                try {
-                                    val saved = repository.presetStore(context.filesDir).saveCustomPreset(
-                                        PromptPreset(
-                                            id = "custom_${System.currentTimeMillis()}",
-                                            name = name.trim(),
-                                            category = PresetCategory.CUSTOM,
-                                            lensSpec = "自定义",
-                                            lightingSpec = "",
-                                            colorGradeSpec = "",
-                                            promptSuffix = snippet.trim(),
-                                            isBuiltIn = false
-                                        )
-                                    )
-                                    wave3RefreshTick++
-                                    Result.success(
-                                        PromptPresetUiItem(
-                                            id = saved.id,
-                                            name = saved.name,
-                                            category = saved.category.label,
-                                            promptSnippet = saved.promptSuffix,
-                                            cameraSpec = saved.lensSpec,
-                                            isBuiltIn = false
-                                        )
-                                    )
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onDeleteCustomPreset = { presetId ->
-                                try {
-                                    val deleted = repository.presetStore(context.filesDir).deleteCustomPreset(presetId)
-                                    if (deleted) wave3RefreshTick++
-                                    Result.success(deleted)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onLoadShotTakes = { shotId ->
-                                repository.listShotTakeCandidates(shotId)
-                            },
-                            onSelectFinalTake = { shotId, takeId ->
-                                try {
-                                    check(repository.selectShotFinalTake(shotId, takeId)) { "未能切换定稿 Take" }
-                                    Result.success(Unit)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onCleanupObsoleteTakes = { shotId, keepTakeId ->
-                                try {
-                                    Result.success(repository.cleanupObsoleteShotTakes(shotId, keepTakeId))
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onExportFcpXml = { epId ->
-                                try {
-                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                                    val out = File(exportDir, "fcpxml_${epId}.fcpxml")
-                                    Result.success(repository.exportEpisodeFcpXmlBundle(projectId, epId, out).xmlFile)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onExportProjectFcpXml = { projId ->
-                                try {
-                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                                    val out = File(exportDir, "fcpxml_project_${projId}.fcpxml")
-                                    val res = repository.exportProjectFcpXmlBundle(projId, out)
-                                    Result.success(res.xmlFile.absolutePath)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onExportAssSubtitles = { epId ->
-                                try {
-                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                                    val out = File(exportDir, "subtitles_${epId}.ass")
-                                    Result.success(repository.exportEpisodeAssSubtitles(projectId, epId, out))
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onExportBilingualSubtitles = { epId ->
-                                try {
-                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                                    val epShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }.map { it.toEntity() }
-                                    val srtOut = File(exportDir, "bilingual_${epId}.srt")
-                                    val vttOut = File(exportDir, "bilingual_${epId}.vtt")
-                                    AssSubtitleExporter.exportBilingualSrt(epShots, emptyMap(), srtOut)
-                                    AssSubtitleExporter.exportBilingualVtt(epShots, emptyMap(), vttOut)
-                                    Result.success(srtOut to vttOut)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onGeneratePublishPack = { projId, epId ->
-                                try {
-                                    val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
-                                    val ep = eps.firstOrNull { it.id == epId }
-                                    val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                                    val coverFile = repository.findLatestProjectCoverFile(projId, ep?.episodeNumber)
-                                        ?: File(context.filesDir, "covers/${projId}_cover.png").takeIf { it.exists() }
-                                    val subtitleFiles = repository.findEpisodeSubtitleFiles(projId, epId)
-                                    val res = repository.buildProjectPublishPackage(
-                                        projectId = projId,
-                                        platform = selectedPublishPlatform,
-                                        videoFile = videoFile,
-                                        coverFile = coverFile,
-                                        subtitleFiles = subtitleFiles,
-                                        outputRootDir = exportDir
-                                    )
-                                    Result.success(res.zipFile ?: res.packageDir)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onExportStoryboardPdf = { epId ->
-                                try {
-                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                                    val out = File(exportDir, "storyboard_${epId}.pdf")
-                                    Result.success(repository.exportEpisodeStoryboardPdfBundle(projectId, epId, out).pdfFile)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onAutoCastVoices = { projId ->
-                                try {
-                                    Result.success(repository.autoCastProjectVoices(projId).assignedCount)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            characterAnalyticsSummary = wave3CharAnalyticsSummary,
-                            availableTemplates = availableStyleTemplates,
-                            onApplyStyleTemplate = { projId, templateId ->
-                                try {
-                                    val templatesDir = File(context.filesDir, "templates")
-                                    val allTemplates = ProjectTemplateManager.builtInTemplates() +
-                                        ProjectTemplateManager.listSavedTemplates(templatesDir)
-                                    val matched = allTemplates.firstOrNull { it.templateId == templateId }
-                                        ?: error("未找到指定风格模板: $templateId")
-                                    val applied = repository.applyProjectStyleTemplate(
-                                        projectId = projId,
-                                        template = matched,
-                                        baseDir = context.filesDir
-                                    )
-                                    check(applied) { "套用风格模板失败" }
-                                    wave3RefreshTick++
-                                    Result.success("已套用风格模板「${matched.name}」")
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onExportCurrentTemplate = { projId, templateName ->
-                                try {
-                                    val templatesDir = File(context.filesDir, "templates").apply { mkdirs() }
-                                    val outFile = repository.exportCurrentProjectAsTemplate(
-                                        projectId = projId,
-                                        templateName = templateName,
-                                        templatesDir = templatesDir,
-                                        baseDir = context.filesDir
-                                    )
-                                    templateRefreshTick++
-                                    Result.success(outFile)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            selectedPublishPlatform = selectedPublishPlatform,
-                            onSelectPublishPlatform = { preset ->
-                                selectedPublishPlatform = preset
-                            },
-                            canUndo = undoRedoState.canUndo,
-                            canRedo = undoRedoState.canRedo,
-                            undoCount = undoRedoState.undoCount,
-                            redoCount = undoRedoState.redoCount,
-                            nextUndoLabel = undoRedoState.nextUndoLabel,
-                            nextRedoLabel = undoRedoState.nextRedoLabel,
-                            onUndoShotEdit = { epId ->
-                                try {
-                                    val undone = undoRedoManager.undo(epId)
-                                    if (undone == null) {
-                                        Result.failure(IllegalStateException("当前无可撤销的分镜编辑"))
-                                    } else {
-                                        val (step, _) = undone
-                                        repository.replaceEpisodeShotsAtomically(epId, step.beforeShots)
-                                        activeStudioEpisodeId = epId
-                                        undoStateVersion++
-                                        Result.success("已撤销：${step.label}")
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onRedoShotEdit = { epId ->
-                                try {
-                                    val redone = undoRedoManager.redo(epId)
-                                    if (redone == null) {
-                                        Result.failure(IllegalStateException("当前无可重做的分镜编辑"))
-                                    } else {
-                                        val (step, _) = redone
-                                        repository.replaceEpisodeShotsAtomically(epId, step.afterShots)
-                                        activeStudioEpisodeId = epId
-                                        undoStateVersion++
-                                        Result.success("已重做：${step.label}")
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            promptLintSummary = wave5PromptLintSummary,
-                            promptRiskyShotCount = wave5PromptRiskyCount,
-                            promptHighRiskCount = wave5PromptHighRiskCount,
-                            pacingScore = wave5PacingScore,
-                            pacingSummary = wave5PacingSummary,
-                            onRunPromptLint = { epId ->
-                                try {
-                                    val summary = repository.lintEpisodePrompts(epId)
-                                    wave5PromptLintSummary = summary.summaryText
-                                    wave5PromptRiskyCount = summary.riskyShotCount
-                                    wave5PromptHighRiskCount = summary.highRiskCount
-                                    Result.success(summary.summaryText)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onAutoSanitizePrompts = { epId ->
-                                try {
-                                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                                    val count = repository.autoSanitizeEpisodePrompts(projectId, epId)
-                                    if (count > 0) {
-                                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                                        if (beforeShots != afterShots) {
-                                            undoRedoManager.recordEdit(
-                                                episodeId = epId,
-                                                label = "一键过审改写（$count 镜）",
-                                                beforeShots = beforeShots,
-                                                afterShots = afterShots
-                                            )
-                                            activeStudioEpisodeId = epId
-                                            undoStateVersion++
-                                        }
-                                    }
-                                    val updatedSummary = repository.lintEpisodePrompts(epId)
-                                    wave5PromptLintSummary = updatedSummary.summaryText
-                                    wave5PromptRiskyCount = updatedSummary.riskyShotCount
-                                    wave5PromptHighRiskCount = updatedSummary.highRiskCount
-                                    Result.success(count)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onAnalyzePacing = { epId ->
-                                try {
-                                    val report = repository.analyzeEpisodePacing(epId)
-                                    wave5PacingScore = report.rhythmScore
-                                    wave5PacingSummary = report.summaryText
-                                    Result.success(report.summaryText)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            },
-                            onAutoOptimizePacing = { epId ->
-                                try {
-                                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                                    val opt = repository.autoOptimizeEpisodePacing(projectId, epId)
-                                    if (opt.modifiedCount > 0) {
-                                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                                        if (beforeShots != afterShots) {
-                                            undoRedoManager.recordEdit(
-                                                episodeId = epId,
-                                                label = "一键节奏优化（${opt.modifiedCount} 镜）",
-                                                beforeShots = beforeShots,
-                                                afterShots = afterShots
-                                            )
-                                            activeStudioEpisodeId = epId
-                                            undoStateVersion++
-                                        }
-                                    }
-                                    val updatedReport = repository.analyzeEpisodePacing(epId)
-                                    wave5PacingScore = updatedReport.rhythmScore
-                                    wave5PacingSummary = updatedReport.summaryText
-                                    Result.success(opt.modifiedCount)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
-                                }
-                            }
-                        )
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(HuangguoColors.ObsidianBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = if (projectId.isBlank()) "项目参数缺失" else "正在加载项目或项目不存在",
-                                color = HuangguoColors.TextSecondary,
-                                fontSize = 14.sp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            TextButton(onClick = { navController.popBackStack() }) {
-                                Text("返回工作台", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
+                StudioRouteContent(
+                    projectId = entry.arguments?.getString("projectId").orEmpty(),
+                    repository = repository,
+                    context = context,
+                    scope = scope,
+                    videoConfigs = videoConfigs,
+                    backgroundPolicy = backgroundPolicy,
+                    undoRedoManager = undoRedoManager,
+                    availableStyleTemplates = availableStyleTemplates,
+                    selectedPublishPlatform = selectedPublishPlatform,
+                    onSelectPublishPlatform = { selectedPublishPlatform = it },
+                    onTemplateRefresh = { templateRefreshTick++ },
+                    onBack = { navController.popBackStack() },
+                    onSpeakDialogue = onSpeakDialogue,
+                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                    onOpenTheater = { navigateTopTab(TopTab.WORKBENCH.route) },
+                    onRenderingActiveChanged = onRenderingActiveChanged
+                )
             }
 
             composable(TopTab.MODELS.route) {
@@ -2185,4 +1048,1251 @@ private fun HuangguoBottomBar(
             }
         }
     }
+}
+
+@Composable
+private fun StudioRouteContent(
+    projectId: String,
+    repository: DramaRepository,
+    context: Context,
+    scope: CoroutineScope,
+    videoConfigs: List<VideoModelConfig>,
+    backgroundPolicy: BackgroundWorkPolicy,
+    undoRedoManager: StoryboardUndoRedoManager,
+    availableStyleTemplates: List<Pair<String, String>>,
+    selectedPublishPlatform: PublishPlatformPreset,
+    onSelectPublishPlatform: (PublishPlatformPreset) -> Unit,
+    onTemplateRefresh: () -> Unit,
+    onBack: () -> Unit,
+    onSpeakDialogue: (String) -> Unit,
+    onGoToModelHub: () -> Unit,
+    onOpenTheater: () -> Unit,
+    onRenderingActiveChanged: (Boolean) -> Unit
+) {
+    val project by repository.observeProject(projectId).collectAsState(initial = null)
+    val chars by repository.observeCharacters(projectId).collectAsState(initial = emptyList())
+    val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
+    val takes by repository.observeProjectTakes(projectId).collectAsState(initial = emptyList())
+    val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
+    val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
+    var bookRemainingCost by remember(projectId) { mutableStateOf<ProductionCostEstimate?>(null) }
+    var projectActualCostCny by remember(projectId) { mutableStateOf<Double?>(null) }
+    var longFormReadinessItems by remember(projectId) { mutableStateOf<List<PreflightCheckItem>>(emptyList()) }
+    var lockedShotIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
+    var availableDiskSpaceBytes by remember(projectId) { mutableLongStateOf(-1L) }
+    var characterAppearanceIndex by remember(projectId) {
+        mutableStateOf<Map<String, Pair<List<Int>, Int>>>(emptyMap())
+    }
+    var unusedProjectAssets by remember(projectId) { mutableStateOf<UnusedProjectAssets?>(null) }
+    var projectGlossary by remember(projectId) { mutableStateOf<ProjectGlossaryConfig?>(null) }
+    val initialEpisodeId = remember(projectId) {
+        if (projectId.isNotBlank()) repository.getLastActiveEpisodeId(projectId) else null
+    }
+
+    DisposableEffect(projectId) {
+        onDispose { onRenderingActiveChanged(false) }
+    }
+
+    LaunchedEffect(projectId, eps.size, shots.size, chars.size, scenes.size) {
+        if (projectId.isNotBlank()) {
+            bookRemainingCost = runCatching {
+                repository.estimateBookRemainingCost(projectId)
+            }.getOrNull()
+            projectActualCostCny = runCatching {
+                repository.getProjectActualCostCny(projectId)
+            }.getOrNull()
+            longFormReadinessItems = runCatching {
+                repository.checkProjectLongFormReadiness(projectId)
+            }.getOrElse { emptyList() }
+            lockedShotIds = runCatching {
+                repository.getLockedShotIds()
+            }.getOrElse { emptySet() }
+            availableDiskSpaceBytes = runCatching {
+                repository.checkAvailableDiskSpaceBytes()
+            }.getOrDefault(-1L)
+            characterAppearanceIndex = runCatching {
+                repository.buildCharacterAppearanceIndex(projectId)
+            }.getOrElse { emptyMap() }
+            unusedProjectAssets = runCatching {
+                repository.findUnusedProjectAssets(projectId)
+            }.getOrNull()
+            projectGlossary = runCatching {
+                repository.getProjectGlossary(projectId)
+            }.getOrNull()
+        }
+    }
+
+    val activeProj = project
+    if (activeProj != null) {
+        var wave3RefreshTick by remember(projectId) { mutableIntStateOf(0) }
+        var wave3ContinuityItems by remember(projectId) { mutableStateOf<List<ContinuityStateUiItem>>(emptyList()) }
+        var wave3ContinuityWarningCount by remember(projectId) { mutableIntStateOf(0) }
+        var wave3ContinuityWarningSummary by remember(projectId) { mutableStateOf("") }
+        var wave3PromptPresets by remember(projectId) { mutableStateOf<List<PromptPresetUiItem>>(emptyList()) }
+        var wave3CharAnalyticsSummary by remember(projectId) { mutableStateOf("") }
+        var activeStudioEpisodeId by remember(projectId) { mutableStateOf(initialEpisodeId.orEmpty()) }
+        var undoStateVersion by remember(projectId) { mutableIntStateOf(0) }
+        var wave5PromptLintSummary by remember(projectId) { mutableStateOf("") }
+        var wave5PromptRiskyCount by remember(projectId) { mutableIntStateOf(0) }
+        var wave5PromptHighRiskCount by remember(projectId) { mutableIntStateOf(0) }
+        var wave5PacingScore by remember(projectId) { mutableStateOf<Int?>(null) }
+        var wave5PacingSummary by remember(projectId) { mutableStateOf("") }
+        val currentEpisodeIdForUndo = activeStudioEpisodeId.ifBlank { eps.firstOrNull()?.id.orEmpty() }
+        val undoRedoState = remember(currentEpisodeIdForUndo, undoStateVersion) {
+            if (currentEpisodeIdForUndo.isNotBlank()) {
+                undoRedoManager.getState(currentEpisodeIdForUndo)
+            } else {
+                UndoRedoState()
+            }
+        }
+
+        LaunchedEffect(projectId, eps.size, shots.size, chars.size, wave3RefreshTick) {
+            val cStore = repository.continuityStore(context.filesDir)
+            val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
+            val entries = cStore.listEntries(projectId)
+            val warnings = cStore.detectContinuityWarnings(projectId, epEntities)
+            wave3ContinuityWarningCount = warnings.size
+            wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
+            wave3ContinuityItems = entries.map { entry ->
+                ContinuityStateUiItem(
+                    id = entry.id,
+                    category = when (entry.category) {
+                        ContinuityCategory.COSTUME -> ContinuityCategoryUi.COSTUME
+                        ContinuityCategory.INJURY_MAKEUP -> ContinuityCategoryUi.INJURY
+                        ContinuityCategory.PROP -> ContinuityCategoryUi.PROP
+                        ContinuityCategory.WEATHER_TIME -> ContinuityCategoryUi.WEATHER
+                        ContinuityCategory.LOCATION_STATE -> ContinuityCategoryUi.OTHER
+                    },
+                    subject = entry.subjectName,
+                    description = entry.description,
+                    startEpisodeIndex = entry.startEpisodeIndex,
+                    endEpisodeIndex = entry.endEpisodeIndex,
+                    isWarning = warnings.any { w -> w.detail.contains(entry.subjectName) },
+                    warningMessage = warnings.firstOrNull { w -> w.detail.contains(entry.subjectName) }?.detail.orEmpty()
+                )
+            }
+            val pStore = repository.presetStore(context.filesDir)
+            wave3PromptPresets = pStore.listAllPresets().map { p ->
+                PromptPresetUiItem(
+                    id = p.id,
+                    name = p.name,
+                    category = p.category.label,
+                    promptSnippet = p.promptSuffix,
+                    cameraSpec = listOf(p.lensSpec, p.lightingSpec).filter { it.isNotBlank() }.joinToString(" · "),
+                    isBuiltIn = p.isBuiltIn
+                )
+            }
+            wave3CharAnalyticsSummary = runCatching {
+                repository.analyzeProjectCharacterRelations(projectId).summaryText
+            }.getOrDefault("")
+        }
+        val episodeProgressById by repository
+            .observeProjectEpisodeProgress(activeProj.id)
+            .collectAsState(initial = emptyMap())
+        ProjectStudioScreen(
+            project = activeProj,
+            characters = chars,
+            episodes = eps,
+            allShots = shots,
+            videoConfigs = videoConfigs,
+            onBack = onBack,
+            onGenerateScript = { premise, epCount, shotsPerEp ->
+                repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
+            },
+            onSaveCharacter = { ch -> scope.launch { repository.saveCharacter(ch) } },
+            onDeleteCharacter = { chId -> scope.launch { repository.deleteCharacter(chId) } },
+            onSaveShot = { shot ->
+                val epId = shot.episodeId
+                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                val afterShots = beforeShots.map { if (it.id == shot.id) shot else it }
+                if (epId.isNotBlank() && beforeShots.isNotEmpty() && beforeShots != afterShots) {
+                    undoRedoManager.recordEdit(
+                        episodeId = epId,
+                        label = "编辑分镜 #${shot.shotIndex}",
+                        beforeShots = beforeShots,
+                        afterShots = afterShots
+                    )
+                    activeStudioEpisodeId = epId
+                    undoStateVersion++
+                }
+                scope.launch { repository.saveShot(shot) }
+            },
+            onDeleteShot = { shotId ->
+                val target = shots.firstOrNull { it.id == shotId }
+                if (target != null) {
+                    val epId = target.episodeId
+                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                    val afterShots = beforeShots.filterNot { it.id == shotId }
+                    if (epId.isNotBlank() && beforeShots != afterShots) {
+                        undoRedoManager.recordEdit(
+                            episodeId = epId,
+                            label = "删除分镜 #${target.shotIndex}",
+                            beforeShots = beforeShots,
+                            afterShots = afterShots
+                        )
+                        activeStudioEpisodeId = epId
+                        undoStateVersion++
+                    }
+                }
+                scope.launch { repository.deleteShot(shotId) }
+            },
+            onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
+            onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
+            onAssembleEpisode = { epId, burnSubtitles, bgmFile, onProgress ->
+                repository.assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    onProgress = onProgress
+                )
+            },
+            onPublishToTheater = { epId ->
+                repository.publishEpisodeToTheater(projectId, epId).map { }
+            },
+            onSpeakDialogue = onSpeakDialogue,
+            onGoToModelHub = onGoToModelHub,
+            onOpenTheater = onOpenTheater,
+            scenes = scenes,
+            takes = takes,
+            onSaveScene = { sc -> scope.launch { repository.saveScene(sc) } },
+            onDeleteScene = { scId -> scope.launch { repository.deleteScene(scId) } },
+            onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
+            onExtractPrevTailFrame = { shotId -> repository.extractPreviousTailFrameToShot(shotId) },
+            onGenerateShotAudio = { shotId -> repository.generateShotAudio(shotId) },
+            onApplyLipSync = { shotId -> repository.applyLipSyncToShot(shotId) },
+            onUploadLocalImage = { file -> repository.uploadLocalImageToHost(file) },
+            onAutoProduceEpisode = { epId, onProg ->
+                repository.produceEpisodeAuto(episodeId = epId, onProgress = onProg)
+            },
+            onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
+            onEnqueueBackgroundBatch = { epId ->
+                BatchGenerationScheduler.enqueueEpisode(context, epId, policy = backgroundPolicy)
+            },
+            onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) },
+            onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
+            onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
+            onExportEpisodeSrt = { epId -> repository.exportEpisodeSrt(epId) },
+            onAutoProduceEpisodeWithOptions = { epId, enableAutoLipSync, onProg ->
+                repository.produceEpisodeAuto(
+                    episodeId = epId,
+                    enableAutoLipSync = enableAutoLipSync,
+                    onProgress = onProg
+                )
+            },
+            onAssembleEpisodeWithBgmVolume = { epId, burnSubtitles, bgmFile, bgmVolume, onProgress ->
+                repository.assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
+                    onProgress = onProgress
+                )
+            },
+            onAssembleEpisodeWithOptions = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, filmColorGrade ->
+                repository.assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade
+                )
+            },
+            onReorderShot = { epId, shotId, moveUp ->
+                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                repository.reorderShot(epId, shotId, moveUp).also { res ->
+                    if (res && beforeShots.isNotEmpty()) {
+                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                        if (beforeShots != afterShots) {
+                            undoRedoManager.recordEdit(
+                                episodeId = epId,
+                                label = if (moveUp) "上移分镜" else "下移分镜",
+                                beforeShots = beforeShots,
+                                afterShots = afterShots
+                            )
+                            activeStudioEpisodeId = epId
+                            undoStateVersion++
+                        }
+                    }
+                }
+            },
+            onGenerateBuiltInBgm = { epId, preset ->
+                repository.generateBuiltInBgm(epId, preset)
+            },
+            onUpdateCharacterOutfitState = { charId, outfitState ->
+                repository.updateCharacterOutfitState(projectId, charId, outfitState)
+            },
+            onBindCharacterVoiceRef = { charId, audioFile ->
+                repository.bindCharacterVoiceReference(projectId, charId, audioFile)
+            },
+            onUpdateShotSfxTransition = { shotId, sfxCue, transitionType ->
+                repository.updateShotSfxAndTransition(shotId, sfxCue, transitionType)
+            },
+            onGenerateCoverPoster = { epId ->
+                repository.generateEpisodeCoverPoster(epId)
+            },
+            onExportJianyingZip = { epId, bgmFile ->
+                repository.exportJianyingDraftZip(epId, bgmFile)
+            },
+            onUpdateShotTimeline = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
+                repository.updateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
+            },
+            onUpdateEpisodeSubtitleStyle = { epId, styleId ->
+                repository.updateEpisodeSubtitleStyle(epId, styleId)
+            },
+            onUpdateEpisodeBgmPath = { epId, bgmPath ->
+                repository.updateEpisodeBgmPath(epId, bgmPath)
+            },
+            onLoadEpisodeBgmPath = { epId -> repository.getEpisodeBgmPath(epId) },
+            onGenerateNextEpisode = { projId ->
+                repository.generateNextEpisode(projId)
+            },
+            onInspectExportedEpisode = { epId ->
+                repository.inspectExportedEpisode(epId)
+            },
+            onApplyLiveActionPreset = { projId ->
+                repository.applyLiveActionStylePreset(projId)
+            },
+            onBatchGenerateCharactersAndScenes = { projId ->
+                repository.generateAllProjectCharacterPortraitsAndScenes(projId)
+            },
+            onAutoProduceAllEpisodes = { projId, burnSubtitles, enableAutoLipSync, onProg ->
+                repository.autoProduceAllEpisodes(
+                    projectId = projId,
+                    burnSubtitles = burnSubtitles,
+                    enableAutoLipSync = enableAutoLipSync,
+                    onProgress = onProg
+                )
+            },
+            onAuditionCharacterVoice = { charId, sampleLine ->
+                repository.auditionCharacterVoice(charId, sampleLine)
+            },
+            onImportNovelSplitEpisodes = { projId, novelText, episodeCount ->
+                repository.importNovelAndSplitEpisodes(projId, novelText, episodeCount)
+            },
+            onUpdateShotLastFrame = { shotId, lastFrameUrl ->
+                repository.updateShotLastFrame(shotId, lastFrameUrl)
+            },
+            onEnqueueBackgroundProduction = { epId ->
+                BatchGenerationScheduler.enqueueAutoProduceEpisode(
+                    context = context,
+                    episodeId = epId,
+                    policy = backgroundPolicy
+                )
+            },
+            onEstimateEpisodeCost = { epId ->
+                repository.estimateEpisodeProductionCost(epId)
+            },
+            onExportProjectBackup = { projId ->
+                repository.exportProjectBackupJson(projId)
+            },
+            onRetryFailedShots = { epId ->
+                repository.retryFailedShotsInEpisode(epId)
+            },
+            onImportNovelFile = { projId, file ->
+                repository.importNovelFile(projId, file).map { book ->
+                    "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"
+                }
+            },
+            onUpdateProjectSettings = { projId, aspectRatio, narratorVoiceId, storyBibleNotes ->
+                scope.launch {
+                    repository.updateProjectProductionSettings(
+                        projId,
+                        aspectRatio,
+                        narratorVoiceId,
+                        storyBibleNotes
+                    )
+                }
+            },
+            onAdaptChapterFaithfully = { epId, targetShotCount ->
+                repository.adaptImportedChapterFaithfully(epId, targetShotCount)
+            },
+            onExtractStoryBible = { projId ->
+                repository.extractStoryBibleFromNovel(projId)
+            },
+            onMergeChaptersToLongFilm = { projId, episodeIds ->
+                repository.mergeChaptersToLongFilm(projId, episodeIds)
+            },
+            onCleanupProjectCache = { projId ->
+                repository.cleanupCompletedEpisodeTempCache(projId)
+            },
+            onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount ->
+                repository.batchAdaptChaptersFaithfully(
+                    projectId = projId,
+                    episodeIds = episodeIds,
+                    targetShotCount = targetShotCount
+                )
+            },
+            onBuildLongFilmChapters = { projId, episodeIds ->
+                repository.buildLongFilmChapterTimestamps(projId, episodeIds)
+            },
+            onBatchGenerateVisualAssets = { projId ->
+                repository.batchGenerateProjectVisualAssets(
+                    projectId = projId
+                )
+            },
+            onUpdateEpisodeNovelSource = { epId, title, sourceNovelText ->
+                repository.updateEpisodeNovelSource(
+                    episodeId = epId,
+                    title = title,
+                    sourceNovelText = sourceNovelText
+                )
+            },
+            onBindCharacterRefImage = { charId, localImageFile ->
+                repository.bindCharacterReferenceImage(
+                    projectId = projectId,
+                    characterId = charId,
+                    localImageFile = localImageFile
+                )
+            },
+            onBindSceneRefImage = { sceneId, localImageFile ->
+                repository.bindSceneReferenceImage(
+                    projectId = projectId,
+                    sceneId = sceneId,
+                    localImageFile = localImageFile
+                )
+            },
+            onInsertStoryboardShot = { epId, afterShotNumber, narration, dialogue, visualPrompt ->
+                repository.insertStoryboardShot(
+                    episodeId = epId,
+                    afterShotNumber = afterShotNumber,
+                    narration = narration,
+                    dialogue = dialogue,
+                    visualPrompt = visualPrompt
+                )
+            },
+            onUpdateShotAssetBindings = { shotId, characterIds, sceneId ->
+                repository.updateShotAssetBindings(
+                    shotId = shotId,
+                    characterIds = characterIds,
+                    sceneId = sceneId
+                )
+            },
+            onExportStoryboardMarkdown = { projId, epId ->
+                repository.exportStoryboardScriptMarkdown(
+                    projectId = projId,
+                    episodeId = epId
+                )
+            },
+            onExportLongFilmToGallery = { videoPath, displayTitle ->
+                repository.exportLongFilmToGallery(
+                    videoPath = videoPath,
+                    displayTitle = displayTitle
+                )
+            },
+            onEnqueueAutoProduceProject = { projId, episodeIds ->
+                repository.enqueueAutoProduceProjectWork(
+                    projectId = projId,
+                    episodeIds = episodeIds,
+                    policy = backgroundPolicy
+                )
+            },
+            onPreviewNarratorVoice = { sampleText, _ ->
+                onSpeakDialogue(sampleText)
+            },
+            onAssembleEpisodeFull = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, onProgress ->
+                repository.assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade,
+                    includeChapterTitleCard = includeChapterTitleCard,
+                    onProgress = onProgress
+                )
+            },
+            bookRemainingCost = bookRemainingCost,
+            projectActualCostCny = projectActualCostCny,
+            longFormReadinessItems = longFormReadinessItems,
+            lockedShotIds = lockedShotIds,
+            onToggleShotLocked = { shotId ->
+                val locked = repository.toggleShotLocked(shotId)
+                lockedShotIds = repository.getLockedShotIds()
+                locked
+            },
+            onSplitEpisodeInHalf = { epId ->
+                repository.splitEpisodeInHalf(epId)
+            },
+            onMergeEpisodeWithNext = { epId ->
+                repository.mergeEpisodeWithNext(epId)
+            },
+            onMergeCharacters = { projId, sourceCharacterId, targetCharacterId ->
+                repository.mergeCharacters(
+                    projectId = projId,
+                    sourceCharacterId = sourceCharacterId,
+                    targetCharacterId = targetCharacterId
+                )
+            },
+            onAutoAssignCharacterVoices = { projId ->
+                repository.autoAssignCharacterVoices(projId)
+            },
+            onEnqueueAutoProduceProjectWithBudget = { projId, episodeIds, maxBudgetCny ->
+                repository.enqueueAutoProduceProjectWork(
+                    projectId = projId,
+                    episodeIds = episodeIds,
+                    maxBudgetCny = maxBudgetCny,
+                    policy = backgroundPolicy
+                )
+            },
+            onExportPortableZip = { projId ->
+                repository.exportPortableProjectZip(projId)
+            },
+            initialEpisodeId = initialEpisodeId,
+            onActiveEpisodeChanged = { epId ->
+                if (activeStudioEpisodeId != epId) {
+                    activeStudioEpisodeId = epId
+                    wave5PromptLintSummary = ""
+                    wave5PromptRiskyCount = 0
+                    wave5PromptHighRiskCount = 0
+                    wave5PacingScore = null
+                    wave5PacingSummary = ""
+                }
+                if (projectId.isNotBlank()) {
+                    repository.saveLastActiveEpisodeId(projectId, epId)
+                }
+            },
+            availableDiskSpaceBytes = availableDiskSpaceBytes,
+            characterAppearanceIndex = characterAppearanceIndex,
+            unusedProjectAssets = unusedProjectAssets,
+            onCleanupUnusedAssets = { projId ->
+                repository.cleanupUnusedProjectAssets(projId).also {
+                    unusedProjectAssets = runCatching {
+                        repository.findUnusedProjectAssets(projId)
+                    }.getOrNull()
+                }
+            },
+            onDuplicateShot = { shotId ->
+                val srcShot = shots.firstOrNull { it.id == shotId }
+                val epId = srcShot?.episodeId.orEmpty()
+                val beforeShots = if (epId.isNotBlank()) shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex } else emptyList()
+                repository.duplicateStoryboardShot(shotId).also { res ->
+                    if (res.isSuccess && epId.isNotBlank()) {
+                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                        if (beforeShots != afterShots) {
+                            undoRedoManager.recordEdit(
+                                episodeId = epId,
+                                label = "克隆分镜 #${srcShot?.shotIndex ?: 0}",
+                                beforeShots = beforeShots,
+                                afterShots = afterShots
+                            )
+                            activeStudioEpisodeId = epId
+                            undoStateVersion++
+                        }
+                    }
+                }
+            },
+            onBindLocalShotVideo = { shotId, videoFile ->
+                repository.bindLocalShotVideo(shotId, videoFile)
+            },
+            onApplyPrevShotLastFrame = { shotId ->
+                repository.applyPreviousShotLastFrameAsStartFrame(shotId)
+            },
+            onListShotTakes = { shotId ->
+                repository.listShotTakes(shotId)
+            },
+            onRestoreShotTake = { shotId, takePath ->
+                repository.restoreShotTake(shotId, takePath)
+            },
+            onPreviewCompiledPrompt = { projId, shotId ->
+                repository.previewCompiledShotPrompt(projId, shotId)
+            },
+            onAnalyzeNovelFidelity = { epId ->
+                repository.analyzeEpisodeNovelFidelity(epId)
+            },
+            onUpdateEpisodeStoryMemory = { epId, summary ->
+                repository.updateEpisodeStoryMemory(epId, summary)
+            },
+            onBatchDeleteEpisodes = { projId, episodeIds ->
+                repository.batchDeleteEpisodes(projId, episodeIds)
+            },
+            onDeriveSceneVariant = { projId, sceneId, variantLabel ->
+                repository.deriveSceneVariant(projId, sceneId, variantLabel)
+            },
+            projectGlossary = projectGlossary,
+            onSaveProjectGlossary = { projId, config ->
+                repository.saveProjectGlossary(projId, config)
+                projectGlossary = runCatching {
+                    repository.getProjectGlossary(projId)
+                }.getOrNull()
+            },
+            onInspectAudioVideoSync = { epId ->
+                repository.inspectAudioVideoDurationSync(epId)
+            },
+            onCalibrateShotDurations = { epId ->
+                repository.calibrateShotDurationsToAudio(epId)
+            },
+            onExportAudiobook = { epId ->
+                repository.exportEpisodeAudiobook(epId)
+            },
+            onExportWebVtt = { epId ->
+                repository.exportEpisodeWebVtt(epId)
+            },
+            onImportEditedSrt = { epId, srtContent ->
+                repository.importEditedSrtToEpisode(epId, srtContent)
+            },
+            onExportStoryboardHtml = { epId ->
+                repository.exportStoryboardHtml(epId)
+            },
+            onExportMultiChapterJianying = { projId, episodeIds ->
+                repository.exportMultiChapterJianyingDraft(projId, episodeIds)
+            },
+            onGenerateCustomLongFilmCover = { projId, customTitle, customSubtitle, badgeText ->
+                repository.generateCustomLongFilmCover(projId, customTitle, customSubtitle, badgeText)
+            },
+            onBuildPublishMetadataKit = { projId, episodeIds ->
+                repository.buildPublishMetadataKit(projId, episodeIds)
+            },
+            onAssembleEpisodePro = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, onProgress ->
+                repository.assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade,
+                    includeChapterTitleCard = includeChapterTitleCard,
+                    watermarkText = watermarkText,
+                    qualityPreset = qualityPreset,
+                    onProgress = onProgress
+                )
+            },
+            onRenderingActiveChanged = onRenderingActiveChanged,
+            episodeProgressById = episodeProgressById,
+            onImportAudioFirstChapter = { title, audioFile, subtitleText, subtitleFormat ->
+                repository.importAudioFirstChapter(
+                    projectId = activeProj.id,
+                    title = title,
+                    audioFile = audioFile,
+                    subtitleText = subtitleText,
+                    subtitleFormat = subtitleFormat
+                )
+            },
+            onAssembleEpisodeWithCache = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged, onProgress ->
+                repository.assembleEpisodeVideo(
+                    episodeId = epId,
+                    exportToGallery = true,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade,
+                    includeChapterTitleCard = includeChapterTitleCard,
+                    watermarkText = watermarkText,
+                    qualityPreset = qualityPreset,
+                    onProgress = onProgress,
+                    reuseCachedIfUnchanged = reuseCachedIfUnchanged
+                )
+            },
+            wave2Actions = remember(repository) { buildStudioWave2Actions(repository) },
+            wave3Actions = buildStudioWave3Actions(
+                projectId = projectId,
+                repository = repository,
+                context = context,
+                eps = eps,
+                chars = chars,
+                shots = shots,
+                undoRedoManager = undoRedoManager,
+                undoRedoState = undoRedoState,
+                wave3ContinuityItems = wave3ContinuityItems,
+                wave3ContinuityWarningCount = wave3ContinuityWarningCount,
+                wave3ContinuityWarningSummary = wave3ContinuityWarningSummary,
+                wave3PromptPresets = wave3PromptPresets,
+                wave3CharAnalyticsSummary = wave3CharAnalyticsSummary,
+                availableStyleTemplates = availableStyleTemplates,
+                selectedPublishPlatform = selectedPublishPlatform,
+                onSelectPublishPlatform = onSelectPublishPlatform,
+                onWave3Refresh = { wave3RefreshTick++ },
+                onTemplateRefresh = onTemplateRefresh,
+                onActiveStudioEpisodeChange = { activeStudioEpisodeId = it },
+                onUndoStateBump = { undoStateVersion++ },
+                wave5PromptLintSummary = wave5PromptLintSummary,
+                wave5PromptRiskyCount = wave5PromptRiskyCount,
+                wave5PromptHighRiskCount = wave5PromptHighRiskCount,
+                wave5PacingScore = wave5PacingScore,
+                wave5PacingSummary = wave5PacingSummary,
+                onUpdatePromptLint = { summaryText, risky, highRisk ->
+                    wave5PromptLintSummary = summaryText
+                    wave5PromptRiskyCount = risky
+                    wave5PromptHighRiskCount = highRisk
+                },
+                onUpdatePacing = { score, summaryText ->
+                    wave5PacingScore = score
+                    wave5PacingSummary = summaryText
+                }
+            )
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(HuangguoColors.ObsidianBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (projectId.isBlank()) "项目参数缺失" else "正在加载项目或项目不存在",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 14.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                TextButton(onClick = onBack) {
+                    Text("返回工作台", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+private fun buildStudioWave2Actions(
+    repository: DramaRepository
+): ProjectStudioWave2Actions {
+    return ProjectStudioWave2Actions(
+        onLoadEpisodeReviewNotes = { epId ->
+            repository.getShotReviewNotesForEpisode(epId)
+        },
+        onAddShotReviewNote = { projId, epId, shotId, tag, comment ->
+            repository.addShotReviewNote(projId, epId, shotId, tag, comment)
+        },
+        onToggleShotReviewNoteResolved = { noteId, resolved ->
+            repository.toggleShotReviewNoteResolved(noteId, resolved)
+        },
+        onDeleteShotReviewNote = { noteId ->
+            repository.deleteShotReviewNote(noteId)
+        },
+        onGenerateCharacterTurnaround = { projId, charId ->
+            repository.generateCharacterTurnaroundSheet(projId, charId)
+        },
+        onLoadTurnaroundCharacterIds = { projId ->
+            repository.getTurnaroundCharacterIds(projId)
+        },
+        onLoadEpisodeSnapshots = { epId ->
+            repository.listEpisodeSnapshots(epId)
+        },
+        onSaveEpisodeSnapshot = { projId, epId, label ->
+            repository.saveEpisodeSnapshot(projId, epId, label)
+        },
+        onRestoreEpisodeSnapshot = { epId, snapshotId ->
+            repository.restoreEpisodeSnapshot(epId, snapshotId)
+        },
+        onDeleteEpisodeSnapshot = { epId, snapshotId ->
+            repository.deleteEpisodeSnapshot(epId, snapshotId)
+        },
+        onPreviewBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
+            repository.previewBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
+        },
+        onApplyBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
+            repository.applyBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
+        },
+        onLoadStyleControls = { projId ->
+            repository.getProjectStyleControls(projId)
+        },
+        onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
+            repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
+        },
+        onLoadCharacterVoiceSpeeds = {
+            repository.getCharacterVoiceSpeedMap()
+        },
+        onUpdateCharacterVoiceSpeed = { charId, speed ->
+            repository.updateCharacterVoiceSpeed(charId, speed)
+        },
+        onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
+            repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
+        }
+    )
+}
+
+private fun buildStudioWave3Actions(
+    projectId: String,
+    repository: DramaRepository,
+    context: Context,
+    eps: List<Episode>,
+    chars: List<CharacterAsset>,
+    shots: List<StoryboardShot>,
+    undoRedoManager: StoryboardUndoRedoManager,
+    undoRedoState: UndoRedoState,
+    wave3ContinuityItems: List<ContinuityStateUiItem>,
+    wave3ContinuityWarningCount: Int,
+    wave3ContinuityWarningSummary: String,
+    wave3PromptPresets: List<PromptPresetUiItem>,
+    wave3CharAnalyticsSummary: String,
+    availableStyleTemplates: List<Pair<String, String>>,
+    selectedPublishPlatform: PublishPlatformPreset,
+    onSelectPublishPlatform: (PublishPlatformPreset) -> Unit,
+    onWave3Refresh: () -> Unit,
+    onTemplateRefresh: () -> Unit,
+    onActiveStudioEpisodeChange: (String) -> Unit,
+    onUndoStateBump: () -> Unit,
+    wave5PromptLintSummary: String,
+    wave5PromptRiskyCount: Int,
+    wave5PromptHighRiskCount: Int,
+    wave5PacingScore: Int?,
+    wave5PacingSummary: String,
+    onUpdatePromptLint: (String, Int, Int) -> Unit,
+    onUpdatePacing: (Int?, String) -> Unit
+): ProjectStudioWave3Actions {
+    return ProjectStudioWave3Actions(
+        continuityStates = wave3ContinuityItems,
+        continuityWarningsCount = wave3ContinuityWarningCount,
+        continuityWarningSummary = wave3ContinuityWarningSummary,
+        onAddContinuityState = { projId, epId, catUi, subject, desc ->
+            try {
+                val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: 1
+                val mappedCat = when (catUi) {
+                    ContinuityCategoryUi.COSTUME -> ContinuityCategory.COSTUME
+                    ContinuityCategoryUi.INJURY -> ContinuityCategory.INJURY_MAKEUP
+                    ContinuityCategoryUi.PROP -> ContinuityCategory.PROP
+                    ContinuityCategoryUi.WEATHER -> ContinuityCategory.WEATHER_TIME
+                    ContinuityCategoryUi.OTHER -> ContinuityCategory.LOCATION_STATE
+                }
+                repository.continuityStore(context.filesDir).upsertEntry(
+                    ContinuityEntry(
+                        id = "cont_${System.currentTimeMillis()}",
+                        projectId = projId,
+                        category = mappedCat,
+                        subjectName = subject.trim(),
+                        description = desc.trim(),
+                        startEpisodeIndex = epIdx
+                    )
+                )
+                onWave3Refresh()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onDeleteContinuityState = { stateId ->
+            try {
+                repository.continuityStore(context.filesDir).deleteEntry(projectId, stateId)
+                onWave3Refresh()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onAutoExtractContinuity = { projId, epId ->
+            try {
+                val ep = eps.firstOrNull { it.id == epId }
+                val rawText = ep?.sourceNovelText?.ifBlank { ep.synopsis }.orEmpty()
+                val cStore = repository.continuityStore(context.filesDir)
+                val candidates = cStore.extractRuleBasedCandidates(
+                    projectId = projId,
+                    episodeIndex = ep?.episodeNumber ?: 1,
+                    chapterText = rawText,
+                    characterNames = chars.map { it.name }
+                )
+                candidates.forEach { cStore.upsertEntry(it) }
+                onWave3Refresh()
+                Result.success(candidates.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        promptPresets = wave3PromptPresets,
+        onApplyPresetToShot = { shotId, presetUi ->
+            try {
+                val shot = shots.firstOrNull { it.id == shotId }
+                    ?: error("未找到指定分镜")
+                val pStore = repository.presetStore(context.filesDir)
+                val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
+                    id = presetUi.id,
+                    name = presetUi.name,
+                    category = PresetCategory.CUSTOM,
+                    lensSpec = presetUi.cameraSpec,
+                    lightingSpec = "",
+                    colorGradeSpec = "",
+                    promptSuffix = presetUi.promptSnippet
+                )
+                val isLocked = repository.isShotLocked(shotId)
+                if (isLocked) {
+                    error("该分镜已定稿锁定，请先解锁后再套用预设")
+                }
+                val beforeShots = shots.filter { it.episodeId == shot.episodeId }.sortedBy { it.shotIndex }
+                val updated = pStore.applyPresetToShot(shot, preset, isLocked = false)
+                repository.saveShot(updated)
+                val afterShots = beforeShots.map { if (it.id == updated.id) updated else it }
+                if (beforeShots != afterShots) {
+                    undoRedoManager.recordEdit(
+                        episodeId = shot.episodeId,
+                        label = "套用预设「${preset.name}」",
+                        beforeShots = beforeShots,
+                        afterShots = afterShots
+                    )
+                    onActiveStudioEpisodeChange(shot.episodeId)
+                    onUndoStateBump()
+                }
+                Result.success(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onApplyPresetToEpisode = { epId, presetUi ->
+            try {
+                val pStore = repository.presetStore(context.filesDir)
+                val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
+                    id = presetUi.id,
+                    name = presetUi.name,
+                    category = PresetCategory.CUSTOM,
+                    lensSpec = presetUi.cameraSpec,
+                    lightingSpec = "",
+                    colorGradeSpec = "",
+                    promptSuffix = presetUi.promptSnippet
+                )
+                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset)
+                if (count > 0) {
+                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                    if (beforeShots != afterShots) {
+                        undoRedoManager.recordEdit(
+                            episodeId = epId,
+                            label = "全集套用预设「${preset.name}」",
+                            beforeShots = beforeShots,
+                            afterShots = afterShots
+                        )
+                        onActiveStudioEpisodeChange(epId)
+                        onUndoStateBump()
+                    }
+                }
+                Result.success(count)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onSaveCustomPresetFromShot = { _, name, _, snippet ->
+            try {
+                val saved = repository.presetStore(context.filesDir).saveCustomPreset(
+                    PromptPreset(
+                        id = "custom_${System.currentTimeMillis()}",
+                        name = name.trim(),
+                        category = PresetCategory.CUSTOM,
+                        lensSpec = "自定义",
+                        lightingSpec = "",
+                        colorGradeSpec = "",
+                        promptSuffix = snippet.trim(),
+                        isBuiltIn = false
+                    )
+                )
+                onWave3Refresh()
+                Result.success(
+                    PromptPresetUiItem(
+                        id = saved.id,
+                        name = saved.name,
+                        category = saved.category.label,
+                        promptSnippet = saved.promptSuffix,
+                        cameraSpec = saved.lensSpec,
+                        isBuiltIn = false
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onDeleteCustomPreset = { presetId ->
+            try {
+                val deleted = repository.presetStore(context.filesDir).deleteCustomPreset(presetId)
+                if (deleted) onWave3Refresh()
+                Result.success(deleted)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onLoadShotTakes = { shotId ->
+            repository.listShotTakeCandidates(shotId)
+        },
+        onSelectFinalTake = { shotId, takeId ->
+            try {
+                check(repository.selectShotFinalTake(shotId, takeId)) { "未能切换定稿 Take" }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onCleanupObsoleteTakes = { shotId, keepTakeId ->
+            try {
+                Result.success(repository.cleanupObsoleteShotTakes(shotId, keepTakeId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onExportFcpXml = { epId ->
+            try {
+                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                val out = File(exportDir, "fcpxml_${epId}.fcpxml")
+                Result.success(repository.exportEpisodeFcpXmlBundle(projectId, epId, out).xmlFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onExportProjectFcpXml = { projId ->
+            try {
+                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                val out = File(exportDir, "fcpxml_project_${projId}.fcpxml")
+                val res = repository.exportProjectFcpXmlBundle(projId, out)
+                Result.success(res.xmlFile.absolutePath)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onExportAssSubtitles = { epId ->
+            try {
+                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                val out = File(exportDir, "subtitles_${epId}.ass")
+                Result.success(repository.exportEpisodeAssSubtitles(projectId, epId, out))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onExportBilingualSubtitles = { epId ->
+            try {
+                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                val epShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }.map { it.toEntity() }
+                val srtOut = File(exportDir, "bilingual_${epId}.srt")
+                val vttOut = File(exportDir, "bilingual_${epId}.vtt")
+                AssSubtitleExporter.exportBilingualSrt(epShots, emptyMap(), srtOut)
+                AssSubtitleExporter.exportBilingualVtt(epShots, emptyMap(), vttOut)
+                Result.success(srtOut to vttOut)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onGeneratePublishPack = { projId, epId ->
+            try {
+                val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
+                val ep = eps.firstOrNull { it.id == epId }
+                val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                val coverFile = repository.findLatestProjectCoverFile(projId, ep?.episodeNumber)
+                    ?: File(context.filesDir, "covers/${projId}_cover.png").takeIf { it.exists() }
+                val subtitleFiles = repository.findEpisodeSubtitleFiles(projId, epId)
+                val res = repository.buildProjectPublishPackage(
+                    projectId = projId,
+                    platform = selectedPublishPlatform,
+                    videoFile = videoFile,
+                    coverFile = coverFile,
+                    subtitleFiles = subtitleFiles,
+                    outputRootDir = exportDir
+                )
+                Result.success(res.zipFile ?: res.packageDir)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onExportStoryboardPdf = { epId ->
+            try {
+                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                val out = File(exportDir, "storyboard_${epId}.pdf")
+                Result.success(repository.exportEpisodeStoryboardPdfBundle(projectId, epId, out).pdfFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onAutoCastVoices = { projId ->
+            try {
+                Result.success(repository.autoCastProjectVoices(projId).assignedCount)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        characterAnalyticsSummary = wave3CharAnalyticsSummary,
+        availableTemplates = availableStyleTemplates,
+        onApplyStyleTemplate = { projId, templateId ->
+            try {
+                val templatesDir = File(context.filesDir, "templates")
+                val allTemplates = ProjectTemplateManager.builtInTemplates() +
+                    ProjectTemplateManager.listSavedTemplates(templatesDir)
+                val matched = allTemplates.firstOrNull { it.templateId == templateId }
+                    ?: error("未找到指定风格模板: $templateId")
+                val applied = repository.applyProjectStyleTemplate(
+                    projectId = projId,
+                    template = matched,
+                    baseDir = context.filesDir
+                )
+                check(applied) { "套用风格模板失败" }
+                onWave3Refresh()
+                Result.success("已套用风格模板「${matched.name}」")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onExportCurrentTemplate = { projId, templateName ->
+            try {
+                val templatesDir = File(context.filesDir, "templates").apply { mkdirs() }
+                val outFile = repository.exportCurrentProjectAsTemplate(
+                    projectId = projId,
+                    templateName = templateName,
+                    templatesDir = templatesDir,
+                    baseDir = context.filesDir
+                )
+                onTemplateRefresh()
+                Result.success(outFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        selectedPublishPlatform = selectedPublishPlatform,
+        onSelectPublishPlatform = { preset ->
+            onSelectPublishPlatform(preset)
+        },
+        canUndo = undoRedoState.canUndo,
+        canRedo = undoRedoState.canRedo,
+        undoCount = undoRedoState.undoCount,
+        redoCount = undoRedoState.redoCount,
+        nextUndoLabel = undoRedoState.nextUndoLabel,
+        nextRedoLabel = undoRedoState.nextRedoLabel,
+        onUndoShotEdit = { epId ->
+            try {
+                val undone = undoRedoManager.undo(epId)
+                if (undone == null) {
+                    Result.failure(IllegalStateException("当前无可撤销的分镜编辑"))
+                } else {
+                    val (step, _) = undone
+                    repository.replaceEpisodeShotsAtomically(epId, step.beforeShots)
+                    onActiveStudioEpisodeChange(epId)
+                    onUndoStateBump()
+                    Result.success("已撤销：${step.label}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onRedoShotEdit = { epId ->
+            try {
+                val redone = undoRedoManager.redo(epId)
+                if (redone == null) {
+                    Result.failure(IllegalStateException("当前无可重做的分镜编辑"))
+                } else {
+                    val (step, _) = redone
+                    repository.replaceEpisodeShotsAtomically(epId, step.afterShots)
+                    onActiveStudioEpisodeChange(epId)
+                    onUndoStateBump()
+                    Result.success("已重做：${step.label}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        promptLintSummary = wave5PromptLintSummary,
+        promptRiskyShotCount = wave5PromptRiskyCount,
+        promptHighRiskCount = wave5PromptHighRiskCount,
+        pacingScore = wave5PacingScore,
+        pacingSummary = wave5PacingSummary,
+        onRunPromptLint = { epId ->
+            try {
+                val summary = repository.lintEpisodePrompts(epId)
+                onUpdatePromptLint(summary.summaryText, summary.riskyShotCount, summary.highRiskCount)
+                Result.success(summary.summaryText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onAutoSanitizePrompts = { epId ->
+            try {
+                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                val count = repository.autoSanitizeEpisodePrompts(projectId, epId)
+                if (count > 0) {
+                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                    if (beforeShots != afterShots) {
+                        undoRedoManager.recordEdit(
+                            episodeId = epId,
+                            label = "一键过审改写（$count 镜）",
+                            beforeShots = beforeShots,
+                            afterShots = afterShots
+                        )
+                        onActiveStudioEpisodeChange(epId)
+                        onUndoStateBump()
+                    }
+                }
+                val updatedSummary = repository.lintEpisodePrompts(epId)
+                onUpdatePromptLint(updatedSummary.summaryText, updatedSummary.riskyShotCount, updatedSummary.highRiskCount)
+                Result.success(count)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onAnalyzePacing = { epId ->
+            try {
+                val report = repository.analyzeEpisodePacing(epId)
+                onUpdatePacing(report.rhythmScore, report.summaryText)
+                Result.success(report.summaryText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        },
+        onAutoOptimizePacing = { epId ->
+            try {
+                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                val opt = repository.autoOptimizeEpisodePacing(projectId, epId)
+                if (opt.modifiedCount > 0) {
+                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                    if (beforeShots != afterShots) {
+                        undoRedoManager.recordEdit(
+                            episodeId = epId,
+                            label = "一键节奏优化（${opt.modifiedCount} 镜）",
+                            beforeShots = beforeShots,
+                            afterShots = afterShots
+                        )
+                        onActiveStudioEpisodeChange(epId)
+                        onUndoStateBump()
+                    }
+                }
+                val updatedReport = repository.analyzeEpisodePacing(epId)
+                onUpdatePacing(updatedReport.rhythmScore, updatedReport.summaryText)
+                Result.success(opt.modifiedCount)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    )
 }
