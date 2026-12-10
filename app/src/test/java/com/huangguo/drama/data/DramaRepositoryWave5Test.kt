@@ -190,6 +190,7 @@ class DramaRepositoryWave5Test {
                     scale = ShotScale.MS,
                     cameraMovement = CameraMovement.PUSH_IN,
                     visualPrompt = "古战场刀光闪烁，鲜血四溅，侠客挥剑迎敌",
+                    dialogue = "",
                     durationSeconds = 5,
                     status = ShotStatus.DRAFT
                 ),
@@ -201,6 +202,7 @@ class DramaRepositoryWave5Test {
                     scale = ShotScale.WS,
                     cameraMovement = CameraMovement.FIXED,
                     visualPrompt = "荒野黄昏尸横遍野，残旗在风中摇曳",
+                    dialogue = "",
                     durationSeconds = 5,
                     status = ShotStatus.DRAFT
                 ),
@@ -212,6 +214,7 @@ class DramaRepositoryWave5Test {
                     scale = ShotScale.CU,
                     cameraMovement = CameraMovement.ORBIT,
                     visualPrompt = "青石巷口灯笼微晃，雨丝落在屋檐",
+                    dialogue = "",
                     durationSeconds = 4,
                     status = ShotStatus.DRAFT
                 )
@@ -260,6 +263,7 @@ class DramaRepositoryWave5Test {
                     scale = ShotScale.MS,
                     cameraMovement = CameraMovement.FIXED,
                     visualPrompt = "第 $idx 镜，长街对峙，风雪渐急",
+                    dialogue = "",
                     durationSeconds = 5,
                     status = ShotStatus.DRAFT
                 )

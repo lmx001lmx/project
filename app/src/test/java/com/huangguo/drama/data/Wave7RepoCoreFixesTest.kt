@@ -142,33 +142,31 @@ class Wave7RepoCoreFixesTest {
                     writeBytes(ByteArray(128) { idx -> (idx + 7).toByte() })
                 }
                 return VideoTaskSubmission(
-                    remoteTaskId = "task_${request.shotId}",
-                    status = RemoteTaskPhase.SUCCEEDED,
-                    videoUrl = outFile.absolutePath
+                    taskId = "task_${request.shotId}",
+                    immediateVideoUrl = outFile.absolutePath
                 )
             }
 
-            override suspend fun pollTask(
+            override suspend fun pollStatus(
                 config: VideoModelConfig,
-                remoteTaskId: String,
-                pollEndpoint: String
+                submission: VideoTaskSubmission
             ): VideoTaskStatusResult = VideoTaskStatusResult(
-                status = RemoteTaskPhase.SUCCEEDED,
+                taskId = submission.taskId,
+                phase = RemoteTaskPhase.SUCCEEDED,
                 progressPercent = 100
             )
 
             override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
-                ConnectionTestResult(true, 200, "ok")
+                ConnectionTestResult(true, 200, "ok", 10L)
         }
 
-        val registry = VideoModelAdapterRegistry(mapOf(VideoProviderType.LOCAL_DEMO to fakeAdapter))
+        val registry = VideoModelAdapterRegistry(listOf(fakeAdapter))
         val coordinator = VideoGenerationCoordinator(
             dao = db.dramaDao(),
             configStore = configStore,
             adapterRegistry = registry,
-            synthesizer = synthesizer,
-            httpSupport = httpSupport,
-            outputDir = shotsDir
+            httpClient = okHttpClient,
+            shotsDir = shotsDir
         )
         val repository = DramaRepository(
             dao = db.dramaDao(),
@@ -181,7 +179,7 @@ class Wave7RepoCoreFixesTest {
             theaterCacheDir = theaterCacheDir,
             exportsDir = exportsDir,
             imageService = ImageGenerationService(httpSupport, keyframesDir),
-            cloudTtsService = CloudTtsService(httpSupport, audioDir),
+            cloudTtsService = CloudTtsService(okHttpClient, audioDir),
             lipSyncService = LipSyncService(httpSupport, shotsDir),
             keyframesDir = keyframesDir,
             audioDir = audioDir,
@@ -194,7 +192,7 @@ class Wave7RepoCoreFixesTest {
     fun `selectShotTake clears lipSyncedVideoPath on non-lipsync take and restores on lipsync take`() = runTest {
         val fx = buildFixture("lipsync_select")
         val project = fx.repository.createProject("口型切换", DramaGenre.ANCIENT_MYSTERY, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
-        val ep = Episode(id = "ep_lip_1", projectId = project.id, episodeNumber = 1, title = "第一集")
+        val ep = Episode(id = "ep_lip_1", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
         db.dramaDao().upsertEpisode(ep.toEntity())
 
         val origVideo = File(fx.shotsDir, "orig_shot.mp4").apply { writeBytes(ByteArray(64) { 1 }) }
@@ -218,6 +216,7 @@ class Wave7RepoCoreFixesTest {
             id = "take_pre_lipsync_001",
             shotId = shot.id,
             projectId = project.id,
+            providerId = VideoProviderType.LOCAL_DEMO.id,
             localVideoPath = origVideo.absolutePath,
             isSelected = false,
             note = "对口型前原视频备份"
@@ -226,6 +225,7 @@ class Wave7RepoCoreFixesTest {
             id = "take_lipsync_002",
             shotId = shot.id,
             projectId = project.id,
+            providerId = VideoProviderType.LOCAL_DEMO.id,
             localVideoPath = lipVideo.absolutePath,
             isSelected = true,
             note = "对口型成片"
@@ -280,7 +280,7 @@ class Wave7RepoCoreFixesTest {
             )
 
             val project = fx.repository.createProject("对口型测试", DramaGenre.DOMINEERING_CEO, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
-            val ep = Episode(id = "ep_lip_2", projectId = project.id, episodeNumber = 1, title = "第一集")
+            val ep = Episode(id = "ep_lip_2", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
             db.dramaDao().upsertEpisode(ep.toEntity())
 
             val origVideo = File(fx.shotsDir, "orig_before_lip.mp4").apply { writeBytes(ByteArray(80) { 3 }) }
@@ -327,6 +327,7 @@ class Wave7RepoCoreFixesTest {
             projectId = project.id,
             episodeNumber = 1,
             title = "第一章",
+            synopsis = "测试",
             sourceNovelText = "第一段很长的剧情内容描述主角夜探古宅发现密室。\n\n第二段主角在密室中遭遇伏击展开激烈追逐。"
         )
         db.dramaDao().upsertEpisode(ep.toEntity())
@@ -336,7 +337,8 @@ class Wave7RepoCoreFixesTest {
                 episodeId = ep.id,
                 projectId = project.id,
                 shotIndex = idx,
-                visualPrompt = "镜头 $idx"
+                visualPrompt = "镜头 $idx",
+                dialogue = ""
             )
         }
         db.dramaDao().upsertShots(shots.map { it.toEntity() })
@@ -355,7 +357,7 @@ class Wave7RepoCoreFixesTest {
     fun `generateAllShotsInEpisode skips locked shots and archives previous takes via generateShotVideo`() = runTest {
         val fx = buildFixture("gen_all")
         val project = fx.repository.createProject("批量生成", DramaGenre.GOD_OF_WAR, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
-        val ep = Episode(id = "ep_gen_1", projectId = project.id, episodeNumber = 1, title = "第一集")
+        val ep = Episode(id = "ep_gen_1", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
         db.dramaDao().upsertEpisode(ep.toEntity())
 
         val oldDraftVideo = File(fx.shotsDir, "old_draft_s2.mp4").apply { writeBytes(ByteArray(64) { 9 }) }
@@ -365,6 +367,7 @@ class Wave7RepoCoreFixesTest {
             projectId = project.id,
             shotIndex = 1,
             visualPrompt = "已锁定分镜",
+            dialogue = "",
             status = ShotStatus.DRAFT
         )
         val s2 = StoryboardShot(
@@ -373,6 +376,7 @@ class Wave7RepoCoreFixesTest {
             projectId = project.id,
             shotIndex = 2,
             visualPrompt = "未锁定分镜",
+            dialogue = "",
             localVideoPath = oldDraftVideo.absolutePath,
             status = ShotStatus.FAILED
         )
@@ -400,9 +404,9 @@ class Wave7RepoCoreFixesTest {
         val project = fx.repository.createProject("画幅与圣经", DramaGenre.GOD_OF_WAR, "梗概", "写实电影", VideoProviderType.LOCAL_DEMO.id)
         fx.repository.updateProjectProductionSettings(project.id, aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio, narratorVoiceId = "zh_male_calm", storyBibleNotes = "")
 
-        val ep1 = Episode(id = "ep_b1", projectId = project.id, episodeNumber = 1, title = "开篇", sourceNovelText = "A".repeat(5000) + "林砚舟走进天穹大厅。")
-        val ep2 = Episode(id = "ep_b2", projectId = project.id, episodeNumber = 2, title = "中段", sourceNovelText = "B".repeat(5000) + "苏晚在老宅书房密谈。")
-        val ep3 = Episode(id = "ep_b3", projectId = project.id, episodeNumber = 3, title = "尾声", sourceNovelText = "C".repeat(5000) + "顾沉舟在江边码头决战。")
+        val ep1 = Episode(id = "ep_b1", projectId = project.id, episodeNumber = 1, title = "开篇", synopsis = "开篇", sourceNovelText = "A".repeat(5000) + "林砚舟走进天穹大厅。")
+        val ep2 = Episode(id = "ep_b2", projectId = project.id, episodeNumber = 2, title = "中段", synopsis = "中段", sourceNovelText = "B".repeat(5000) + "苏晚在老宅书房密谈。")
+        val ep3 = Episode(id = "ep_b3", projectId = project.id, episodeNumber = 3, title = "尾声", synopsis = "尾声", sourceNovelText = "C".repeat(5000) + "顾沉舟在江边码头决战。")
         db.dramaDao().upsertEpisodes(listOf(ep1.toEntity(), ep2.toEntity(), ep3.toEntity()))
 
         val sample = fx.repository.buildStratifiedNovelSample(listOf(ep1, ep2, ep3), "", maxChars = 6000)
@@ -416,7 +420,8 @@ class Wave7RepoCoreFixesTest {
             episodeId = ep1.id,
             projectId = project.id,
             shotIndex = 1,
-            visualPrompt = "宽屏全景"
+            visualPrompt = "宽屏全景",
+            dialogue = ""
         )
         db.dramaDao().upsertShot(shot.toEntity())
         val updatedShot = fx.repository.generateShotKeyframe(shot.id).getOrThrow()
@@ -431,7 +436,7 @@ class Wave7RepoCoreFixesTest {
     fun `restoreEpisodeSnapshot validates 4 media paths and downgrades missing-video COMPLETED shots`() = runTest {
         val fx = buildFixture("restore_snap")
         val project = fx.repository.createProject("快照校验", DramaGenre.ANCIENT_MYSTERY, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
-        val ep = Episode(id = "ep_snap_1", projectId = project.id, episodeNumber = 1, title = "第一集")
+        val ep = Episode(id = "ep_snap_1", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
         db.dramaDao().upsertEpisode(ep.toEntity())
 
         val validVideo = File(fx.shotsDir, "exists_video.mp4").apply { writeBytes(ByteArray(64) { 4 }) }
@@ -447,6 +452,7 @@ class Wave7RepoCoreFixesTest {
             shotIndex = 1,
             visualPrompt = "缺失媒体镜",
             localVideoPath = missingVideo,
+            dialogue = "",
             lipSyncedVideoPath = missingLip,
             keyframeLocalPath = missingKf,
             localAudioPath = missingAudio,
@@ -460,6 +466,7 @@ class Wave7RepoCoreFixesTest {
             projectId = project.id,
             shotIndex = 2,
             visualPrompt = "有效媒体镜",
+            dialogue = "",
             localVideoPath = validVideo.absolutePath,
             status = ShotStatus.COMPLETED,
             progressPercent = 100
@@ -488,7 +495,7 @@ class Wave7RepoCoreFixesTest {
     fun `assembleEpisodeVideo reuses cached output via RenderFingerprintCache when unchanged`() = runTest {
         val fx = buildFixture("cache_hit")
         val project = fx.repository.createProject("缓存复用", DramaGenre.DOMINEERING_CEO, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
-        val ep = Episode(id = "ep_cache_1", projectId = project.id, episodeNumber = 1, title = "第一集")
+        val ep = Episode(id = "ep_cache_1", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
         db.dramaDao().upsertEpisode(ep.toEntity())
 
         val shotVideo = File(fx.shotsDir, "shot_cache_1.mp4").apply { writeBytes(ByteArray(128) { 6 }) }
@@ -549,7 +556,7 @@ class Wave7RepoCoreFixesTest {
     fun `wave4 cleanupObsoleteShotTakes point-queries dao and deletes obsolete ShotTakeEntity rows`() = runTest {
         val fx = buildFixture("wave4_takes")
         val project = fx.repository.createProject("清理Take", DramaGenre.ANCIENT_MYSTERY, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
-        val ep = Episode(id = "ep_w4_1", projectId = project.id, episodeNumber = 1, title = "第一集")
+        val ep = Episode(id = "ep_w4_1", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
         db.dramaDao().upsertEpisode(ep.toEntity())
 
         val keepFile = File(fx.shotsDir, "keep_take.mp4").apply { writeBytes(ByteArray(128) { 1 }) }
@@ -560,15 +567,16 @@ class Wave7RepoCoreFixesTest {
             projectId = project.id,
             shotIndex = 1,
             visualPrompt = "镜头",
+            dialogue = "",
             localVideoPath = keepFile.absolutePath,
             status = ShotStatus.COMPLETED
         )
         db.dramaDao().upsertShot(shot.toEntity())
         db.dramaDao().upsertShotTake(
-            ShotTake(id = "take_keep", shotId = shot.id, projectId = project.id, localVideoPath = keepFile.absolutePath, isSelected = true).toEntity()
+            ShotTake(id = "take_keep", shotId = shot.id, projectId = project.id, providerId = VideoProviderType.LOCAL_DEMO.id, localVideoPath = keepFile.absolutePath, isSelected = true).toEntity()
         )
         db.dramaDao().upsertShotTake(
-            ShotTake(id = "take_drop", shotId = shot.id, projectId = project.id, localVideoPath = dropFile.absolutePath, isSelected = false).toEntity()
+            ShotTake(id = "take_drop", shotId = shot.id, projectId = project.id, providerId = VideoProviderType.LOCAL_DEMO.id, localVideoPath = dropFile.absolutePath, isSelected = false).toEntity()
         )
 
         val candidates = fx.repository.listShotTakeCandidates(shot.id)
@@ -588,7 +596,7 @@ class Wave7RepoCoreFixesTest {
         val backupDir = File(testRootDir, "backup_sha").apply { mkdirs() }
         val charImg = File(backupDir, "hero.png").apply { writeBytes(ByteArray(128) { idx -> (idx * 3).toByte() }) }
         val project = DramaProject(id = "p_sha", title = "校验工程", genre = DramaGenre.ANCIENT_MYSTERY, logline = "测试")
-        val chars = listOf(CharacterAsset(id = "c1", projectId = project.id, name = "林默", referenceImageUrl = charImg.absolutePath))
+        val chars = listOf(CharacterAsset(id = "c1", projectId = project.id, name = "林默", roleTag = "主角", appearancePrompt = "黑发青年", wardrobePrompt = "风衣", referenceImageUrl = charImg.absolutePath))
         val zipFile = File(backupDir, "archive.zip")
 
         ProjectBackupManager.exportPortableArchiveZip(
@@ -734,7 +742,8 @@ class Wave7RepoCoreFixesTest {
             projectId = project.id,
             shotIndex = 1,
             characterIds = listOf(charLin.id),
-            visualPrompt = "Lin Mo walks through rain"
+            visualPrompt = "Lin Mo walks through rain",
+            dialogue = ""
         )
         val store = ContinuityStateStore(File(testRootDir, "pc_cont"))
         val costumeDirectives = store.formatPromptDirectives(

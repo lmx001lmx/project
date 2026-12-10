@@ -165,14 +165,15 @@ class Wave5ContinuityAndSafetyPipelineTest {
             projectId = projectId,
             episodeNumber = 2,
             title = "第二集·暗巷追踪",
-            summary = "主角带伤追查线索"
+            synopsis = "主角带伤追查线索"
         )
         val character = CharacterAsset(
             id = charId,
             projectId = projectId,
             name = "林清霜",
-            roleLabel = "主角",
+            roleTag = "主角",
             appearancePrompt = "黑衣劲装，神色冷峻",
+            wardrobePrompt = "玄色披风",
             outfitState = "玄色披风"
         )
         val shot = StoryboardShot(
@@ -180,13 +181,12 @@ class Wave5ContinuityAndSafetyPipelineTest {
             episodeId = ep2Id,
             projectId = projectId,
             shotIndex = 1,
-            title = "暗巷驻足",
             scale = ShotScale.MS,
             cameraMovement = CameraMovement.PUSH_IN,
             durationSeconds = 5,
             characterIds = listOf(charId),
             visualPrompt = "林清霜在雨夜青石巷中停下脚步，回头警觉观察",
-            dialogueSpeaker = "林清霜",
+            dialogue = "林清霜：有人在暗中盯着我们。",
             status = ShotStatus.DRAFT
         )
 
@@ -260,8 +260,8 @@ class Wave5ContinuityAndSafetyPipelineTest {
             episodeId = "ep1",
             projectId = "p1",
             shotIndex = 1,
-            title = "安全镜头",
-            visualPrompt = "晨雾笼罩的江南古镇石桥，摄影机缓慢推进，自然电影光影"
+            visualPrompt = "晨雾笼罩的江南古镇石桥，摄影机缓慢推进，自然电影光影",
+            dialogue = ""
         )
         val safeItems = checker.checkPromptSafetyReadiness(listOf(safeShot))
         assertEquals(1, safeItems.size)

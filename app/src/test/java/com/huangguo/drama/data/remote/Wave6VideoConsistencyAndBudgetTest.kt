@@ -84,7 +84,7 @@ class Wave6VideoConsistencyAndBudgetTest {
         val baseProject = DramaProject(
             id = "proj_ctx",
             title = "寒夜惊蛰",
-            genre = DramaGenre.REVENGE,
+            genre = DramaGenre.ANCIENT_MYSTERY,
             logline = "雨夜复仇",
             visualStyle = "电影写实",
             defaultProviderId = VideoProviderType.SEEDANCE.id
@@ -96,8 +96,9 @@ class Wave6VideoConsistencyAndBudgetTest {
             id = "char_hero",
             projectId = "proj_ctx",
             name = "沈墨",
-            roleTitle = "男主",
+            roleTag = "男主",
             appearancePrompt = "冷峻黑发青年，左眉尾细疤",
+            wardrobePrompt = "黑色羊绒长风衣",
             outfitState = "黑色羊绒长风衣",
             referenceImageUrl = "https://cdn.example.com/hero_ref.png"
         )
@@ -113,7 +114,7 @@ class Wave6VideoConsistencyAndBudgetTest {
             projectId = "proj_ctx",
             episodeNumber = 1,
             title = "第1集",
-            summary = "码头对峙"
+            synopsis = "码头对峙"
         )
         val shot = StoryboardShot(
             id = "shot_ctx_1",
@@ -241,7 +242,7 @@ class Wave6VideoConsistencyAndBudgetTest {
         val project = DramaProject(
             id = "proj_budget",
             title = "预算硬熔断测试",
-            genre = DramaGenre.SUSPENSE,
+            genre = DramaGenre.ANCIENT_MYSTERY,
             logline = "测试项目",
             defaultProviderId = VideoProviderType.SEEDANCE.id
         )
@@ -250,7 +251,7 @@ class Wave6VideoConsistencyAndBudgetTest {
             projectId = "proj_budget",
             episodeNumber = 1,
             title = "第1集",
-            summary = "测试"
+            synopsis = "测试"
         )
         val shot = StoryboardShot(
             id = "shot_budget_1",
@@ -258,6 +259,7 @@ class Wave6VideoConsistencyAndBudgetTest {
             projectId = "proj_budget",
             shotIndex = 1,
             visualPrompt = "霓虹走廊追逐镜头",
+            dialogue = "",
             durationSeconds = 6,
             providerId = VideoProviderType.SEEDANCE.id
         )
@@ -358,17 +360,18 @@ class Wave6VideoConsistencyAndBudgetTest {
         val project = DramaProject(
             id = "proj_cancel",
             title = "取消测试",
-            genre = DramaGenre.SUSPENSE,
+            genre = DramaGenre.ANCIENT_MYSTERY,
             logline = "测试",
             defaultProviderId = VideoProviderType.SEEDANCE.id
         )
-        val episode = Episode(id = "ep_cancel", projectId = "proj_cancel", episodeNumber = 1, title = "第1集", summary = "测试")
+        val episode = Episode(id = "ep_cancel", projectId = "proj_cancel", episodeNumber = 1, title = "第1集", synopsis = "测试")
         val shot = StoryboardShot(
             id = "shot_cancel_1",
             episodeId = "ep_cancel",
             projectId = "proj_cancel",
             shotIndex = 1,
             visualPrompt = "测试取消传播",
+            dialogue = "",
             providerId = VideoProviderType.SEEDANCE.id
         )
         dao.upsertProject(project.toEntity())

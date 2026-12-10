@@ -218,7 +218,7 @@ class Wave6RepositoryClosureTest {
                 makeShot("shot_1", projectId, episodeId, 1, visualPrompt = "旧镜头一"),
                 makeShot("shot_2", projectId, episodeId, 2, visualPrompt = "待删除镜头二"),
                 makeShot("shot_3", projectId, episodeId, 3, visualPrompt = "旧镜头三")
-            )
+            ).map { it.toEntity() }
         )
 
         val snapshot = listOf(
@@ -370,8 +370,8 @@ class Wave6RepositoryClosureTest {
         dao.upsertProject(makeProject(keepProjectId, "保留项目"))
         dao.upsertEpisode(makeEpisode(targetEpisodeId, targetProjectId, 1))
         dao.upsertEpisode(makeEpisode(keepEpisodeId, keepProjectId, 1))
-        dao.upsertShot(makeShot(targetShotId, targetProjectId, targetEpisodeId, 1))
-        dao.upsertShot(makeShot(keepShotId, keepProjectId, keepEpisodeId, 1))
+        dao.upsertShot(makeShot(targetShotId, targetProjectId, targetEpisodeId, 1).toEntity())
+        dao.upsertShot(makeShot(keepShotId, keepProjectId, keepEpisodeId, 1).toEntity())
 
         // Populate sidecars for both projects
         val targetTakeDir = File(fixture.deviceRoot, "shot_takes/$targetShotId").apply { mkdirs() }
@@ -412,8 +412,8 @@ class Wave6RepositoryClosureTest {
         assertTrue(targetGlossaryFile.exists())
         assertTrue(keepGlossaryFile.exists())
 
-        fixture.repository.setShotLocked(targetShotId, true)
-        fixture.repository.setShotLocked(keepShotId, true)
+        fixture.repository.toggleShotLocked(targetShotId)
+        fixture.repository.toggleShotLocked(keepShotId)
         fixture.repository.saveLastActiveEpisodeId(targetProjectId, targetEpisodeId)
         fixture.repository.saveLastActiveEpisodeId(keepProjectId, keepEpisodeId)
 
@@ -541,7 +541,7 @@ class Wave6RepositoryClosureTest {
         episodeId = episodeId,
         projectId = projectId,
         shotIndex = shotIndex,
-        scale = ShotScale.MEDIUM,
+        scale = ShotScale.MS,
         cameraMovement = CameraMovement.PUSH_IN,
         characterIds = characterIds,
         visualPrompt = visualPrompt,

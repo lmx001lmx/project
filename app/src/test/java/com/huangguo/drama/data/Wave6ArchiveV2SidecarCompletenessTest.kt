@@ -363,7 +363,7 @@ class Wave6ArchiveV2SidecarCompletenessTest {
         val legacyProject = DramaProject(
             id = "proj_legacy_v2",
             title = "旧版归档工程",
-            genre = DramaGenre.MODERN_ROMANCE,
+            genre = DramaGenre.DOMINEERING_CEO,
             logline = "不含 Wave6 新侧车字段的旧版 V2 ZIP"
         )
         val legacyEp = Episode(

@@ -291,7 +291,7 @@ class Wave7ResilienceAndFrameUploadTest {
             val project = DramaProject(
                 id = "proj_upload",
                 title = "首尾帧自动上传",
-                genre = DramaGenre.SUSPENSE,
+                genre = DramaGenre.ANCIENT_MYSTERY,
                 logline = "测试本地帧上传",
                 defaultProviderId = VideoProviderType.SEEDANCE.id
             )
@@ -299,7 +299,9 @@ class Wave7ResilienceAndFrameUploadTest {
                 id = "char_1",
                 projectId = "proj_upload",
                 name = "林川",
-                roleTitle = "主角",
+                roleTag = "主角",
+                appearancePrompt = "黑发青年",
+                wardrobePrompt = "长风衣",
                 referenceImageUrl = "https://cdn.example.com/char_ref.png"
             )
             val episode = Episode("ep_up", "proj_upload", 1, "第1集", "开篇")
@@ -312,6 +314,7 @@ class Wave7ResilienceAndFrameUploadTest {
                 cameraMovement = CameraMovement.PUSH_IN,
                 characterIds = listOf("char_1"),
                 visualPrompt = "林川推开雨夜木门",
+                dialogue = "",
                 keyframeLocalPath = localKeyframe.absolutePath,
                 firstFrameUrl = "",
                 lastFrameUrl = localLastFrame.absolutePath,
@@ -324,6 +327,7 @@ class Wave7ResilienceAndFrameUploadTest {
                 shotIndex = 2,
                 characterIds = listOf("char_1"),
                 visualPrompt = "纯文生+角色参考镜头",
+                dialogue = "",
                 keyframeLocalPath = "",
                 firstFrameUrl = "",
                 lastFrameUrl = "",
@@ -430,7 +434,7 @@ class Wave7ResilienceAndFrameUploadTest {
             server.enqueue(MockResponse().setResponseCode(500).setBody("upload failed"))
             server.enqueue(MockResponse().setResponseCode(500).setBody("upload failed"))
 
-            val project = DramaProject("proj_fail_up", "失败置空", DramaGenre.SUSPENSE, "测试", defaultProviderId = VideoProviderType.SEEDANCE.id)
+            val project = DramaProject("proj_fail_up", "失败置空", DramaGenre.ANCIENT_MYSTERY, "测试", defaultProviderId = VideoProviderType.SEEDANCE.id)
             val ep = Episode("ep_fail_up", "proj_fail_up", 1, "第1集", "测试")
             val shot = StoryboardShot(
                 id = "shot_fail_up",
@@ -438,6 +442,7 @@ class Wave7ResilienceAndFrameUploadTest {
                 projectId = "proj_fail_up",
                 shotIndex = 1,
                 visualPrompt = "夜景街道",
+                dialogue = "",
                 firstFrameUrl = localFirst.absolutePath,
                 lastFrameUrl = localLast.absolutePath,
                 providerId = VideoProviderType.SEEDANCE.id
@@ -508,7 +513,7 @@ class Wave7ResilienceAndFrameUploadTest {
                 enabled = true
             )
         )
-        val project = DramaProject("proj_retry", "限流重试", DramaGenre.SUSPENSE, "测试", defaultProviderId = VideoProviderType.SEEDANCE.id)
+        val project = DramaProject("proj_retry", "限流重试", DramaGenre.ANCIENT_MYSTERY, "测试", defaultProviderId = VideoProviderType.SEEDANCE.id)
         val ep = Episode("ep_retry", "proj_retry", 1, "第1集", "测试")
         val shot = StoryboardShot(
             id = "shot_retry",
@@ -516,6 +521,7 @@ class Wave7ResilienceAndFrameUploadTest {
             projectId = "proj_retry",
             shotIndex = 1,
             visualPrompt = "霓虹雨巷",
+            dialogue = "",
             providerId = VideoProviderType.SEEDANCE.id
         )
         dao.upsertProject(project.toEntity())
@@ -589,7 +595,7 @@ class Wave7ResilienceAndFrameUploadTest {
                 enabled = true
             )
         )
-        val project = DramaProject("proj_gate", "动态并发", DramaGenre.SUSPENSE, "测试", defaultProviderId = VideoProviderType.SEEDANCE.id)
+        val project = DramaProject("proj_gate", "动态并发", DramaGenre.ANCIENT_MYSTERY, "测试", defaultProviderId = VideoProviderType.SEEDANCE.id)
         val ep = Episode("ep_gate", "proj_gate", 1, "第1集", "测试")
         dao.upsertProject(project.toEntity())
         dao.upsertEpisode(ep.toEntity())
@@ -601,6 +607,7 @@ class Wave7ResilienceAndFrameUploadTest {
                     projectId = "proj_gate",
                     shotIndex = idx + 1,
                     visualPrompt = "镜头 $id",
+                    dialogue = "",
                     providerId = VideoProviderType.SEEDANCE.id
                 ).toEntity()
             )

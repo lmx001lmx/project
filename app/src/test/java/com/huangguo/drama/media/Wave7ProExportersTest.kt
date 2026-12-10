@@ -23,14 +23,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.w3c.dom.Element
-import java.awt.Color
-import java.awt.image.BufferedImage
 import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
-import javax.imageio.ImageIO
 import javax.xml.parsers.DocumentBuilderFactory
 
 class Wave7ProExportersTest {
@@ -409,15 +406,18 @@ class Wave7ProExportersTest {
         val videoBytes = ByteArray(4096) { (it % 251).toByte() }
         val videoFile = File(srcDir, "master_1080p.mp4").apply { writeBytes(videoBytes) }
 
-        // Create a real 160x90 (16:9) PNG cover image
+        // Create a real 160x90 (16:9) PNG cover image via JVM ImageIO reflection (Android SDK jar safe)
         val coverFile = File(srcDir, "cover_16x9.png")
-        val srcImage = BufferedImage(160, 90, BufferedImage.TYPE_INT_ARGB).apply {
-            val g = createGraphics()
-            g.color = Color(30, 120, 210)
-            g.fillRect(0, 0, 160, 90)
-            g.dispose()
+        run {
+            val bufImgCls = Class.forName("java.awt.image.BufferedImage")
+            val typeIntArgb = bufImgCls.getField("TYPE_INT_ARGB").getInt(null)
+            val srcImage = bufImgCls.getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .newInstance(160, 90, typeIntArgb)
+            val imageIoCls = Class.forName("javax.imageio.ImageIO")
+            val renderedImgCls = Class.forName("java.awt.image.RenderedImage")
+            val writeMethod = imageIoCls.getMethod("write", renderedImgCls, String::class.java, File::class.java)
+            writeMethod.invoke(null, srcImage, "png", coverFile)
         }
-        ImageIO.write(srcImage, "png", coverFile)
 
         val project = sampleProjectEntity("proj_pub", "发行包加固")
         val episode = sampleEpisodeEntity("ep_pub", project.id, 1, "高能首集")
@@ -443,10 +443,13 @@ class Wave7ProExportersTest {
         // 1. Verify cover was center-cropped from 160x90 (16:9) to 3:4 -> 67x90
         val adaptedCover = File(result.packageDir, "cover/cover_16x9.png")
         assertTrue(adaptedCover.exists())
-        val croppedImg = ImageIO.read(adaptedCover)
+        val imageIoCls = Class.forName("javax.imageio.ImageIO")
+        val croppedImg = imageIoCls.getMethod("read", File::class.java).invoke(null, adaptedCover)
         assertNotNull(croppedImg)
-        assertEquals(67, croppedImg.width)
-        assertEquals(90, croppedImg.height)
+        val croppedW = croppedImg!!.javaClass.getMethod("getWidth").invoke(croppedImg) as Int
+        val croppedH = croppedImg.javaClass.getMethod("getHeight").invoke(croppedImg) as Int
+        assertEquals(67, croppedW)
+        assertEquals(90, croppedH)
 
         // 2. Verify videoFile was NOT duplicated into packageDir/video/ when createZip = true
         val duplicatedVideo = File(result.packageDir, "video/master_1080p.mp4")

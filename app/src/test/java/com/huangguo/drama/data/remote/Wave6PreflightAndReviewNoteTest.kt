@@ -39,13 +39,13 @@ class Wave6PreflightAndReviewNoteTest {
     )
 
     private fun readyImageConfig() = ImageModelConfig(
-        providerType = ImageProviderType.SEEDREAM,
+        providerType = ImageProviderType.OPENAI_COMPAT,
         baseUrl = "https://api.example.com/v1",
         apiKey = "sk-image-ready"
     )
 
     private fun readyTtsConfig() = TtsModelConfig(
-        providerType = TtsProviderType.OPENAI_TTS,
+        providerType = TtsProviderType.OPENAI_COMPAT_TTS,
         baseUrl = "https://api.example.com/v1",
         apiKey = "sk-tts-ready"
     )
