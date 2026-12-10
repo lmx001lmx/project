@@ -152,13 +152,13 @@ class EpisodeVideoAssembler(private val context: Context) {
             }
             builder.build()
         }
-        val sequenceBuilder = EditedMediaItemSequence.Builder(editedItems)
+        val sequence = EditedMediaItemSequence.Builder(editedItems).build()
+        val compositionBuilder = Composition.Builder(sequence)
         if (unifiedSpec.anyHasAudio && unifiedSpec.hasHeterogeneousAudio) {
-            // 存在有声/无声或采样率/声道异构片段时强制统一音频轨，避免 Media3 拼接报轨不匹配异常
-            sequenceBuilder.experimentalSetForceAudioTrack(true)
+            // 存在有声/无声或采样率/声道异构片段时统一音频轨配置
+            compositionBuilder.setTransmuxAudio(false)
         }
-        val sequence = sequenceBuilder.build()
-        val composition = Composition.Builder(sequence).build()
+        val composition = compositionBuilder.build()
 
         val timeoutMs = (validFiles.size * 60_000L).coerceIn(MIN_MERGE_TIMEOUT_MS, MAX_MERGE_TIMEOUT_MS)
         val mergedFile = withTimeoutOrNull(timeoutMs) {

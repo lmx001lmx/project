@@ -5866,7 +5866,7 @@ class DramaRepository(
             characters.filter { it.id in shotCharIds }.forEach { ch ->
                 ch.name.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
             }
-            shot.dialogueSpeaker.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            shot.dialogue.substringBefore("：", "").substringBefore(":", "").trim().takeIf { it.length in 1..12 && !it.contains(" ") }?.let { add(it) }
             resolvedScene?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSceneName ->
                 add(rawSceneName)
                 val strippedSceneName = rawSceneName

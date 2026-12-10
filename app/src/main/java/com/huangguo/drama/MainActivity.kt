@@ -1010,7 +1010,7 @@ fun HuangguoRootApp(
                         onReorderShot = { epId, shotId, moveUp ->
                             val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
                             repository.reorderShot(epId, shotId, moveUp).also { res ->
-                                if (res.isSuccess && beforeShots.isNotEmpty()) {
+                                if (res && beforeShots.isNotEmpty()) {
                                     val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
                                     if (beforeShots != afterShots) {
                                         undoRedoManager.recordEdit(
