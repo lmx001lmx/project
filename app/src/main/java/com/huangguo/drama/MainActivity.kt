@@ -118,7 +118,6 @@ import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.work.QueueWaitingReasonResolver
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
