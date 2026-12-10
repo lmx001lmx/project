@@ -164,12 +164,17 @@ class Wave4StudioWiringTest {
             HuangguoTheme {
                 if (visible) {
                     ProjectStyleTemplateDialog(
+                        templates = listOf(
+                            "tpl_ancient" to "冷月古装电影感",
+                            "tpl_cyber" to "赛博雨夜高对比"
+                        ),
+                        currentProjectTitle = "测试项目",
                         onDismiss = {
                             dismissed = true
                             visible = false
                         },
-                        onSelectTemplate = { template ->
-                            selectedTemplate = template
+                        onApplyTemplate = { id, name ->
+                            selectedTemplate = id to name
                             visible = false
                         }
                     )
@@ -179,7 +184,7 @@ class Wave4StudioWiringTest {
 
         // 弹窗展开后至少渲染一个可选模板，点击首个模板卡片并确认触发选择回调
         composeRule.waitForIdle()
-        val candidateLabels = listOf("电影质感", "古风", "国漫", "赛博", "悬疑", "写实")
+        val candidateLabels = listOf("冷月古装电影感", "赛博雨夜高对比")
         val matchedLabel = candidateLabels.firstOrNull { label ->
             composeRule.onAllNodesWithText(label, substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
