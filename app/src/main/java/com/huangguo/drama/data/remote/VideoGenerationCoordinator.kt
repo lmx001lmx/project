@@ -21,16 +21,15 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -43,6 +42,17 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
+import kotlin.random.Random
+
+data class ShotPromptContext(
+    val effectiveProject: DramaProject? = null,
+    val continuityDirectives: String = "",
+    val turnaroundCharacterIds: Set<String> = emptySet(),
+    val customNegativePrompt: String = "",
+    val moodboardUrl: String = ""
+)
+
+class BudgetExceededException(message: String) : IllegalStateException(message)
 
 class VideoGenerationCoordinator(
     private val dao: DramaDao,
@@ -54,14 +64,111 @@ class VideoGenerationCoordinator(
     private val circuitBreaker: ProviderCircuitBreaker = ProviderCircuitBreaker.shared
 ) {
 
+    var shotPromptContextProvider: (suspend (projectId: String, shot: StoryboardShot, characters: List<CharacterAsset>, scene: SceneAsset?) -> ShotPromptContext)? = null
+    var shotBudgetGuard: (suspend (projectId: String, providerType: VideoProviderType, durationSeconds: Int) -> Unit)? = null
+
+    internal var retryDelayAction: suspend (Long) -> Unit = { delay(it) }
+    internal var retryJitterProvider: (Long) -> Long = { baseDelayMs ->
+        val maxJitterMs = (baseDelayMs * RATE_LIMIT_JITTER_RATIO)
+            .toLong()
+            .coerceIn(MIN_RATE_LIMIT_JITTER_MS, MAX_RATE_LIMIT_JITTER_MS)
+        Random.nextLong(0L, maxJitterMs + 1L)
+    }
+
     private class VideoQualityException(
         val reportReason: String
     ) : IOException("下载视频质检失败：$reportReason")
-    @Volatile
-    private var maxConcurrencyLimit: Int = DEFAULT_MAX_CONCURRENCY
 
-    @Volatile
-    private var concurrencyGate: Semaphore = Semaphore(DEFAULT_MAX_CONCURRENCY)
+    private class ImageHostConfigCache {
+        var loaded: Boolean = false
+        var config: ImageHostConfig? = null
+    }
+
+    private data class ResolvedFrameUrls(
+        val shot: StoryboardShot,
+        val firstFrameUrl: String,
+        val lastFrameUrl: String
+    )
+
+    private class DynamicConcurrencyGate(initialLimit: Int) {
+        private val lock = Any()
+        private var limit: Int = initialLimit
+        private var activeCount: Int = 0
+        private val waiters = ArrayDeque<CompletableDeferred<Unit>>()
+
+        fun getLimit(): Int = synchronized(lock) { limit }
+
+        fun getActiveCount(): Int = synchronized(lock) { activeCount }
+
+        fun setLimit(newLimit: Int) {
+            val toComplete = mutableListOf<CompletableDeferred<Unit>>()
+            synchronized(lock) {
+                limit = newLimit
+                while (activeCount < limit && waiters.isNotEmpty()) {
+                    val waiter = waiters.removeFirst()
+                    if (waiter.isActive) {
+                        activeCount++
+                        toComplete.add(waiter)
+                    }
+                }
+            }
+            toComplete.forEach { it.complete(Unit) }
+        }
+
+        suspend fun <T> withPermit(block: suspend () -> T): T {
+            acquire()
+            return try {
+                block()
+            } finally {
+                release()
+            }
+        }
+
+        private suspend fun acquire() {
+            val waiter: CompletableDeferred<Unit> = synchronized(lock) {
+                if (activeCount < limit && waiters.isEmpty()) {
+                    activeCount++
+                    return
+                }
+                CompletableDeferred<Unit>().also { waiters.addLast(it) }
+            }
+            try {
+                waiter.await()
+            } catch (ce: CancellationException) {
+                val wasGranted = synchronized(lock) {
+                    if (waiters.remove(waiter)) {
+                        false
+                    } else {
+                        true
+                    }
+                }
+                if (wasGranted) {
+                    release()
+                }
+                throw ce
+            }
+        }
+
+        private fun release() {
+            var nextToComplete: CompletableDeferred<Unit>? = null
+            synchronized(lock) {
+                if (activeCount > 0) {
+                    activeCount--
+                }
+                while (activeCount < limit && waiters.isNotEmpty()) {
+                    val candidate = waiters.removeFirst()
+                    if (candidate.isActive) {
+                        activeCount++
+                        nextToComplete = candidate
+                        break
+                    }
+                }
+            }
+            nextToComplete?.complete(Unit)
+        }
+    }
+
+    private val concurrencyGate = DynamicConcurrencyGate(DEFAULT_MAX_CONCURRENCY)
 
     private val downloadClient: OkHttpClient by lazy {
         httpClient.newBuilder()
@@ -75,13 +182,12 @@ class VideoGenerationCoordinator(
 
     fun setMaxConcurrency(limit: Int) {
         val clamped = limit.coerceIn(MIN_MAX_CONCURRENCY, MAX_MAX_CONCURRENCY)
-        if (clamped != maxConcurrencyLimit) {
-            maxConcurrencyLimit = clamped
-            concurrencyGate = Semaphore(clamped)
-        }
+        concurrencyGate.setLimit(clamped)
     }
 
-    fun getMaxConcurrency(): Int = maxConcurrencyLimit
+    fun getMaxConcurrency(): Int = concurrencyGate.getLimit()
+
+    internal fun activeConcurrencyCount(): Int = concurrencyGate.getActiveCount()
 
     fun composeConsistencyPrompt(
         project: DramaProject,
@@ -121,20 +227,29 @@ class VideoGenerationCoordinator(
             return Result.failure(IllegalStateException(errMsg))
         }
 
-        val referenceImageUrls = collectReferenceImageUrls(shot, characters, scene)
-        val firstFrame = shot.firstFrameUrl.ifBlank {
-            referenceImageUrls.firstOrNull()
-                ?: characters.firstOrNull { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }?.referenceImageUrl
-                ?: scene?.referenceImageUrl.orEmpty()
+        val promptContext = shotPromptContextProvider?.let { provider ->
+            try {
+                provider(project.id, shot, characters, scene)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
         }
-        val shotForPrompt = if (firstFrame != shot.firstFrameUrl) {
-            shot.copy(firstFrameUrl = firstFrame)
+        val hostConfigCache = ImageHostConfigCache()
+        val baseReferenceImageUrls = collectReferenceImageUrls(shot, characters, scene, hostConfigCache)
+        val moodboardUrl = promptContext?.moodboardUrl?.trim().orEmpty()
+        val referenceImageUrls = if (
+            moodboardUrl.isNotEmpty() &&
+            isHttpUrl(moodboardUrl) &&
+            moodboardUrl !in baseReferenceImageUrls
+        ) {
+            (baseReferenceImageUrls + moodboardUrl).take(MAX_REFERENCE_IMAGES)
         } else {
-            shot
+            baseReferenceImageUrls
         }
 
-        val gate = concurrencyGate
-        return gate.withPermit {
+        return concurrencyGate.withPermit {
             val preRoutedFallback = if (
                 enableFailover &&
                 primaryConfig.providerType != VideoProviderType.LOCAL_DEMO &&
@@ -160,22 +275,59 @@ class VideoGenerationCoordinator(
                 )
             }
 
+            val resolvedFrames = if (activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
+                prepareRemoteFrameUrls(
+                    shot = shot,
+                    providerName = activeConfig.providerType.displayName,
+                    hostConfigCache = hostConfigCache
+                )
+            } else {
+                ResolvedFrameUrls(
+                    shot = shot,
+                    firstFrameUrl = shot.firstFrameUrl.trim(),
+                    lastFrameUrl = shot.lastFrameUrl.trim()
+                )
+            }
+            val effectiveShot = resolvedFrames.shot
+            val firstFrame = resolvedFrames.firstFrameUrl
+            val lastFrame = resolvedFrames.lastFrameUrl
+            val shotForPrompt = effectiveShot.copy(
+                firstFrameUrl = firstFrame,
+                lastFrameUrl = lastFrame
+            )
+
             try {
                 val done = executeWithConfig(
                     project = project,
-                    shot = shot,
+                    shot = effectiveShot,
                     shotForPrompt = shotForPrompt,
                     characters = characters,
                     scene = scene,
                     firstFrame = firstFrame,
+                    lastFrame = lastFrame,
                     referenceImageUrls = referenceImageUrls,
                     config = activeConfig,
                     forceNewSubmit = activeForceNewSubmit,
-                    submissionAction = activeSubmissionAction
+                    submissionAction = activeSubmissionAction,
+                    promptContext = promptContext
                 )
                 Result.success(done)
             } catch (e: CancellationException) {
+                circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
                 throw e
+            } catch (e: BudgetExceededException) {
+                circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
+                val msg = e.message ?: "已超出项目预算上限，停止提交云端视频任务"
+                val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
+                val failed = latestShot.copy(
+                    status = ShotStatus.FAILED,
+                    progressPercent = 0,
+                    errorMessage = msg,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertShot(failed.toEntity())
+                logEvent(activeConfig.providerType.displayName, shotId, "BUDGET_GUARD", 0, false, msg)
+                Result.failure(e)
             } catch (primaryError: Exception) {
                 val httpCode = (primaryError as? AdapterException)?.httpCode ?: 0
                 val raw = (primaryError as? AdapterException)?.rawBody.orEmpty()
@@ -210,7 +362,7 @@ class VideoGenerationCoordinator(
                         message = "主引擎 ${activeConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
                     )
                     return@withPermit try {
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val fallbackDone = executeWithConfig(
                             project = project,
                             shot = latestShot,
@@ -218,20 +370,23 @@ class VideoGenerationCoordinator(
                             characters = characters,
                             scene = scene,
                             firstFrame = firstFrame,
+                            lastFrame = lastFrame,
                             referenceImageUrls = referenceImageUrls,
                             config = fallbackConfig,
                             forceNewSubmit = true,
-                            submissionAction = "FAILOVER_SUBMIT"
+                            submissionAction = "FAILOVER_SUBMIT",
+                            promptContext = promptContext
                         )
                         Result.success(fallbackDone)
                     } catch (ce: CancellationException) {
+                        circuitBreaker.releaseHalfOpenProbe(fallbackConfig.providerType.id)
                         throw ce
                     } catch (fallbackError: Exception) {
                         val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
                         val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
                         val fbMsg = fallbackError.message ?: "备用引擎视频生成异常"
                         recordFatalCircuitFailureIfNeeded(fallbackConfig, fallbackError)
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val failed = latestShot.copy(
                             status = ShotStatus.FAILED,
                             progressPercent = 0,
@@ -254,7 +409,7 @@ class VideoGenerationCoordinator(
                         message = "无可用备用引擎，同引擎重新生成一次：${primaryError.reportReason}"
                     )
                     return@withPermit try {
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val retryDone = executeWithConfig(
                             project = project,
                             shot = latestShot,
@@ -262,20 +417,23 @@ class VideoGenerationCoordinator(
                             characters = characters,
                             scene = scene,
                             firstFrame = firstFrame,
+                            lastFrame = lastFrame,
                             referenceImageUrls = referenceImageUrls,
                             config = activeConfig,
                             forceNewSubmit = true,
-                            submissionAction = "QUALITY_RETRY_SUBMIT"
+                            submissionAction = "QUALITY_RETRY_SUBMIT",
+                            promptContext = promptContext
                         )
                         Result.success(retryDone)
                     } catch (ce: CancellationException) {
+                        circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
                         throw ce
                     } catch (retryError: Exception) {
                         val retryHttpCode = (retryError as? AdapterException)?.httpCode ?: 0
                         val retryRaw = (retryError as? AdapterException)?.rawBody.orEmpty()
                         val retryMsg = retryError.message ?: "同引擎质检重试失败"
                         recordFatalCircuitFailureIfNeeded(activeConfig, retryError)
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val failed = latestShot.copy(
                             status = ShotStatus.FAILED,
                             progressPercent = 0,
@@ -288,7 +446,7 @@ class VideoGenerationCoordinator(
                     }
                 }
 
-                val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                 val failed = latestShot.copy(
                     status = ShotStatus.FAILED,
                     progressPercent = 0,
@@ -305,58 +463,170 @@ class VideoGenerationCoordinator(
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset?
+    ): List<String> = collectReferenceImageUrls(shot, characters, scene, ImageHostConfigCache())
+
+    private suspend fun collectReferenceImageUrls(
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset?,
+        hostConfigCache: ImageHostConfigCache
     ): List<String> {
         val collected = LinkedHashSet<String>()
-        var cachedHostConfig: ImageHostConfig? = null
-        var hostConfigLoaded = false
-
-        suspend fun resolvePublicUrl(rawCandidate: String): String? {
-            val trimmed = rawCandidate.trim()
-            if (trimmed.isBlank()) return null
-            if (isHttpUrl(trimmed)) return trimmed
-            val uploader = imageHostUploader ?: return null
-            val localFile = resolveExistingLocalFile(trimmed) ?: return null
-            if (!hostConfigLoaded) {
-                cachedHostConfig = try {
-                    configStore.getImageHostConfig()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    null
-                }
-                hostConfigLoaded = true
-            }
-            val hostCfg = cachedHostConfig ?: return null
-            if (!isImageHostReady(hostCfg)) return null
-            return try {
-                val uploaded = uploader.uploadImage(hostCfg, localFile).trim()
-                uploaded.takeIf { isHttpUrl(it) }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                null
-            }
-        }
 
         val charById = characters.associateBy { it.id }
         val shotCharacters = shot.characterIds.distinct().mapNotNull { charById[it] }
         for (character in shotCharacters) {
             if (collected.size >= MAX_REFERENCE_IMAGES) break
-            val resolved = resolvePublicUrl(character.referenceImageUrl)
+            val resolved = resolvePublicUrl(character.referenceImageUrl, hostConfigCache)
             if (!resolved.isNullOrBlank()) {
                 collected.add(resolved)
             }
         }
 
         if (collected.size < MAX_REFERENCE_IMAGES && scene != null) {
-            val sceneUrl = resolvePublicUrl(scene.referenceImageUrl)
-                ?: resolvePublicUrl(scene.localImagePath)
+            val sceneUrl = resolvePublicUrl(scene.referenceImageUrl, hostConfigCache)
+                ?: resolvePublicUrl(scene.localImagePath, hostConfigCache)
             if (!sceneUrl.isNullOrBlank()) {
                 collected.add(sceneUrl)
             }
         }
 
         return collected.take(MAX_REFERENCE_IMAGES)
+    }
+
+    private suspend fun resolvePublicUrl(
+        rawCandidate: String,
+        hostConfigCache: ImageHostConfigCache
+    ): String? {
+        val trimmed = rawCandidate.trim()
+        if (trimmed.isBlank()) return null
+        if (isHttpUrl(trimmed)) return trimmed
+        val uploader = imageHostUploader ?: return null
+        val localFile = resolveExistingLocalFile(trimmed) ?: return null
+        if (!hostConfigCache.loaded) {
+            hostConfigCache.config = try {
+                configStore.getImageHostConfig()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+            hostConfigCache.loaded = true
+        }
+        val hostCfg = hostConfigCache.config ?: return null
+        if (!isImageHostReady(hostCfg)) return null
+        return try {
+            val uploaded = uploader.uploadImage(hostCfg, localFile).trim()
+            uploaded.takeIf { isHttpUrl(it) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun prepareRemoteFrameUrls(
+        shot: StoryboardShot,
+        providerName: String,
+        hostConfigCache: ImageHostConfigCache
+    ): ResolvedFrameUrls {
+        val rawFirst = shot.firstFrameUrl.trim()
+        val rawKeyframe = shot.keyframeLocalPath.trim()
+        val rawLast = shot.lastFrameUrl.trim()
+
+        var uploadedFirstFrameUrl: String? = null
+        val resolvedFirstFrame = when {
+            rawFirst.isNotBlank() && isHttpUrl(rawFirst) -> rawFirst
+            rawFirst.isNotBlank() -> {
+                val uploaded = resolvePublicUrl(rawFirst, hostConfigCache)
+                    ?: if (rawKeyframe.isNotBlank() && rawKeyframe != rawFirst) {
+                        resolvePublicUrl(rawKeyframe, hostConfigCache)
+                    } else {
+                        null
+                    }
+                if (!uploaded.isNullOrBlank()) {
+                    uploadedFirstFrameUrl = uploaded
+                    uploaded
+                } else {
+                    logEvent(
+                        providerName = providerName,
+                        shotId = shot.id,
+                        action = "FRAME_UPLOAD",
+                        httpCode = 0,
+                        success = false,
+                        message = "本地首帧无法自动上传至公网图床，已置空避免透传本地路径"
+                    )
+                    ""
+                }
+            }
+            rawKeyframe.isNotBlank() -> {
+                val uploaded = resolvePublicUrl(rawKeyframe, hostConfigCache)
+                if (!uploaded.isNullOrBlank()) {
+                    uploadedFirstFrameUrl = uploaded
+                    uploaded
+                } else {
+                    logEvent(
+                        providerName = providerName,
+                        shotId = shot.id,
+                        action = "FRAME_UPLOAD",
+                        httpCode = 0,
+                        success = false,
+                        message = "本地关键帧无法自动上传至公网图床，已置空避免透传本地路径"
+                    )
+                    ""
+                }
+            }
+            else -> ""
+        }
+
+        var uploadedLastFrameUrl: String? = null
+        val resolvedLastFrame = when {
+            rawLast.isNotBlank() && isHttpUrl(rawLast) -> rawLast
+            rawLast.isNotBlank() -> {
+                val uploaded = resolvePublicUrl(rawLast, hostConfigCache)
+                if (!uploaded.isNullOrBlank()) {
+                    uploadedLastFrameUrl = uploaded
+                    uploaded
+                } else {
+                    logEvent(
+                        providerName = providerName,
+                        shotId = shot.id,
+                        action = "FRAME_UPLOAD",
+                        httpCode = 0,
+                        success = false,
+                        message = "本地尾帧无法自动上传至公网图床，已置空避免透传本地路径"
+                    )
+                    ""
+                }
+            }
+            else -> ""
+        }
+
+        val updatedShot = if (uploadedFirstFrameUrl != null || uploadedLastFrameUrl != null) {
+            val persisted = shot.copy(
+                firstFrameUrl = uploadedFirstFrameUrl ?: shot.firstFrameUrl,
+                lastFrameUrl = uploadedLastFrameUrl ?: shot.lastFrameUrl,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertShot(persisted.toEntity())
+            logEvent(
+                providerName = providerName,
+                shotId = shot.id,
+                action = "FRAME_UPLOAD",
+                httpCode = 200,
+                success = true,
+                message = "已自动上传本地首尾帧至公网图床并回写分镜"
+            )
+            persisted
+        } else {
+            shot
+        }
+
+        return ResolvedFrameUrls(
+            shot = updatedShot,
+            firstFrameUrl = resolvedFirstFrame,
+            lastFrameUrl = resolvedLastFrame
+        )
     }
 
     private fun isHttpUrl(url: String): Boolean =
@@ -397,6 +667,7 @@ class VideoGenerationCoordinator(
     }
 
     private fun recordFatalCircuitFailureIfNeeded(config: VideoModelConfig, error: Throwable) {
+        if (error is BudgetExceededException) return
         if (config.providerType == VideoProviderType.LOCAL_DEMO) return
         val httpCode = (error as? AdapterException)?.httpCode
         val errorMsg = error.message.orEmpty()
@@ -405,6 +676,8 @@ class VideoGenerationCoordinator(
                 providerId = config.providerType.id,
                 reason = errorMsg.ifBlank { error.javaClass.simpleName }
             )
+        } else {
+            circuitBreaker.releaseHalfOpenProbe(config.providerType.id)
         }
     }
 
@@ -415,33 +688,49 @@ class VideoGenerationCoordinator(
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
         firstFrame: String,
+        lastFrame: String,
         referenceImageUrls: List<String>,
         config: VideoModelConfig,
         forceNewSubmit: Boolean,
-        submissionAction: String = "SUBMIT"
+        submissionAction: String = "SUBMIT",
+        promptContext: ShotPromptContext? = null
     ): StoryboardShot {
         val shotId = shot.id
         val adapter = adapterRegistry.get(config.providerType)
-        val compiledPrompt = composeConsistencyPrompt(
-            project = project,
+        val effectiveProject = promptContext?.effectiveProject ?: project
+        val compiled = PromptCompiler.compileShotPrompt(
+            providerType = config.providerType,
+            project = effectiveProject,
             shot = shotForPrompt,
             characters = characters,
             scene = scene,
-            providerType = config.providerType
+            customNegativePrompt = promptContext?.customNegativePrompt.orEmpty(),
+            turnaroundCharacterIds = promptContext?.turnaroundCharacterIds.orEmpty(),
+            continuityDirectives = promptContext?.continuityDirectives.orEmpty()
         )
+        val safeFirstFrame = if (config.providerType == VideoProviderType.LOCAL_DEMO) {
+            firstFrame
+        } else {
+            firstFrame.takeIf { isHttpUrl(it) }.orEmpty()
+        }
+        val safeLastFrame = if (config.providerType == VideoProviderType.LOCAL_DEMO) {
+            lastFrame
+        } else {
+            lastFrame.takeIf { isHttpUrl(it) }.orEmpty()
+        }
         val request = VideoGenerationRequest(
             shotId = shot.id,
-            prompt = compiledPrompt,
-            negativePrompt = PromptCompiler.compileNegativePrompt(project),
-            aspectRatio = project.aspectRatio,
+            prompt = compiled.prompt,
+            negativePrompt = compiled.negativePrompt,
+            aspectRatio = effectiveProject.aspectRatio,
             durationSeconds = shot.durationSeconds,
             resolution = config.defaultResolution,
-            firstFrameUrl = firstFrame,
-            lastFrameUrl = shot.lastFrameUrl,
+            firstFrameUrl = safeFirstFrame,
+            lastFrameUrl = safeLastFrame,
             dialogueOverlay = shot.dialogue,
             shotLabel = "镜${shot.shotIndex} · ${shot.scale.label} · ${shot.cameraMovement.label}",
-            accentColor = project.coverColorStart,
-            secondaryColor = project.coverColorEnd,
+            accentColor = effectiveProject.coverColorStart,
+            secondaryColor = effectiveProject.coverColorEnd,
             generateAudio = config.providerType == VideoProviderType.SEEDANCE && shot.localAudioPath.isBlank(),
             referenceImageUrls = referenceImageUrls,
             keyframeLocalPath = shot.keyframeLocalPath,
@@ -480,6 +769,11 @@ class VideoGenerationCoordinator(
                     pollEndpointHint = shot.remotePollEndpoint
                 )
             } else {
+                shotBudgetGuard?.invoke(
+                    project.id,
+                    config.providerType,
+                    shot.durationSeconds.coerceAtLeast(1)
+                )
                 val sub = executeWithRateLimitRetry(
                     providerName = config.providerType.displayName,
                     shotId = shotId,
@@ -762,8 +1056,8 @@ class VideoGenerationCoordinator(
                 action = action,
                 httpCode = httpCode,
                 success = success,
-                message = message,
-                rawSnippet = rawSnippet.take(500)
+                message = SecretRedactor.redact(message),
+                rawSnippet = SecretRedactor.redact(rawSnippet).take(500)
             ).toEntity()
         )
     }
@@ -814,7 +1108,7 @@ class VideoGenerationCoordinator(
             outcome = outcome,
             httpCode = httpCode,
             taskId = taskId,
-            errorMessage = errorMessage.take(240),
+            errorMessage = SecretRedactor.redact(errorMessage).take(240),
             costBasis = if (succeeded) "provider_rate_estimate" else "rejected_before_task_acceptance"
         )
         try {
@@ -842,7 +1136,7 @@ class VideoGenerationCoordinator(
             msg.contains("too many requests")
     }
 
-    private suspend fun <T> executeWithRateLimitRetry(
+    internal suspend fun <T> executeWithRateLimitRetry(
         providerName: String,
         shotId: String,
         action: String,
@@ -862,21 +1156,34 @@ class VideoGenerationCoordinator(
                 return value
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (be: BudgetExceededException) {
+                throw be
             } catch (err: Exception) {
                 onAttemptFailure(attempt, err)
                 if (retryCount >= maxRetries || !isRateLimitOrTransientOverload(err)) {
                     throw err
                 }
                 retryCount++
+                val retryAfterMs = (err as? AdapterException)?.retryAfterMs
+                val baseDelayMs = if (retryAfterMs != null && retryAfterMs > 0L) {
+                    retryAfterMs.coerceIn(
+                        HttpAdapterSupport.MIN_RETRY_AFTER_MS,
+                        HttpAdapterSupport.MAX_RETRY_AFTER_MS
+                    )
+                } else {
+                    backoffMs
+                }
+                val jitterMs = retryJitterProvider(baseDelayMs).coerceAtLeast(0L)
+                val waitMs = baseDelayMs + jitterMs
                 logEvent(
                     providerName = providerName,
                     shotId = shotId,
                     action = "RETRY_$action",
                     httpCode = (err as? AdapterException)?.httpCode ?: 429,
                     success = false,
-                    message = "触发限流/过载退避重试(第${retryCount}/${maxRetries}次，等待${backoffMs}ms): ${err.message?.take(120).orEmpty()}"
+                    message = "触发限流/过载退避重试(第${retryCount}/${maxRetries}次，等待${waitMs}ms): ${err.message?.take(120).orEmpty()}"
                 )
-                delay(backoffMs)
+                retryDelayAction(waitMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(RATE_LIMIT_MAX_DELAY_MS)
             }
         }
@@ -890,5 +1197,8 @@ class VideoGenerationCoordinator(
         private const val RATE_LIMIT_MAX_RETRIES = 2
         private const val RATE_LIMIT_INITIAL_DELAY_MS = 1_000L
         private const val RATE_LIMIT_MAX_DELAY_MS = 4_000L
+        private const val RATE_LIMIT_JITTER_RATIO = 0.25
+        private const val MIN_RATE_LIMIT_JITTER_MS = 50L
+        private const val MAX_RATE_LIMIT_JITTER_MS = 1_000L
     }
 }

@@ -32,7 +32,8 @@ class MiniMaxHailuoAdapter(
     ): VideoTaskSubmission {
         val root = rootUrl(config.baseUrl)
         val endpoint = "$root/v1/video_generation"
-        val resolution = if (config.defaultResolution.contains("1080", true)) "1080P" else "768P"
+        val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
+        val resolution = if (resolvedResolution.contains("1080", true)) "1080P" else "768P"
 
         val resolvedAspectRatio = request.aspectRatio.ifBlank { "16:9" }
         val body = buildJsonObject {

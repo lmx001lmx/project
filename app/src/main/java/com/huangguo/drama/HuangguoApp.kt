@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.memory.MemoryCache
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -41,7 +44,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class HuangguoApp : Application() {
+class HuangguoApp : Application(), ImageLoaderFactory {
 
     private val appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Uncaught exception in appScope", throwable)
@@ -57,6 +60,17 @@ class HuangguoApp : Application() {
 
     internal fun getRepositoryOrNull(): DramaRepository? =
         if (::repository.isInitialized) repository else null
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(COIL_MEMORY_CACHE_PERCENT)
+                    .build()
+            }
+            .allowRgb565(true)
+            .build()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -175,7 +189,8 @@ class HuangguoApp : Application() {
 
         override fun uncaughtException(thread: Thread, throwable: Throwable) {
             runCatching {
-                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+                val nowMs = System.currentTimeMillis()
+                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date(nowMs))
                 val report = buildString {
                     appendLine("Time: $timestamp")
                     appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
@@ -183,10 +198,11 @@ class HuangguoApp : Application() {
                     appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
                     appendLine(throwable.stackTraceToString())
                 }
-                if (!appFilesDir.exists()) {
-                    appFilesDir.mkdirs()
-                }
-                File(appFilesDir, CRASH_LOG_FILE_NAME).writeText(report, Charsets.UTF_8)
+                writeSanitizedCrashLog(
+                    appFilesDir = appFilesDir,
+                    rawReport = report,
+                    nowMs = nowMs
+                )
             }
             defaultHandler?.uncaughtException(thread, throwable)
         }
@@ -195,10 +211,68 @@ class HuangguoApp : Application() {
     companion object {
         private const val TAG = "HuangguoApp"
         internal const val CRASH_LOG_FILE_NAME = "last_crash.log"
+        internal const val CRASH_LOGS_DIR_NAME = "crash_logs"
+        internal const val MAX_ROLLING_CRASH_LOGS = 5
+        internal const val COIL_MEMORY_CACHE_PERCENT = 0.18
+        private const val REDACTED_PLACEHOLDER = "***REDACTED***"
+
+        private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}""")
+        private val SK_KEY_REGEX = Regex("""\bsk-[A-Za-z0-9_-]{6,}""")
+        private val JSON_SECRET_REGEX = Regex(
+            """(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|signature|authorization)"\s*:\s*")([^"\r\n]+)(")"""
+        )
+        private val KV_SECRET_REGEX = Regex(
+            """(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|signature)(\s*[:=]\s*)([^\s,&;'"\r\n]+)"""
+        )
+        private val CRASH_LOG_NAME_REGEX = Regex("""^crash_(\d+)\.log$""")
 
         @Volatile
         lateinit var instance: HuangguoApp
             private set
+
+        internal fun sanitizeCrashLog(raw: String): String {
+            if (raw.isEmpty()) return raw
+            return raw
+                .let { BEARER_TOKEN_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
+                .let { SK_KEY_REGEX.replace(it, "sk-$REDACTED_PLACEHOLDER") }
+                .let { JSON_SECRET_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER$3") }
+                .let { KV_SECRET_REGEX.replace(it, "$1$2$REDACTED_PLACEHOLDER") }
+        }
+
+        internal fun writeSanitizedCrashLog(
+            appFilesDir: File,
+            rawReport: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): File {
+            val sanitized = sanitizeCrashLog(rawReport)
+            if (!appFilesDir.exists()) {
+                appFilesDir.mkdirs()
+            }
+            val crashLogsDir = File(appFilesDir, CRASH_LOGS_DIR_NAME)
+            if (!crashLogsDir.exists()) {
+                crashLogsDir.mkdirs()
+            }
+            val rollingFile = File(crashLogsDir, "crash_${nowMs}.log")
+            rollingFile.writeText(sanitized, Charsets.UTF_8)
+
+            // 兼容保留根目录下 last_crash.log
+            File(appFilesDir, CRASH_LOG_FILE_NAME).writeText(sanitized, Charsets.UTF_8)
+
+            // 滚动仅保留最近 5 份 crash_<ts>.log
+            val logFiles = crashLogsDir.listFiles { file ->
+                file.isFile && CRASH_LOG_NAME_REGEX.matches(file.name)
+            }?.sortedWith(
+                compareByDescending<File> { file ->
+                    CRASH_LOG_NAME_REGEX.matchEntire(file.name)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                        ?: file.lastModified()
+                }.thenByDescending { it.lastModified() }
+            ).orEmpty()
+
+            logFiles.drop(MAX_ROLLING_CRASH_LOGS).forEach { staleFile ->
+                runCatching { staleFile.delete() }
+            }
+            return rollingFile
+        }
 
         fun readLastCrashLog(context: Context): String {
             return runCatching {

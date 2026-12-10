@@ -1,7 +1,9 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.data.local.EpisodeEntity
+import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
@@ -85,7 +87,9 @@ class ProductionPreflightChecker(
         probeRemote: Boolean = true,
         project: DramaProject? = null,
         episodes: List<EpisodeEntity> = emptyList(),
-        continuityWarnings: List<Pair<String, String>> = emptyList()
+        continuityWarnings: List<Pair<String, String>> = emptyList(),
+        shots: List<StoryboardShot> = emptyList(),
+        circuitBreakerHealths: List<ProviderHealthStatus> = emptyList()
     ): PreflightReport {
         val llmItem = checkLlmStage(llmConfig, probeRemote)
         val imageItem = checkImageStage(imageConfig, probeRemote)
@@ -112,7 +116,13 @@ class ProductionPreflightChecker(
         } else {
             emptyList()
         }
-        val items = baseItems + longFormItems + continuityItems
+        val promptSafetyItems = if (shots.isNotEmpty()) {
+            checkPromptSafetyReadiness(shots)
+        } else {
+            emptyList()
+        }
+        val circuitBreakerItems = buildCircuitBreakerPreflightItems(circuitBreakerHealths)
+        val items = baseItems + longFormItems + continuityItems + promptSafetyItems + circuitBreakerItems
 
         val overallScore = computeOverallScore(
             llmItem = llmItem,
@@ -120,13 +130,19 @@ class ProductionPreflightChecker(
             videoItem = videoItem,
             ttsItem = ttsItem,
             imageHostItem = imageHostItem,
-            lipSyncItem = lipSyncItem
+            lipSyncItem = lipSyncItem,
+            promptSafetyItems = promptSafetyItems,
+            circuitBreakerItems = circuitBreakerItems
         )
 
+        val hasPromptSafetyError = promptSafetyItems.any {
+            it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR
+        }
         val readyForCloudProduction =
             videoConfig.providerType != VideoProviderType.LOCAL_DEMO &&
                 videoItem.status != PreflightStatus.ERROR &&
-                imageHostItem.status != PreflightStatus.ERROR
+                imageHostItem.status != PreflightStatus.ERROR &&
+                !hasPromptSafetyError
 
         val summary = buildSummary(
             items = items,
@@ -326,6 +342,77 @@ class ProductionPreflightChecker(
                 actionHint = "请在「连续性账本」核对跨集服化道、伤势或道具状态，或在镜头 Prompt 中补充连续性约束指令"
             )
         }
+    }
+
+    /**
+     * 方案 O：对单集分镜提示词执行云端过审安全预检（血腥暴力、敏感合规、受限名人/IP 与超长截断）。
+     */
+    fun checkPromptSafetyReadiness(
+        shots: List<StoryboardShot>,
+        maxPromptLength: Int = 800
+    ): List<PreflightCheckItem> {
+        if (shots.isEmpty()) return emptyList()
+        val summary = PromptSafetyLintChecker.lintEpisodeShots(
+            shots = shots,
+            maxPromptLength = maxPromptLength
+        )
+        if (summary.riskyShotCount == 0) {
+            return listOf(
+                PreflightCheckItem(
+                    stage = STAGE_PROMPT_SAFETY,
+                    providerName = "提示词风控引擎",
+                    status = PreflightStatus.READY,
+                    detail = summary.summaryText
+                )
+            )
+        }
+
+        val sampleShots = summary.reports
+            .filter { !it.isSafe }
+            .take(3)
+            .joinToString("；") { report ->
+                val terms = report.hits.take(2).joinToString("、") { it.matchedTerm }
+                "镜#${report.shotIndex}（$terms）"
+            }
+        val status = if (summary.highRiskCount > 0) PreflightStatus.ERROR else PreflightStatus.WARN
+        return listOf(
+            PreflightCheckItem(
+                stage = STAGE_PROMPT_SAFETY,
+                providerName = "提示词风控引擎",
+                status = status,
+                detail = "${summary.summaryText} 重点镜头：$sampleShots",
+                actionHint = "请前往「分镜导演台 → 过审自检」一键执行影视化安全改写，降低云端拒审与废片率"
+            )
+        )
+    }
+
+    private fun buildCircuitBreakerPreflightItems(
+        circuitBreakerHealths: List<ProviderHealthStatus>
+    ): List<PreflightCheckItem> {
+        val openCircuits = circuitBreakerHealths.filter { it.state == CircuitState.OPEN }
+        if (openCircuits.isEmpty()) return emptyList()
+
+        val providerNames = openCircuits.joinToString("、") { health ->
+            health.providerId.trim().ifBlank { "未知引擎" }
+        }
+        val circuitDetails = openCircuits.joinToString("；") { health ->
+            val name = health.providerId.trim().ifBlank { "未知引擎" }
+            val cooldownSec = ((health.remainingCooldownMs + 999L) / 1000L).coerceAtLeast(0L)
+            val errorSuffix = health.lastError.trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { "，最近错误：$it" }
+                .orEmpty()
+            "$name（连续失败 ${health.consecutiveFailures} 次，剩余冷却 ${cooldownSec}s$errorSuffix）"
+        }
+        return listOf(
+            PreflightCheckItem(
+                stage = STAGE_VIDEO,
+                providerName = providerNames,
+                status = PreflightStatus.WARN,
+                detail = "检测到 ${openCircuits.size} 个云端视频引擎处于冷却熔断态（OPEN）：$circuitDetails",
+                actionHint = "熔断期间将自动跳过该引擎并尝试切换备用模型；请排查限流/余额异常或等待冷却后重试"
+            )
+        )
     }
 
     private suspend fun checkLlmStage(
@@ -822,7 +909,9 @@ class ProductionPreflightChecker(
         videoItem: PreflightCheckItem,
         ttsItem: PreflightCheckItem,
         imageHostItem: PreflightCheckItem,
-        lipSyncItem: PreflightCheckItem
+        lipSyncItem: PreflightCheckItem,
+        promptSafetyItems: List<PreflightCheckItem> = emptyList(),
+        circuitBreakerItems: List<PreflightCheckItem> = emptyList()
     ): Int {
         fun stageScore(item: PreflightCheckItem, weight: Int, isOptional: Boolean = false): Int {
             return when (item.status) {
@@ -833,12 +922,27 @@ class ProductionPreflightChecker(
             }
         }
 
+        val promptSafetyPenalty = when {
+            promptSafetyItems.any { it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.ERROR } ->
+                PROMPT_SAFETY_ERROR_PENALTY
+            promptSafetyItems.any { it.stage == STAGE_PROMPT_SAFETY && it.status == PreflightStatus.WARN } ->
+                PROMPT_SAFETY_WARN_PENALTY
+            else -> 0
+        }
+        val circuitBreakerPenalty = if (circuitBreakerItems.any { it.status == PreflightStatus.WARN }) {
+            CIRCUIT_BREAKER_WARN_PENALTY
+        } else {
+            0
+        }
+
         val total = stageScore(videoItem, weight = 30) +
             stageScore(llmItem, weight = 20) +
             stageScore(imageItem, weight = 15) +
             stageScore(ttsItem, weight = 15) +
             stageScore(imageHostItem, weight = 15) +
-            stageScore(lipSyncItem, weight = 5, isOptional = true)
+            stageScore(lipSyncItem, weight = 5, isOptional = true) -
+            promptSafetyPenalty -
+            circuitBreakerPenalty
 
         return total.coerceIn(0, 100)
     }
@@ -875,6 +979,9 @@ class ProductionPreflightChecker(
     companion object {
         private const val PROBE_TIMEOUT_SECONDS = 5L
         private const val MIN_STORY_BIBLE_CHARS = 20
+        private const val PROMPT_SAFETY_ERROR_PENALTY = 20
+        private const val PROMPT_SAFETY_WARN_PENALTY = 5
+        private const val CIRCUIT_BREAKER_WARN_PENALTY = 5
 
         const val STAGE_LLM = "编剧大模型"
         const val STAGE_IMAGE = "文生图/定妆照"
@@ -888,6 +995,7 @@ class ProductionPreflightChecker(
         const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
         const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
         const val STAGE_CONTINUITY = "跨集连续性预警"
+        const val STAGE_PROMPT_SAFETY = "提示词过审自检"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

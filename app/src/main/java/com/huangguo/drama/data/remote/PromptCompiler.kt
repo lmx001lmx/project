@@ -25,6 +25,16 @@ object PromptCompiler {
     private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
     private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf("漫剧", "二次元", "动漫", "anime", "comic")
     private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
+    private val COSTUME_DIRECTIVE_LINE_REGEX = Regex(
+        """(?:^|[-•]\s*)(?:Costume|COSTUME|服装)\b|Costume\s*\(\s*服装\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CHINESE_CONTINUITY_LABEL_REGEX = Regex(
+        """\s*\((?:服装|伤妆|道具|天气时间|场景状态)\)"""
+    )
+    private val CONTINUITY_UNIVERSAL_SUBJECTS = setOf(
+        "全局", "全员", "通用", "全部", "当前场景", "all", "global", "scene", "general"
+    )
 
     fun isLiveActionProject(project: DramaProject): Boolean {
         if (project.genre == DramaGenre.AI_COMIC) return false
@@ -94,7 +104,8 @@ object PromptCompiler {
 
     fun buildTurnaroundConsistencyHint(
         characters: List<CharacterAsset>,
-        turnaroundCharacterIds: Set<String>
+        turnaroundCharacterIds: Set<String>,
+        continuityDirectives: String = ""
     ): String {
         if (characters.isEmpty() || turnaroundCharacterIds.isEmpty()) return ""
         val normalizedIds = turnaroundCharacterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -105,7 +116,7 @@ object PromptCompiler {
 
         val cnTargets = matched.joinToString("、") { char ->
             val displayName = char.name.trim().ifBlank { char.id.trim().ifBlank { "未命名角色" } }
-            val outfit = char.outfitState.trim()
+            val outfit = if (shouldSuppressOutfitState(char, continuityDirectives)) "" else char.outfitState.trim()
             if (outfit.isNotEmpty()) "$displayName（着装：$outfit）" else displayName
         }
         val enTargets = matched.joinToString(", ") { char ->
@@ -129,6 +140,63 @@ object PromptCompiler {
             .trim()
         if (cleaned.isEmpty()) return ""
         return "跨集服化道与状态连续性约束：$cleaned"
+    }
+
+    internal fun buildEnglishContinuityConstraintHint(directives: String): String {
+        val cleanedLines = directives
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { it.startsWith("[CONTINUITY LOCK", ignoreCase = true) }
+            .map { line ->
+                line.removePrefix("跨集服化道与状态连续性约束：")
+                    .removePrefix("跨集连续性约束：")
+                    .replace(CHINESE_CONTINUITY_LABEL_REGEX, "")
+                    .replace(" | 全局:", " | Global:")
+                    .replace(" | 当前场景:", " | Scene:")
+                    .replace("；", "; ")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (cleanedLines.isEmpty()) return ""
+        return cleanedLines
+            .joinToString("; ")
+            .take(MAX_CONTINUITY_DIRECTIVES_CHARS)
+            .trim()
+    }
+
+    internal fun shouldSuppressOutfitState(
+        char: CharacterAsset,
+        continuityDirectives: String
+    ): Boolean {
+        if (continuityDirectives.isBlank()) return false
+        val charName = char.name.trim()
+        val lines = continuityDirectives
+            .split('\n', '；')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        for (line in lines) {
+            if (!COSTUME_DIRECTIVE_LINE_REGEX.containsMatchIn(line)) continue
+            val pipeIdx = line.indexOf('|')
+            if (pipeIdx < 0) {
+                return true
+            }
+            val afterPipe = line.substring(pipeIdx + 1)
+            val colonIdx = afterPipe.indexOfFirst { it == ':' || it == '：' }
+            val subject = (if (colonIdx >= 0) afterPipe.substring(0, colonIdx) else afterPipe).trim()
+            if (subject.isEmpty() || subject.lowercase() in CONTINUITY_UNIVERSAL_SUBJECTS) {
+                return true
+            }
+            if (charName.isNotEmpty() &&
+                (subject.equals(charName, ignoreCase = true) ||
+                    subject.contains(charName, ignoreCase = true) ||
+                    charName.contains(subject, ignoreCase = true))
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     fun compileVideoPrompt(
@@ -203,20 +271,27 @@ object PromptCompiler {
 
         if (activeCharacters.isNotEmpty()) {
             val charDesc = activeCharacters.joinToString("；") { char ->
-                buildCharacterChineseAnchor(char)
+                buildCharacterChineseAnchor(
+                    char = char,
+                    suppressOutfitState = shouldSuppressOutfitState(char, continuityDirectives)
+                )
             }
             parts += "角色外貌与服饰：$charDesc"
         }
 
         if (activeCharacters.size >= 2) {
-            parts += buildMultiCharacterIdentityLockChinese(activeCharacters)
+            parts += buildMultiCharacterIdentityLockChinese(activeCharacters, continuityDirectives)
         }
 
         if (isShotReverseShot(shot, activeCharacters)) {
             parts += buildShotReverseShotChineseHint()
         }
 
-        val turnaroundHint = buildTurnaroundConsistencyHint(activeCharacters, turnaroundCharacterIds)
+        val turnaroundHint = buildTurnaroundConsistencyHint(
+            characters = activeCharacters,
+            turnaroundCharacterIds = turnaroundCharacterIds,
+            continuityDirectives = continuityDirectives
+        )
         if (turnaroundHint.isNotEmpty()) {
             parts += turnaroundHint
         }
@@ -346,8 +421,8 @@ object PromptCompiler {
                         append(", wardrobe: ")
                         append(char.wardrobePrompt.trim())
                     }
-                    if (char.outfitState.isNotBlank()) {
-                        append(", 当前着装/连续性状态：")
+                    if (char.outfitState.isNotBlank() && !shouldSuppressOutfitState(char, continuityDirectives)) {
+                        append(", current outfit state: ")
                         append(char.outfitState.trim())
                     }
                 }
@@ -356,19 +431,23 @@ object PromptCompiler {
         }
 
         if (characters.size >= 2) {
-            segments += buildMultiCharacterIdentityLockEnglish(characters)
+            segments += buildMultiCharacterIdentityLockEnglish(characters, continuityDirectives)
         }
 
         if (isShotReverseShot(shot, characters)) {
             segments += buildShotReverseShotEnglishHint()
         }
 
-        val turnaroundHint = buildTurnaroundConsistencyHint(characters, turnaroundCharacterIds)
+        val turnaroundHint = buildTurnaroundConsistencyHint(
+            characters = characters,
+            turnaroundCharacterIds = turnaroundCharacterIds,
+            continuityDirectives = continuityDirectives
+        )
         if (turnaroundHint.isNotEmpty()) {
             segments += "Turnaround Consistency: $turnaroundHint"
         }
 
-        val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+        val continuityHint = buildEnglishContinuityConstraintHint(continuityDirectives)
         if (continuityHint.isNotEmpty()) {
             segments += "Cross-Episode Continuity Lock: $continuityHint"
         }
@@ -446,21 +525,30 @@ object PromptCompiler {
         sections += "【主体画面】$subjectContent"
 
         val characterContent = if (characters.isNotEmpty()) {
-            characters.joinToString("；") { buildCharacterChineseAnchor(it) }
+            characters.joinToString("；") { char ->
+                buildCharacterChineseAnchor(
+                    char = char,
+                    suppressOutfitState = shouldSuppressOutfitState(char, continuityDirectives)
+                )
+            }
         } else {
             "保持画面主体形象与前后镜头连贯一致"
         }
         sections += "【角色一致性锁定】$characterContent"
 
         if (characters.size >= 2) {
-            sections += buildMultiCharacterIdentityLockChinese(characters)
+            sections += buildMultiCharacterIdentityLockChinese(characters, continuityDirectives)
         }
 
         if (isShotReverseShot(shot, characters)) {
             sections += "【正反打机位轴线】${buildShotReverseShotChineseHint()}"
         }
 
-        val turnaroundHint = buildTurnaroundConsistencyHint(characters, turnaroundCharacterIds)
+        val turnaroundHint = buildTurnaroundConsistencyHint(
+            characters = characters,
+            turnaroundCharacterIds = turnaroundCharacterIds,
+            continuityDirectives = continuityDirectives
+        )
         if (turnaroundHint.isNotEmpty()) {
             sections += "【角色三视图多角度锚定】$turnaroundHint"
         }
@@ -534,7 +622,10 @@ object PromptCompiler {
         return matched.ifEmpty { characters }
     }
 
-    private fun buildCharacterChineseAnchor(char: CharacterAsset): String = buildString {
+    private fun buildCharacterChineseAnchor(
+        char: CharacterAsset,
+        suppressOutfitState: Boolean = false
+    ): String = buildString {
         append(char.name.trim().ifBlank { "未命名角色" })
         if (char.roleTag.isNotBlank()) {
             append("（")
@@ -549,14 +640,18 @@ object PromptCompiler {
             append("，服饰：")
             append(char.wardrobePrompt.trim())
         }
-        if (char.outfitState.isNotBlank()) {
+        if (char.outfitState.isNotBlank() && !suppressOutfitState) {
             append("，当前着装/连续性状态：")
             append(char.outfitState.trim())
         }
     }
 
-    private fun buildMultiCharacterIdentityLockChinese(characters: List<CharacterAsset>): String {
+    private fun buildMultiCharacterIdentityLockChinese(
+        characters: List<CharacterAsset>,
+        continuityDirectives: String = ""
+    ): String {
         val numbered = characters.mapIndexed { index, char ->
+            val suppressOutfit = shouldSuppressOutfitState(char, continuityDirectives)
             buildString {
                 append("${index + 1}. ${char.name.trim().ifBlank { "角色${index + 1}" }}")
                 if (char.roleTag.isNotBlank()) {
@@ -566,7 +661,9 @@ object PromptCompiler {
                     append("：外貌锚点=${char.appearancePrompt.trim()}")
                 }
                 val outfitParts = buildList {
-                    if (char.outfitState.isNotBlank()) add("当前服装/造型状态=${char.outfitState.trim()}")
+                    if (char.outfitState.isNotBlank() && !suppressOutfit) {
+                        add("当前服装/造型状态=${char.outfitState.trim()}")
+                    }
                     if (char.wardrobePrompt.isNotBlank()) add("基础着装=${char.wardrobePrompt.trim()}")
                 }
                 if (outfitParts.isNotEmpty()) {
@@ -578,8 +675,12 @@ object PromptCompiler {
         return "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，务必严格区分各自面部特征与着装，禁止串脸或特征融合：$numbered"
     }
 
-    private fun buildMultiCharacterIdentityLockEnglish(characters: List<CharacterAsset>): String {
+    private fun buildMultiCharacterIdentityLockEnglish(
+        characters: List<CharacterAsset>,
+        continuityDirectives: String = ""
+    ): String {
         val numbered = characters.mapIndexed { index, char ->
+            val suppressOutfit = shouldSuppressOutfitState(char, continuityDirectives)
             buildString {
                 append("${index + 1}. ${char.name.trim().ifBlank { "Character ${index + 1}" }}")
                 if (char.roleTag.isNotBlank()) {
@@ -589,7 +690,9 @@ object PromptCompiler {
                     append(": appearance=${char.appearancePrompt.trim()}")
                 }
                 val outfitParts = buildList {
-                    if (char.outfitState.isNotBlank()) add("outfit_state=${char.outfitState.trim()}")
+                    if (char.outfitState.isNotBlank() && !suppressOutfit) {
+                        add("outfit_state=${char.outfitState.trim()}")
+                    }
                     if (char.wardrobePrompt.isNotBlank()) add("wardrobe=${char.wardrobePrompt.trim()}")
                 }
                 if (outfitParts.isNotEmpty()) {

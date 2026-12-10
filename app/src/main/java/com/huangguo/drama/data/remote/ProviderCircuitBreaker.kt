@@ -1,5 +1,13 @@
 package com.huangguo.drama.data.remote
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
 enum class CircuitState(val label: String) {
     CLOSED("健康"),
     OPEN("冷却熔断"),
@@ -17,18 +25,42 @@ data class ProviderHealthStatus(
 class ProviderCircuitBreaker(
     private val failureThreshold: Int = DEFAULT_FAILURE_THRESHOLD,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val halfOpenProbeTimeoutMs: Long = DEFAULT_HALF_OPEN_PROBE_TIMEOUT_MS
 ) {
 
     private data class CircuitEntry(
         var state: CircuitState = CircuitState.CLOSED,
         var consecutiveFailures: Int = 0,
         var openUntilMs: Long = 0L,
-        var lastError: String = ""
+        var lastError: String = "",
+        var halfOpenProbeInFlight: Boolean = false,
+        var halfOpenProbeStartedAtMs: Long = 0L
+    )
+
+    @Serializable
+    private data class PersistedCircuitEntry(
+        val providerId: String,
+        val state: String,
+        val consecutiveFailures: Int = 0,
+        val openUntilMs: Long = 0L,
+        val lastError: String = ""
+    )
+
+    @Serializable
+    private data class PersistedCircuitSnapshot(
+        val version: Int = 1,
+        val savedAtMs: Long = 0L,
+        val entries: List<PersistedCircuitEntry> = emptyList()
     )
 
     private val lock = Any()
     private val entries = mutableMapOf<String, CircuitEntry>()
+    private var persistenceFile: File? = null
+    private val persistenceJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private val effectiveFailureThreshold: Int
         get() = failureThreshold.coerceAtLeast(1)
@@ -36,21 +68,64 @@ class ProviderCircuitBreaker(
     private val effectiveCooldownMs: Long
         get() = cooldownMs.coerceAtLeast(0L)
 
+    private val effectiveHalfOpenProbeTimeoutMs: Long
+        get() = halfOpenProbeTimeoutMs.coerceAtLeast(1L)
+
+    fun attachPersistenceFile(file: File) {
+        synchronized(lock) {
+            persistenceFile = file
+            loadPersistedLocked(file)
+        }
+    }
+
     fun isAllowingRequest(providerId: String): Boolean {
         val key = providerId.trim()
         if (key.isEmpty()) return true
         synchronized(lock) {
             val entry = entries[key] ?: return true
-            if (entry.state == CircuitState.OPEN) {
-                val now = clockMs()
-                if (now >= entry.openUntilMs) {
-                    entry.state = CircuitState.HALF_OPEN
-                    entry.openUntilMs = 0L
-                    return true
+            val now = clockMs()
+            return when (entry.state) {
+                CircuitState.CLOSED -> true
+                CircuitState.OPEN -> {
+                    if (now >= entry.openUntilMs) {
+                        entry.state = CircuitState.HALF_OPEN
+                        entry.openUntilMs = 0L
+                        entry.halfOpenProbeInFlight = true
+                        entry.halfOpenProbeStartedAtMs = now
+                        persistLocked(now)
+                        true
+                    } else {
+                        false
+                    }
                 }
-                return false
+                CircuitState.HALF_OPEN -> {
+                    if (entry.halfOpenProbeInFlight) {
+                        val elapsed = now - entry.halfOpenProbeStartedAtMs
+                        if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
+                            entry.halfOpenProbeStartedAtMs = now
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        entry.halfOpenProbeInFlight = true
+                        entry.halfOpenProbeStartedAtMs = now
+                        true
+                    }
+                }
             }
-            return true
+        }
+    }
+
+    fun releaseHalfOpenProbe(providerId: String) {
+        val key = providerId.trim()
+        if (key.isEmpty()) return
+        synchronized(lock) {
+            val entry = entries[key] ?: return
+            if (entry.state == CircuitState.HALF_OPEN && entry.halfOpenProbeInFlight) {
+                entry.halfOpenProbeInFlight = false
+                entry.halfOpenProbeStartedAtMs = 0L
+            }
         }
     }
 
@@ -62,8 +137,11 @@ class ProviderCircuitBreaker(
                 state = CircuitState.CLOSED,
                 consecutiveFailures = 0,
                 openUntilMs = 0L,
-                lastError = ""
+                lastError = "",
+                halfOpenProbeInFlight = false,
+                halfOpenProbeStartedAtMs = 0L
             )
+            persistLocked(clockMs())
         }
     }
 
@@ -79,10 +157,13 @@ class ProviderCircuitBreaker(
             }
             entry.consecutiveFailures += 1
             entry.lastError = reason.trim().take(MAX_ERROR_LENGTH)
+            entry.halfOpenProbeInFlight = false
+            entry.halfOpenProbeStartedAtMs = 0L
             if (entry.state == CircuitState.HALF_OPEN || entry.consecutiveFailures >= effectiveFailureThreshold) {
                 entry.state = CircuitState.OPEN
                 entry.openUntilMs = now + effectiveCooldownMs
             }
+            persistLocked(now)
         }
     }
 
@@ -116,12 +197,14 @@ class ProviderCircuitBreaker(
         if (key.isEmpty()) return
         synchronized(lock) {
             entries.remove(key)
+            persistLocked(clockMs())
         }
     }
 
     fun resetAll() {
         synchronized(lock) {
             entries.clear()
+            persistLocked(clockMs())
         }
     }
 
@@ -138,27 +221,153 @@ class ProviderCircuitBreaker(
                 remainingCooldownMs = 0L,
                 lastError = ""
             )
-        if (entry.state == CircuitState.OPEN && now >= entry.openUntilMs) {
-            entry.state = CircuitState.HALF_OPEN
-            entry.openUntilMs = 0L
+        val effectiveState = if (entry.state == CircuitState.OPEN && now >= entry.openUntilMs) {
+            CircuitState.HALF_OPEN
+        } else {
+            entry.state
         }
-        val remaining = if (entry.state == CircuitState.OPEN) {
+        val remaining = if (effectiveState == CircuitState.OPEN) {
             (entry.openUntilMs - now).coerceAtLeast(0L)
         } else {
             0L
         }
         return ProviderHealthStatus(
             providerId = rawProviderId,
-            state = entry.state,
+            state = effectiveState,
             consecutiveFailures = entry.consecutiveFailures,
             remainingCooldownMs = remaining,
             lastError = entry.lastError
         )
     }
 
+    private fun loadPersistedLocked(file: File) {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return
+        val snapshot = runCatching {
+            persistenceJson.decodeFromString<PersistedCircuitSnapshot>(file.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return
+        val now = clockMs()
+        for (item in snapshot.entries) {
+            val key = item.providerId.trim()
+            if (key.isEmpty() || entries.containsKey(key)) continue
+            val parsedState = runCatching { CircuitState.valueOf(item.state) }.getOrNull() ?: continue
+            when (parsedState) {
+                CircuitState.OPEN -> {
+                    if (item.openUntilMs > now) {
+                        entries[key] = CircuitEntry(
+                            state = CircuitState.OPEN,
+                            consecutiveFailures = item.consecutiveFailures.coerceAtLeast(1),
+                            openUntilMs = item.openUntilMs,
+                            lastError = item.lastError.trim().take(MAX_ERROR_LENGTH),
+                            halfOpenProbeInFlight = false,
+                            halfOpenProbeStartedAtMs = 0L
+                        )
+                    }
+                }
+                CircuitState.HALF_OPEN -> {
+                    entries[key] = CircuitEntry(
+                        state = CircuitState.HALF_OPEN,
+                        consecutiveFailures = item.consecutiveFailures.coerceAtLeast(1),
+                        openUntilMs = 0L,
+                        lastError = item.lastError.trim().take(MAX_ERROR_LENGTH),
+                        halfOpenProbeInFlight = false,
+                        halfOpenProbeStartedAtMs = 0L
+                    )
+                }
+                CircuitState.CLOSED -> {
+                    if (item.consecutiveFailures > 0) {
+                        entries[key] = CircuitEntry(
+                            state = CircuitState.CLOSED,
+                            consecutiveFailures = item.consecutiveFailures,
+                            openUntilMs = 0L,
+                            lastError = item.lastError.trim().take(MAX_ERROR_LENGTH),
+                            halfOpenProbeInFlight = false,
+                            halfOpenProbeStartedAtMs = 0L
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistLocked(now: Long) {
+        val target = persistenceFile ?: return
+        val persistedEntries = entries.entries.mapNotNull { (key, entry) ->
+            when (entry.state) {
+                CircuitState.OPEN -> {
+                    if (entry.openUntilMs <= now) {
+                        null
+                    } else {
+                        PersistedCircuitEntry(
+                            providerId = key,
+                            state = CircuitState.OPEN.name,
+                            consecutiveFailures = entry.consecutiveFailures,
+                            openUntilMs = entry.openUntilMs,
+                            lastError = entry.lastError
+                        )
+                    }
+                }
+                CircuitState.HALF_OPEN -> {
+                    PersistedCircuitEntry(
+                        providerId = key,
+                        state = CircuitState.HALF_OPEN.name,
+                        consecutiveFailures = entry.consecutiveFailures,
+                        openUntilMs = 0L,
+                        lastError = entry.lastError
+                    )
+                }
+                CircuitState.CLOSED -> {
+                    if (entry.consecutiveFailures <= 0 && entry.lastError.isEmpty()) {
+                        null
+                    } else {
+                        PersistedCircuitEntry(
+                            providerId = key,
+                            state = CircuitState.CLOSED.name,
+                            consecutiveFailures = entry.consecutiveFailures,
+                            openUntilMs = 0L,
+                            lastError = entry.lastError
+                        )
+                    }
+                }
+            }
+        }
+        val payload = persistenceJson.encodeToString(
+            PersistedCircuitSnapshot(
+                version = 1,
+                savedAtMs = now,
+                entries = persistedEntries
+            )
+        )
+        val tmp = File(target.parentFile ?: File("."), "${target.name}.tmp")
+        try {
+            target.parentFile?.mkdirs()
+            tmp.writeText(payload, Charsets.UTF_8)
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } catch (_: Exception) {
+            runCatching {
+                if (tmp.exists()) {
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
     companion object {
         const val DEFAULT_FAILURE_THRESHOLD = 3
         const val DEFAULT_COOLDOWN_MS = 10 * 60_000L
+        const val DEFAULT_HALF_OPEN_PROBE_TIMEOUT_MS = 60_000L
         private const val MAX_ERROR_LENGTH = 240
 
         private val FATAL_ERROR_KEYWORDS = listOf(

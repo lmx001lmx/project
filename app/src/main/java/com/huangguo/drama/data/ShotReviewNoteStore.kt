@@ -47,7 +47,8 @@ data class ShotReviewNote(
     val comment: String,
     val resolved: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val resolvedAt: Long = 0L
+    val resolvedAt: Long = 0L,
+    val timestampMs: Long = -1L
 ) {
     val tag: ReviewIssueTag get() = ReviewIssueTag.fromId(tagId)
 }
@@ -107,10 +108,12 @@ class ShotReviewNoteStore(private val storageFile: File) {
         episodeId: String,
         shotId: String,
         tag: ReviewIssueTag,
-        comment: String
+        comment: String,
+        timestampMs: Long = -1L
     ): ShotReviewNote {
         val trimmedComment = comment.trim()
         require(trimmedComment.isNotEmpty()) { "批注内容不能为空" }
+        val normalizedTimestampMs = normalizeTimestampMs(timestampMs)
 
         return withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -124,7 +127,8 @@ class ShotReviewNoteStore(private val storageFile: File) {
                     comment = trimmedComment,
                     resolved = false,
                     createdAt = System.currentTimeMillis(),
-                    resolvedAt = 0L
+                    resolvedAt = 0L,
+                    timestampMs = normalizedTimestampMs
                 )
                 writeNotesAtomicallyLocked(existing + note)
                 note
@@ -230,7 +234,8 @@ class ShotReviewNoteStore(private val storageFile: File) {
                             episodeId = candidate.episodeId.trim(),
                             projectId = candidate.projectId.trim(),
                             tagId = ReviewIssueTag.fromId(candidate.tagId).id,
-                            comment = normalizedComment
+                            comment = normalizedComment,
+                            timestampMs = normalizeTimestampMs(candidate.timestampMs)
                         )
                     }
                 }
@@ -308,11 +313,16 @@ class ShotReviewNoteStore(private val storageFile: File) {
 
         private val notesListSerializer = ListSerializer(ShotReviewNote.serializer())
 
+        private fun normalizeTimestampMs(raw: Long): Long = if (raw >= 0L) raw else -1L
+
         fun parseNotesJson(json: String): List<ShotReviewNote> {
             val trimmed = json.trim()
             if (trimmed.isEmpty()) return emptyList()
             return try {
-                notesJson.decodeFromString(notesListSerializer, trimmed)
+                notesJson.decodeFromString(notesListSerializer, trimmed).map { note ->
+                    val normalized = normalizeTimestampMs(note.timestampMs)
+                    if (normalized == note.timestampMs) note else note.copy(timestampMs = normalized)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 emptyList()

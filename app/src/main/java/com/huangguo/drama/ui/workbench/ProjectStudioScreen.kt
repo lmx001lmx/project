@@ -81,6 +81,7 @@ import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.media.FilmColorGrade
+import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -128,7 +129,36 @@ data class ProjectStudioWave3Actions(
     val onGeneratePublishPack: (suspend (projectId: String, episodeId: String) -> Result<File>)? = null,
     val onExportStoryboardPdf: (suspend (episodeId: String) -> Result<File>)? = null,
     val onAutoCastVoices: (suspend (projectId: String) -> Result<Int>)? = null,
-    val characterAnalyticsSummary: String = ""
+    val characterAnalyticsSummary: String = "",
+    // 风格模板（方案 N-2）
+    val availableTemplates: List<Pair<String, String>> = emptyList(),
+    val onApplyStyleTemplate: (suspend (projectId: String, templateId: String) -> Result<String>)? = null,
+    val onExportCurrentTemplate: (suspend (projectId: String, templateName: String) -> Result<File>)? = null,
+    // 平台选择发行（方案 Q）
+    val selectedPublishPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
+    val onSelectPublishPlatform: ((PublishPlatformPreset) -> Unit)? = null,
+    // 撤销/重做（方案 S）
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val undoCount: Int = 0,
+    val redoCount: Int = 0,
+    val nextUndoLabel: String = "",
+    val onUndoShotEdit: (suspend (episodeId: String) -> Result<String>)? = null,
+    val onRedoShotEdit: (suspend (episodeId: String) -> Result<String>)? = null,
+    // 提示词风控与节奏优化（方案 O/P）
+    val promptLintSummary: String = "",
+    val promptRiskyShotCount: Int = 0,
+    val promptHighRiskCount: Int = 0,
+    val pacingScore: Int? = null,
+    val pacingSummary: String = "",
+    val onRunPromptLint: (suspend (episodeId: String) -> Result<String>)? = null,
+    val onAutoSanitizePrompts: (suspend (episodeId: String) -> Result<Int>)? = null,
+    val onAnalyzePacing: (suspend (episodeId: String) -> Result<String>)? = null,
+    val onAutoOptimizePacing: (suspend (episodeId: String) -> Result<Int>)? = null,
+    // 方案 X4：重做标签、自定义预设删除与全书 FCPXML 导出
+    val nextRedoLabel: String? = null,
+    val onDeleteCustomPreset: (suspend (presetId: String) -> Result<Boolean>)? = null,
+    val onExportProjectFcpXml: (suspend (projectId: String) -> Result<String>)? = null
 )
 
 internal class ProjectStudioSessionState {
@@ -207,6 +237,11 @@ internal class ProjectStudioSessionState {
     var proExportStatus by mutableStateOf(ProExportStatusUi())
     var isExportingStoryboardPdf by mutableStateOf(false)
     var isAutoCastingVoices by mutableStateOf(false)
+    var isApplyingStyleTemplate by mutableStateOf(false)
+    var isExportingStyleTemplate by mutableStateOf(false)
+    var isUndoingOrRedoingShot by mutableStateOf(false)
+    var isRunningPromptLint by mutableStateOf(false)
+    var isAnalyzingPacing by mutableStateOf(false)
 }
 
 internal class ProjectStudioEpisodeState {
@@ -455,6 +490,7 @@ fun ProjectStudioScreen(
                 episodeProgressById = episodeProgressById,
                 onImportAudioFirstChapter = onImportAudioFirstChapter,
                 wave2Actions = wave2Actions,
+                wave3Actions = wave3Actions,
                 scope = scope,
                 session = session,
                 selectedEpisodeId = selectedEpisodeId,

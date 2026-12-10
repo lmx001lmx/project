@@ -40,9 +40,99 @@ enum class ProductionProfilePreset(val id: String, val label: String, val descri
     CINEMA_PRODUCTION("cinema", "电影级正式出片档", "优先云端影视引擎与完整配音链路")
 }
 
+enum class ConfigHealthStatus {
+    HEALTHY,
+    KEYSTORE_INVALIDATED,
+    CORRUPTED
+}
+
+data class ConfigHealthState(
+    val status: ConfigHealthStatus = ConfigHealthStatus.HEALTHY,
+    val affectedKeys: List<String> = emptyList(),
+    val message: String = ""
+) {
+    val isHealthy: Boolean
+        get() = status == ConfigHealthStatus.HEALTHY
+
+    val blocksOverwrite: Boolean
+        get() = !isHealthy
+}
+
+class KeystoreInvalidatedException(
+    message: String,
+    val affectedKey: String = ""
+) : IllegalStateException(message)
+
+@Serializable
+data class ExportedBackgroundWorkPolicy(
+    val networkPolicyId: String = BackgroundNetworkPolicy.UNMETERED_ONLY.id,
+    val requireCharging: Boolean = true,
+    val requireBatteryNotLow: Boolean = true,
+    val minBatteryPercent: Int = BackgroundWorkPolicy.DEFAULT_MIN_BATTERY_PERCENT
+) {
+    fun toDomain(): BackgroundWorkPolicy = BackgroundWorkPolicy(
+        network = BackgroundNetworkPolicy.fromId(networkPolicyId),
+        requireCharging = requireCharging,
+        requireBatteryNotLow = requireBatteryNotLow,
+        minBatteryPercent = minBatteryPercent
+    ).sanitized()
+
+    companion object {
+        fun fromDomain(policy: BackgroundWorkPolicy): ExportedBackgroundWorkPolicy {
+            val safe = policy.sanitized()
+            return ExportedBackgroundWorkPolicy(
+                networkPolicyId = safe.network.id,
+                requireCharging = safe.requireCharging,
+                requireBatteryNotLow = safe.requireBatteryNotLow,
+                minBatteryPercent = safe.minBatteryPercent
+            )
+        }
+    }
+}
+
+/**
+ * 独立音频托管配置（用于对口型/云端音频链路上传 WAV/MP3 获取公网直链）。
+ */
+@Serializable
+data class AudioHostConfig(
+    val enabled: Boolean = false,
+    val uploadUrl: String = "",
+    val apiKey: String = "",
+    val authHeaderName: String = "Authorization",
+    val authValuePrefix: String = "Bearer ",
+    val formFieldName: String = "file",
+    val responseUrlJsonPath: String = "data.url",
+    val publicUrlOverride: String = ""
+) {
+    fun isConfigured(): Boolean = enabled && uploadUrl.isNotBlank()
+}
+
+/**
+ * 成本治理配置（月度/项目预算上限与预警阈值）。
+ */
+@Serializable
+data class CostGovernanceConfig(
+    val monthlyBudgetCapCny: Double = 0.0,
+    val projectBudgetCapCny: Double = 0.0,
+    val warningThresholdPercent: Int = DEFAULT_WARNING_THRESHOLD_PERCENT,
+    val hardStopEnabled: Boolean = false
+) {
+    fun sanitized(): CostGovernanceConfig = copy(
+        monthlyBudgetCapCny = if (monthlyBudgetCapCny.isNaN() || monthlyBudgetCapCny < 0.0) 0.0 else monthlyBudgetCapCny,
+        projectBudgetCapCny = if (projectBudgetCapCny.isNaN() || projectBudgetCapCny < 0.0) 0.0 else projectBudgetCapCny,
+        warningThresholdPercent = warningThresholdPercent.coerceIn(MIN_WARNING_THRESHOLD_PERCENT, MAX_WARNING_THRESHOLD_PERCENT)
+    )
+
+    companion object {
+        const val MIN_WARNING_THRESHOLD_PERCENT = 10
+        const val MAX_WARNING_THRESHOLD_PERCENT = 100
+        const val DEFAULT_WARNING_THRESHOLD_PERCENT = 80
+    }
+}
+
 @Serializable
 data class ExportedConfigBundle(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val includesSecrets: Boolean = false,
     val activeDefaultProviderId: String = VideoProviderType.LOCAL_DEMO.id,
     val maxVideoConcurrency: Int = 2,
@@ -51,7 +141,10 @@ data class ExportedConfigBundle(
     val imageConfig: ImageModelConfig? = null,
     val ttsConfig: TtsModelConfig? = null,
     val lipSyncConfig: LipSyncModelConfig? = null,
-    val imageHostConfig: ImageHostConfig? = null
+    val imageHostConfig: ImageHostConfig? = null,
+    val audioHostConfig: AudioHostConfig? = null,
+    val costGovernanceConfig: CostGovernanceConfig? = null,
+    val backgroundWorkPolicy: ExportedBackgroundWorkPolicy? = null
 )
 
 class SecureConfigStore(
@@ -73,11 +166,24 @@ class SecureConfigStore(
     private val ttsConfigKey = stringPreferencesKey("tts_model_config_encrypted")
     private val lipSyncConfigKey = stringPreferencesKey("lipsync_model_config_encrypted")
     private val imageHostConfigKey = stringPreferencesKey("image_host_config_encrypted")
+    private val audioHostConfigKey = stringPreferencesKey("audio_host_config_encrypted")
+    private val costGovernanceConfigKey = stringPreferencesKey("cost_governance_config_encrypted")
     private val maxVideoConcurrencyKey = intPreferencesKey("max_video_concurrency")
     private val backgroundNetworkPolicyKey = stringPreferencesKey("background_network_policy")
     private val backgroundRequireChargingKey = booleanPreferencesKey("background_require_charging")
     private val backgroundRequireBatteryNotLowKey = booleanPreferencesKey("background_require_battery_not_low")
     private val backgroundMinBatteryPercentKey = intPreferencesKey("background_min_battery_percent")
+
+    private val encryptedPreferenceKeys: List<Preferences.Key<String>> = listOf(
+        videoConfigsKey,
+        llmConfigKey,
+        imageConfigKey,
+        ttsConfigKey,
+        lipSyncConfigKey,
+        imageHostConfigKey,
+        audioHostConfigKey,
+        costGovernanceConfigKey
+    )
 
     private val safeDataFlow: Flow<Preferences> = appContext.modelConfigDataStore.data.catch { err ->
         if (err is IOException) {
@@ -85,6 +191,10 @@ class SecureConfigStore(
         } else {
             throw err
         }
+    }
+
+    val configHealthStateFlow: Flow<ConfigHealthState> = safeDataFlow.map { prefs ->
+        evaluateHealth(prefs)
     }
 
     val videoConfigsFlow: Flow<List<VideoModelConfig>> = safeDataFlow.map { prefs ->
@@ -111,6 +221,14 @@ class SecureConfigStore(
         decodeOrDefault(prefs[imageHostConfigKey], ImageHostConfig())
     }
 
+    val audioHostConfigFlow: Flow<AudioHostConfig> = safeDataFlow.map { prefs ->
+        decodeOrDefault(prefs[audioHostConfigKey], AudioHostConfig())
+    }
+
+    val costGovernanceConfigFlow: Flow<CostGovernanceConfig> = safeDataFlow.map { prefs ->
+        decodeOrDefault(prefs[costGovernanceConfigKey], CostGovernanceConfig()).sanitized()
+    }
+
     val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map { prefs ->
         (prefs[maxVideoConcurrencyKey] ?: DEFAULT_MAX_VIDEO_CONCURRENCY)
             .coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
@@ -135,6 +253,28 @@ class SecureConfigStore(
         ).sanitized()
     }
 
+    suspend fun getConfigHealthState(): ConfigHealthState = configHealthStateFlow.first()
+
+    /**
+     * 显式清理无法解密的损坏/失效密文项，仅在用户确认重置或恢复前调用。
+     */
+    suspend fun resetCorruptedEncryptedConfigs(): Int {
+        var cleared = 0
+        appContext.modelConfigDataStore.edit { prefs ->
+            for (key in encryptedPreferenceKeys) {
+                val raw = prefs[key]
+                if (!raw.isNullOrBlank()) {
+                    val result = cipher.decryptWithStatus(raw)
+                    if (result.isKeystoreFailure) {
+                        prefs.remove(key)
+                        cleared++
+                    }
+                }
+            }
+        }
+        return cleared
+    }
+
     suspend fun getVideoConfigs(): List<VideoModelConfig> = videoConfigsFlow.first()
 
     suspend fun getProviderConfig(providerId: String): VideoModelConfig {
@@ -146,8 +286,25 @@ class SecureConfigStore(
     }
 
     suspend fun saveProviderConfig(updated: VideoModelConfig) {
+        saveProviderConfigInternal(updated, allowOverwriteInvalidated = false)
+    }
+
+    private suspend fun saveProviderConfigInternal(
+        updated: VideoModelConfig,
+        allowOverwriteInvalidated: Boolean
+    ) {
         appContext.modelConfigDataStore.edit { prefs ->
-            val current = decodeVideoConfigs(prefs[videoConfigsKey]).toMutableList()
+            val existingRaw = prefs[videoConfigsKey]
+            if (!allowOverwriteInvalidated && !existingRaw.isNullOrBlank()) {
+                val decryptResult = cipher.decryptWithStatus(existingRaw)
+                if (decryptResult.isKeystoreFailure) {
+                    throw KeystoreInvalidatedException(
+                        message = "检测到 Keystore 密钥失效或密文异常（${decryptResult.status}），已阻止保存以防止静默覆盖旧密钥配置；请先通过 .hgcfg 备份恢复或显式重置。",
+                        affectedKey = videoConfigsKey.name
+                    )
+                }
+            }
+            val current = decodeVideoConfigs(existingRaw).toMutableList()
             val idx = current.indexOfFirst { it.providerType == updated.providerType }
             if (idx >= 0) {
                 current[idx] = updated
@@ -212,6 +369,25 @@ class SecureConfigStore(
         }
     }
 
+    suspend fun getAudioHostConfig(): AudioHostConfig = audioHostConfigFlow.first()
+
+    suspend fun saveAudioHostConfig(config: AudioHostConfig) {
+        val payload = cipher.encrypt(json.encodeToString(config))
+        appContext.modelConfigDataStore.edit { prefs ->
+            prefs[audioHostConfigKey] = payload
+        }
+    }
+
+    suspend fun getCostGovernanceConfig(): CostGovernanceConfig = costGovernanceConfigFlow.first()
+
+    suspend fun saveCostGovernanceConfig(config: CostGovernanceConfig) {
+        val safe = config.sanitized()
+        val payload = cipher.encrypt(json.encodeToString(safe))
+        appContext.modelConfigDataStore.edit { prefs ->
+            prefs[costGovernanceConfigKey] = payload
+        }
+    }
+
     suspend fun saveMaxVideoConcurrency(limit: Int) {
         val clamped = limit.coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
         appContext.modelConfigDataStore.edit { prefs ->
@@ -244,11 +420,14 @@ class SecureConfigStore(
             if (includeSecrets) it else it.copy(apiKey = "", secondaryKey = "")
         }
         val hostCfg = getImageHostConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val audioHostCfg = getAudioHostConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val costCfg = getCostGovernanceConfig()
+        val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(getBackgroundWorkPolicy())
         val activeId = activeProviderIdFlow.first()
         val concurrency = getMaxVideoConcurrency()
 
         val bundle = ExportedConfigBundle(
-            schemaVersion = 1,
+            schemaVersion = 2,
             includesSecrets = includeSecrets,
             activeDefaultProviderId = activeId,
             maxVideoConcurrency = concurrency,
@@ -257,13 +436,49 @@ class SecureConfigStore(
             imageConfig = imgCfg,
             ttsConfig = ttsCfg,
             lipSyncConfig = lipCfg,
-            imageHostConfig = hostCfg
+            imageHostConfig = hostCfg,
+            audioHostConfig = audioHostCfg,
+            costGovernanceConfig = costCfg,
+            backgroundWorkPolicy = bgPolicy
         )
         val prettyJson = Json(json) { prettyPrint = true }
         return prettyJson.encodeToString(bundle)
     }
 
-    suspend fun importConfigJson(jsonText: String): Result<Int> {
+    /**
+     * 导出含完整密钥与策略的 `.hgcfg` 口令加密字节流，用于跨设备换机迁移。
+     */
+    suspend fun exportEncryptedConfigBytes(passphrase: String): Result<ByteArray> {
+        if (passphrase.isBlank()) {
+            return Result.failure(IllegalArgumentException("导出 .hgcfg 加密配置需要非空口令"))
+        }
+        return try {
+            val fullJson = exportSanitizedConfigJson(includeSecrets = true)
+            val encrypted = PassphraseConfigCrypto.encrypt(fullJson, passphrase)
+            Result.success(encrypted)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * 从 `.hgcfg` 口令加密字节流恢复配置（换机迁移或 Keystore 失效后恢复）。
+     */
+    suspend fun importEncryptedConfigBytes(bytes: ByteArray, passphrase: String): Result<Int> {
+        val decrypted = PassphraseConfigCrypto.decrypt(bytes, passphrase)
+        val jsonText = decrypted.getOrElse { err -> return Result.failure(err) }
+        return importConfigJsonInternal(jsonText, allowOverwriteInvalidated = true)
+    }
+
+    suspend fun importConfigJson(jsonText: String): Result<Int> =
+        importConfigJsonInternal(jsonText, allowOverwriteInvalidated = false)
+
+    private suspend fun importConfigJsonInternal(
+        jsonText: String,
+        allowOverwriteInvalidated: Boolean
+    ): Result<Int> {
         val trimmed = jsonText.trim()
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("配置 JSON 不能为空"))
@@ -279,6 +494,9 @@ class SecureConfigStore(
                 "ttsConfig",
                 "lipSyncConfig",
                 "imageHostConfig",
+                "audioHostConfig",
+                "costGovernanceConfig",
+                "backgroundWorkPolicy",
                 "maxVideoConcurrency",
                 "activeDefaultProviderId"
             )
@@ -297,7 +515,7 @@ class SecureConfigStore(
                         apiKey = imported.apiKey.ifBlank { existing?.apiKey.orEmpty() },
                         secondaryKey = imported.secondaryKey.ifBlank { existing?.secondaryKey.orEmpty() }
                     )
-                    saveProviderConfig(merged)
+                    saveProviderConfigInternal(merged, allowOverwriteInvalidated = allowOverwriteInvalidated)
                 }
                 updatedCount++
             }
@@ -337,6 +555,22 @@ class SecureConfigStore(
                 updatedCount++
             }
 
+            bundle.audioHostConfig?.let { imported ->
+                val existing = getAudioHostConfig()
+                saveAudioHostConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                updatedCount++
+            }
+
+            bundle.costGovernanceConfig?.let { imported ->
+                saveCostGovernanceConfig(imported.sanitized())
+                updatedCount++
+            }
+
+            bundle.backgroundWorkPolicy?.let { imported ->
+                saveBackgroundWorkPolicy(imported.toDomain())
+                updatedCount++
+            }
+
             if ("activeDefaultProviderId" in obj && bundle.activeDefaultProviderId.isNotBlank()) {
                 setActiveDefaultProvider(bundle.activeDefaultProviderId)
                 updatedCount++
@@ -352,6 +586,40 @@ class SecureConfigStore(
             throw ce
         } catch (err: Exception) {
             Result.failure(err)
+        }
+    }
+
+    private fun evaluateHealth(prefs: Preferences): ConfigHealthState {
+        val invalidatedKeys = mutableListOf<String>()
+        val corruptedKeys = mutableListOf<String>()
+
+        for (key in encryptedPreferenceKeys) {
+            val raw = prefs[key]
+            if (raw.isNullOrBlank()) continue
+            val result = cipher.decryptWithStatus(raw)
+            when (result.status) {
+                DecryptStatus.KEYSTORE_INVALIDATED,
+                DecryptStatus.PLAINTEXT_DISALLOWED,
+                DecryptStatus.UNSUPPORTED_VERSION -> invalidatedKeys += key.name
+                DecryptStatus.CORRUPTED_DATA -> corruptedKeys += key.name
+                DecryptStatus.EMPTY,
+                DecryptStatus.OK,
+                DecryptStatus.LEGACY_PLAINTEXT -> Unit
+            }
+        }
+
+        return when {
+            invalidatedKeys.isNotEmpty() -> ConfigHealthState(
+                status = ConfigHealthStatus.KEYSTORE_INVALIDATED,
+                affectedKeys = invalidatedKeys + corruptedKeys,
+                message = "检测到 ${invalidatedKeys.size} 项加密配置因 Keystore 密钥变更或失效无法解密，已锁定覆盖写入，请使用 .hgcfg 备份恢复。"
+            )
+            corruptedKeys.isNotEmpty() -> ConfigHealthState(
+                status = ConfigHealthStatus.CORRUPTED,
+                affectedKeys = corruptedKeys,
+                message = "检测到 ${corruptedKeys.size} 项加密配置密文损坏，请通过 .hgcfg 备份恢复或显式重置。"
+            )
+            else -> ConfigHealthState(status = ConfigHealthStatus.HEALTHY)
         }
     }
 

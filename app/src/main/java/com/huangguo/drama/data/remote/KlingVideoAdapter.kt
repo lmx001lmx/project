@@ -49,11 +49,14 @@ class KlingVideoAdapter(
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
-        val isMultiImage = validRefUrls.size >= 2
-        val isI2v = !isMultiImage && request.firstFrameUrl.isNotBlank()
+        val hasFirstFrame = request.firstFrameUrl.isNotBlank()
+        val hasLastFrame = request.lastFrameUrl.isNotBlank()
+        // P0-B1: lastFrameUrl takes strict precedence over multi-image2video so image + image_tail are never silently dropped
+        val isMultiImage = !hasLastFrame && validRefUrls.size >= 2
+        val isI2v = hasLastFrame || (!isMultiImage && hasFirstFrame)
         val modePath = when {
-            isMultiImage -> "multi-image2video"
             isI2v -> "image2video"
+            isMultiImage -> "multi-image2video"
             else -> "text2video"
         }
         val endpoint = "${rootUrl(config.baseUrl)}/v1/videos/$modePath"
@@ -74,6 +77,8 @@ class KlingVideoAdapter(
             emptyList()
         }
 
+        val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
+
         val body = buildJsonObject {
             put("model_name", config.modelName.ifBlank { providerType.defaultModel })
             put("prompt", request.prompt)
@@ -82,7 +87,7 @@ class KlingVideoAdapter(
             }
             put("duration", if (request.durationSeconds >= 8) "10" else "5")
             put("aspect_ratio", request.aspectRatio.ifBlank { "16:9" })
-            put("mode", if (config.defaultResolution.contains("1080", ignoreCase = true)) "pro" else "std")
+            put("mode", if (resolvedResolution.contains("1080", ignoreCase = true)) "pro" else "std")
             if (isMultiImage) {
                 put("image_list", buildJsonArray {
                     multiImageList.forEach { imageUrl ->
@@ -92,8 +97,10 @@ class KlingVideoAdapter(
                     }
                 })
             } else if (isI2v) {
-                put("image", request.firstFrameUrl)
-                if (request.lastFrameUrl.isNotBlank()) {
+                if (hasFirstFrame) {
+                    put("image", request.firstFrameUrl)
+                }
+                if (hasLastFrame) {
                     put("image_tail", request.lastFrameUrl)
                 }
             }

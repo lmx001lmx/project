@@ -15,6 +15,8 @@ import java.nio.file.StandardCopyOption
 
 object FrameExtractorHelper {
 
+    private val LAST_FRAME_BACKOFF_OFFSETS_MS = longArrayOf(80L, 250L, 500L)
+
     suspend fun extractLastFrame(videoFile: File, outputImageFile: File): File? =
         withContext(Dispatchers.IO) {
             if (!videoFile.exists() || !videoFile.isFile || !videoFile.canRead() || videoFile.length() <= 0L) {
@@ -23,6 +25,7 @@ object FrameExtractorHelper {
 
             val retriever = MediaMetadataRetriever()
             var frameBitmap: Bitmap? = null
+            val tmpFile = File(outputImageFile.parentFile ?: File("."), "${outputImageFile.name}.tmp")
             var succeeded = false
             try {
                 currentCoroutineContext().ensureActive()
@@ -34,35 +37,58 @@ object FrameExtractorHelper {
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     ?.toLongOrNull()
                     ?: 0L
-                val targetTimeUs = (durationMs - 100L).coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
+                if (durationMs <= 0L) {
+                    return@withContext null
+                }
 
-                currentCoroutineContext().ensureActive()
-                frameBitmap = retriever.getFrameAtTime(
-                    targetTimeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST
-                ) ?: retriever.getFrameAtTime(
-                    targetTimeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                ) ?: retriever.getFrameAtTime(
-                    0L,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                )
+                val candidateTimesUs = LAST_FRAME_BACKOFF_OFFSETS_MS
+                    .map { offsetMs -> durationMs - offsetMs }
+                    .filter { it > 0L }
+                    .distinct()
+                    .map { ms -> ms.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L }
+
+                for (targetTimeUs in candidateTimesUs) {
+                    currentCoroutineContext().ensureActive()
+                    val decoded = retriever.getFrameAtTime(
+                        targetTimeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST
+                    ) ?: retriever.getFrameAtTime(
+                        targetTimeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                    if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+                        frameBitmap = decoded
+                        break
+                    } else {
+                        decoded?.let { bmp ->
+                            if (!bmp.isRecycled) {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                }
 
                 val bitmap = frameBitmap?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
 
                 currentCoroutineContext().ensureActive()
                 outputImageFile.parentFile?.mkdirs()
-                if (outputImageFile.exists() && outputImageFile.isFile) {
-                    outputImageFile.delete()
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
                 }
 
-                val compressed = FileOutputStream(outputImageFile).use { out ->
+                val compressed = FileOutputStream(tmpFile).use { out ->
                     val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                     out.flush()
                     ok
                 }
 
-                if (compressed && outputImageFile.exists() && outputImageFile.length() > 0L) {
+                if (!compressed || !tmpFile.exists() || tmpFile.length() <= 0L) {
+                    return@withContext null
+                }
+
+                replaceAtomically(tmpFile, outputImageFile)
+
+                if (outputImageFile.exists() && outputImageFile.length() > 0L) {
                     succeeded = true
                     outputImageFile
                 } else {
@@ -80,8 +106,8 @@ object FrameExtractorHelper {
                 }
                 if (!succeeded) {
                     runCatching {
-                        if (outputImageFile.exists() && outputImageFile.isFile) {
-                            outputImageFile.delete()
+                        if (tmpFile.exists()) {
+                            tmpFile.delete()
                         }
                     }
                 }
@@ -129,10 +155,10 @@ object FrameExtractorHelper {
 
             frameBitmap = retriever.getFrameAtTime(
                 targetUs,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                MediaMetadataRetriever.OPTION_CLOSEST
             ) ?: retriever.getFrameAtTime(
                 targetUs,
-                MediaMetadataRetriever.OPTION_CLOSEST
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             ) ?: retriever.getFrameAtTime(0L)
 
             val bitmap = frameBitmap?.takeIf { it.width > 0 && it.height > 0 }

@@ -1059,9 +1059,176 @@ internal fun ProjectStudioStoryboardTabHost(
                 }
             }
         },
+        onDeleteCustomPreset = wave3Actions.onDeleteCustomPreset?.let { deleter ->
+            { presetId ->
+                scope.launch {
+                    try {
+                        deleter(presetId).fold(
+                            onSuccess = { deleted ->
+                                session.statusBanner = if (deleted) "已删除自定义预设" else "未找到可删除的自定义预设"
+                            },
+                            onFailure = { err ->
+                                session.statusBanner = "删除自定义预设失败：${err.message ?: "未知错误"}"
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "删除自定义预设失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
         onLoadShotTakes = wave3Actions.onLoadShotTakes,
         onSelectFinalTake = wave3Actions.onSelectFinalTake,
         onCleanupObsoleteTakes = wave3Actions.onCleanupObsoleteTakes,
+        canUndo = wave3Actions.canUndo,
+        canRedo = wave3Actions.canRedo,
+        undoCount = wave3Actions.undoCount,
+        redoCount = wave3Actions.redoCount,
+        nextUndoLabel = wave3Actions.nextUndoLabel,
+        nextRedoLabel = wave3Actions.nextRedoLabel,
+        onUndoShotEdit = {
+            val undoer = wave3Actions.onUndoShotEdit
+            if (undoer == null) {
+                session.statusBanner = "当前环境暂未接入分镜撤销服务"
+            } else if (!session.isUndoingOrRedoingShot && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isUndoingOrRedoingShot = true
+                    try {
+                        undoer(selectedEpisodeId).fold(
+                            onSuccess = { msg -> session.statusBanner = msg.ifBlank { "已撤销上一步分镜操作" } },
+                            onFailure = { err -> session.statusBanner = "撤销失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "撤销失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isUndoingOrRedoingShot = false
+                    }
+                }
+            }
+        },
+        onRedoShotEdit = {
+            val redoer = wave3Actions.onRedoShotEdit
+            if (redoer == null) {
+                session.statusBanner = "当前环境暂未接入分镜重做服务"
+            } else if (!session.isUndoingOrRedoingShot && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isUndoingOrRedoingShot = true
+                    try {
+                        redoer(selectedEpisodeId).fold(
+                            onSuccess = { msg -> session.statusBanner = msg.ifBlank { "已重做分镜操作" } },
+                            onFailure = { err -> session.statusBanner = "重做失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "重做失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isUndoingOrRedoingShot = false
+                    }
+                }
+            }
+        },
+        promptLintSummary = wave3Actions.promptLintSummary,
+        promptRiskyShotCount = wave3Actions.promptRiskyShotCount,
+        promptHighRiskCount = wave3Actions.promptHighRiskCount,
+        pacingScore = wave3Actions.pacingScore,
+        pacingSummary = wave3Actions.pacingSummary,
+        onRunPromptLint = {
+            val linter = wave3Actions.onRunPromptLint
+            if (linter == null) {
+                session.statusBanner = "当前环境暂未接入提示词风控自检服务"
+            } else if (!session.isRunningPromptLint && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isRunningPromptLint = true
+                    session.statusBanner = "正在扫描本集分镜提示词合规风险..."
+                    try {
+                        linter(selectedEpisodeId).fold(
+                            onSuccess = { msg -> session.statusBanner = msg.ifBlank { "提示词风控自检完成" } },
+                            onFailure = { err -> session.statusBanner = "提示词自检失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "提示词自检失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isRunningPromptLint = false
+                    }
+                }
+            }
+        },
+        onAutoSanitizePrompts = {
+            val sanitizer = wave3Actions.onAutoSanitizePrompts
+            if (sanitizer == null) {
+                session.statusBanner = "当前环境暂未接入提示词自动脱敏服务"
+            } else if (!session.isRunningPromptLint && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isRunningPromptLint = true
+                    session.statusBanner = "正在一键安全改写高风险提示词..."
+                    try {
+                        sanitizer(selectedEpisodeId).fold(
+                            onSuccess = { count -> session.statusBanner = "已完成提示词安全改写（共处理 $count 镜）" },
+                            onFailure = { err -> session.statusBanner = "提示词安全改写失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "提示词安全改写失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isRunningPromptLint = false
+                    }
+                }
+            }
+        },
+        onAnalyzePacing = {
+            val analyzer = wave3Actions.onAnalyzePacing
+            if (analyzer == null) {
+                session.statusBanner = "当前环境暂未接入分镜节奏诊断服务"
+            } else if (!session.isAnalyzingPacing && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isAnalyzingPacing = true
+                    session.statusBanner = "正在分析本集分镜剪辑节奏..."
+                    try {
+                        analyzer(selectedEpisodeId).fold(
+                            onSuccess = { msg -> session.statusBanner = msg.ifBlank { "分镜节奏诊断完成" } },
+                            onFailure = { err -> session.statusBanner = "分镜节奏诊断失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "分镜节奏诊断失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isAnalyzingPacing = false
+                    }
+                }
+            }
+        },
+        onAutoOptimizePacing = {
+            val optimizer = wave3Actions.onAutoOptimizePacing
+            if (optimizer == null) {
+                session.statusBanner = "当前环境暂未接入分镜节奏自动优化服务"
+            } else if (!session.isAnalyzingPacing && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isAnalyzingPacing = true
+                    session.statusBanner = "正在一键优化本集分镜节奏..."
+                    try {
+                        optimizer(selectedEpisodeId).fold(
+                            onSuccess = { count -> session.statusBanner = "已完成分镜节奏优化（调整 $count 镜）" },
+                            onFailure = { err -> session.statusBanner = "分镜节奏优化失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "分镜节奏优化失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isAnalyzingPacing = false
+                    }
+                }
+            }
+        },
         onSpeakDialogue = onSpeakDialogue
     )
 
@@ -1145,9 +1312,27 @@ private fun StoryboardPipelineTab(
     onApplyPresetToShot: (shotId: String, preset: PromptPresetUiItem) -> Unit = { _, _ -> },
     onApplyPresetToEpisode: (preset: PromptPresetUiItem) -> Unit = {},
     onSaveCustomPresetFromShot: (name: String, category: String, promptSnippet: String) -> Unit = { _, _, _ -> },
+    onDeleteCustomPreset: ((presetId: String) -> Unit)? = null,
     onLoadShotTakes: (suspend (shotId: String) -> List<TakeCandidateInfo>)? = null,
     onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)? = null,
     onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)? = null,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
+    undoCount: Int = 0,
+    redoCount: Int = 0,
+    nextUndoLabel: String = "",
+    nextRedoLabel: String? = null,
+    onUndoShotEdit: () -> Unit = {},
+    onRedoShotEdit: () -> Unit = {},
+    promptLintSummary: String = "",
+    promptRiskyShotCount: Int = 0,
+    promptHighRiskCount: Int = 0,
+    pacingScore: Int? = null,
+    pacingSummary: String = "",
+    onRunPromptLint: () -> Unit = {},
+    onAutoSanitizePrompts: () -> Unit = {},
+    onAnalyzePacing: () -> Unit = {},
+    onAutoOptimizePacing: () -> Unit = {},
     onStatusMessage: (String) -> Unit = {},
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onSpeakDialogue: (String) -> Unit
@@ -1342,6 +1527,21 @@ private fun StoryboardPipelineTab(
                         onApplyBatchReplace = onApplyBatchReplace
                     )
                 }
+            }
+        }
+
+        if (currentEp != null) {
+            item(key = "wave5_undo_redo_bar_${currentEp.id}") {
+                StoryboardUndoRedoBar(
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    undoCount = undoCount,
+                    redoCount = redoCount,
+                    nextUndoLabel = nextUndoLabel,
+                    nextRedoLabel = nextRedoLabel,
+                    onUndo = onUndoShotEdit,
+                    onRedo = onRedoShotEdit
+                )
             }
         }
 
@@ -2756,7 +2956,22 @@ Row(
                     },
                     onSaveCustomPreset = { name, category, promptSnippet ->
                         onSaveCustomPresetFromShot(name, category, promptSnippet)
-                    }
+                    },
+                    onDeleteCustomPreset = onDeleteCustomPreset
+                )
+            }
+            item(key = "wave5_safety_pacing_${currentEp.id}") {
+                PromptSafetyAndPacingPanel(
+                    riskyShotCount = promptRiskyShotCount,
+                    highRiskCount = promptHighRiskCount,
+                    lintSummary = promptLintSummary,
+                    pacingScore = pacingScore,
+                    pacingSummary = pacingSummary,
+                    initiallyExpanded = false,
+                    onRunPromptLint = onRunPromptLint,
+                    onAutoSanitizePrompts = onAutoSanitizePrompts,
+                    onAnalyzePacing = onAnalyzePacing,
+                    onAutoOptimizePacing = onAutoOptimizePacing
                 )
             }
         }

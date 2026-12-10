@@ -23,6 +23,29 @@ class RunwayVideoAdapter(
         "X-Runway-Version" to "2024-11-06"
     )
 
+    internal fun resolveRatio(resolution: String, aspectRatio: String): String {
+        val is1080p = resolution.contains("1080", ignoreCase = true)
+        return if (is1080p) {
+            when (aspectRatio.trim()) {
+                "16:9" -> "1920:1080"
+                "9:16" -> "1080:1920"
+                "1:1" -> "1080:1080"
+                "4:3" -> "1440:1080"
+                "3:4" -> "1080:1440"
+                else -> "1080:1920"
+            }
+        } else {
+            when (aspectRatio.trim()) {
+                "16:9" -> "1280:720"
+                "9:16" -> "720:1280"
+                "1:1" -> "960:960"
+                "4:3" -> "1104:832"
+                "3:4" -> "832:1104"
+                else -> "720:1280"
+            }
+        }
+    }
+
     override suspend fun submitTask(
         config: VideoModelConfig,
         request: VideoGenerationRequest
@@ -30,11 +53,8 @@ class RunwayVideoAdapter(
         val root = rootUrl(config.baseUrl)
         val hasImage = request.firstFrameUrl.isNotBlank()
         val endpoint = "$root/v1/${if (hasImage) "image_to_video" else "text_to_video"}"
-        val ratio = when (request.aspectRatio) {
-            "16:9" -> "1280:720"
-            "1:1" -> "960:960"
-            else -> "720:1280"
-        }
+        val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
+        val ratio = resolveRatio(resolvedResolution, request.aspectRatio)
 
         val body = buildJsonObject {
             put("model", config.modelName.ifBlank { providerType.defaultModel })
@@ -44,6 +64,7 @@ class RunwayVideoAdapter(
             }
             put("ratio", ratio)
             put("duration", if (request.durationSeconds >= 8) 10 else 5)
+            request.seed?.let { put("seed", it) }
         }.toString()
 
         val resp = support.postJson(endpoint, body, authHeaders(config))

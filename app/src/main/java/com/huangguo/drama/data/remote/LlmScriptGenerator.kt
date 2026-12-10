@@ -12,6 +12,7 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -114,9 +115,13 @@ data class SplitNovelBundle(
 class LlmScriptGenerator(
     private val support: HttpAdapterSupport
 ) {
-    private val lenientJson = Json {
+    @OptIn(ExperimentalSerializationApi::class)
+    internal val lenientJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
+        coerceInputValues = true
+        allowTrailingComma = true
+        explicitNulls = false
     }
 
     suspend fun generateEpisodesAndShots(
@@ -2040,8 +2045,161 @@ class LlmScriptGenerator(
         }
     }
 
-    private fun extractJsonPayload(raw: String): String {
-        val trimmed = raw.trim()
+    suspend fun extractStoryBible(
+        config: LlmModelConfig,
+        title: String,
+        genre: DramaGenre,
+        sampledNovelText: String
+    ): Result<String> {
+        val trimmedSample = sampledNovelText.trim()
+        if (config.apiKey.isBlank() || config.baseUrl.isBlank() || trimmedSample.isEmpty()) {
+            return Result.success(buildLocalStoryBible(title, genre, trimmedSample))
+        }
+
+        return try {
+            val base = support.normalizeBaseUrl(config.baseUrl)
+            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
+                base
+            } else {
+                "$base/chat/completions"
+            }
+
+            val boundedSample = if (trimmedSample.length > MAX_STORY_BIBLE_SAMPLE_CHARS) {
+                val headLen = MAX_STORY_BIBLE_SAMPLE_CHARS * 2 / 3
+                val tailLen = MAX_STORY_BIBLE_SAMPLE_CHARS - headLen
+                "${trimmedSample.take(headLen)}\n……（中间略）……\n${trimmedSample.takeLast(tailLen)}"
+            } else {
+                trimmedSample
+            }
+
+            val systemPrompt = """
+                你是长篇小说改编短剧的世界观总策划。
+                请从小说采样文本中用极简结构化中文提炼《故事圣经（Story Bible）》，总字数控制在 400 字以内，严格包含：
+                1. 【核心人物】主要角色姓名、身份与关系；
+                2. 【时代与世界观】故事所处时代背景、空间规则与视觉基调；
+                3. 【核心设定与冲突】主角金手指/关键道具/主线矛盾。
+                直接输出纯文本摘要，不要输出多余客套语或思考过程。
+            """.trimIndent()
+
+            val userPrompt = """
+                作品：《${title.trim().ifBlank { "未命名作品" }}》
+                题材：${genre.label}
+                小说采样内容：
+                $boundedSample
+            """.trimIndent()
+
+            val body = buildJsonObject {
+                put("model", config.modelName.ifBlank { "deepseek-chat" })
+                put("temperature", config.temperature.toDouble().coerceIn(0.1, 0.7))
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                })
+            }.toString()
+
+            val resp = support.postJson(
+                url = endpoint,
+                bodyJson = body,
+                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+            )
+            if (!resp.isSuccessful) {
+                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            }
+
+            val respJson = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "世界观提炼返回非 JSON 对象响应", resp.body)
+            val rawContent = JsonPathExtractor.firstNonBlank(
+                respJson,
+                "choices[0].message.content",
+                "output.text"
+            )
+            val cleaned = stripReasoningThinkBlocks(rawContent).trim()
+            if (cleaned.isBlank()) {
+                Result.success(buildLocalStoryBible(title, genre, trimmedSample))
+            } else {
+                Result.success(cleaned)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            Result.success(buildLocalStoryBible(title, genre, trimmedSample))
+        }
+    }
+
+    private fun buildLocalStoryBible(
+        title: String,
+        genre: DramaGenre,
+        sampledNovelText: String
+    ): String {
+        val safeTitle = title.trim().ifBlank { "未命名作品" }
+        val eraSetting = when (genre) {
+            DramaGenre.ANCIENT_MYSTERY -> "古代权谋与探案背景，青砖古街、府衙公堂与夜雨灯火质感"
+            DramaGenre.CYBER_SCI_FI -> "近未来赛博/末世科幻世界观，高反差霓虹都市与算力生存法则"
+            DramaGenre.AI_COMIC -> "高燃幻想/国漫异能世界观，强能量特效与升级试炼体系"
+            DramaGenre.DOMINEERING_CEO -> "现代都市豪门与商战职场背景，身份反差与情感拉扯"
+            DramaGenre.GOD_OF_WAR -> "现代都市隐世强者回归背景，以弱胜强、亮明底牌打脸逆袭"
+            else -> "现代强冲突短剧世界观，快节奏反转与高频情感张力"
+        }
+
+        val normalizedLines = sampledNovelText
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val speakerRegex = Regex("([\\u4e00-\\u9fa5]{2,4})(?:冷笑|笑道|问道|说道|道|喊道|沉声|低声|怒道|轻声|咬牙|皱眉|抬头|转身)")
+        val detectedNames = speakerRegex.findAll(sampledNovelText)
+            .map { it.groupValues[1] }
+            .filterNot { it in LOCAL_BIBLE_STOPWORDS }
+            .distinct()
+            .take(5)
+            .toList()
+        val characterLine = if (detectedNames.isNotEmpty()) {
+            detectedNames.joinToString("、")
+        } else {
+            buildDefaultOfflineCharacters(projectId = "local", genre = genre)
+                .joinToString("、") { "${it.name}（${it.roleTag}）" }
+        }
+
+        val excerpt = normalizedLines
+            .filterNot { it.startsWith("第") && it.length <= 24 }
+            .take(3)
+            .joinToString(" ")
+            .let { text ->
+                when {
+                    text.isBlank() -> "围绕《$safeTitle》展开的高冲突主线推进与伏笔回收。"
+                    text.length > 180 -> "${text.take(180)}…"
+                    else -> text
+                }
+            }
+
+        return buildString {
+            appendLine("【剧名】《$safeTitle》")
+            appendLine("【时代与世界观】${genre.label}：$eraSetting")
+            appendLine("【核心人物】$characterLine")
+            append("【核心设定与主线】$excerpt")
+        }
+    }
+
+    internal fun stripReasoningThinkBlocks(raw: String): String {
+        if (raw.isEmpty()) return ""
+        var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
+        val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
+        if (orphanThinkClose >= 0) {
+            cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
+        }
+        return cleaned.trim()
+    }
+
+    internal fun extractJsonPayload(raw: String): String {
+        val trimmed = stripReasoningThinkBlocks(raw)
         if (trimmed.isEmpty()) return ""
         val fenceRegex = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
         val fencedBlocks = fenceRegex.findAll(trimmed)
@@ -2052,23 +2210,29 @@ class LlmScriptGenerator(
         if (preferredFenced != null) return preferredFenced
         if (fencedBlocks.isNotEmpty()) return fencedBlocks.first()
 
-        val firstBracket = trimmed.indexOf('[')
-        val lastBracket = trimmed.lastIndexOf(']')
-        val firstBrace = trimmed.indexOf('{')
-        val lastBrace = trimmed.lastIndexOf('}')
+        val unclosedFenceRegex = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]+)$")
+        val candidateSource = unclosedFenceRegex.find(trimmed)
+            ?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: trimmed
+
+        val firstBracket = candidateSource.indexOf('[')
+        val lastBracket = candidateSource.lastIndexOf(']')
+        val firstBrace = candidateSource.indexOf('{')
+        val lastBrace = candidateSource.lastIndexOf('}')
         val hasBracketRange = firstBracket >= 0 && lastBracket > firstBracket
         val hasBraceRange = firstBrace >= 0 && lastBrace > firstBrace
 
         if (hasBracketRange && (!hasBraceRange || firstBracket < firstBrace)) {
-            val bracketCandidate = trimmed.substring(firstBracket, lastBracket + 1)
+            val bracketCandidate = candidateSource.substring(firstBracket, lastBracket + 1)
             if (!hasBraceRange || JsonPathExtractor.parseOrNull(bracketCandidate) != null) {
                 return bracketCandidate
             }
         }
         return if (hasBraceRange) {
-            trimmed.substring(firstBrace, lastBrace + 1)
+            candidateSource.substring(firstBrace, lastBrace + 1)
         } else {
-            trimmed
+            candidateSource
         }
     }
 
@@ -2584,6 +2748,12 @@ class LlmScriptGenerator(
     companion object {
         private const val NOVEL_ADAPTATION_MIN_LENGTH = 120
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000
+        private const val MAX_STORY_BIBLE_SAMPLE_CHARS = 8_000
+        private val THINK_BLOCK_REGEX = Regex("""<think\b[^>]*>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+        private val LOCAL_BIBLE_STOPWORDS = setOf(
+            "忽然", "突然", "顿时", "此时", "此刻", "片刻", "众人", "所有人", "人们", "大家",
+            "声音", "目光", "脸色", "嘴角", "眉头", "眼神", "脚步", "身影", "话音", "空气"
+        )
         internal const val LONG_CHAPTER_CHUNK_THRESHOLD = 3200
         internal const val DEFAULT_LONG_CHAPTER_CHUNK_CHARS = 2800
         private val DEFAULT_CHARACTER_COLORS = listOf(

@@ -36,9 +36,12 @@ object NovelChapterParser {
 
     const val DEFAULT_AUTO_SPLIT_TARGET_CHARS = 3_000
     const val DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS = 80
-    private const val MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
+    internal const val MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024
+    private const val MAX_DOCX_XML_BYTES = MAX_ZIP_ENTRY_BYTES
 
     private val GB18030_CHARSET: Charset = Charset.forName("GB18030")
+    private val UTF_32LE_CHARSET: Charset = Charset.forName("UTF-32LE")
+    private val UTF_32BE_CHARSET: Charset = Charset.forName("UTF-32BE")
 
     // Matches volume/book prefix + Chinese chapter marker with separator/end-of-line
     // e.g. "第1章", "第一百二十三章 雨夜", "第1回", "卷一 第一章 初入江湖", "第一卷 第3节"
@@ -84,6 +87,8 @@ object NovelChapterParser {
 
     private val SCRIPT_TAG_REGEX = Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
     private val STYLE_TAG_REGEX = Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE)
+    private val RUBY_RT_TAG_REGEX = Regex("""<rt\b[^>]*>[\s\S]*?</rt>""", RegexOption.IGNORE_CASE)
+    private val RUBY_RP_TAG_REGEX = Regex("""<rp\b[^>]*>[\s\S]*?</rp>""", RegexOption.IGNORE_CASE)
     private val HTML_TITLE_TAG_REGEX = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
     private val HTML_HEADING_TAG_REGEX = Regex("""<h[1-3]\b[^>]*>([\s\S]*?)</h[1-3]>""", RegexOption.IGNORE_CASE)
     private val HTML_BLOCK_BREAK_REGEX = Regex(
@@ -276,7 +281,12 @@ object NovelChapterParser {
                     ?: throw IllegalArgumentException("不安全的 DOCX 压缩路径: $rawName")
 
                 if (!entry.isDirectory && safePath.equals("word/document.xml", ignoreCase = true)) {
-                    documentXmlBytes = readBoundedZipEntryBytes(zis, MAX_DOCX_XML_BYTES)
+                    documentXmlBytes = readBoundedZipEntryBytes(
+                        input = zis,
+                        maxBytes = MAX_DOCX_XML_BYTES,
+                        entryLabel = "DOCX 正文",
+                        declaredSize = entry.size
+                    )
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -431,13 +441,40 @@ object NovelChapterParser {
         )
     }
 
+    private enum class SniffedZipFormat {
+        EPUB,
+        DOCX
+    }
+
     fun parseFile(
         file: File,
         cleanWebNovelNoise: Boolean = true,
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook {
         require(file.exists() && file.isFile) { "小说文件不存在或不可读: ${file.absolutePath}" }
+        rejectUnsupportedBinaryDocument(file)
         val fallbackTitle = file.nameWithoutExtension.trim().ifBlank { "未命名小说" }
+        when (sniffZipArchiveFormat(file)) {
+            SniffedZipFormat.EPUB -> {
+                return parseEpubFile(
+                    file = file,
+                    fallbackTitle = fallbackTitle,
+                    cleanWebNovelNoise = cleanWebNovelNoise,
+                    mergeTinyChaptersUnderChars = mergeTinyChaptersUnderChars
+                )
+            }
+            SniffedZipFormat.DOCX -> {
+                return file.inputStream().use { input ->
+                    parseDocx(
+                        inputStream = input,
+                        defaultTitle = fallbackTitle,
+                        cleanNoise = cleanWebNovelNoise,
+                        mergeTinyChaptersUnderChars = mergeTinyChaptersUnderChars
+                    )
+                }
+            }
+            null -> Unit
+        }
         return when {
             file.extension.equals("epub", ignoreCase = true) -> {
                 parseEpubFile(
@@ -456,6 +493,28 @@ object NovelChapterParser {
                         mergeTinyChaptersUnderChars = mergeTinyChaptersUnderChars
                     )
                 }
+            }
+            file.extension.equals("pdf", ignoreCase = true) -> {
+                throw IllegalArgumentException("暂不支持直接解析 PDF 文件，请先将 PDF 转换为 TXT、EPUB 或 DOCX 后再导入")
+            }
+            file.extension.equals("doc", ignoreCase = true) -> {
+                throw IllegalArgumentException("暂不支持旧版 Word（.doc / OLE2）二进制格式，请先另存为 .docx 或 .txt 后再导入")
+            }
+            file.extension.equals("html", ignoreCase = true) ||
+                file.extension.equals("htm", ignoreCase = true) ||
+                file.extension.equals("xhtml", ignoreCase = true) -> {
+                val bytes = file.readBytes()
+                val html = decodeTextBytes(bytes)
+                val (htmlTitle, plainText) = extractPlainTextFromHtml(html)
+                val resolvedTitle = htmlTitle
+                    ?.takeIf { it.isNotBlank() && !isChapterHeading(it) }
+                    ?: fallbackTitle
+                parseRawText(
+                    rawText = plainText,
+                    fallbackTitle = resolvedTitle,
+                    cleanWebNovelNoise = cleanWebNovelNoise,
+                    mergeTinyChaptersUnderChars = mergeTinyChaptersUnderChars
+                )
             }
             file.extension.equals("md", ignoreCase = true) ||
                 file.extension.equals("markdown", ignoreCase = true) -> {
@@ -481,35 +540,201 @@ object NovelChapterParser {
         }
     }
 
+    private fun rejectUnsupportedBinaryDocument(file: File) {
+        if (file.length() < 4L) return
+        val header = ByteArray(8)
+        val read = runCatching {
+            file.inputStream().use { input -> input.read(header) }
+        }.getOrDefault(-1)
+        if (read >= 5 &&
+            header[0] == 0x25.toByte() && // '%'
+            header[1] == 0x50.toByte() && // 'P'
+            header[2] == 0x44.toByte() && // 'D'
+            header[3] == 0x46.toByte() && // 'F'
+            header[4] == 0x2D.toByte()    // '-'
+        ) {
+            throw IllegalArgumentException("暂不支持直接解析 PDF 文件（检测到 %PDF- 文件头），请先转换为 TXT、EPUB 或 DOCX 后再导入")
+        }
+        if (read >= 4 &&
+            header[0] == 0xD0.toByte() &&
+            header[1] == 0xCF.toByte() &&
+            header[2] == 0x11.toByte() &&
+            header[3] == 0xE0.toByte()
+        ) {
+            throw IllegalArgumentException("暂不支持旧版 Word（.doc / OLE2 二进制格式），请先另存为 .docx 或 .txt 后再导入")
+        }
+    }
+
+    private fun hasZipMagicHeader(file: File): Boolean {
+        if (file.length() < 4L) return false
+        val magic = ByteArray(4)
+        val read = runCatching {
+            file.inputStream().use { input -> input.read(magic) }
+        }.getOrDefault(-1)
+        return read == 4 &&
+            magic[0] == 0x50.toByte() &&
+            magic[1] == 0x4B.toByte() &&
+            magic[2] == 0x03.toByte() &&
+            magic[3] == 0x04.toByte()
+    }
+
+    private fun sniffZipArchiveFormat(file: File): SniffedZipFormat? {
+        if (!hasZipMagicHeader(file)) return null
+        return runCatching {
+            ZipFile(file).use { zip ->
+                if (zip.getEntry("META-INF/container.xml") != null) {
+                    return@use SniffedZipFormat.EPUB
+                }
+                if (zip.getEntry("word/document.xml") != null) {
+                    return@use SniffedZipFormat.DOCX
+                }
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val safePath = normalizeSafeZipPath(entry.name.orEmpty()) ?: continue
+                    if (safePath.equals("META-INF/container.xml", ignoreCase = true)) {
+                        return@use SniffedZipFormat.EPUB
+                    }
+                    if (safePath.equals("word/document.xml", ignoreCase = true)) {
+                        return@use SniffedZipFormat.DOCX
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
     internal fun decodeTextBytes(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
 
-        // UTF-8 BOM
+        // UTF-32 LE BOM (FF FE 00 00) MUST be checked before UTF-16 LE BOM (FF FE)
+        if (bytes.size >= 4 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xFE.toByte() &&
+            bytes[2] == 0x00.toByte() &&
+            bytes[3] == 0x00.toByte()
+        ) {
+            return String(bytes, 4, bytes.size - 4, UTF_32LE_CHARSET)
+        }
+        // UTF-32 BE BOM (00 00 FE FF)
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x00.toByte() &&
+            bytes[1] == 0x00.toByte() &&
+            bytes[2] == 0xFE.toByte() &&
+            bytes[3] == 0xFF.toByte()
+        ) {
+            return String(bytes, 4, bytes.size - 4, UTF_32BE_CHARSET)
+        }
+        // UTF-8 BOM (EF BB BF)
         if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&
             bytes[2] == 0xBF.toByte()
         ) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            return decodeUtf8Tolerant(bytes, 3, bytes.size - 3)
         }
-        // UTF-16 LE BOM
+        // UTF-16 LE BOM (FF FE)
         if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
             return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
         }
-        // UTF-16 BE BOM
+        // UTF-16 BE BOM (FE FF)
         if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
             return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
         }
 
-        // Strict UTF-8 validation; fall back to GB18030 (superset of GBK) on any malformed sequence
+        // Strict UTF-8 first; if isolated byte corruption exists in an otherwise valid UTF-8 book,
+        // use replacement UTF-8 decoding instead of falling back the whole book to GB18030.
         return try {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             decoder.decode(ByteBuffer.wrap(bytes)).toString()
         } catch (_: CharacterCodingException) {
-            String(bytes, GB18030_CHARSET)
+            if (shouldUseLenientUtf8(bytes)) {
+                decodeUtf8Tolerant(bytes, 0, bytes.size)
+            } else {
+                String(bytes, GB18030_CHARSET)
+            }
         }
+    }
+
+    private fun decodeUtf8Tolerant(bytes: ByteArray, offset: Int, length: Int): String {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+        return decoder.decode(ByteBuffer.wrap(bytes, offset, length)).toString()
+    }
+
+    private fun shouldUseLenientUtf8(bytes: ByteArray): Boolean {
+        var i = 0
+        var validMultiByteSeqs = 0
+        var invalidBytes = 0
+        val len = bytes.size
+        while (i < len) {
+            val b0 = bytes[i].toInt() and 0xFF
+            when {
+                b0 <= 0x7F -> i++
+                b0 in 0xC2..0xDF -> {
+                    if (i + 1 < len && (bytes[i + 1].toInt() and 0xC0) == 0x80) {
+                        validMultiByteSeqs++
+                        i += 2
+                    } else {
+                        invalidBytes++
+                        i++
+                    }
+                }
+                b0 in 0xE0..0xEF -> {
+                    if (i + 2 < len) {
+                        val b1 = bytes[i + 1].toInt() and 0xFF
+                        val b2 = bytes[i + 2].toInt() and 0xFF
+                        val validSecond = when (b0) {
+                            0xE0 -> b1 in 0xA0..0xBF
+                            0xED -> b1 in 0x80..0x9F
+                            else -> b1 in 0x80..0xBF
+                        }
+                        if (validSecond && b2 in 0x80..0xBF) {
+                            validMultiByteSeqs++
+                            i += 3
+                        } else {
+                            invalidBytes++
+                            i++
+                        }
+                    } else {
+                        invalidBytes++
+                        i++
+                    }
+                }
+                b0 in 0xF0..0xF4 -> {
+                    if (i + 3 < len) {
+                        val b1 = bytes[i + 1].toInt() and 0xFF
+                        val b2 = bytes[i + 2].toInt() and 0xFF
+                        val b3 = bytes[i + 3].toInt() and 0xFF
+                        val validSecond = when (b0) {
+                            0xF0 -> b1 in 0x90..0xBF
+                            0xF4 -> b1 in 0x80..0x8F
+                            else -> b1 in 0x80..0xBF
+                        }
+                        if (validSecond && b2 in 0x80..0xBF && b3 in 0x80..0xBF) {
+                            validMultiByteSeqs++
+                            i += 4
+                        } else {
+                            invalidBytes++
+                            i++
+                        }
+                    } else {
+                        invalidBytes++
+                        i++
+                    }
+                }
+                else -> {
+                    invalidBytes++
+                    i++
+                }
+            }
+        }
+        if (invalidBytes == 0) return true
+        return validMultiByteSeqs >= 3 && validMultiByteSeqs >= invalidBytes * 3
     }
 
     private fun parseEpubFile(
@@ -521,7 +746,14 @@ object NovelChapterParser {
         ZipFile(file).use { zip ->
             val containerEntry = zip.getEntry("META-INF/container.xml")
                 ?: throw IllegalArgumentException("无效的 EPUB 文件：缺少 META-INF/container.xml")
-            val containerBytes = zip.getInputStream(containerEntry).use { it.readBytes() }
+            val containerBytes = zip.getInputStream(containerEntry).use {
+                readBoundedZipEntryBytes(
+                    input = it,
+                    maxBytes = MAX_ZIP_ENTRY_BYTES,
+                    entryLabel = "EPUB container.xml",
+                    declaredSize = containerEntry.size
+                )
+            }
             val opfRawPath = parseOpfPathFromContainer(containerBytes)
                 ?: throw IllegalArgumentException("无效的 EPUB 文件：container.xml 未指定 OPF 路径")
             val opfPath = normalizeSafeZipPath(opfRawPath)
@@ -529,7 +761,14 @@ object NovelChapterParser {
 
             val opfEntry = zip.getEntry(opfPath)
                 ?: throw IllegalArgumentException("无效的 EPUB 文件：找不到 OPF 文件 $opfPath")
-            val opfBytes = zip.getInputStream(opfEntry).use { it.readBytes() }
+            val opfBytes = zip.getInputStream(opfEntry).use {
+                readBoundedZipEntryBytes(
+                    input = it,
+                    maxBytes = MAX_ZIP_ENTRY_BYTES,
+                    entryLabel = "EPUB OPF",
+                    declaredSize = opfEntry.size
+                )
+            }
             val opfInfo = parseOpfDocument(opfBytes)
             val bookTitle = opfInfo.bookTitle?.takeIf { it.isNotBlank() } ?: fallbackTitle
             val opfDir = opfPath.substringBeforeLast('/', "")
@@ -542,7 +781,14 @@ object NovelChapterParser {
                 val safeEntryPath = normalizeSafeZipPath(combined) ?: continue
                 val chapterEntry = zip.getEntry(safeEntryPath) ?: continue
                 if (chapterEntry.isDirectory) continue
-                val htmlBytes = zip.getInputStream(chapterEntry).use { it.readBytes() }
+                val htmlBytes = zip.getInputStream(chapterEntry).use {
+                    readBoundedZipEntryBytes(
+                        input = it,
+                        maxBytes = MAX_ZIP_ENTRY_BYTES,
+                        entryLabel = "EPUB 章节 $safeEntryPath",
+                        declaredSize = chapterEntry.size
+                    )
+                }
                 val htmlText = decodeTextBytes(htmlBytes)
                 val (htmlTitle, plainBody) = extractPlainTextFromHtml(htmlText)
                 val cleanedBody = if (cleanWebNovelNoise) cleanNovelNoise(plainBody) else plainBody
@@ -829,20 +1075,22 @@ object NovelChapterParser {
     internal fun extractPlainTextFromHtml(html: String): Pair<String?, String> {
         val withoutScripts = SCRIPT_TAG_REGEX.replace(html, "")
         val withoutStyles = STYLE_TAG_REGEX.replace(withoutScripts, "")
+        val withoutRubyRt = RUBY_RT_TAG_REGEX.replace(withoutStyles, "")
+        val withoutRuby = RUBY_RP_TAG_REGEX.replace(withoutRubyRt, "")
 
-        val headingCandidate = HTML_HEADING_TAG_REGEX.find(withoutStyles)
+        val headingCandidate = HTML_HEADING_TAG_REGEX.find(withoutRuby)
             ?.groupValues?.getOrNull(1)
             ?.let { decodeHtmlEntities(HTML_ANY_TAG_REGEX.replace(it, "")).trim() }
             ?.takeIf { it.isNotEmpty() && it.length <= 80 }
 
-        val titleCandidate = HTML_TITLE_TAG_REGEX.find(withoutStyles)
+        val titleCandidate = HTML_TITLE_TAG_REGEX.find(withoutRuby)
             ?.groupValues?.getOrNull(1)
             ?.let { decodeHtmlEntities(HTML_ANY_TAG_REGEX.replace(it, "")).trim() }
             ?.takeIf { it.isNotEmpty() && it.length <= 80 }
 
         // Remove <head>...</head> so metadata title doesn't leak into body paragraphs
         val bodySource = Regex("""<head\b[^>]*>[\s\S]*?</head>""", RegexOption.IGNORE_CASE)
-            .replace(withoutStyles, "")
+            .replace(withoutRuby, "")
 
         val withBreaks = HTML_BLOCK_BREAK_REGEX.replace(bodySource, "\n")
         val stripped = HTML_ANY_TAG_REGEX.replace(withBreaks, "")
@@ -1019,16 +1267,24 @@ object NovelChapterParser {
         return lines.subList(first, last + 1).joinToString("\n")
     }
 
-    private fun readBoundedZipEntryBytes(zis: ZipInputStream, maxBytes: Int): ByteArray {
+    private fun readBoundedZipEntryBytes(
+        input: InputStream,
+        maxBytes: Int,
+        entryLabel: String = "压缩包条目",
+        declaredSize: Long = -1L
+    ): ByteArray {
+        if (declaredSize > maxBytes.toLong()) {
+            throw IllegalArgumentException("$entryLabel 体积超过安全上限（${maxBytes / (1024 * 1024)}MB）")
+        }
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8_192)
         var total = 0
         while (true) {
-            val read = zis.read(buffer)
+            val read = input.read(buffer)
             if (read < 0) break
             total += read
             if (total > maxBytes) {
-                throw IllegalArgumentException("DOCX 正文体积超过安全上限（${maxBytes / (1024 * 1024)}MB）")
+                throw IllegalArgumentException("$entryLabel 体积超过安全上限（${maxBytes / (1024 * 1024)}MB）")
             }
             output.write(buffer, 0, read)
         }
@@ -1055,52 +1311,68 @@ object NovelChapterParser {
         val currentParagraph = StringBuilder()
         var paragraphDepth = 0
         var inText = false
+        var skipDepth = 0
 
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
             when (eventType) {
                 XmlPullParser.START_TAG -> {
-                    val localName = parser.name?.substringAfter(':').orEmpty()
-                    when (localName) {
-                        "p" -> {
-                            if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
-                                currentParagraph.append('\n')
+                    val rawName = parser.name.orEmpty()
+                    val localName = rawName.substringAfter(':')
+                    val shouldSkipSubtree = localName.equals("Fallback", ignoreCase = true) ||
+                        rawName.equals("mc:Fallback", ignoreCase = true) ||
+                        localName.equals("rt", ignoreCase = true) ||
+                        localName.equals("rp", ignoreCase = true)
+                    if (skipDepth > 0) {
+                        skipDepth++
+                    } else if (shouldSkipSubtree) {
+                        skipDepth = 1
+                    } else {
+                        when (localName) {
+                            "p" -> {
+                                if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
+                                    currentParagraph.append('\n')
+                                }
+                                paragraphDepth++
                             }
-                            paragraphDepth++
-                        }
-                        "t" -> {
-                            if (paragraphDepth > 0) {
-                                inText = true
+                            "t" -> {
+                                if (paragraphDepth > 0) {
+                                    inText = true
+                                }
                             }
-                        }
-                        "br", "cr" -> {
-                            if (paragraphDepth > 0) {
-                                currentParagraph.append('\n')
+                            "br", "cr" -> {
+                                if (paragraphDepth > 0) {
+                                    currentParagraph.append('\n')
+                                }
                             }
-                        }
-                        "tab" -> {
-                            if (paragraphDepth > 0) {
-                                currentParagraph.append('	')
+                            "tab" -> {
+                                if (paragraphDepth > 0) {
+                                    currentParagraph.append('	')
+                                }
                             }
                         }
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (paragraphDepth > 0 && inText) {
+                    if (skipDepth == 0 && paragraphDepth > 0 && inText) {
                         currentParagraph.append(parser.text.orEmpty())
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    val localName = parser.name?.substringAfter(':').orEmpty()
-                    when (localName) {
-                        "t" -> inText = false
-                        "p" -> {
-                            if (paragraphDepth > 0) {
-                                paragraphDepth--
-                                if (paragraphDepth == 0) {
-                                    paragraphs.add(currentParagraph.toString())
-                                    currentParagraph.setLength(0)
-                                    inText = false
+                    if (skipDepth > 0) {
+                        skipDepth--
+                    } else {
+                        val localName = parser.name?.substringAfter(':').orEmpty()
+                        when (localName) {
+                            "t" -> inText = false
+                            "p" -> {
+                                if (paragraphDepth > 0) {
+                                    paragraphDepth--
+                                    if (paragraphDepth == 0) {
+                                        paragraphs.add(currentParagraph.toString())
+                                        currentParagraph.setLength(0)
+                                        inText = false
+                                    }
                                 }
                             }
                         }

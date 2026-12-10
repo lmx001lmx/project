@@ -20,11 +20,48 @@ import okhttp3.Response
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
 
+object SecretRedactor {
+    private const val REDACTED = "[REDACTED]"
+
+    private val BEARER_REGEX = Regex(
+        """(?i)\b(Bearer)\s+([A-Za-z0-9._~+/=-]{6,})"""
+    )
+
+    private val JSON_SECRET_FIELD_REGEX = Regex(
+        """(?i)("([^"]*(?:api[_-]?key|secret|token|authorization)[^"]*)"\s*:\s*")([^"\\]+(?:\\.[^"\\]*)*)(")"""
+    )
+
+    private val URL_QUERY_SECRET_REGEX = Regex(
+        """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth)[^=&\s]*)=)([^&#\s]+)"""
+    )
+
+    private val STANDALONE_TOKEN_REGEX = Regex(
+        """(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9._-]{8,}|ak-[A-Za-z0-9._-]{8,}|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*)"""
+    )
+
+    fun redact(raw: String): String {
+        if (raw.isEmpty()) return raw
+        var result = raw
+        result = BEARER_REGEX.replace(result) { match ->
+            "${match.groupValues[1]} $REDACTED"
+        }
+        result = JSON_SECRET_FIELD_REGEX.replace(result) { match ->
+            "${match.groupValues[1]}$REDACTED${match.groupValues[4]}"
+        }
+        result = URL_QUERY_SECRET_REGEX.replace(result) { match ->
+            "${match.groupValues[1]}$REDACTED"
+        }
+        result = STANDALONE_TOKEN_REGEX.replace(result, REDACTED)
+        return result
+    }
+}
+
 data class HttpCallResult(
     val code: Int,
     val isSuccessful: Boolean,
     val body: String,
-    val parsedJson: JsonElement?
+    val parsedJson: JsonElement?,
+    val retryAfterMs: Long? = null
 )
 
 data class ConnectionTestResult(
@@ -119,7 +156,8 @@ class HttpAdapterSupport(
                 code = resp.code,
                 isSuccessful = resp.isSuccessful,
                 body = raw,
-                parsedJson = JsonPathExtractor.parseOrNull(raw)
+                parsedJson = JsonPathExtractor.parseOrNull(raw),
+                retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
             )
         }
     }
@@ -146,11 +184,12 @@ class HttpAdapterSupport(
             "output.message",
             "detail"
         )
-        return when {
+        val rawMessage = when {
             fromJson.isNotBlank() -> "HTTP ${result.code}: $fromJson"
             result.body.isNotBlank() -> "HTTP ${result.code}: ${result.body.take(240)}"
             else -> "HTTP ${result.code}"
         }
+        return SecretRedactor.redact(rawMessage)
     }
 
     suspend fun probeEndpoint(
@@ -175,7 +214,7 @@ class HttpAdapterSupport(
                     resp.isSuccessful -> "连接成功 (${latency}ms)"
                     resp.code == 401 || resp.code == 403 -> "鉴权失败 HTTP ${resp.code}：请检查 API Key"
                     reachable -> "端点可达 (${latency}ms, HTTP ${resp.code})"
-                    else -> "连接异常 HTTP ${resp.code}: ${body.take(120)}"
+                    else -> "连接异常 HTTP ${resp.code}: ${SecretRedactor.redact(body).take(120)}"
                 }
                 ConnectionTestResult(
                     success = reachable,
@@ -190,7 +229,7 @@ class HttpAdapterSupport(
             ConnectionTestResult(
                 success = false,
                 httpCode = 0,
-                message = "无效的端点配置: ${e.message ?: "IllegalArgumentException"}",
+                message = "无效的端点配置: ${SecretRedactor.redact(e.message ?: "IllegalArgumentException")}",
                 latencyMs = System.currentTimeMillis() - start
             )
         } catch (e: IOException) {
@@ -200,9 +239,35 @@ class HttpAdapterSupport(
             ConnectionTestResult(
                 success = false,
                 httpCode = 0,
-                message = "网络不可达: ${e.message ?: "IOException"}",
+                message = "网络不可达: ${SecretRedactor.redact(e.message ?: "IOException")}",
                 latencyMs = System.currentTimeMillis() - start
             )
+        }
+    }
+
+    companion object {
+        const val MIN_RETRY_AFTER_MS = 500L
+        const val MAX_RETRY_AFTER_MS = 60_000L
+
+        internal fun parseRetryAfterMs(headerValue: String?): Long? {
+            val trimmed = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val rawMs = trimmed.toLongOrNull()?.let { seconds ->
+                if (seconds < 0L) return null
+                if (seconds > Long.MAX_VALUE / 1_000L) {
+                    MAX_RETRY_AFTER_MS
+                } else {
+                    seconds * 1_000L
+                }
+            } ?: trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { seconds ->
+                if (seconds < 0.0) return null
+                val millis = seconds * 1_000.0
+                if (millis >= MAX_RETRY_AFTER_MS.toDouble()) {
+                    MAX_RETRY_AFTER_MS
+                } else {
+                    millis.toLong()
+                }
+            } ?: return null
+            return rawMs.coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
         }
     }
 }
@@ -210,7 +275,8 @@ class HttpAdapterSupport(
 class AdapterException(
     val httpCode: Int,
     override val message: String,
-    val rawBody: String = ""
+    val rawBody: String = "",
+    val retryAfterMs: Long? = null
 ) : Exception(message)
 
 class VideoModelAdapterRegistry(

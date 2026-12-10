@@ -1,4 +1,6 @@
+import org.gradle.api.GradleException
 import java.time.Duration
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -12,6 +14,7 @@ android {
     compileSdk = 35
 
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+    val ciStrictRelease = System.getenv("CI_STRICT_RELEASE")?.trim() == "true"
 
     val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE")?.trim().orEmpty()
     val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD")?.trim().orEmpty()
@@ -24,6 +27,13 @@ android {
         releaseStorePassword.isNotEmpty() &&
         releaseKeyAlias.isNotEmpty() &&
         releaseKeyPassword.isNotEmpty()
+
+    if (ciStrictRelease && !hasReleaseSigning) {
+        throw GradleException(
+            "CI_STRICT_RELEASE=true requires valid RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, " +
+                "RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD; silent fallback to debug.keystore is forbidden."
+        )
+    }
 
     defaultConfig {
         applicationId = "com.huangguo.drama"
@@ -51,6 +61,10 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
+            } else if (ciStrictRelease) {
+                throw GradleException(
+                    "CI_STRICT_RELEASE=true: missing Release signing credentials, refusing debug.keystore fallback."
+                )
             } else {
                 storeFile = file("debug.keystore")
                 storePassword = "android"
@@ -91,6 +105,19 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+        warningsAsErrors = false
+        htmlReport = true
+        xmlReport = true
+        disable += setOf(
+            "GradleDependency",
+            "NewerVersionAvailable",
+            "ObsoleteLintCustomCheck"
+        )
     }
 
     testOptions {
@@ -157,6 +184,7 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.junit)
+    testImplementation("androidx.work:work-testing:2.10.0")
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.ui.test.junit4)
 

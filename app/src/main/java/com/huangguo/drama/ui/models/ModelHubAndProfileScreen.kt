@@ -63,6 +63,7 @@ import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.LedgerGroupSummary
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.StorageUsageReport
+import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.remote.CircuitState
@@ -72,6 +73,8 @@ import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.PreflightReport
 import com.huangguo.drama.data.remote.PreflightStatus
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -79,12 +82,15 @@ import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LipSyncModelConfig
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TheaterDramaItem
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.DeviceCodecDiagnostics
+import com.huangguo.drama.media.DeviceCodecReport
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.work.BackgroundNetworkPolicy
@@ -145,7 +151,11 @@ fun ModelHubAndProfileScreen(
     onClearLedger: (suspend () -> Int)? = null,
     providerHealthStatuses: List<ProviderHealthStatus> = emptyList(),
     onResetProviderCircuit: (providerId: String?) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeProject: DramaProject? = null,
+    activeEpisodes: List<Episode> = emptyList(),
+    activeShots: List<StoryboardShot> = emptyList(),
+    activeContinuityWarnings: List<String> = emptyList()
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -156,6 +166,7 @@ fun ModelHubAndProfileScreen(
     var testingProviders by remember { mutableStateOf(emptySet<String>()) }
     val preflightChecker = remember { ProductionPreflightChecker() }
     var preflightReport by remember { mutableStateOf<PreflightReport?>(null) }
+    var deviceCodecReport by remember { mutableStateOf<DeviceCodecReport?>(null) }
     var isRunningPreflight by remember { mutableStateOf(false) }
     var isPreflightExpanded by remember { mutableStateOf(false) }
     var isProbingVideoEngine by remember { mutableStateOf(false) }
@@ -659,6 +670,27 @@ fun ModelHubAndProfileScreen(
                                         val backups = videoConfigs.filter {
                                             it.providerType.id != primaryVideo.providerType.id
                                         }
+                                        val episodeEntities = activeEpisodes.map { ep ->
+                                            EpisodeEntity(
+                                                id = ep.id,
+                                                projectId = ep.projectId,
+                                                episodeNumber = ep.episodeNumber,
+                                                title = ep.title,
+                                                synopsis = ep.synopsis,
+                                                hookEnding = ep.hookEnding,
+                                                exportedVideoPath = ep.exportedVideoPath,
+                                                exportedAt = ep.exportedAt,
+                                                bgmStyle = ep.bgmStyle,
+                                                burnSubtitles = ep.burnSubtitles,
+                                                storyMemorySummary = ep.storyMemorySummary,
+                                                subtitleStyleId = ep.subtitleStyleId,
+                                                sourceNovelText = ep.sourceNovelText
+                                            )
+                                        }
+                                        val continuityWarningPairs = activeContinuityWarnings.mapNotNull { raw ->
+                                            val trimmed = raw.trim()
+                                            if (trimmed.isEmpty()) null else "" to trimmed
+                                        }
                                         val report = preflightChecker.runPreflightCheck(
                                             videoConfig = primaryVideo,
                                             backupVideoConfigs = backups,
@@ -667,7 +699,12 @@ fun ModelHubAndProfileScreen(
                                             lipSyncConfig = lipSyncConfig,
                                             imageHostConfig = imageHostConfig,
                                             llmConfig = llmConfig,
-                                            probeRemote = true
+                                            probeRemote = true,
+                                            project = activeProject,
+                                            episodes = episodeEntities,
+                                            continuityWarnings = continuityWarningPairs,
+                                            shots = activeShots,
+                                            circuitBreakerHealths = providerHealthStatuses
                                         )
                                         preflightReport = report
                                         isPreflightExpanded = true
@@ -965,6 +1002,16 @@ fun ModelHubAndProfileScreen(
                         }
                     }
                 }
+                item(key = "device_codec_diagnostics_card") {
+                    DeviceCodecDiagnosticsCard(
+                        report = deviceCodecReport,
+                        onRunProbe = {
+                            val probed = DeviceCodecDiagnostics.probeDeviceCodecs()
+                            deviceCodecReport = probed
+                            testNotice = "本机编解码体检完成：${probed.summaryText}"
+                        }
+                    )
+                }
             }
 
             1 -> ImageAndHostTab(
@@ -1091,7 +1138,7 @@ private fun ProductionPreflightCard(
                 }
                 Text(
                     text = if (report == null) {
-                        "一键诊断编剧/生图/视频容灾/TTS/图床/对口型"
+                        "一键诊断编剧/生图/视频容灾/TTS/图床/对口型/提示词过审与跨集连续性"
                     } else {
                         "综合评分 ${report.overallScore}/100 · ${if (report.readyForCloudProduction) "云端出片就绪" else "本地演练/待修复"}"
                     },
@@ -3279,4 +3326,224 @@ private fun PolicyToggleChip(
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 6.dp)
     )
+}
+
+@Composable
+fun DeviceCodecDiagnosticsCard(
+    report: DeviceCodecReport?,
+    onRunProbe: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "设备硬件编解码体检",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "探测 H.264 / HEVC / AAC 硬编支持与安全合片上限",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Text(
+                text = if (report == null) "检测本机编解码能力" else "重新检测",
+                color = HuangguoColors.MangoGold,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(HuangguoColors.AccentSoftBg)
+                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .clickable { onRunProbe() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+
+        if (report == null) {
+            Text(
+                text = "尚未检测本机编解码器，点击右侧按钮一键体检，自动给出 1080p/720p/540p 合片降级保护建议。",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.5.sp
+            )
+        } else {
+            val hasAnyHardwareVideo = report.hasHardwareH264 || report.hasHardwareHevc
+            val statusBg = if (hasAnyHardwareVideo) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
+            val statusInk = if (hasAnyHardwareVideo) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk
+            val statusLabel = if (hasAnyHardwareVideo) "硬编加速可用" else "软编降级兜底"
+
+            val recommendation = remember(report) {
+                DeviceCodecDiagnostics.recommendSafeExportSpec(
+                    report = report,
+                    requestedWidth = 1920,
+                    requestedHeight = 1080,
+                    requestedFps = 60
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = statusLabel,
+                    color = statusInk,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(statusBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+                Text(
+                    text = "最高安全上限 ${report.maxSafeWidth}x${report.maxSafeHeight}@${report.maxSafeFps}fps",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val h264Status = when {
+                    report.hasHardwareH264 -> Triple("硬编支持 (${report.h264Encoders.size})", HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone)
+                    report.h264Encoders.isNotEmpty() -> Triple("仅软编 (${report.h264Encoders.size})", HuangguoColors.WarningSoftBg, HuangguoColors.WarningInk)
+                    else -> Triple("不可用", HuangguoColors.ErrorSoftBg, HuangguoColors.ErrorInk)
+                }
+                val hevcStatus = when {
+                    report.hasHardwareHevc -> Triple("硬编支持 (${report.hevcEncoders.size})", HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone)
+                    report.hevcEncoders.isNotEmpty() -> Triple("仅软编 (${report.hevcEncoders.size})", HuangguoColors.WarningSoftBg, HuangguoColors.WarningInk)
+                    else -> Triple("不支持", HuangguoColors.SurfaceElevated, HuangguoColors.TextSecondary)
+                }
+                val hasHardwareAac = report.aacEncoders.any { it.isHardwareAccelerated }
+                val aacStatus = when {
+                    hasHardwareAac -> Triple("硬编支持 (${report.aacEncoders.size})", HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone)
+                    report.aacEncoders.isNotEmpty() -> Triple("软编可用 (${report.aacEncoders.size})", HuangguoColors.InfoSoftBg, HuangguoColors.SkyProcessing)
+                    else -> Triple("未检测到", HuangguoColors.WarningSoftBg, HuangguoColors.WarningInk)
+                }
+
+                CodecCapabilityBadgeCell(
+                    label = "H.264",
+                    status = h264Status.first,
+                    badgeBg = h264Status.second,
+                    badgeInk = h264Status.third,
+                    modifier = Modifier.weight(1f)
+                )
+                CodecCapabilityBadgeCell(
+                    label = "HEVC",
+                    status = hevcStatus.first,
+                    badgeBg = hevcStatus.second,
+                    badgeInk = hevcStatus.third,
+                    modifier = Modifier.weight(1f)
+                )
+                CodecCapabilityBadgeCell(
+                    label = "AAC",
+                    status = aacStatus.first,
+                    badgeBg = aacStatus.second,
+                    badgeInk = aacStatus.third,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (recommendation.downgraded || !hasAnyHardwareVideo) HuangguoColors.WarningSoftBg else HuangguoColors.InsetSurface)
+                    .border(
+                        1.dp,
+                        if (recommendation.downgraded || !hasAnyHardwareVideo) HuangguoColors.FlameOrange.copy(alpha = 0.35f) else HuangguoColors.BorderSubtle,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                val adviceTitle = when {
+                    !hasAnyHardwareVideo -> "合片降级建议：仅检测到软件编码器，建议降级至 ${recommendation.recommendedWidth}x${recommendation.recommendedHeight}@${recommendation.recommendedFps}fps 导出"
+                    recommendation.downgraded -> "合片降级建议：建议降级至 ${recommendation.recommendedWidth}x${recommendation.recommendedHeight}@${recommendation.recommendedFps}fps"
+                    else -> "合片建议：支持 1920x1080@60fps 硬编直出，无需降级"
+                }
+                Text(
+                    text = adviceTitle,
+                    color = if (recommendation.downgraded || !hasAnyHardwareVideo) HuangguoColors.WarningInk else HuangguoColors.EmeraldDone,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = recommendation.reason,
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 10.5.sp
+                )
+                Text(
+                    text = report.summaryText,
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 10.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodecCapabilityBadgeCell(
+    label: String,
+    status: String,
+    badgeBg: Color,
+    badgeInk: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(HuangguoColors.InsetSurface)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            color = HuangguoColors.TextPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = status,
+            color = badgeInk,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(badgeBg)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
 }

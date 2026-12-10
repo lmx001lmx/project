@@ -6,10 +6,10 @@ import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -38,7 +38,8 @@ data class AudioFirstSplitResult(
     val totalDurationMs: Long,
     val mode: String,
     val segments: List<AudioFirstSegment>,
-    val shots: List<StoryboardShot>
+    val shots: List<StoryboardShot>,
+    val diagnosticMessage: String? = null
 )
 
 /**
@@ -72,6 +73,7 @@ object AudioFirstChapterSplitter {
     private const val MAX_SUPPORTED_SAMPLE_RATE = 384_000
     private const val FULL_SCALE_16BIT = 32768.0
     private const val DEFAULT_TRAILING_LRC_DURATION_MS = 3_000L
+    private const val STREAM_BUFFER_BYTES = 64 * 1024
 
     private val LRC_TIMESTAMP_REGEX = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
     private val LRC_OFFSET_REGEX = Regex("^\\[offset:([+-]?\\d+)\\]$", RegexOption.IGNORE_CASE)
@@ -105,16 +107,21 @@ object AudioFirstChapterSplitter {
         val bitsPerSample: Int,
         val byteRate: Long,
         val blockAlign: Int,
-        val pcmDataOffset: Int,
-        val pcmDataSize: Int,
-        val bytes: ByteArray
+        val dataOffset: Long,
+        val dataSize: Long,
+        val sourceFile: File
     ) {
         val totalFrames: Long
-            get() = if (blockAlign > 0) pcmDataSize.toLong() / blockAlign.toLong() else 0L
+            get() = if (blockAlign > 0) dataSize / blockAlign.toLong() else 0L
 
         val durationMs: Long
             get() = if (sampleRate > 0) (totalFrames * 1000L) / sampleRate.toLong() else 0L
     }
+
+    private data class WavParseOutcome(
+        val header: ParsedWavHeader?,
+        val diagnosticMessage: String? = null
+    )
 
     private data class SilenceRun(
         val startMs: Long,
@@ -297,13 +304,34 @@ object AudioFirstChapterSplitter {
         minSilenceMs: Long = DEFAULT_MIN_SILENCE_MS,
         defaultProviderId: String = "local_demo"
     ): AudioFirstSplitResult {
-        val parsedWav = parsePcmWav(sourceWavFile)
-        if (parsedWav == null || parsedWav.bitsPerSample != 16 || parsedWav.durationMs <= 0L) {
+        val parseOutcome = parsePcmWavWithDiagnostic(sourceWavFile)
+        val parsedWav = parseOutcome.header
+        if (parsedWav == null) {
             return AudioFirstSplitResult(
                 totalDurationMs = 0L,
                 mode = MODE_SILENCE,
                 segments = emptyList(),
-                shots = emptyList()
+                shots = emptyList(),
+                diagnosticMessage = parseOutcome.diagnosticMessage
+                    ?: "音频文件不是合法的 16-bit PCM WAV，无法执行静音能量切镜"
+            )
+        }
+        if (parsedWav.bitsPerSample != 16) {
+            return AudioFirstSplitResult(
+                totalDurationMs = parsedWav.durationMs,
+                mode = MODE_SILENCE,
+                segments = emptyList(),
+                shots = emptyList(),
+                diagnosticMessage = "静音切镜仅支持 16-bit PCM WAV，当前输入为 ${parsedWav.bitsPerSample}-bit PCM WAV（${parsedWav.sampleRate}Hz/${parsedWav.channels}ch），请先转码为 16-bit PCM WAV"
+            )
+        }
+        if (parsedWav.durationMs <= 0L) {
+            return AudioFirstSplitResult(
+                totalDurationMs = 0L,
+                mode = MODE_SILENCE,
+                segments = emptyList(),
+                shots = emptyList(),
+                diagnosticMessage = "WAV 音频数据区有效时长为 0ms，无法执行静音能量切镜"
             )
         }
 
@@ -612,38 +640,83 @@ object AudioFirstChapterSplitter {
     }
 
     private fun computeWindowRms16Bit(wav: ParsedWavHeader, windowMs: Long): DoubleArray {
-        val framesPerWindow = ((wav.sampleRate.toLong() * windowMs) / 1000L).toInt().coerceAtLeast(1)
-        val totalFrames = wav.totalFrames.toInt().coerceAtLeast(0)
-        if (totalFrames <= 0) return DoubleArray(0)
+        val framesPerWindow = ((wav.sampleRate.toLong() * windowMs) / 1000L).coerceAtLeast(1L)
+        val totalFrames = wav.totalFrames.coerceAtLeast(0L)
+        if (totalFrames <= 0L) return DoubleArray(0)
 
-        val windowCount = ((totalFrames + framesPerWindow - 1) / framesPerWindow).coerceAtLeast(1)
+        val windowCountLong = ((totalFrames + framesPerWindow - 1L) / framesPerWindow).coerceAtLeast(1L)
+        if (windowCountLong > Int.MAX_VALUE.toLong()) return DoubleArray(0)
+        val windowCount = windowCountLong.toInt()
         val rmsArray = DoubleArray(windowCount)
-        val bytes = wav.bytes
-        val pcmStart = wav.pcmDataOffset
         val channels = wav.channels
         val blockAlign = wav.blockAlign
+        if (blockAlign <= 0 || channels <= 0) return DoubleArray(0)
 
-        for (w in 0 until windowCount) {
-            val startFrame = w * framesPerWindow
-            val endFrame = minOf(startFrame + framesPerWindow, totalFrames)
-            var sumSquares = 0.0
-            var sampleCount = 0
+        val bufferBytes = (STREAM_BUFFER_BYTES / blockAlign).coerceAtLeast(1) * blockAlign
+        val buffer = ByteArray(bufferBytes)
 
-            for (frame in startFrame until endFrame) {
-                val frameOffset = pcmStart + frame * blockAlign
-                for (ch in 0 until channels) {
-                    val sampleOffset = frameOffset + ch * 2
-                    if (sampleOffset + 1 >= bytes.size) break
-                    val low = bytes[sampleOffset].toInt() and 0xFF
-                    val high = bytes[sampleOffset + 1].toInt()
-                    val sample = ((high shl 8) or low).toShort().toDouble()
-                    val normalized = sample / FULL_SCALE_16BIT
-                    sumSquares += normalized * normalized
-                    sampleCount++
+        try {
+            RandomAccessFile(wav.sourceFile, "r").use { raf ->
+                raf.seek(wav.dataOffset)
+                var remainingBytes = wav.dataSize
+                var carryover = 0
+                var currentWindowIndex = 0
+                var framesInCurrentWindow = 0L
+                var sumSquares = 0.0
+                var sampleCount = 0L
+
+                while (remainingBytes > 0L && currentWindowIndex < windowCount) {
+                    val maxRead = (buffer.size - carryover).toLong()
+                    val toRead = minOf(remainingBytes, maxRead).toInt()
+                    val bytesRead = raf.read(buffer, carryover, toRead)
+                    if (bytesRead <= 0) break
+
+                    remainingBytes -= bytesRead.toLong()
+                    val validBytes = carryover + bytesRead
+                    val completeFrames = validBytes / blockAlign
+                    val consumedBytes = completeFrames * blockAlign
+
+                    for (f in 0 until completeFrames) {
+                        val frameOffset = f * blockAlign
+                        for (ch in 0 until channels) {
+                            val sampleOffset = frameOffset + ch * 2
+                            if (sampleOffset + 1 >= consumedBytes) break
+                            val low = buffer[sampleOffset].toInt() and 0xFF
+                            val high = buffer[sampleOffset + 1].toInt()
+                            val sample = ((high shl 8) or low).toShort().toDouble()
+                            val normalized = sample / FULL_SCALE_16BIT
+                            sumSquares += normalized * normalized
+                            sampleCount++
+                        }
+
+                        framesInCurrentWindow++
+                        if (framesInCurrentWindow >= framesPerWindow) {
+                            if (currentWindowIndex < windowCount) {
+                                rmsArray[currentWindowIndex] =
+                                    if (sampleCount > 0L) sqrt(sumSquares / sampleCount.toDouble()) else 0.0
+                                currentWindowIndex++
+                            }
+                            framesInCurrentWindow = 0L
+                            sumSquares = 0.0
+                            sampleCount = 0L
+                        }
+                    }
+
+                    carryover = validBytes - consumedBytes
+                    if (carryover > 0) {
+                        System.arraycopy(buffer, consumedBytes, buffer, 0, carryover)
+                    }
+                }
+
+                if (framesInCurrentWindow > 0L && currentWindowIndex < windowCount) {
+                    rmsArray[currentWindowIndex] =
+                        if (sampleCount > 0L) sqrt(sumSquares / sampleCount.toDouble()) else 0.0
                 }
             }
-
-            rmsArray[w] = if (sampleCount > 0) sqrt(sumSquares / sampleCount) else 0.0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return DoubleArray(0)
         }
 
         return rmsArray
@@ -880,106 +953,170 @@ object AudioFirstChapterSplitter {
         }
     }
 
-    private fun parsePcmWav(file: File): ParsedWavHeader? {
-        if (!file.exists() || !file.isFile || !file.canRead() || file.length() < WAV_HEADER_SIZE) {
-            return null
+    private fun parsePcmWav(file: File): ParsedWavHeader? = parsePcmWavWithDiagnostic(file).header
+
+    private fun parsePcmWavWithDiagnostic(file: File): WavParseOutcome {
+        if (!file.exists() || !file.isFile || !file.canRead()) {
+            return WavParseOutcome(
+                header = null,
+                diagnosticMessage = "音频文件不存在或不可读：${file.name}"
+            )
         }
-        val bytes = try {
-            file.readBytes()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return null
-        }
-        if (bytes.size < WAV_HEADER_SIZE) return null
-        if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
-            String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE"
-        ) {
-            return null
+        val fileLength = file.length()
+        if (fileLength < WAV_HEADER_SIZE.toLong()) {
+            return WavParseOutcome(
+                header = null,
+                diagnosticMessage = "音频文件体积不足 44 字节（实际 $fileLength 字节），不是合法的 16-bit PCM WAV"
+            )
         }
 
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        var isPcmFormat = false
-        var channels = 0
-        var sampleRate = 0
-        var byteRate = 0L
-        var blockAlign = 0
-        var bitsPerSample = 0
-        var dataChunkOffset = -1
-        var dataChunkSize = 0
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val riffHeader = ByteArray(12)
+                raf.readFully(riffHeader)
+                if (String(riffHeader, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                    String(riffHeader, 8, 4, Charsets.US_ASCII) != "WAVE"
+                ) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "音频文件不是标准 RIFF/WAVE 格式，静音切镜仅支持 16-bit PCM WAV"
+                    )
+                }
 
-        var cursor = 12
-        while (cursor + 8 <= bytes.size) {
-            val chunkId = String(bytes, cursor, 4, Charsets.US_ASCII)
-            val chunkSize = buf.getInt(cursor + 4)
-            if (chunkSize < 0) break
-            val chunkDataStart = cursor + 8
-            when (chunkId) {
-                "fmt " -> {
-                    if (chunkSize >= 16 && chunkDataStart + 16 <= bytes.size) {
-                        val audioFormat = buf.getShort(chunkDataStart).toInt() and 0xFFFF
-                        channels = buf.getShort(chunkDataStart + 2).toInt() and 0xFFFF
-                        sampleRate = buf.getInt(chunkDataStart + 4)
-                        byteRate = buf.getInt(chunkDataStart + 8).toLong() and 0xFFFFFFFFL
-                        blockAlign = buf.getShort(chunkDataStart + 12).toInt() and 0xFFFF
-                        bitsPerSample = buf.getShort(chunkDataStart + 14).toInt() and 0xFFFF
-                        isPcmFormat = when (audioFormat) {
-                            PCM_FORMAT_TAG -> true
-                            EXTENSIBLE_FORMAT_TAG -> {
-                                chunkSize >= 40 &&
-                                    chunkDataStart + 26 <= bytes.size &&
-                                    (buf.getShort(chunkDataStart + 24).toInt() and 0xFFFF) == PCM_FORMAT_TAG
+                var fmtFound = false
+                var isPcmFormat = false
+                var audioFormat = -1
+                var channels = 0
+                var sampleRate = 0
+                var byteRate = 0L
+                var blockAlign = 0
+                var bitsPerSample = 0
+                var dataChunkOffset = -1L
+                var dataChunkSize = 0L
+
+                val chunkHeader = ByteArray(8)
+                var cursor = 12L
+                while (cursor + 8L <= fileLength) {
+                    raf.seek(cursor)
+                    raf.readFully(chunkHeader)
+                    val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+                    val chunkSize = ByteBuffer.wrap(chunkHeader, 4, 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .int.toLong() and 0xFFFFFFFFL
+                    val chunkDataStart = cursor + 8L
+
+                    when (chunkId) {
+                        "fmt " -> {
+                            fmtFound = true
+                            if (chunkSize >= 16L && chunkDataStart + 16L <= fileLength) {
+                                val fmtReadLen = minOf(chunkSize, 40L, fileLength - chunkDataStart).toInt()
+                                val fmtBytes = ByteArray(fmtReadLen)
+                                raf.readFully(fmtBytes)
+                                val fmtBuf = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
+                                audioFormat = fmtBuf.getShort(0).toInt() and 0xFFFF
+                                channels = fmtBuf.getShort(2).toInt() and 0xFFFF
+                                sampleRate = fmtBuf.getInt(4)
+                                byteRate = fmtBuf.getInt(8).toLong() and 0xFFFFFFFFL
+                                blockAlign = fmtBuf.getShort(12).toInt() and 0xFFFF
+                                bitsPerSample = fmtBuf.getShort(14).toInt() and 0xFFFF
+                                isPcmFormat = when (audioFormat) {
+                                    PCM_FORMAT_TAG -> true
+                                    EXTENSIBLE_FORMAT_TAG -> {
+                                        chunkSize >= 40L &&
+                                            fmtReadLen >= 26 &&
+                                            (fmtBuf.getShort(24).toInt() and 0xFFFF) == PCM_FORMAT_TAG
+                                    }
+                                    else -> false
+                                }
                             }
-                            else -> false
+                        }
+                        "data" -> {
+                            dataChunkOffset = cursor
+                            dataChunkSize = chunkSize
                         }
                     }
+
+                    if (fmtFound && dataChunkOffset >= 0L) break
+                    val paddedSize = chunkSize + (chunkSize and 1L)
+                    val nextCursor = chunkDataStart + paddedSize
+                    if (nextCursor <= cursor || nextCursor > fileLength) break
+                    cursor = nextCursor
                 }
-                "data" -> {
-                    dataChunkOffset = cursor
-                    dataChunkSize = chunkSize
+
+                if (!fmtFound) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "WAV 文件缺少 fmt 格式块，无法识别是否为 16-bit PCM WAV"
+                    )
                 }
+                if (!isPcmFormat) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "不支持的 WAV 编码格式（audioFormat=$audioFormat），仅支持线性 PCM（16-bit PCM WAV），请先转码"
+                    )
+                }
+                if (channels !in 1..MAX_SUPPORTED_CHANNELS ||
+                    sampleRate !in 1..MAX_SUPPORTED_SAMPLE_RATE ||
+                    bitsPerSample <= 0 ||
+                    bitsPerSample % 8 != 0
+                ) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "不支持的 WAV 参数（sampleRate=$sampleRate, channels=$channels, bitsPerSample=$bitsPerSample），需要标准 16-bit PCM WAV"
+                    )
+                }
+                if (dataChunkOffset < 0L) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "WAV 文件缺少 data 音频数据块，无法切镜"
+                    )
+                }
+
+                val effectiveBlockAlign = if (blockAlign > 0) blockAlign else channels * (bitsPerSample / 8)
+                if (effectiveBlockAlign <= 0) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "WAV 帧对齐参数 blockAlign 无效"
+                    )
+                }
+
+                val pcmStart = dataChunkOffset + 8L
+                val availableDataBytes = minOf(dataChunkSize, (fileLength - pcmStart).coerceAtLeast(0L))
+                val alignedDataBytes = availableDataBytes - (availableDataBytes % effectiveBlockAlign.toLong())
+                if (alignedDataBytes <= 0L) {
+                    return@use WavParseOutcome(
+                        header = null,
+                        diagnosticMessage = "WAV data 音频数据区为空，无法执行切镜"
+                    )
+                }
+
+                val effectiveByteRate = if (byteRate > 0L) {
+                    byteRate
+                } else {
+                    sampleRate.toLong() * effectiveBlockAlign.toLong()
+                }
+
+                WavParseOutcome(
+                    header = ParsedWavHeader(
+                        sampleRate = sampleRate,
+                        channels = channels,
+                        bitsPerSample = bitsPerSample,
+                        byteRate = effectiveByteRate,
+                        blockAlign = effectiveBlockAlign,
+                        dataOffset = pcmStart,
+                        dataSize = alignedDataBytes,
+                        sourceFile = file
+                    )
+                )
             }
-            if (isPcmFormat && dataChunkOffset >= 0) break
-            val paddedSize = chunkSize.toLong() + (chunkSize.toLong() and 1L)
-            val nextCursor = chunkDataStart.toLong() + paddedSize
-            if (nextCursor <= cursor.toLong() || nextCursor > bytes.size.toLong()) break
-            cursor = nextCursor.toInt()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WavParseOutcome(
+                header = null,
+                diagnosticMessage = "读取 WAV 文件头失败：${e.message ?: e.javaClass.simpleName}"
+            )
         }
-
-        if (!isPcmFormat ||
-            channels !in 1..MAX_SUPPORTED_CHANNELS ||
-            sampleRate !in 1..MAX_SUPPORTED_SAMPLE_RATE ||
-            bitsPerSample <= 0 ||
-            bitsPerSample % 8 != 0 ||
-            dataChunkOffset < 0
-        ) {
-            return null
-        }
-
-        val effectiveBlockAlign = if (blockAlign > 0) blockAlign else channels * (bitsPerSample / 8)
-        if (effectiveBlockAlign <= 0) return null
-
-        val pcmStart = dataChunkOffset + 8
-        val availableDataBytes = minOf(dataChunkSize, bytes.size - pcmStart).coerceAtLeast(0)
-        val alignedDataBytes = availableDataBytes - (availableDataBytes % effectiveBlockAlign)
-        if (alignedDataBytes <= 0) return null
-
-        val effectiveByteRate = if (byteRate > 0L) {
-            byteRate
-        } else {
-            sampleRate.toLong() * effectiveBlockAlign.toLong()
-        }
-
-        return ParsedWavHeader(
-            sampleRate = sampleRate,
-            channels = channels,
-            bitsPerSample = bitsPerSample,
-            byteRate = effectiveByteRate,
-            blockAlign = effectiveBlockAlign,
-            pcmDataOffset = pcmStart,
-            pcmDataSize = alignedDataBytes,
-            bytes = bytes
-        )
     }
 
     private fun sliceParsedWav(
@@ -1010,8 +1147,9 @@ object AudioFirstChapterSplitter {
             return false
         }
         val sliceDataBytes = sliceDataBytesLong.toInt()
-        val srcOffset = parsed.pcmDataOffset + (startFrame * parsed.blockAlign.toLong()).toInt()
-        if (srcOffset < parsed.pcmDataOffset || srcOffset + sliceDataBytes > parsed.bytes.size) {
+        val srcOffset = parsed.dataOffset + startFrame * parsed.blockAlign.toLong()
+        val dataEndOffset = parsed.dataOffset + parsed.dataSize
+        if (srcOffset < parsed.dataOffset || srcOffset + sliceDataBytesLong > dataEndOffset) {
             return false
         }
 
@@ -1024,17 +1162,51 @@ object AudioFirstChapterSplitter {
             ".${outputWav.name}.${System.nanoTime()}.tmp"
         )
         return try {
-            BufferedOutputStream(FileOutputStream(tempOut)).use { out ->
-                out.write(
-                    buildPcmWavHeader(
-                        sampleRate = parsed.sampleRate,
-                        channels = parsed.channels,
-                        bitsPerSample = parsed.bitsPerSample,
-                        dataSizeBytes = sliceDataBytes
+            RandomAccessFile(parsed.sourceFile, "r").use { raf ->
+                val inChannel = raf.channel
+                FileOutputStream(tempOut).use { fos ->
+                    val outChannel = fos.channel
+                    val headerBuf = ByteBuffer.wrap(
+                        buildPcmWavHeader(
+                            sampleRate = parsed.sampleRate,
+                            channels = parsed.channels,
+                            bitsPerSample = parsed.bitsPerSample,
+                            dataSizeBytes = sliceDataBytes
+                        )
                     )
-                )
-                out.write(parsed.bytes, srcOffset, sliceDataBytes)
-                out.flush()
+                    while (headerBuf.hasRemaining()) {
+                        outChannel.write(headerBuf)
+                    }
+
+                    var position = srcOffset
+                    var remaining = sliceDataBytesLong
+                    var fallbackBuf: ByteBuffer? = null
+                    while (remaining > 0L) {
+                        val transferred = inChannel.transferTo(position, remaining, outChannel)
+                        if (transferred > 0L) {
+                            position += transferred
+                            remaining -= transferred
+                        } else {
+                            val buf = fallbackBuf ?: ByteBuffer.allocate(STREAM_BUFFER_BYTES).also {
+                                fallbackBuf = it
+                            }
+                            buf.clear()
+                            if (remaining < buf.capacity().toLong()) {
+                                buf.limit(remaining.toInt())
+                            }
+                            val read = inChannel.read(buf, position)
+                            if (read <= 0) {
+                                throw IOException("读取源 WAV 数据提前结束（offset=$position）")
+                            }
+                            buf.flip()
+                            while (buf.hasRemaining()) {
+                                outChannel.write(buf)
+                            }
+                            position += read.toLong()
+                            remaining -= read.toLong()
+                        }
+                    }
+                }
             }
             moveFileAtomically(tempOut, outputWav)
             true

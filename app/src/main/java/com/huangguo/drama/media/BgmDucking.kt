@@ -1,5 +1,9 @@
 package com.huangguo.drama.media
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+
 /**
  * 人声出现时 BGM 的目标增益比例。
  *
@@ -40,11 +44,14 @@ object BgmDucking {
     /** 人声区间内 BGM 相对原始增益的默认压低比例。 */
     const val DUCKED_GAIN_RATIO: Float = VOICE_DUCK_GAIN_RATIO
 
-    /** 进入人声区间前的默认线性下压时长（毫秒）。 */
+    /** 进入人声区间前的默认感知下压时长（毫秒）。 */
     const val DEFAULT_ATTACK_MS: Long = 250L
 
-    /** 离开人声区间后的默认线性回升时长（毫秒）。 */
+    /** 离开人声区间后的默认感知回升时长（毫秒）。 */
     const val DEFAULT_RELEASE_MS: Long = 350L
+
+    /** 对数包络在极端静音边界（0.0f）时使用的 -60 dB 过渡底值。 */
+    private const val LOG_ENVELOPE_FLOOR_GAIN: Double = 1e-3
 
     /**
      * 规范化并合并重叠或相邻的人声闪避区间。
@@ -92,9 +99,9 @@ object BgmDucking {
      * 计算指定时间点 [positionMs] 的 BGM 动态包络增益系数（范围 `[duckedGainRatio, 1.0f]`）。
      *
      * - 区间外返回 `1.0f`；
-     * - 进入区间前 [attackMs] 内从 `1.0f` 线性平滑下降至 [duckedGainRatio]；
+     * - 进入区间前 [attackMs] 内按感知对数/等功率余弦包络从 `1.0f` 平滑下降至 [duckedGainRatio]；
      * - 区间内 `[startMs, endMs]` 维持 [duckedGainRatio]；
-     * - 离开区间后 [releaseMs] 内从 [duckedGainRatio] 线性平滑回升至 `1.0f`；
+     * - 离开区间后 [releaseMs] 内按感知对数/等功率余弦包络从 [duckedGainRatio] 平滑回升至 `1.0f`；
      * - 若相邻区间的 Release 与下一区间的 Attack 重叠，取较小增益以保证平滑过渡。
      */
     fun computeEnvelopeGain(
@@ -133,7 +140,7 @@ object BgmDucking {
                 if (positionMs >= attackStart) {
                     val progress = ((positionMs - attackStart).toFloat() / safeAttackMs.toFloat())
                         .coerceIn(0f, 1f)
-                    val gain = 1.0f - (1.0f - targetRatio) * progress
+                    val gain = computePerceptualDuckGain(progress = progress, targetRatio = targetRatio)
                     if (gain < minGain) minGain = gain
                 }
             } else if (safeReleaseMs > 0L && positionMs > interval.endMs) {
@@ -141,12 +148,36 @@ object BgmDucking {
                 if (elapsed <= safeReleaseMs) {
                     val progress = (elapsed.toFloat() / safeReleaseMs.toFloat())
                         .coerceIn(0f, 1f)
-                    val gain = targetRatio + (1.0f - targetRatio) * progress
+                    val gain = computePerceptualDuckGain(progress = 1.0f - progress, targetRatio = targetRatio)
                     if (gain < minGain) minGain = gain
                 }
             }
         }
         return minGain.coerceIn(targetRatio, 1.0f)
+    }
+
+    /**
+     * 感知对数 + 等功率余弦 S 曲线包络插值：
+     * - `progress = 0.0` -> `1.0f`（全音量）
+     * - `progress = 1.0` -> `targetRatio`（完全闪避）
+     * - 端点一阶导数为 0，在 dB 域平滑过渡且对 `targetRatio in 0.0..1.0` 全边界合法单调。
+     */
+    private fun computePerceptualDuckGain(progress: Float, targetRatio: Float): Float {
+        val p = progress.coerceIn(0f, 1f).toDouble()
+        if (p <= 0.0) return 1.0f
+        if (p >= 1.0) return targetRatio
+        if (targetRatio >= 1.0f) return 1.0f
+
+        val shaped = 0.5 * (1.0 - cos(PI * p))
+        val ratio = targetRatio.toDouble().coerceIn(0.0, 1.0)
+        val gain = if (ratio >= LOG_ENVELOPE_FLOOR_GAIN) {
+            ratio.pow(shaped)
+        } else {
+            val raw = LOG_ENVELOPE_FLOOR_GAIN.pow(shaped)
+            val normalized = (raw - LOG_ENVELOPE_FLOOR_GAIN) / (1.0 - LOG_ENVELOPE_FLOOR_GAIN)
+            ratio + (1.0 - ratio) * normalized
+        }
+        return if (gain.isFinite()) gain.toFloat().coerceIn(targetRatio, 1.0f) else targetRatio
     }
 
     private fun isAlreadyMerged(intervals: List<DuckingInterval>): Boolean {

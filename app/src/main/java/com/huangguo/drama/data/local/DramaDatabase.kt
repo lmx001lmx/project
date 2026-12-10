@@ -220,6 +220,34 @@ data class ProjectShotProgressRow(
     val failedShots: Int
 )
 
+data class ProjectEpisodeProgressRow(
+    val projectId: String,
+    val totalEpisodes: Int,
+    val completedEpisodes: Int
+)
+
+data class EpisodeSummaryRow(
+    val id: String,
+    val projectId: String,
+    val episodeNumber: Int,
+    val title: String,
+    val synopsis: String,
+    val hookEnding: String = "",
+    val status: String = "DRAFT",
+    val exportedVideoPath: String = "",
+    val exportedAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val bgmStyle: String = "悬疑燃向",
+    val burnSubtitles: Boolean = true,
+    val subtitleStyleId: String = "hongguo_gold"
+)
+
+data class ShotProjectRefRow(
+    val id: String,
+    val projectId: String,
+    val episodeId: String
+)
+
 @Dao
 interface DramaDao {
     // Projects
@@ -289,6 +317,13 @@ interface DramaDao {
     @Query("SELECT * FROM shot_takes WHERE projectId = :projectId ORDER BY createdAt DESC")
     fun observeProjectTakes(projectId: String): Flow<List<ShotTakeEntity>>
 
+    @Query(
+        "SELECT * FROM shot_takes " +
+            "WHERE shotId IN (SELECT id FROM storyboard_shots WHERE episodeId = :episodeId) " +
+            "ORDER BY createdAt DESC"
+    )
+    fun observeEpisodeTakes(episodeId: String): Flow<List<ShotTakeEntity>>
+
     @Query("SELECT * FROM shot_takes WHERE shotId = :shotId ORDER BY createdAt DESC")
     suspend fun getShotTakes(shotId: String): List<ShotTakeEntity>
 
@@ -313,9 +348,30 @@ interface DramaDao {
     @Query("DELETE FROM shot_takes WHERE projectId = :projectId")
     suspend fun deleteTakesByProject(projectId: String)
 
+    @Query("DELETE FROM shot_takes WHERE shotId = :shotId AND id != :keepTakeId")
+    suspend fun deleteObsoleteShotTakes(shotId: String, keepTakeId: String)
+
     // Episodes
     @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
     fun observeEpisodes(projectId: String): Flow<List<EpisodeEntity>>
+
+    @Query(
+        "SELECT id, projectId, episodeNumber, title, synopsis, hookEnding, " +
+            "CASE WHEN TRIM(exportedVideoPath) != '' THEN 'EXPORTED' ELSE 'DRAFT' END AS status, " +
+            "exportedVideoPath, exportedAt, exportedAt AS updatedAt, " +
+            "bgmStyle, burnSubtitles, subtitleStyleId " +
+            "FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC"
+    )
+    fun observeEpisodeSummaries(projectId: String): Flow<List<EpisodeSummaryRow>>
+
+    @Query(
+        "SELECT id, projectId, episodeNumber, title, synopsis, hookEnding, " +
+            "CASE WHEN TRIM(exportedVideoPath) != '' THEN 'EXPORTED' ELSE 'DRAFT' END AS status, " +
+            "exportedVideoPath, exportedAt, exportedAt AS updatedAt, " +
+            "bgmStyle, burnSubtitles, subtitleStyleId " +
+            "FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC"
+    )
+    suspend fun getEpisodeSummaries(projectId: String): List<EpisodeSummaryRow>
 
     @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
     suspend fun getProjectEpisodes(projectId: String): List<EpisodeEntity>
@@ -334,6 +390,13 @@ interface DramaDao {
 
     @Query("DELETE FROM episodes WHERE projectId = :projectId")
     suspend fun deleteEpisodesByProject(projectId: String)
+
+    @Query(
+        "SELECT projectId, COUNT(*) AS totalEpisodes, " +
+            "COALESCE(SUM(CASE WHEN TRIM(exportedVideoPath) != '' THEN 1 ELSE 0 END), 0) AS completedEpisodes " +
+            "FROM episodes GROUP BY projectId"
+    )
+    fun observeAllProjectEpisodeProgress(): Flow<List<ProjectEpisodeProgressRow>>
 
     // Shots
     @Query("SELECT * FROM storyboard_shots WHERE projectId = :projectId ORDER BY shotIndex ASC")
@@ -382,6 +445,15 @@ interface DramaDao {
 
     @Query("SELECT * FROM storyboard_shots WHERE id = :shotId")
     suspend fun getShot(shotId: String): StoryboardShotEntity?
+
+    @Query("SELECT id, projectId, episodeId FROM storyboard_shots")
+    suspend fun getAllShotProjectRefs(): List<ShotProjectRefRow>
+
+    @Query("SELECT id, projectId, episodeId FROM storyboard_shots WHERE projectId = :projectId")
+    suspend fun getShotProjectRefsByProject(projectId: String): List<ShotProjectRefRow>
+
+    @Query("SELECT id, projectId, episodeId FROM storyboard_shots WHERE id = :shotId")
+    suspend fun getShotProjectRef(shotId: String): ShotProjectRefRow?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertShot(shot: StoryboardShotEntity)

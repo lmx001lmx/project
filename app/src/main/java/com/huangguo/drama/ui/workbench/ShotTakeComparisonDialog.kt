@@ -1,6 +1,9 @@
 package com.huangguo.drama.ui.workbench
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -35,12 +40,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,7 +58,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.huangguo.drama.data.TakeCandidateInfo
 import com.huangguo.drama.data.TakeStorageCleaner
+import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -66,7 +77,8 @@ fun ShotTakeComparisonDialog(
     onDismiss: () -> Unit,
     onSelectFinalTake: (takeId: String) -> Unit,
     onCleanupObsoleteTakes: (keepTakeId: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPreviewTake: ((ShotTake) -> Unit)? = null
 ) {
     val defaultAId = remember(candidates) {
         candidates.firstOrNull { it.isCurrentFinal }?.takeId ?: candidates.firstOrNull()?.takeId
@@ -257,6 +269,7 @@ fun ShotTakeComparisonDialog(
                                         accentColor = HuangguoColors.MangoGold,
                                         candidate = candidateA,
                                         onSelectFinalTake = onSelectFinalTake,
+                                        onPreviewTake = onPreviewTake,
                                         modifier = Modifier.weight(1f)
                                     )
                                     TakeCandidateCompareCard(
@@ -264,6 +277,7 @@ fun ShotTakeComparisonDialog(
                                         accentColor = HuangguoColors.MangoAmber,
                                         candidate = candidateB,
                                         onSelectFinalTake = onSelectFinalTake,
+                                        onPreviewTake = onPreviewTake,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -280,6 +294,7 @@ fun ShotTakeComparisonDialog(
                                             accentColor = HuangguoColors.MangoGold,
                                             candidate = candidateA,
                                             onSelectFinalTake = onSelectFinalTake,
+                                            onPreviewTake = onPreviewTake,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }
@@ -289,6 +304,7 @@ fun ShotTakeComparisonDialog(
                                             accentColor = HuangguoColors.MangoAmber,
                                             candidate = candidateB,
                                             onSelectFinalTake = onSelectFinalTake,
+                                            onPreviewTake = onPreviewTake,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }
@@ -410,8 +426,17 @@ private fun TakeCandidateCompareCard(
     accentColor: Color,
     candidate: TakeCandidateInfo,
     onSelectFinalTake: (takeId: String) -> Unit,
+    onPreviewTake: ((ShotTake) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val localVideoPath = remember(candidate.videoPath) {
+        val trimmed = candidate.videoPath.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            ""
+        }
+    }
     val fileStatus = remember(candidate.videoPath) {
         val trimmed = candidate.videoPath.trim()
         when {
@@ -424,6 +449,9 @@ private fun TakeCandidateCompareCard(
     val fileName = remember(candidate.videoPath) {
         val trimmed = candidate.videoPath.trim()
         if (trimmed.isEmpty()) "无视频文件" else File(trimmed).name.ifBlank { trimmed }
+    }
+    val firstFrameBitmap by produceState<Bitmap?>(initialValue = null, key1 = localVideoPath) {
+        value = extractTakeFirstFrameBitmap(localVideoPath)
     }
 
     Surface(
@@ -488,38 +516,132 @@ private fun TakeCandidateCompareCard(
             }
 
             // Thumbnail / Video Path Preview Box
+            val previewClickModifier = if (onPreviewTake != null) {
+                Modifier.clickable { onPreviewTake(candidate.toShotTake()) }
+            } else {
+                Modifier
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(82.dp)
+                    .height(92.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(HuangguoColors.SurfaceElevated)
-                    .padding(10.dp)
+                    .then(previewClickModifier)
+                    .testTag("take_preview_${candidate.takeId}")
             ) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(26.dp)
+                val frameBitmap = firstFrameBitmap
+                if (frameBitmap != null) {
+                    Image(
+                        bitmap = frameBitmap.asImageBitmap(),
+                        contentDescription = "Take 首帧预览",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("take_preview_image_${candidate.takeId}")
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = fileStatus,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = HuangguoColors.TextPrimary
-                    )
-                    Text(
-                        text = fileName,
-                        fontSize = 10.sp,
-                        color = HuangguoColors.TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(5.dp),
+                        color = Color.Black.copy(alpha = 0.62f)
+                    ) {
+                        Text(
+                            text = fileStatus,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "播放预览",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.58f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = fileName,
+                            fontSize = 9.5.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onPreviewTake != null) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "点击播放",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accentColor
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = if (onPreviewTake != null) "播放预览" else null,
+                            tint = accentColor,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = fileStatus,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = HuangguoColors.TextPrimary
+                        )
+                        Text(
+                            text = fileName,
+                            fontSize = 10.sp,
+                            color = HuangguoColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (onPreviewTake != null) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp),
+                            shape = RoundedCornerShape(5.dp),
+                            color = accentColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "点击播放",
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accentColor
+                            )
+                        }
+                    }
                 }
             }
 
@@ -599,4 +721,43 @@ private fun TakeMetricRow(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+private suspend fun extractTakeFirstFrameBitmap(localVideoPath: String): Bitmap? {
+    val trimmed = localVideoPath.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        return null
+    }
+    val file = File(trimmed)
+    if (!file.exists() || !file.isFile || file.length() <= 0L) {
+        return null
+    }
+    return withContext(Dispatchers.IO) {
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L)
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
+    }
+}
+
+private fun TakeCandidateInfo.toShotTake(): ShotTake {
+    val trimmed = videoPath.trim()
+    val isRemote = trimmed.startsWith("http://") || trimmed.startsWith("https://")
+    return ShotTake(
+        id = takeId,
+        shotId = "",
+        projectId = "",
+        providerId = providerName,
+        modelName = providerName,
+        remoteVideoUrl = if (isRemote) trimmed else "",
+        localVideoPath = if (isRemote) "" else trimmed,
+        isSelected = isCurrentFinal,
+        createdAt = createdAtMs
+    )
 }

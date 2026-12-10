@@ -110,6 +110,9 @@ fun InlineCinemaPreviewPlayer(
     title: String = "",
     currentShotId: String = "",
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    seekRequest: Pair<Long, Long>? = null,
+    onPositionChanged: (Long) -> Unit = {},
+    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val resolvedRatio = remember(aspectRatio) { VideoAspectRatio.fromRatio(aspectRatio) }
@@ -196,7 +199,10 @@ fun InlineCinemaPreviewPlayer(
                 resolvedRatio = resolvedRatio,
                 viewportModifier = viewportModifier,
                 currentShotId = currentShotId,
-                onAddQuickReviewNote = onAddQuickReviewNote
+                onAddQuickReviewNote = onAddQuickReviewNote,
+                seekRequest = seekRequest,
+                onPositionChanged = onPositionChanged,
+                onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp
             )
         }
     }
@@ -214,6 +220,9 @@ fun InlineCinemaPreviewPlaylist(
     bgmPath: String = "",
     bgmVolume: Float = 0f,
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    seekRequest: Pair<Long, Long>? = null,
+    onPositionChanged: (Long) -> Unit = {},
+    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
@@ -245,6 +254,16 @@ fun InlineCinemaPreviewPlaylist(
     var currentClipIndex by remember(validClips) { mutableIntStateOf(0) }
     var playbackSpeed by remember(validClips) { mutableFloatStateOf(1.0f) }
     var showQuickReviewBar by remember(validClips) { mutableStateOf(false) }
+    val clipDurationsMs = remember(validClips) { validClips.map { resolvePreviewClipDurationMs(it) } }
+    val clipOffsetsMs = remember(clipDurationsMs) {
+        var acc = 0L
+        clipDurationsMs.map { dur ->
+            val start = acc
+            acc += dur
+            start
+        }
+    }
+    var lastReportedGlobalPosMs by remember(validClips) { mutableLongStateOf(-1L) }
 
     val player = remember(validClips) {
         runCatching {
@@ -354,13 +373,37 @@ fun InlineCinemaPreviewPlaylist(
         }
     }
 
+    LaunchedEffect(seekRequest, player, bgmPlayer, playerFallback, validClips) {
+        val request = seekRequest ?: return@LaunchedEffect
+        val targetGlobalMs = request.first.coerceAtLeast(0L)
+        val (targetClipIdx, localPosMs) = resolvePlaylistSeekTarget(clipDurationsMs, targetGlobalMs)
+        currentClipIndex = targetClipIdx.coerceIn(0, validClips.lastIndex)
+        currentPositionMs = localPosMs
+        if (player != null && !playerFallback) {
+            runCatching { player.seekTo(currentClipIndex, localPosMs) }
+        }
+        seekLoopingPlayer(bgmPlayer, targetGlobalMs)
+        if (targetGlobalMs != lastReportedGlobalPosMs) {
+            lastReportedGlobalPosMs = targetGlobalMs
+            onPositionChanged(targetGlobalMs)
+        }
+    }
+
     LaunchedEffect(validClips, player, playerFallback) {
         if (player == null || playerFallback) return@LaunchedEffect
         while (true) {
             runCatching {
-                currentPositionMs = player.currentPosition.coerceAtLeast(0L)
-                durationMs = player.duration.coerceAtLeast(0L)
-                currentClipIndex = player.currentMediaItemIndex.coerceIn(0, validClips.lastIndex)
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val dur = player.duration.coerceAtLeast(0L)
+                val idx = player.currentMediaItemIndex.coerceIn(0, validClips.lastIndex)
+                currentPositionMs = pos
+                durationMs = dur
+                currentClipIndex = idx
+                val globalPos = clipOffsetsMs.getOrElse(idx) { 0L } + pos
+                if (globalPos != lastReportedGlobalPosMs) {
+                    lastReportedGlobalPosMs = globalPos
+                    onPositionChanged(globalPos)
+                }
             }
             delay(250L)
         }
@@ -470,8 +513,12 @@ fun InlineCinemaPreviewPlaylist(
             value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
             onValueChange = { fraction ->
                 val target = (durationMs * fraction).roundToLong()
+                currentPositionMs = target
                 runCatching { player?.seekTo(target) }
-                seekLoopingPlayer(bgmPlayer, target)
+                val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + target
+                seekLoopingPlayer(bgmPlayer, globalTarget)
+                lastReportedGlobalPosMs = globalTarget
+                onPositionChanged(globalTarget)
             },
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
@@ -499,12 +546,17 @@ fun InlineCinemaPreviewPlaylist(
                 icon = null,
                 isActive = false,
                 onClick = {
-                    runCatching { player?.seekTo(0L) }
+                    currentClipIndex = 0
+                    currentPositionMs = 0L
+                    runCatching { player?.seekTo(0, 0L) }
                     seekLoopingPlayer(bgmPlayer, 0L)
+                    lastReportedGlobalPosMs = 0L
+                    onPositionChanged(0L)
                     player?.play()
                 }
             )
-            if (onAddQuickReviewNote != null) {
+            val hasQuickReviewCallback = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
+            if (hasQuickReviewCallback) {
                 MinimalControlChip(
                     label = if (showQuickReviewBar) "收起批注" else "记批注",
                     icon = null,
@@ -528,12 +580,19 @@ fun InlineCinemaPreviewPlaylist(
                 )
             }
         }
-        if (showQuickReviewBar && onAddQuickReviewNote != null) {
+        val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
+        val globalPositionMs = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + currentPositionMs
+        if (showQuickReviewBar && hasQuickReviewHandler) {
             Spacer(modifier = Modifier.height(8.dp))
             InlineQuickReviewNoteBar(
-                shotLabel = "镜 #${currentClip.shotNumber}",
+                shotLabel = "镜 #${currentClip.shotNumber} · ${formatPlayerTimeMmSs(globalPositionMs)}",
                 onSave = { tag, comment ->
-                    onAddQuickReviewNote(currentClip.shotId, tag, comment)
+                    val capturedMs = globalPositionMs.coerceAtLeast(0L)
+                    if (onAddQuickReviewNoteWithTimestamp != null) {
+                        onAddQuickReviewNoteWithTimestamp(currentClip.shotId, tag, comment, capturedMs)
+                    } else {
+                        onAddQuickReviewNote?.invoke(currentClip.shotId, tag, comment)
+                    }
                     showQuickReviewBar = false
                 },
                 onCancel = { showQuickReviewBar = false }
@@ -557,6 +616,25 @@ internal fun resolvePreviewClipDurationMs(clip: PreviewClip): Long {
         clip.audioDurationMs > 0L -> clip.audioDurationMs
         else -> 0L
     }.coerceAtLeast(0L)
+}
+
+internal fun resolvePlaylistSeekTarget(
+    clipDurationsMs: List<Long>,
+    targetGlobalMs: Long
+): Pair<Int, Long> {
+    if (clipDurationsMs.isEmpty()) return 0 to 0L
+    val safeTarget = targetGlobalMs.coerceAtLeast(0L)
+    var accMs = 0L
+    clipDurationsMs.forEachIndexed { index, rawDur ->
+        val dur = rawDur.coerceAtLeast(0L)
+        val endMs = accMs + dur
+        if (safeTarget < endMs || index == clipDurationsMs.lastIndex) {
+            val localMs = (safeTarget - accMs).coerceIn(0L, dur.coerceAtLeast(0L))
+            return index to localMs
+        }
+        accMs = endMs
+    }
+    return clipDurationsMs.lastIndex to clipDurationsMs.last().coerceAtLeast(0L)
 }
 
 internal fun resolvePreviewAudioTiming(clip: PreviewClip): PreviewAudioTiming {
@@ -778,7 +856,10 @@ private fun ActiveCinemaPreviewStage(
     resolvedRatio: VideoAspectRatio,
     viewportModifier: Modifier,
     currentShotId: String = "",
-    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    seekRequest: Pair<Long, Long>? = null,
+    onPositionChanged: (Long) -> Unit = {},
+    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -849,6 +930,19 @@ private fun ActiveCinemaPreviewStage(
 
     val useStaticFallback = exoPlayer == null || playerFallback
 
+    LaunchedEffect(seekRequest, exoPlayer, useStaticFallback) {
+        val request = seekRequest ?: return@LaunchedEffect
+        val maxTarget = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val targetMs = request.first.coerceIn(0L, maxTarget)
+        currentPositionMs = targetMs
+        seekDraftPositionMs = targetMs
+        isSeeking = false
+        if (!useStaticFallback && exoPlayer != null) {
+            runCatching { exoPlayer.seekTo(targetMs) }
+        }
+        onPositionChanged(targetMs)
+    }
+
     LaunchedEffect(videoPath, exoPlayer, useStaticFallback) {
         if (useStaticFallback || exoPlayer == null) return@LaunchedEffect
         while (true) {
@@ -861,6 +955,7 @@ private fun ActiveCinemaPreviewStage(
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     if (pos != currentPositionMs) {
                         currentPositionMs = pos
+                        onPositionChanged(pos)
                     }
                 }
             }
@@ -932,6 +1027,7 @@ private fun ActiveCinemaPreviewStage(
         currentPositionMs = targetMs
         seekDraftPositionMs = targetMs
         runCatching { exoPlayer?.seekTo(targetMs) }
+        onPositionChanged(targetMs)
     }
 
     // 底部审片控制区：进度条 + 时间显示 + 播放/快进退/静音 + 倍速切换
@@ -961,6 +1057,7 @@ private fun ActiveCinemaPreviewStage(
                     currentPositionMs = targetMs
                     isSeeking = false
                     runCatching { exoPlayer?.seekTo(targetMs) }
+                    onPositionChanged(targetMs)
                 },
                 valueRange = 0f..1f,
                 colors = SliderDefaults.colors(
@@ -1032,7 +1129,8 @@ private fun ActiveCinemaPreviewStage(
                         }
                     }
                 )
-                if (onAddQuickReviewNote != null) {
+                val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
+                if (hasQuickReviewHandler) {
                     MinimalControlChip(
                         label = if (showQuickReviewBar) "收起批注" else "记批注",
                         icon = null,
@@ -1079,11 +1177,18 @@ private fun ActiveCinemaPreviewStage(
                 )
             }
         }
-        if (showQuickReviewBar && onAddQuickReviewNote != null) {
+        val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
+        if (showQuickReviewBar && hasQuickReviewHandler) {
+            val baseLabel = if (currentShotId.isNotBlank()) "当前镜头" else "成片审片"
             InlineQuickReviewNoteBar(
-                shotLabel = if (currentShotId.isNotBlank()) "当前镜头" else "成片审片",
+                shotLabel = "$baseLabel · ${formatPlayerTimeMmSs(displayPositionMs)}",
                 onSave = { tag, comment ->
-                    onAddQuickReviewNote(currentShotId, tag, comment)
+                    val capturedMs = displayPositionMs.coerceAtLeast(0L)
+                    if (onAddQuickReviewNoteWithTimestamp != null) {
+                        onAddQuickReviewNoteWithTimestamp(currentShotId, tag, comment, capturedMs)
+                    } else {
+                        onAddQuickReviewNote?.invoke(currentShotId, tag, comment)
+                    }
                     showQuickReviewBar = false
                 },
                 onCancel = { showQuickReviewBar = false }

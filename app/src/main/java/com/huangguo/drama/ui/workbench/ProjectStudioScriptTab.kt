@@ -104,6 +104,7 @@ internal fun ProjectStudioScriptTabHost(
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
     onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
     wave2Actions: ProjectStudioWave2Actions,
+    wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     scope: CoroutineScope,
     session: ProjectStudioSessionState,
     selectedEpisodeId: String,
@@ -558,6 +559,65 @@ internal fun ProjectStudioScriptTabHost(
                 }
             }
         },
+        availableTemplates = wave3Actions.availableTemplates,
+        isApplyingStyleTemplate = session.isApplyingStyleTemplate,
+        isExportingStyleTemplate = session.isExportingStyleTemplate,
+        onApplyStyleTemplate = { templateId, templateName ->
+            val applier = wave3Actions.onApplyStyleTemplate
+            if (applier == null) {
+                session.statusBanner = "当前环境暂未接入项目风格模板套用服务"
+            } else if (!session.isApplyingStyleTemplate) {
+                scope.launch {
+                    session.isApplyingStyleTemplate = true
+                    session.statusBanner = "正在套用风格模板「$templateName」..."
+                    try {
+                        applier(project.id, templateId).fold(
+                            onSuccess = { msg ->
+                                wave2Actions.onLoadStyleControls?.let { loader ->
+                                    session.styleControls = runCatching { loader(project.id) }.getOrDefault(session.styleControls)
+                                }
+                                session.statusBanner = msg.ifBlank { "已套用风格模板「$templateName」" }
+                            },
+                            onFailure = { err ->
+                                session.statusBanner = "套用风格模板失败：${err.message ?: "未知错误"}"
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "套用风格模板失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isApplyingStyleTemplate = false
+                    }
+                }
+            }
+        },
+        onExportCurrentTemplate = wave3Actions.onExportCurrentTemplate?.let { exporter ->
+            { templateName ->
+                if (!session.isExportingStyleTemplate) {
+                    scope.launch {
+                        session.isExportingStyleTemplate = true
+                        session.statusBanner = "正在导出当前项目风格模板「$templateName」..."
+                        try {
+                            exporter(project.id, templateName).fold(
+                                onSuccess = { file ->
+                                    session.statusBanner = "项目风格模板已导出：${file.name}"
+                                },
+                                onFailure = { err ->
+                                    session.statusBanner = "导出风格模板失败：${err.message ?: "未知错误"}"
+                                }
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            session.statusBanner = "导出风格模板失败：${e.message ?: "未知错误"}"
+                        } finally {
+                            session.isExportingStyleTemplate = false
+                        }
+                    }
+                }
+            }
+        },
         onJumpToStoryboard = { epId ->
             selectEpisode(epId)
             onSelectTab(2)
@@ -614,6 +674,11 @@ private fun ScriptAndAiSplitTab(
     styleControls: ProjectStyleControls = ProjectStyleControls(),
     isSavingStyleControls: Boolean = false,
     onSaveStyleControls: (moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> Unit = { _, _, _ -> },
+    availableTemplates: List<Pair<String, String>> = emptyList(),
+    isApplyingStyleTemplate: Boolean = false,
+    isExportingStyleTemplate: Boolean = false,
+    onApplyStyleTemplate: (templateId: String, templateName: String) -> Unit = { _, _ -> },
+    onExportCurrentTemplate: ((templateName: String) -> Unit)? = null,
     onJumpToStoryboard: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -643,6 +708,7 @@ private fun ScriptAndAiSplitTab(
     var selectedDeleteEpIds by remember(project.id, episodes) { mutableStateOf<Set<String>>(emptySet()) }
     var showGlossaryCard by remember(project.id) { mutableStateOf(false) }
     var showStyleControlsCard by remember(project.id) { mutableStateOf(false) }
+    var showStyleTemplateDialog by remember(project.id) { mutableStateOf(false) }
     var moodboardUrlDraft by remember(project.id, styleControls.moodboardUrl) { mutableStateOf(styleControls.moodboardUrl) }
     var moodboardLocalPathDraft by remember(project.id, styleControls.moodboardLocalPath) { mutableStateOf(styleControls.moodboardLocalPath) }
     var globalSeedDraft by remember(project.id, styleControls.globalSeed) { mutableStateOf(styleControls.globalSeed?.toString().orEmpty()) }
@@ -685,9 +751,27 @@ private fun ScriptAndAiSplitTab(
             var handedOffToImporter = false
             try {
                 val copied = withContext(Dispatchers.IO) {
+                    val displayName = runCatching {
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                        }
+                    }.getOrNull()?.trim().orEmpty()
                     val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-                    val pathHint = uri.lastPathSegment.orEmpty().lowercase(Locale.US)
-                    val ext = if (mime.contains("epub") || pathHint.endsWith(".epub")) "epub" else "txt"
+                    val nameHint = displayName.ifBlank { uri.lastPathSegment.orEmpty() }.lowercase(Locale.US)
+                    val ext = when {
+                        nameHint.endsWith(".docx") || mime.contains("wordprocessingml.document") -> "docx"
+                        nameHint.endsWith(".epub") || mime.contains("epub+zip") || mime.contains("epub") -> "epub"
+                        nameHint.endsWith(".md") || nameHint.endsWith(".markdown") || mime.contains("markdown") -> "md"
+                        nameHint.endsWith(".txt") || mime.contains("text/plain") -> "txt"
+                        else -> "txt"
+                    }
                     val dest = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.$ext")
                     tempFile = dest
                     val ok = runCatching {
@@ -961,7 +1045,7 @@ private fun ScriptAndAiSplitTab(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = "整本小说导入 (.txt / .epub)",
+                            text = "整本小说导入 (.txt / .md / .docx / .epub)",
                             color = HuangguoColors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -979,7 +1063,16 @@ private fun ScriptAndAiSplitTab(
                         selected = true,
                         enabled = !isImportingNovelFile && !isCopyingNovelFile && !isImportingNovel
                     ) {
-                        novelFileLauncher.launch(arrayOf("text/plain", "application/epub+zip", "*/*"))
+                        novelFileLauncher.launch(
+                            arrayOf(
+                                "text/plain",
+                                "text/markdown",
+                                "text/x-markdown",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "application/epub+zip",
+                                "*/*"
+                            )
+                        )
                     }
                 }
                 Row(
@@ -1879,6 +1972,50 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
+        item(key = "project_style_template_library_entry") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "项目风格模板库",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (availableTemplates.isNotEmpty()) {
+                            "共 ${availableTemplates.size} 套内置/自定义模板，可一键套用或导出当前项目配置"
+                        } else {
+                            "一键套用风格模板或将当前项目配置导出为复用模板"
+                        },
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                ChipButton(
+                    label = when {
+                        isApplyingStyleTemplate -> "套用中..."
+                        isExportingStyleTemplate -> "导出中..."
+                        else -> "项目风格模板库"
+                    },
+                    selected = true,
+                    enabled = !isApplyingStyleTemplate && !isExportingStyleTemplate
+                ) {
+                    showStyleTemplateDialog = true
+                }
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2004,6 +2141,24 @@ private fun ScriptAndAiSplitTab(
                 }
             }
         }
+    }
+
+    if (showStyleTemplateDialog) {
+        ProjectStyleTemplateDialog(
+            templates = availableTemplates,
+            currentProjectTitle = project.title,
+            onApplyTemplate = { templateId, templateName ->
+                showStyleTemplateDialog = false
+                onApplyStyleTemplate(templateId, templateName)
+            },
+            onExportCurrentTemplate = onExportCurrentTemplate?.let { exporter ->
+                { templateName ->
+                    showStyleTemplateDialog = false
+                    exporter(templateName)
+                }
+            },
+            onDismiss = { showStyleTemplateDialog = false }
+        )
     }
 }
 

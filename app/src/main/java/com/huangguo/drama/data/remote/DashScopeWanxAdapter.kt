@@ -26,17 +26,47 @@ class DashScopeWanxAdapter(
             }
         }
 
+    internal fun resolveSize(resolution: String, aspectRatio: String): String {
+        val res = resolution.trim().lowercase()
+        val ratio = aspectRatio.trim()
+        return when {
+            res.contains("1080") -> when (ratio) {
+                "16:9" -> "1920*1080"
+                "9:16" -> "1080*1920"
+                "1:1" -> "1440*1440"
+                "4:3" -> "1632*1248"
+                "3:4" -> "1248*1632"
+                else -> "1080*1920"
+            }
+
+            res.contains("480") -> when (ratio) {
+                "16:9" -> "832*480"
+                "9:16" -> "480*832"
+                "1:1" -> "624*624"
+                "4:3" -> "720*544"
+                "3:4" -> "544*720"
+                else -> "480*832"
+            }
+
+            else -> when (ratio) {
+                "16:9" -> "1280*720"
+                "9:16" -> "720*1280"
+                "1:1" -> "960*960"
+                "4:3" -> "1088*832"
+                "3:4" -> "832*1088"
+                else -> "720*1280"
+            }
+        }
+    }
+
     override suspend fun submitTask(
         config: VideoModelConfig,
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val root = rootUrl(config.baseUrl)
         val endpoint = "$root/api/v1/services/aigc/video-generation/video-synthesis"
-        val size = when (request.aspectRatio) {
-            "16:9" -> "1280*720"
-            "1:1" -> "960*960"
-            else -> "720*1280"
-        }
+        val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
+        val size = resolveSize(resolvedResolution, request.aspectRatio)
 
         val hasFirstFrame = request.firstFrameUrl.isNotBlank()
         val configuredModel = config.modelName.ifBlank { providerType.defaultModel }
@@ -49,6 +79,9 @@ class DashScopeWanxAdapter(
 
         val inputObj = buildJsonObject {
             put("prompt", request.prompt)
+            if (request.negativePrompt.isNotBlank()) {
+                put("negative_prompt", request.negativePrompt)
+            }
             if (hasFirstFrame) {
                 put("img_url", request.firstFrameUrl)
             }
@@ -57,6 +90,7 @@ class DashScopeWanxAdapter(
             put("size", size)
             put("duration", request.durationSeconds.coerceIn(4, 10))
             put("prompt_extend", true)
+            request.seed?.let { put("seed", it) }
         }
         val body = buildJsonObject {
             put("model", resolvedModel)

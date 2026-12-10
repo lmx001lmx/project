@@ -36,6 +36,125 @@ import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
 
+/**
+ * 跨云端 TTS 供应商统一的标准情绪枚举（严格对齐 7 项合法英文标签）。
+ */
+enum class CanonicalTtsEmotion(
+    val apiTag: String,
+    val openAiInstruction: String
+) {
+    HAPPY("happy", "Speak in a bright, warm, cheerful tone."),
+    SAD("sad", "Speak in a gentle, somber, melancholic tone."),
+    ANGRY("angry", "Speak in a tense, forceful, angry tone."),
+    FEARFUL("fearful", "Speak in a nervous, breathless, suspenseful tone."),
+    DISGUSTED("disgusted", "Speak in a cold, scornful, disgusted tone."),
+    SURPRISED("surprised", "Speak in an astonished, startled tone."),
+    NEUTRAL("neutral", "Speak in a calm, natural, steady tone.");
+
+    companion object {
+        val VALID_TAGS: Set<String> = entries.map { it.apiTag }.toSet()
+
+        private val ENGLISH_ALIASES: Map<String, CanonicalTtsEmotion> = mapOf(
+            "happy" to HAPPY,
+            "joy" to HAPPY,
+            "joyful" to HAPPY,
+            "cheerful" to HAPPY,
+            "excited" to HAPPY,
+            "warm" to HAPPY,
+            "sad" to SAD,
+            "sorrow" to SAD,
+            "melancholic" to SAD,
+            "melancholy" to SAD,
+            "somber" to SAD,
+            "gloomy" to SAD,
+            "angry" to ANGRY,
+            "anger" to ANGRY,
+            "furious" to ANGRY,
+            "intense" to ANGRY,
+            "confrontational" to ANGRY,
+            "fearful" to FEARFUL,
+            "fear" to FEARFUL,
+            "scared" to FEARFUL,
+            "anxious" to FEARFUL,
+            "tense" to FEARFUL,
+            "suspense" to FEARFUL,
+            "suspenseful" to FEARFUL,
+            "disgusted" to DISGUSTED,
+            "disgust" to DISGUSTED,
+            "scornful" to DISGUSTED,
+            "contempt" to DISGUSTED,
+            "surprised" to SURPRISED,
+            "surprise" to SURPRISED,
+            "shocked" to SURPRISED,
+            "astonished" to SURPRISED,
+            "neutral" to NEUTRAL,
+            "calm" to NEUTRAL,
+            "normal" to NEUTRAL
+        )
+
+        private val CHINESE_SEMANTIC_RULES: List<Pair<CanonicalTtsEmotion, List<String>>> = listOf(
+            FEARFUL to listOf(
+                "紧张", "悬念", "恐惧", "害怕", "惊恐", "慌张", "焦虑", "诡异",
+                "阴森", "危机", "惊悚", "窒息", "颤抖", "悬疑", "不安", "惊惧"
+            ),
+            ANGRY to listOf(
+                "高压", "对峙", "愤怒", "暴怒", "冲突", "激烈", "怒火", "爆发",
+                "质问", "威胁", "狠厉", "决裂", "剑拔弩张", "肃杀", "激昂", "怒斥"
+            ),
+            SAD to listOf(
+                "沉静", "苍凉", "悲伤", "哀伤", "难过", "绝望", "凄凉", "忧郁",
+                "哭泣", "心碎", "落寞", "悲痛", "伤感", "压抑", "孤独", "萧瑟", "悲凉"
+            ),
+            HAPPY to listOf(
+                "喜悦", "开心", "欢快", "欣喜", "甜蜜", "温暖", "轻松", "幸福",
+                "兴奋", "雀跃", "愉悦", "浪漫", "温馨", "喜庆", "欢喜", "明快"
+            ),
+            SURPRISED to listOf(
+                "震惊", "惊讶", "惊愕", "错愕", "诧异", "意外", "震撼", "吃惊", "惊叹"
+            ),
+            DISGUSTED to listOf(
+                "厌恶", "嫌弃", "鄙夷", "轻蔑", "嘲讽", "冷笑", "恶心", "反感", "不屑"
+            ),
+            NEUTRAL to listOf(
+                "平静", "中性", "克制", "淡然", "冷静", "叙述", "旁白", "日常", "客观"
+            )
+        )
+
+        fun fromApiTagOrNull(raw: String): CanonicalTtsEmotion? {
+            val normalized = raw.trim().lowercase(Locale.ROOT)
+            if (normalized.isEmpty()) return null
+            return entries.firstOrNull { it.apiTag == normalized }
+        }
+
+        /**
+         * 将原始情绪标签（英文枚举、英文近义词或中文 `shot.emotionMood` 短语）安全归一化为 [CanonicalTtsEmotion]。
+         * 若无法识别则返回 `null`，由调用方回退至台词文本情绪推断。
+         */
+        fun fromRawEmotionOrNull(rawEmotion: String): CanonicalTtsEmotion? {
+            val trimmed = rawEmotion.trim()
+            if (trimmed.isEmpty()) return null
+
+            val lower = trimmed.lowercase(Locale.ROOT)
+            ENGLISH_ALIASES[lower]?.let { return it }
+
+            // 英文复合短语匹配（如 "tense suspense" / "angry confrontation"）
+            for ((alias, emotion) in ENGLISH_ALIASES) {
+                if (lower.contains(alias)) {
+                    return emotion
+                }
+            }
+
+            // 中文语义关键词映射（如 "紧张悬念" / "高压对峙" / "沉静苍凉" / "喜悦" / "震惊" / "厌恶"）
+            for ((emotion, keywords) in CHINESE_SEMANTIC_RULES) {
+                if (keywords.any { trimmed.contains(it) }) {
+                    return emotion
+                }
+            }
+            return null
+        }
+    }
+}
+
 data class TtsSynthesisResult(
     val audioFile: File,
     val durationMs: Long,
@@ -61,7 +180,7 @@ class CloudTtsService(
         referenceAudioPath: String = "",
         referenceAudioUrl: String = ""
     ): TtsSynthesisResult {
-        val cleanedText = text.replace("「", "").replace("」", "").trim()
+        val cleanedText = preprocessPauseTags(text)
         if (cleanedText.isBlank()) {
             throw IllegalArgumentException("配音台词不能为空")
         }
@@ -70,12 +189,17 @@ class CloudTtsService(
             .replace(Regex("[/\\\\:*?\"<>|]"), "_")
             .ifBlank { "tts_${System.currentTimeMillis()}" }
         val resolvedVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
-        val resolvedEmotion = emotion.trim().lowercase(Locale.ROOT)
-            .ifBlank { inferEmotionFromDialogue(cleanedText) }
+        val canonicalEmotion = normalizeEmotion(emotion, cleanedText)
 
         return when {
             config.providerType == TtsProviderType.OPENAI_COMPAT_TTS && config.apiKey.isNotBlank() -> {
-                synthesizeOpenAiCompat(config, cleanedText, resolvedVoice, safeBaseName)
+                synthesizeOpenAiCompat(
+                    config = config,
+                    cleanedText = cleanedText,
+                    voiceId = resolvedVoice,
+                    outputBaseName = safeBaseName,
+                    emotion = canonicalEmotion
+                )
             }
 
             config.providerType == TtsProviderType.FISH_SPEECH && config.apiKey.isNotBlank() -> {
@@ -94,7 +218,7 @@ class CloudTtsService(
                     cleanedText = cleanedText,
                     voiceId = resolvedVoice,
                     outputBaseName = safeBaseName,
-                    emotion = resolvedEmotion,
+                    emotion = canonicalEmotion.apiTag,
                     referenceAudioUrl = referenceAudioUrl
                 )
             }
@@ -105,7 +229,7 @@ class CloudTtsService(
                     cleanedText = cleanedText,
                     voiceId = resolvedVoice,
                     outputBaseName = safeBaseName,
-                    emotion = resolvedEmotion,
+                    emotion = canonicalEmotion.apiTag,
                     referenceAudioUrl = referenceAudioUrl
                 )
             }
@@ -121,6 +245,50 @@ class CloudTtsService(
         }
     }
 
+    /**
+     * 将外部传入的 `shot.emotionMood`（含中文情绪词）归一化为 7 项标准英文枚举；
+     * 未命中时自动回退至 [inferEmotionFromDialogue]。
+     */
+    fun normalizeEmotion(rawEmotion: String, dialogueText: String = ""): CanonicalTtsEmotion {
+        CanonicalTtsEmotion.fromRawEmotionOrNull(rawEmotion)?.let { return it }
+        val inferred = inferEmotionFromDialogue(dialogueText)
+        return CanonicalTtsEmotion.fromApiTagOrNull(inferred) ?: CanonicalTtsEmotion.NEUTRAL
+    }
+
+    /**
+     * 轻量停顿与气口标签预处理：清洗 `[停顿Xms]`、`[气口]` 等导演标注，避免 TTS 直接将其作为台词朗读出来。
+     * 若标签位于句中且两侧无标点，则替换为自然中文逗号停顿；若位于句首/句尾或紧邻标点则直接移除。
+     */
+    fun preprocessPauseTags(rawText: String): String {
+        val withoutQuotes = rawText.replace("「", "").replace("」", "")
+        if (withoutQuotes.isBlank()) return ""
+
+        val sb = StringBuilder(withoutQuotes.length)
+        var lastEnd = 0
+        for (match in PAUSE_TAG_REGEX.findAll(withoutQuotes)) {
+            val start = match.range.first
+            val end = match.range.last + 1
+            sb.append(withoutQuotes, lastEnd, start)
+
+            val prevChar = sb.lastOrNull { !it.isWhitespace() }
+            val nextChar = withoutQuotes.substring(end).firstOrNull { !it.isWhitespace() }
+            val needsPunctuation = prevChar != null &&
+                nextChar != null &&
+                prevChar !in PUNCTUATION_CHARS &&
+                nextChar !in PUNCTUATION_CHARS
+            if (needsPunctuation) {
+                sb.append('，')
+            }
+            lastEnd = end
+        }
+        sb.append(withoutQuotes, lastEnd, withoutQuotes.length)
+
+        return sb.toString()
+            .replace(Regex("[ \\t\\u3000]+"), " ")
+            .replace(Regex(" *([，。！？；：、]) *"), "$1")
+            .trim()
+    }
+
     internal fun inferEmotionFromDialogue(text: String): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return "neutral"
@@ -133,6 +301,15 @@ class CloudTtsService(
             trimmed.contains("！") || trimmed.contains("!") -> "angry"
             else -> "neutral"
         }
+    }
+
+    internal fun supportsOpenAiInstructions(modelName: String): Boolean {
+        val lower = modelName.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return false
+        return lower.contains("gpt-4o-mini-tts") ||
+            lower.contains("gpt-4o-audio") ||
+            lower.contains("instruct") ||
+            lower.contains("tts-2")
     }
 
     private fun canUseAndroidDeviceTts(): Boolean {
@@ -285,7 +462,8 @@ class CloudTtsService(
         config: TtsModelConfig,
         cleanedText: String,
         voiceId: String,
-        outputBaseName: String
+        outputBaseName: String,
+        emotion: CanonicalTtsEmotion = CanonicalTtsEmotion.NEUTRAL
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
         val base = httpSupport.normalizeBaseUrl(config.baseUrl).ifBlank {
             TtsProviderType.OPENAI_COMPAT_TTS.defaultBaseUrl
@@ -295,13 +473,17 @@ class CloudTtsService(
         } else {
             "$base/audio/speech"
         }
+        val resolvedModel = config.modelName.ifBlank { TtsProviderType.OPENAI_COMPAT_TTS.defaultModel }
 
         val payload = buildJsonObject {
-            put("model", config.modelName.ifBlank { TtsProviderType.OPENAI_COMPAT_TTS.defaultModel })
+            put("model", resolvedModel)
             put("input", cleanedText)
             put("voice", voiceId)
             put("speed", config.speed.coerceIn(0.25f, 4.0f))
             put("response_format", "mp3")
+            if (supportsOpenAiInstructions(resolvedModel)) {
+                put("instructions", emotion.openAiInstruction)
+            }
         }.toString()
 
         val outFile = postAndWriteAudio(
@@ -345,6 +527,7 @@ class CloudTtsService(
             put("text", cleanedText)
             put("reference_id", voiceId)
             put("format", "mp3")
+            put("speed", config.speed.coerceIn(0.5f, 2.0f))
             if (referenceAudioBase64.isNotBlank()) {
                 putJsonArray("references") {
                     addJsonObject {
@@ -385,6 +568,9 @@ class CloudTtsService(
         } else {
             "$base/t2a_v2"
         }
+        // MiniMax 严格限定 7 项标准英文情绪枚举
+        val strictEmotionTag = (CanonicalTtsEmotion.fromRawEmotionOrNull(emotion)
+            ?: CanonicalTtsEmotion.NEUTRAL).apiTag
 
         val payload = buildJsonObject {
             put("model", config.modelName.ifBlank { TtsProviderType.MINIMAX_TTS.defaultModel })
@@ -393,7 +579,7 @@ class CloudTtsService(
             putJsonObject("voice_setting") {
                 put("voice_id", voiceId)
                 put("speed", config.speed.coerceIn(0.5f, 2.0f))
-                put("emotion", emotion)
+                put("emotion", strictEmotionTag)
                 val trimmedRefUrl = referenceAudioUrl.trim()
                 if (trimmedRefUrl.isNotBlank()) {
                     put("reference_audio_url", trimmedRefUrl)
@@ -481,13 +667,60 @@ class CloudTtsService(
         } else {
             "$base$suffix"
         }
+        val strictEmotionTag = (CanonicalTtsEmotion.fromRawEmotionOrNull(emotion)
+            ?: CanonicalTtsEmotion.NEUTRAL).apiTag
 
+        val outFile = try {
+            executeDashScopeRequest(
+                endpoint = endpoint,
+                config = config,
+                cleanedText = cleanedText,
+                voiceId = voiceId,
+                outputBaseName = outputBaseName,
+                emotionTag = strictEmotionTag,
+                referenceAudioUrl = referenceAudioUrl
+            )
+        } catch (e: AdapterException) {
+            // 部分 CosyVoice 音色不支持 emotion 参数时会返回 HTTP 400，自动剥离 emotion 重试一次
+            if (e.httpCode == 400) {
+                executeDashScopeRequest(
+                    endpoint = endpoint,
+                    config = config,
+                    cleanedText = cleanedText,
+                    voiceId = voiceId,
+                    outputBaseName = outputBaseName,
+                    emotionTag = null,
+                    referenceAudioUrl = referenceAudioUrl
+                )
+            } else {
+                throw e
+            }
+        }
+
+        TtsSynthesisResult(
+            audioFile = outFile,
+            durationMs = resolveAudioDurationMs(outFile, cleanedText),
+            usedRemote = true
+        )
+    }
+
+    private suspend fun executeDashScopeRequest(
+        endpoint: String,
+        config: TtsModelConfig,
+        cleanedText: String,
+        voiceId: String,
+        outputBaseName: String,
+        emotionTag: String?,
+        referenceAudioUrl: String
+    ): File {
         val payload = buildJsonObject {
             put("model", config.modelName.ifBlank { TtsProviderType.DASHSCOPE_COSYVOICE.defaultModel })
             putJsonObject("input") {
                 put("text", cleanedText)
                 put("voice", voiceId)
-                put("emotion", emotion)
+                if (!emotionTag.isNullOrBlank()) {
+                    put("emotion", emotionTag)
+                }
             }
             putJsonObject("parameters") {
                 put("format", "mp3")
@@ -578,15 +811,10 @@ class CloudTtsService(
             }
         }
 
-        val outFile = directFile ?: downloadAudioAtomically(
+        return directFile ?: downloadAudioAtomically(
             url = downloadUrl ?: throw AdapterException(200, "CosyVoice TTS 未返回有效音频"),
             outputBaseName = outputBaseName,
             extension = "mp3"
-        )
-        TtsSynthesisResult(
-            audioFile = outFile,
-            durationMs = resolveAudioDurationMs(outFile, cleanedText),
-            usedRemote = true
         )
     }
 
@@ -813,5 +1041,13 @@ class CloudTtsService(
         private val SURPRISED_KEYWORDS = listOf("什么", "不可能", "竟然", "怎么会")
         private val SAD_KEYWORDS = listOf("对不起", "哭", "再见", "离开", "原谅", "痛")
         private val HAPPY_KEYWORDS = listOf("哈哈", "太好了", "恭喜", "爱你", "终于")
+        private val PAUSE_TAG_REGEX = Regex(
+            pattern = """[\[【]\s*(?:停顿\s*(?:\d+(?:\.\d+)?\s*(?:ms|s|毫秒|秒)?)?|气口|换气|吸气|叹气|pause(?:\s*[=:]?\s*\d+(?:\.\d+)?\s*(?:ms|s)?)?|break(?:\s*[=:]?\s*\d+(?:\.\d+)?\s*(?:ms|s)?)?|breath)\s*[\]】]""",
+            option = RegexOption.IGNORE_CASE
+        )
+        private val PUNCTUATION_CHARS = setOf(
+            '，', '。', '！', '？', '；', '：', '、', '…', '—',
+            ',', '.', '!', '?', ';', ':'
+        )
     }
 }

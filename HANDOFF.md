@@ -95,7 +95,12 @@ app/src/main/java/com/huangguo/drama/
 
 ## 5. 最新 CI 验收记录
 
-* **最新远端绿灯 CI 验收（Wave-3 全链路集成验收）**：
+* **最新远端绿灯 CI 验收（Wave-4 方案 H~M 全链路集成验收）**：
+  * **提交哈希**：`9713ad43a512a9b7ba1b3d76079ee98be658e847`（2026-12-10）
+  * **CI Run**：[Android CI & APK Build #48605022380](https://github.com/lmx001lmx/project/actions/runs/48605022380) — `success`
+  * **测试结果**：`551 / 551` tests passed（0 failed, 0 skipped）
+  * **CI 产物**：`huangguo-drama-debug-apk`（`17,806,171` bytes）
+* **上一轮绿灯 CI 验收（Wave-3 全链路集成验收）**：
   * **提交哈希**：`7610d4219c7d03b20edb9bde384eef0f850756c1`（2026-12-10）
   * **CI Run**：[Android CI & APK Build #48587542275](https://github.com/lmx001lmx/project/actions/runs/48587542275) — `success`
   * **测试结果**：`526 / 526` tests passed（0 failed, 0 skipped）
@@ -139,6 +144,44 @@ app/src/main/java/com/huangguo/drama/
 6. **多平台发行物料包（B站 / YouTube / 抖音 / 小红书）**：一键生成多平台标题、简介、标签、时间码与宣发包；UI 交互入口与状态回显已集成于 `ProExportAndPublishPanel`（待主代理接线）。
 7. **`ProjectStudioScreen.kt` 模块化拆分与 Wave-3 独立 UI 集成测试**：`ProjectStudioScreen.kt` 拆分由并行子代理推进；独立面板测试 `app/src/test/java/com/huangguo/drama/ui/workbench/Wave3UiIntegrationTest.kt` 已完成（覆盖三面板折叠/展开、全回调校验、以及 `LazyColumn` 嵌套无滚动冲突验证），待主代理统一挂载集成后推送触发 CI 验收。
 
-### Wave-4（方案 H~M — 已由 10 个子代理全面推进完成，待集成交叉核对与推送）
-* **全链路推进状态**：Wave-4（方案 H~M）已由 10 个并行子代理全面推进完成，当前处于待主代理集成交叉核对与统一推送触发 CI 验收阶段。
+### Wave-4（方案 H~M — 已通过 CI `#48605022380` 绿灯验收，`551 / 551` 通过）
+* **全链路推进状态**：Wave-4（方案 H~M）已合入远端 `main`（`9713ad43a512a9b7ba1b3d76079ee98be658e847`），CI Run `#48605022380` 全量绿灯通过（`551 / 551` tests passed，Debug APK `17,806,171` bytes）。
 * **UI 集成测试覆盖 (`Wave4StudioWiringTest.kt`)**：新增 Robolectric + `createComposeRule()` 全链路接线集成测试，覆盖 `ProjectStudioScreen` 默认调用与传入自定义 `ProjectStudioWave3Actions` 的 100% 兼容性渲染验证，以及 `ProjectStyleTemplateDialog` 展开、模板选择与回调触发验证。
+
+### Wave-5（方案 N-1/N-2 + O/P/Q/R/S，不含双语 LLM 翻译 — 本地开发与接线已完成，待推送触发 CI 验证）
+* **范围说明**：完整落地 Wave-5 七项能力（方案 N-1/N-2 + O/P/Q/R/S）；按用户明确要求**跳过双语字幕 LLM 自动翻译**。
+* **方案 N-1 / N-2（剧集风格模板全链路闭环）**：在 `WorkbenchProjectsScreen` 与 `ProjectStudioScreen` 全面接入内置/自定义风格模板列表（`availableTemplates`）、模板一键新建项目（`createProjectFromStyleTemplate`）、当前项目套用模板（`applyProjectStyleTemplate`）及当前项目导出为复用模板（`exportCurrentProjectAsTemplate`）。
+* **方案 O（提示词云端过审自检与一键安全改写）**：`PromptSafetyLintChecker` + `DramaRepositoryWave5Extensions`（`lintEpisodePrompts` / `autoSanitizeEpisodePrompts`）已接入 `MainActivity.kt` 与工作室面板，安全改写前自动跳过锁定镜头并创建回滚快照。
+* **方案 P（分镜节奏与景别多样性评估与一键去单调优化）**：`ShotPacingAndVarietyAnalyzer` + `DramaRepositoryWave5Extensions`（`analyzeEpisodePacing` / `autoOptimizeEpisodePacing`）已接入 `MainActivity.kt` 与工作室面板，优化前自动跳过锁定镜头并创建回滚快照。
+* **方案 Q（多平台发行规格动态切换）**：`MainActivity.kt` 维护 `selectedPublishPlatform` 状态并透传至 `ProjectStudioWave3Actions`，`onGeneratePublishPack` 已替换硬编码 `BILIBILI_1080P` 为当前选中平台规格。
+* **方案 R（端侧设备编解码诊断）**：新增 `DeviceCodecDiagnostics` 及配套单元测试，支持端侧硬件编解码能力检测。
+* **方案 S（分镜步进式撤销 / 重做栈）**：新增线程安全、按 `episodeId` 隔离的 `StoryboardUndoRedoManager`；`MainActivity.kt` 在 `onSaveShot` 修改单镜时自动记录编辑快照，并全量接线 `canUndo` / `canRedo` / `undoCount` / `redoCount` / `nextUndoLabel` / `onUndoShotEdit` / `onRedoShotEdit`。
+* **当前状态**：本地代码与全量接线已完成（**未执行 `git commit` / `git push`，待统一推送触发 CI 验收**）。
+
+## Wave-6 交付记录（P0 全链路止血与体验闭环）
+
+- **方案 T（视频生成一致性上下文 + 预算硬熔断 + 后台保活）**：`VideoGenerationCoordinator.kt` 新增 `ShotPromptContext` 与 `BudgetExceededException`（遇预算超限立即熔断不触发 Failover/重试）；`DramaRepository.kt` 自动装配连续性/三视图/风格控制/自定义负面词上下文；`BatchGenerationWorker.kt` 修复全书连制漏传 `maxBudgetCny`、为单集/批量分镜模式补齐前台保活，并收敛取消范围为专属 Tag `TAG_GENERATION_WORK`。
+- **方案 U（PortableArchiveV2 全侧车闭环 + 安全克隆与孤儿清理）**：`ProjectBackupManager.kt` 补齐 `continuityLedgerJson`、`styleControlsJson`、`characterVoiceSpeedsJson`、`episodeSnapshotsJson` 及 Take 元数据保真重映射；`DramaRepository.kt` 接通导出/恢复、修复 `duplicateProject` 独立拷贝本地媒体、补齐 `deleteProject`/`deleteEpisode` 级联清理；`WorkbenchProjectsScreen.kt` 新增删除二次确认与 `.docx` 流式导入。
+- **方案 V（云端 TTS MP3 统一解码前置层 + 唇形同步入口校验）**：`GainAndFadeAudioProcessor.kt` 新增 `ensurePcm16MonoWav`，打通云端 MP3 双轨拼接、归一化、口型偏移与 SFX 混音；`LipSyncService.kt` 统一入口前置参数校验；`DramaRepository.kt` 透传 `shot.emotionMood` 并保护原视频不被不可逆覆写。
+- **方案 W（小说 ZIP 魔数路由 + Audio-First 流式防 OOM）**：`NovelChapterParser.kt` 新增 ZIP 文件头魔数嗅探自动识别 EPUB/DOCX；`ProjectStudioScriptTab.kt` 通过 `OpenableColumns.DISPLAY_NAME` 保留真实后缀；`AudioFirstChapterSplitter.kt` 重构为 `RandomAccessFile` 流式 RMS 扫描与切片。
+- **方案 X/Y/Z（跨波次断链清扫 + 聚合查询 + 时间轴双向 Trim 与 A/B 真缩略图）**：
+  - `EpisodeMediaComposer.kt` / `EpisodeVideoAssembler.kt` 接入 `DeviceCodecDiagnostics` 安全降级、片头片尾原声保真、横屏尾卡自适应与 MP3 兼容；
+  - `ProductionPreflightChecker.kt` 与 `ModelHubAndProfileScreen.kt` 接通提示词过审自检、跨集连续性预警与熔断器状态；
+  - `ShotReviewNoteStore.kt` 支持 `timestampMs` 时间码，`ProjectStudioAssembleTab.kt` 修复审片批注定位真实分镜并新增「取消导出」与全项目多章 FCPXML 1.10 入口；
+  - `MainActivity.kt` 补齐 6 类分镜写操作入 Undo 栈 + 原子差集回滚、置顶撤销栏、接通自定义预设删除/锁镜校验/发行包真实封面与字幕、以单次 Room 聚合查询替代书架 N+1 全文扫描；
+  - `VisualTimelineEditor.kt` 补齐双向 Trim 与锁镜保护，`ShotTakeComparisonDialog.kt` 新增真实本地首帧异步缩略图预览。
+- **新增 7 组 Wave-6 单测与 UI 测试**：`Wave6VideoConsistencyAndBudgetTest`、`Wave6ArchiveV2SidecarCompletenessTest`、`Wave6AudioCompatAndLipSyncTest`、`Wave6NovelAndAudioStreamingTest`、`Wave6CodecFallbackAndComposerTest`、`Wave6PreflightAndReviewNoteTest`、`Wave6RepositoryClosureTest`、`Wave6TimelineAndTakePreviewTest`（共 8 组）。
+
+## Wave-7 交付记录（30 路深度审计 P0-A ~ P0-F 全面推进，保持 Room `version = 5`）
+
+- **Lane 1（小说解析与编剧韧性 P0-A1）**：`NovelChapterParser.kt` 修复 UTF-32LE/BE BOM 判定优先顺序、补齐 `.html/.htm` 路由、拦截 `%PDF-`/OLE2 二进制与 EPUB/DOCX Zip Bomb 25MB 上限；`LlmScriptGenerator.kt` 启用 `lenientJson`（`coerceInputValues`/`allowTrailingComma`/`explicitNulls`）、自动剥离 `<think>` 推理块并新增轻量首中尾抽样 `extractStoryBible(...)`。
+- **Lane 2（视频适配器能力矩阵与参数透传 P0-B1）**：`VideoModelModels.kt` 新增 `VideoProviderCapabilities` 能力矩阵、扩展 `VideoGenerationRequest`（`seed`/`fps`/`cfgScale`）与 `ActualCostLedgerEntry`（`stage`/`projectId`/`episodeId`/`quantity`/`unit`）；修复 `KlingVideoAdapter.kt` 多参考图静默覆盖 `lastFrameUrl` 的 P0 Bug；补齐 Seedance/Wanx/Hailuo/Runway/CustomRest 分辨率、负向词、seed 透传及空 URL 键剔除。
+- **Lane 3（熔断单飞锁、脱敏与本地首尾帧上传 P0-B2/E2）**：`ProviderCircuitBreaker.kt` 新增 `HALF_OPEN` 单飞探测锁与 JSON 持久化；`VideoModelAdapter.kt` 新增 `SecretRedactor` 全局脱敏与 `Retry-After` 解析；`VideoGenerationCoordinator.kt` 自动上传本地首尾帧/关键帧（禁止透传本地路径）、移除隐式参考图回填首帧并修复并发热更新竞态；`FrameExtractorHelper.kt` 原子落盘与阶梯尾帧回退。
+- **Lane 4（配音情绪归一化、LUFS/真峰值限幅与口型规范化 P0-C1）**：`CloudTtsService.kt` 新增 `CanonicalTtsEmotion` 中文情绪→厂商标准枚举映射、Fish Speech `speed` 透传与停顿标签清洗；`GainAndFadeAudioProcessor.kt` 新增 BS.1770-4 `LufsLoudnessAnalyzer` 与母线 `-1.0 dBTP` `TruePeakLimiterAudioProcessor`；`BgmDucking.kt` 升级对数/等功率包络；`LipSyncService.kt` 真实时长校验与不可变时间戳输出命名。
+- **Lane 5（真转场、智能重构图、异构合片与缓存/磁盘守卫 P0-D1/E3）**：新建 `StorageSpaceGuard.kt`（`StatFs` 硬预检）；`RenderFingerprintCache.kt` 新增 `findReusableOutputByFingerprint` 解决时间戳文件名导致的 0% 缓存命中率并加 LRU 64 / 30 天 TTL；`EpisodeMediaComposer.kt` 挂载母线 `-1.0 dBTP` 限幅器、升级双向平滑淡化/滑入擦除转场并新增 `reframeVideo`（`CENTER_CROP`/`BLUR_PILLARBOX`/`OFFSET_CROP`）；`EpisodeVideoAssembler.kt` 全量探测异构音画统一规格。
+- **Lane 6（专业 NLE/PDF/发行包加固 P0-D2）**：`FcpXmlTimelineExporter.kt` 移除废弃 `<asset src>`、改整数帧累加器并新增自包含 `media/` ZIP 打包；`JianyingDraftExporter.kt` 补齐转场、多章 BGM 与标准字幕富文本 JSON；`StoryboardPdfExporter.kt` 动态流式分页与字段开关；`PublishPackageGenerator.kt` 按平台比例裁切封面并以 `ZipEntry.STORED` 流式零拷贝打视频 ZIP。
+- **Lane 7（Android 15 保活合规、加密 `.hgcfg` 换机与诊断包 P0-E1/F2）**：`AndroidManifest.xml` 补齐 `FOREGROUND_SERVICE_MEDIA_PROCESSING` 与 `adjustResize`，备份规则排除数据库与崩溃日志；`BatchGenerationWorker.kt` 适配 API 35 媒体前台类型、5.5h 安全超时续跑、侧车暂停/断点续传及 3 种新后台模式；`KeystoreCrypto.kt`/`SecureConfigStore.kt` 新增 PBKDF2+AES-GCM `.hgcfg` 加密迁移、Keystore 失效防覆盖保护、`AudioHostConfig` 与 `CostGovernanceConfig`；新建 `DiagnosticBundleExporter.kt` 一键脱敏诊断 ZIP。
+- **Lane 8（SQL 零迁移投影、回收站、项目路由与分镜批量扩展 P0-F1/E3/D）**：`DramaDatabase.kt`（保持 `version = 5`）新增排除 `sourceNovelText` 的 `EpisodeSummaryRow`、`observeEpisodeTakes` 与 `ShotProjectRefRow`；`ActualCostLedger.kt` 支持按 `stage` 汇总与 CSV 列；新建 `ProjectLifecycleStore.kt`（软删除回收站/冷归档/置顶标签）、`ProjectModelRoutingStore.kt`（项目级模型路由覆盖）与 `DramaRepositoryWave7Extensions.kt`（分镜拆合、多选批量操作、口型回滚与孤儿存储巡检清理）。
+- **Lane 9（仓库核心 P0 修复、备份 SHA-256 与连续性缓存/优先级）**：`DramaRepository.kt` 修复 `selectShotTake` 口型假回滚与重配音回退、`splitEpisodeInHalf` 事务迁分镜、`importAudioFirstChapter` 预解码、`generateAllShotsInEpisode` 尾帧衔接与锁镜跳过、`restoreEpisodeSnapshot` 媒体路径校验降级、`assembleEpisodeVideo` 缓存复用与空间守卫；`DramaRepositoryWave4Extensions.kt` 消除跨项目全表扫描；`ProjectBackupManager.kt` 补齐流式 SHA-256 校验与失败孤儿清理；`ContinuityStateStore.kt` 写通内存缓存与降序截断优先；`PromptCompiler.kt` 服装覆盖优先级与 Runway 纯英文连续性标签。
+- **Lane 10（时间线双向同步、连续性停用 UI、Coil 内存防爆与 CI/Release 门禁）**：`VisualTimelineEditor.kt` & `InlineCinemaPreviewPlayer.kt` 实现播放头拖拽 Seek ↔ 预览双向同步、时间戳批注透传与口型偏移锁定；`Wave3StudioPanels.kt` 补齐连续性 `endEpisodeIndex` 与 `isActive` 停用切换；`HuangguoApp.kt` 接入 Coil 18% 内存上限 + RGB_565 与 5 份滚动脱敏崩溃日志；`app/proguard-rules.pro` 扩展至全包序列化保护；`app/build.gradle.kts` & `.github/workflows/android-build.yml` 补齐严格 Release 签名门禁、`work-testing` 依赖与 `lintDebug assembleRelease` 验证。
+- **新增 10 组 Wave-7 单元测试与 UI 测试**：`Wave7NovelAndLlmResilienceTest`、`Wave7VideoAdapterMatrixTest`、`Wave7ResilienceAndFrameUploadTest`、`Wave7AudioLufsAndTtsTest`、`Wave7ComposerReframeAndCacheTest`、`Wave7ProExportersTest`、`Wave7SecurityAndWorkerTest`、`Wave7LifecycleRoutingAndBatchTest`、`Wave7RepoCoreFixesTest`、`Wave7TimelineAndUiTest`。

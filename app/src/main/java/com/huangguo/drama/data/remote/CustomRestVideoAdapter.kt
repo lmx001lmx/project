@@ -6,6 +6,8 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -45,13 +47,34 @@ class CustomRestVideoAdapter(
         return "$cleanBase$cleanPath"
     }
 
+    internal fun cleanRenderedBody(rendered: String): String {
+        val parsed = JsonPathExtractor.parseOrNull(rendered) ?: return rendered
+        return pruneEmptyFrameUrlFields(parsed).toString()
+    }
+
+    private fun pruneEmptyFrameUrlFields(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(
+            element.mapNotNull { (key, value) ->
+                val isEmptyFrameUrl = (key == "image_url" || key == "last_frame_url") &&
+                    value is JsonPrimitive &&
+                    value.isString &&
+                    value.content.isBlank()
+                if (isEmptyFrameUrl) null else key to pruneEmptyFrameUrlFields(value)
+            }.toMap()
+        )
+
+        is JsonArray -> JsonArray(element.map { pruneEmptyFrameUrlFields(it) })
+        else -> element
+    }
+
     override suspend fun submitTask(
         config: VideoModelConfig,
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val tpl = config.customTemplate
         val url = joinUrl(config.baseUrl, tpl.submitPath)
-        val body = JsonPathExtractor.renderTemplate(
+        val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
+        val renderedBody = JsonPathExtractor.renderTemplate(
             tpl.requestBodyTemplate,
             mapOf(
                 "model" to config.modelName.ifBlank { providerType.defaultModel },
@@ -59,11 +82,16 @@ class CustomRestVideoAdapter(
                 "negative_prompt" to request.negativePrompt,
                 "aspect_ratio" to request.aspectRatio,
                 "duration" to request.durationSeconds.toString(),
-                "resolution" to request.resolution,
+                "resolution" to resolvedResolution,
                 "image_url" to request.firstFrameUrl,
-                "last_frame_url" to request.lastFrameUrl
+                "last_frame_url" to request.lastFrameUrl,
+                "seed" to (request.seed?.toString() ?: "null"),
+                "fps" to (request.fps?.toString() ?: "null"),
+                "generate_audio" to request.generateAudio.toString(),
+                "camera_movement" to request.cameraMovement
             )
         )
+        val body = cleanRenderedBody(renderedBody)
         val resp = support.postJson(url, body, buildHeaders(config))
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)

@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 
@@ -65,10 +66,13 @@ object Wave3TestTags {
     const val CONTINUITY_ADD_FORM = "wave3_continuity_add_form"
     const val CONTINUITY_INPUT_SUBJECT = "wave3_continuity_input_subject"
     const val CONTINUITY_INPUT_DESC = "wave3_continuity_input_desc"
+    const val CONTINUITY_INPUT_END_EPISODE = "wave3_continuity_input_end_episode"
     const val CONTINUITY_CONFIRM_ADD_BTN = "wave3_continuity_confirm_add_btn"
     const val CONTINUITY_CATEGORY_PREFIX = "wave3_continuity_cat_"
     const val CONTINUITY_ITEM_PREFIX = "wave3_continuity_item_"
     const val CONTINUITY_DELETE_PREFIX = "wave3_continuity_delete_"
+    const val CONTINUITY_TOGGLE_ACTIVE_PREFIX = "wave3_continuity_toggle_active_"
+    const val CONTINUITY_INACTIVE_BADGE_PREFIX = "wave3_continuity_inactive_badge_"
 
     // 面板 2：导演镜头光影预设库
     const val PRESET_PANEL = "wave3_preset_panel"
@@ -92,10 +96,12 @@ object Wave3TestTags {
     const val EXPORT_HEADER = "wave3_export_header"
     const val EXPORT_CONTENT = "wave3_export_content"
     const val EXPORT_FCPXML_BTN = "wave3_export_fcpxml_btn"
+    const val EXPORT_PROJECT_FCPXML_BTN = "wave3_export_project_fcpxml_btn"
     const val EXPORT_ASS_BTN = "wave3_export_ass_btn"
     const val EXPORT_BILINGUAL_BTN = "wave3_export_bilingual_btn"
     const val EXPORT_PUBLISH_PACK_BTN = "wave3_export_publish_pack_btn"
     const val EXPORT_STATUS_BANNER = "wave3_export_status_banner"
+    const val EXPORT_PLATFORM_PREFIX = "wave5_platform_"
 }
 
 enum class ContinuityCategoryUi(val label: String) {
@@ -114,7 +120,8 @@ data class ContinuityStateUiItem(
     val startEpisodeIndex: Int = 1,
     val endEpisodeIndex: Int? = null,
     val isWarning: Boolean = false,
-    val warningMessage: String = ""
+    val warningMessage: String = "",
+    val isActive: Boolean = true
 )
 
 data class PromptPresetUiItem(
@@ -128,6 +135,7 @@ data class PromptPresetUiItem(
 
 enum class ProExportActionUi(val label: String) {
     FCPXML_1_10("导出 FCPXML 1.10（达芬奇/FCP）"),
+    FCPXML_MULTI_CHAPTER("全项目多章 FCPXML 1.10"),
     ASS_SUBTITLE("导出 ASS 样式字幕"),
     BILINGUAL_SRT_VTT("导出双语 SRT/VTT"),
     MULTI_PLATFORM_PUBLISH_PACK("生成多平台发行包（B站/YouTube/抖音/小红书）")
@@ -150,13 +158,15 @@ data class ProExportStatusUi(
 fun ContinuityTrackerPanel(
     currentEpisodeIndex: Int,
     activeStates: List<ContinuityStateUiItem>,
-    warningCount: Int = activeStates.count { it.isWarning },
+    warningCount: Int = activeStates.count { it.isWarning && it.isActive },
     warningSummary: String = "",
     isExtracting: Boolean = false,
     initiallyExpanded: Boolean = true,
     onAddState: (category: ContinuityCategoryUi, subject: String, description: String) -> Unit,
     onDeleteState: (stateId: String) -> Unit,
     onAutoExtractFromChapter: () -> Unit,
+    onAddStateWithEndEpisode: ((category: ContinuityCategoryUi, subject: String, description: String, endEpisodeIndex: Int?) -> Unit)? = null,
+    onToggleStateActive: ((stateId: String, nextActive: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
@@ -164,14 +174,16 @@ fun ContinuityTrackerPanel(
     var selectedCategory by remember { mutableStateOf(ContinuityCategoryUi.COSTUME) }
     var subjectInput by remember { mutableStateOf("") }
     var descriptionInput by remember { mutableStateOf("") }
+    var endEpisodeInput by remember { mutableStateOf("") }
     val safeEpisodeIndex = currentEpisodeIndex.coerceAtLeast(1)
     val effectiveWarningCount = warningCount.coerceAtLeast(0)
+    val activeEnabledCount = activeStates.count { it.isActive }
 
     Wave3CollapsiblePanelCard(
         title = "跨集连续性追踪",
         subtitle = "第 ${safeEpisodeIndex} 集生效状态 · 服化道 / 伤痕 / 道具 / 天气",
         icon = HuangguoIcons.History,
-        countBadgeText = "${activeStates.size} 项生效",
+        countBadgeText = "${activeEnabledCount} 项生效",
         warningBadgeText = if (effectiveWarningCount > 0) "预警 $effectiveWarningCount" else null,
         warningBadgeTestTag = Wave3TestTags.CONTINUITY_WARNING_BADGE,
         expanded = expanded,
@@ -332,6 +344,20 @@ fun ContinuityTrackerPanel(
                         .testTag(Wave3TestTags.CONTINUITY_INPUT_DESC)
                 )
 
+                OutlinedTextField(
+                    value = endEpisodeInput,
+                    onValueChange = { raw ->
+                        endEpisodeInput = raw.filter { it.isDigit() }.take(4)
+                    },
+                    label = { Text("结束集数（可选，留空表示持续生效）", fontSize = 12.sp) },
+                    placeholder = { Text("例如：${safeEpisodeIndex + 2}（不小于第 ${safeEpisodeIndex} 集）", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = wave3TextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(Wave3TestTags.CONTINUITY_INPUT_END_EPISODE)
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
@@ -340,10 +366,18 @@ fun ContinuityTrackerPanel(
                         onClick = {
                             val cleanSubject = subjectInput.trim()
                             val cleanDesc = descriptionInput.trim()
+                            val parsedEndEpisode = endEpisodeInput.trim()
+                                .toIntOrNull()
+                                ?.takeIf { it >= safeEpisodeIndex }
                             if (cleanSubject.isNotEmpty() && cleanDesc.isNotEmpty()) {
-                                onAddState(selectedCategory, cleanSubject, cleanDesc)
+                                if (onAddStateWithEndEpisode != null) {
+                                    onAddStateWithEndEpisode(selectedCategory, cleanSubject, cleanDesc, parsedEndEpisode)
+                                } else {
+                                    onAddState(selectedCategory, cleanSubject, cleanDesc)
+                                }
                                 subjectInput = ""
                                 descriptionInput = ""
+                                endEpisodeInput = ""
                                 showAddForm = false
                             }
                         },
@@ -395,6 +429,9 @@ fun ContinuityTrackerPanel(
                 activeStates.forEach { item ->
                     ContinuityStateRowCard(
                         item = item,
+                        onToggleActive = onToggleStateActive?.let { callback ->
+                            { callback(item.id, !item.isActive) }
+                        },
                         onDelete = { onDeleteState(item.id) }
                     )
                 }
@@ -406,6 +443,7 @@ fun ContinuityTrackerPanel(
 @Composable
 private fun ContinuityStateRowCard(
     item: ContinuityStateUiItem,
+    onToggleActive: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val (pillBg, pillFg) = when (item.category) {
@@ -473,32 +511,75 @@ private fun ContinuityStateRowCard(
                     fontSize = 11.sp,
                     maxLines = 1
                 )
+                if (!item.isActive) {
+                    Text(
+                        text = "已停用",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .testTag("${Wave3TestTags.CONTINUITY_INACTIVE_BADGE_PREFIX}${item.id}")
+                    )
+                }
             }
 
-            OutlinedButton(
-                onClick = onDelete,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = HuangguoColors.SurfaceCard,
-                    contentColor = HuangguoColors.ErrorInk
-                ),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("${Wave3TestTags.CONTINUITY_DELETE_PREFIX}${item.id}")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = "删除状态",
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(3.dp))
-                Text(text = "删除", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                if (onToggleActive != null) {
+                    OutlinedButton(
+                        onClick = onToggleActive,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (item.isActive) HuangguoColors.BorderSubtle else HuangguoColors.MangoGold.copy(alpha = 0.5f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (item.isActive) HuangguoColors.SurfaceCard else HuangguoColors.AccentSoftBg,
+                            contentColor = if (item.isActive) HuangguoColors.TextSecondary else HuangguoColors.MangoGold
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("${Wave3TestTags.CONTINUITY_TOGGLE_ACTIVE_PREFIX}${item.id}")
+                    ) {
+                        Text(
+                            text = if (item.isActive) "停用" else "重新启用",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = HuangguoColors.SurfaceCard,
+                        contentColor = HuangguoColors.ErrorInk
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("${Wave3TestTags.CONTINUITY_DELETE_PREFIX}${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "删除状态",
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(text = "删除", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
 
         Text(
             text = item.description,
-            color = HuangguoColors.TextSecondary,
+            color = if (item.isActive) HuangguoColors.TextSecondary else HuangguoColors.TextMuted,
             fontSize = 12.5.sp,
             lineHeight = 18.sp
         )
@@ -930,6 +1011,7 @@ private fun PromptPresetCard(
  * 面板 3：专业后期导出与多平台发行面板。
  * 提供 FCPXML 1.10、ASS 样式字幕、双语 SRT/VTT 与多平台发行包四大入口与状态回显。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProExportAndPublishPanel(
     status: ProExportStatusUi = ProExportStatusUi(),
@@ -939,7 +1021,10 @@ fun ProExportAndPublishPanel(
     onExportAssSubtitle: () -> Unit,
     onExportBilingualSubtitles: () -> Unit,
     onGeneratePublishPack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
+    onSelectPlatform: ((PublishPlatformPreset) -> Unit)? = null,
+    onExportProjectFcpxml: (() -> Unit)? = null
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     val actionsEnabled = canExport && !status.isBusy
@@ -947,7 +1032,7 @@ fun ProExportAndPublishPanel(
         status.isBusy -> "导出中..."
         status.isError -> "导出异常"
         status.lastMessage.isNotBlank() -> "已生成"
-        else -> "4 项交付"
+        else -> if (onExportProjectFcpxml != null) "5 项交付" else "4 项交付"
     }
 
     Wave3CollapsiblePanelCard(
@@ -977,6 +1062,19 @@ fun ProExportAndPublishPanel(
                 testTag = Wave3TestTags.EXPORT_FCPXML_BTN
             )
 
+            if (onExportProjectFcpxml != null) {
+                ProExportActionRow(
+                    title = ProExportActionUi.FCPXML_MULTI_CHAPTER.label,
+                    description = "将全项目已成片多章节按时间码顺序打包为单一 FCPXML 1.10 精剪工程",
+                    icon = HuangguoIcons.MovieCreation,
+                    isPrimary = false,
+                    enabled = actionsEnabled,
+                    isActive = status.isBusy && status.activeAction == ProExportActionUi.FCPXML_MULTI_CHAPTER,
+                    onClick = onExportProjectFcpxml,
+                    testTag = Wave3TestTags.EXPORT_PROJECT_FCPXML_BTN
+                )
+            }
+
             ProExportActionRow(
                 title = ProExportActionUi.ASS_SUBTITLE.label,
                 description = "按角色色标、描边阴影与电影安全区生成高级 ASS 样式字幕",
@@ -998,6 +1096,47 @@ fun ProExportAndPublishPanel(
                 onClick = onExportBilingualSubtitles,
                 testTag = Wave3TestTags.EXPORT_BILINGUAL_BTN
             )
+
+            // Wave-5：多平台发行规格预设切换（紧贴发行包按钮上方）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.InsetSurface)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "目标发行平台：${selectedPlatform.displayName}（${selectedPlatform.aspectRatio}）",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PublishPlatformPreset.entries.forEach { preset ->
+                        val chipLabel = when (preset) {
+                            PublishPlatformPreset.BILIBILI_1080P -> "B站 16:9"
+                            PublishPlatformPreset.YOUTUBE_4K_READY -> "YouTube"
+                            PublishPlatformPreset.DOUYIN_VERTICAL -> "抖音 9:16"
+                            PublishPlatformPreset.XIAOHONGSHU_PORTRAIT -> "小红书 3:4"
+                            PublishPlatformPreset.UNIVERSAL_ARCHIVE -> "通用归档"
+                        }
+                        Wave3SelectableChip(
+                            text = chipLabel,
+                            selected = selectedPlatform == preset,
+                            onClick = { onSelectPlatform?.invoke(preset) },
+                            modifier = Modifier.testTag("${Wave3TestTags.EXPORT_PLATFORM_PREFIX}${preset.name}")
+                        )
+                    }
+                }
+            }
 
             ProExportActionRow(
                 title = ProExportActionUi.MULTI_PLATFORM_PUBLISH_PACK.label,

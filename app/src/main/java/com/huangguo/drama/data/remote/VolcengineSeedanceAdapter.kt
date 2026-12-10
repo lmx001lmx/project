@@ -31,15 +31,21 @@ class VolcengineSeedanceAdapter(
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val endpoint = "${apiRoot(config.baseUrl)}/contents/generations/tasks"
+        val hasLastFrame = request.lastFrameUrl.isNotBlank()
         val usedFrameUrls = buildSet {
             if (request.firstFrameUrl.isNotBlank()) add(request.firstFrameUrl.trim())
-            if (request.lastFrameUrl.isNotBlank()) add(request.lastFrameUrl.trim())
+            if (hasLastFrame) add(request.lastFrameUrl.trim())
         }
-        val extraReferenceUrls = request.referenceImageUrls
-            .map { it.trim() }
-            .filter { it.isNotBlank() && it !in usedFrameUrls }
-            .distinct()
-            .take(MAX_REFERENCE_IMAGES)
+        // P0-B1: Do not mix reference_image when last_frame (first+last frame mode) is present to avoid 400
+        val extraReferenceUrls = if (hasLastFrame) {
+            emptyList()
+        } else {
+            request.referenceImageUrls
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it !in usedFrameUrls }
+                .distinct()
+                .take(MAX_REFERENCE_IMAGES)
+        }
 
         val contentArray = buildJsonArray {
             add(buildJsonObject {
@@ -55,7 +61,7 @@ class VolcengineSeedanceAdapter(
                     put("role", "first_frame")
                 })
             }
-            if (request.lastFrameUrl.isNotBlank()) {
+            if (hasLastFrame) {
                 add(buildJsonObject {
                     put("type", "image_url")
                     put("image_url", buildJsonObject {
@@ -83,6 +89,7 @@ class VolcengineSeedanceAdapter(
             if (request.generateAudio) {
                 put("generate_audio", true)
             }
+            request.seed?.let { put("seed", it) }
         }.toString()
 
         val resp = support.postJson(endpoint, body, authHeaders(config))

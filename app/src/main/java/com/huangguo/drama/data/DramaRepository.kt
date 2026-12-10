@@ -31,6 +31,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
+import com.huangguo.drama.data.remote.ShotPromptContext
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.NovelChapterParser
@@ -76,8 +77,12 @@ import com.huangguo.drama.media.FrameExtractorHelper
 import com.huangguo.drama.media.GainAndFadeAudioProcessor
 import com.huangguo.drama.media.JianyingDraftExporter
 import android.media.MediaMetadataRetriever
+import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
+import com.huangguo.drama.media.StorageSpaceGuard
 import com.huangguo.drama.media.SrtSubtitleExporter
 import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.VideoQualityInspector
@@ -197,7 +202,7 @@ data class ProjectStyleControls(
 )
 
 class DramaRepository(
-    private val dao: DramaDao,
+    internal val dao: DramaDao,
     private val configStore: SecureConfigStore,
     private val adapterRegistry: VideoModelAdapterRegistry,
     private val coordinator: VideoGenerationCoordinator,
@@ -250,6 +255,29 @@ class DramaRepository(
         isLenient = true
     }
 
+    init {
+        coordinator.shotPromptContextProvider = { projectId, shot, characters, scene ->
+            val project = dao.getProject(projectId)?.toDomain()
+            val styleControls = getProjectStyleControls(projectId)
+            val effectiveProject = project?.let { applyStyleControlsToProject(it, styleControls) }
+            val continuityDirectives = resolveContinuityDirectivesForShot(
+                projectId = projectId,
+                shot = shot,
+                characters = characters,
+                scene = scene
+            )
+            val turnaroundCharacterIds = getTurnaroundCharacterIds(projectId)
+            val glossary = getProjectGlossary(projectId)
+            ShotPromptContext(
+                effectiveProject = effectiveProject,
+                continuityDirectives = continuityDirectives,
+                turnaroundCharacterIds = turnaroundCharacterIds,
+                customNegativePrompt = glossary.customNegativePrompt,
+                moodboardUrl = styleControls.moodboardUrl.trim()
+            )
+        }
+    }
+
     val projectsFlow: Flow<List<DramaProject>> =
         dao.observeProjects().map { list -> list.map { it.toDomain() } }
 
@@ -282,6 +310,95 @@ class DramaRepository(
 
     fun observeAllProjectShotProgress(): Flow<Map<String, ProjectShotProgressRow>> =
         dao.observeAllProjectShotProgress().map { rows -> rows.associateBy { it.projectId } }
+
+    fun observeAllProjectEpisodeProgress(): Flow<Map<String, Pair<Int, Int>>> =
+        dao.observeAllProjectEpisodeProgress().map { rows ->
+            rows.associate { row -> row.projectId to (row.completedEpisodes to row.totalEpisodes) }
+        }
+
+    suspend fun replaceEpisodeShotsAtomically(
+        episodeId: String,
+        targetShots: List<StoryboardShot>
+    ) {
+        val cleanEpisodeId = episodeId.trim()
+        if (cleanEpisodeId.isEmpty()) return
+        val existingShots = dao.getEpisodeShots(cleanEpisodeId)
+        val normalizedTargets = targetShots.map { shot ->
+            if (shot.episodeId == cleanEpisodeId) shot else shot.copy(episodeId = cleanEpisodeId)
+        }
+        val targetIds = normalizedTargets.map { it.id }.toSet()
+        existingShots
+            .filter { it.id !in targetIds }
+            .forEach { obsolete -> dao.deleteShot(obsolete.id) }
+        if (normalizedTargets.isNotEmpty()) {
+            dao.upsertShots(normalizedTargets.map { it.toEntity() })
+        }
+    }
+
+    fun findLatestProjectCoverFile(projectId: String, episodeNumber: Int? = null): File? {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty() || !exportsDir.exists() || !exportsDir.isDirectory) return null
+        val safeId = sanitizeToken(cleanId, "proj")
+        val imageExts = setOf("png", "jpg", "jpeg", "webp")
+        val candidates = exportsDir.listFiles()
+            ?.filter { file ->
+                if (!file.isFile || file.length() <= 0L) return@filter false
+                if (file.extension.lowercase(Locale.ROOT) !in imageExts) return@filter false
+                val name = file.name
+                name.startsWith("cover_${cleanId}_") ||
+                    name.startsWith("cover_${safeId}_") ||
+                    name.startsWith("cover_custom_${cleanId}_") ||
+                    name.startsWith("cover_custom_${safeId}_")
+            }
+            .orEmpty()
+        if (candidates.isEmpty()) return null
+        val comparator = compareByDescending<File> { it.lastModified() }.thenByDescending { it.name }
+        if (episodeNumber != null) {
+            val epCandidates = candidates.filter { file ->
+                val name = file.name
+                name.startsWith("cover_${cleanId}_ep${episodeNumber}.") ||
+                    name.startsWith("cover_${safeId}_ep${episodeNumber}.") ||
+                    name.contains("_ep${episodeNumber}.")
+            }
+            if (epCandidates.isNotEmpty()) {
+                return epCandidates.sortedWith(comparator).firstOrNull()
+            }
+        }
+        return candidates.sortedWith(comparator).firstOrNull()
+    }
+
+    fun findEpisodeSubtitleFiles(projectId: String, episodeId: String): List<File> {
+        val cleanProjectId = projectId.trim()
+        val cleanEpisodeId = episodeId.trim()
+        if (cleanProjectId.isEmpty() && cleanEpisodeId.isEmpty()) return emptyList()
+        if (!exportsDir.exists() || !exportsDir.isDirectory) return emptyList()
+        val safeProjectId = if (cleanProjectId.isNotEmpty()) sanitizeToken(cleanProjectId, "proj") else ""
+        val safeEpisodeId = if (cleanEpisodeId.isNotEmpty()) sanitizeToken(cleanEpisodeId, "episode") else ""
+        val subExts = setOf("srt", "ass", "vtt")
+        val searchDirs = buildList {
+            add(exportsDir)
+            val subDir = File(exportsDir, "subtitles")
+            if (subDir.exists() && subDir.isDirectory) add(subDir)
+        }
+        return searchDirs
+            .flatMap { dir -> dir.listFiles()?.toList().orEmpty() }
+            .filter { file ->
+                if (!file.isFile || file.length() <= 0L) return@filter false
+                if (file.extension.lowercase(Locale.ROOT) !in subExts) return@filter false
+                val name = file.name
+                val matchesEpisode = cleanEpisodeId.isNotEmpty() && (
+                    name.contains(cleanEpisodeId) ||
+                        (safeEpisodeId.isNotEmpty() && name.contains(safeEpisodeId))
+                    )
+                val matchesProjectLongFilm = cleanProjectId.isNotEmpty() && (
+                    name.startsWith("longfilm_${cleanProjectId}_") ||
+                        (safeProjectId.isNotEmpty() && name.startsWith("longfilm_${safeProjectId}_"))
+                    )
+                matchesEpisode || matchesProjectLongFilm
+            }
+            .distinctBy { it.absolutePath }
+            .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
+    }
 
     val theaterDramasFlow: Flow<List<TheaterDramaItem>> =
         dao.observeTheaterDramas().map { list -> list.map { it.toDomain() } }
@@ -489,12 +606,42 @@ class DramaRepository(
             deleteCharacterTurnaroundFileQuietly(character.id)
             deleteCharacterVoiceSpeed(character.id)
         }
+        removeLockedShotIds(projectShots.map { it.id }.toSet())
+        removeLastActiveEpisodeForProject(projectId)
+        glossaryMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching { glossaryFile(projectId).delete() }
+                runCatching {
+                    File(sidecarRootDir, "glossary_${sanitizeToken(projectId, "proj")}.json").delete()
+                }
+            }
+        }
 
         val deletedPaths = withContext(Dispatchers.IO) {
             val removed = mutableSetOf<String>()
             pathsToDelete.forEach { path ->
                 runCatching { File(path).delete() }
                 removed.add(path)
+            }
+            projectShots.forEach { shot ->
+                val takesDir = shotTakesDir(shot.id)
+                if (takesDir.exists()) {
+                    runCatching { takesDir.deleteRecursively() }
+                    removed.add(takesDir.absolutePath)
+                }
+            }
+            val safeContId = ContinuityStateStore.toSafeProjectId(projectId)
+            val fallbackContId = sanitizeToken(projectId, "proj")
+            continuityCandidateDirs().forEach { dir ->
+                listOf("continuity_${safeContId}.json", "continuity_${fallbackContId}.json")
+                    .distinct()
+                    .forEach { fileName ->
+                        val contFile = File(dir, fileName)
+                        if (contFile.exists()) {
+                            runCatching { contFile.delete() }
+                            removed.add(contFile.absolutePath)
+                        }
+                    }
             }
             val longFilmPrefix = "longfilm_${projectId}_"
             if (exportsDir.exists() && exportsDir.isDirectory) {
@@ -539,12 +686,26 @@ class DramaRepository(
         cleanupEpisodeBgmAssets(listOf(episodeId))
         shotReviewNoteStore.deleteNotesForEpisode(episodeId)
         episodeSnapshotStore.deleteSnapshotsForEpisode(episodeId)
+        removeLockedShotIds(episodeShots.map { it.id }.toSet())
+        removeLastActiveEpisodeIfMatches(episode.projectId, episodeId)
 
-        if (pathsToDelete.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                pathsToDelete.forEach { path -> runCatching { File(path).delete() } }
+        val deletedPaths = withContext(Dispatchers.IO) {
+            val removed = mutableSetOf<String>()
+            pathsToDelete.forEach { path ->
+                runCatching { File(path).delete() }
+                removed.add(path)
             }
-            _readyVideoUris.update { it - pathsToDelete }
+            episodeShots.forEach { shot ->
+                val takesDir = shotTakesDir(shot.id)
+                if (takesDir.exists()) {
+                    runCatching { takesDir.deleteRecursively() }
+                    removed.add(takesDir.absolutePath)
+                }
+            }
+            removed
+        }
+        if (deletedPaths.isNotEmpty()) {
+            _readyVideoUris.update { it - deletedPaths }
         }
     }
 
@@ -931,12 +1092,57 @@ class DramaRepository(
             .filter { it.id != episode.id && it.episodeNumber > episode.episodeNumber }
             .map { it.copy(episodeNumber = it.episodeNumber + 1) }
 
+        val existingShots = dao.getEpisodeShots(episode.id)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        val now = System.currentTimeMillis()
+        val migratedShots = if (existingShots.size >= 2) {
+            val splitCount = (existingShots.size + 1) / 2
+            val firstHalfShots = existingShots.take(splitCount).mapIndexed { index, shot ->
+                shot.copy(
+                    episodeId = firstEpisode.id,
+                    shotIndex = index + 1,
+                    updatedAt = now
+                )
+            }
+            val secondHalfShots = existingShots.drop(splitCount).mapIndexed { index, shot ->
+                shot.copy(
+                    episodeId = secondEpisode.id,
+                    shotIndex = index + 1,
+                    updatedAt = now
+                )
+            }
+            firstHalfShots + secondHalfShots
+        } else {
+            existingShots.mapIndexed { index, shot ->
+                shot.copy(
+                    episodeId = firstEpisode.id,
+                    shotIndex = index + 1,
+                    updatedAt = now
+                )
+            }
+        }
+
         val toUpsert = buildList {
             add(firstEpisode)
             add(secondEpisode)
             addAll(shiftedEpisodes)
         }
-        dao.upsertEpisodes(toUpsert.map { it.toEntity() })
+        val project = dao.getProject(episode.projectId)?.toDomain()
+        if (project != null) {
+            dao.saveGeneratedScriptAtomic(
+                episodes = toUpsert.map { it.toEntity() },
+                shots = migratedShots.map { it.toEntity() },
+                project = project.copy(updatedAt = now).toEntity()
+            )
+        } else {
+            runInRoomTransaction {
+                dao.upsertEpisodes(toUpsert.map { it.toEntity() })
+                if (migratedShots.isNotEmpty()) {
+                    dao.upsertShots(migratedShots.map { it.toEntity() })
+                }
+            }
+        }
         firstEpisode to secondEpisode
     }
 
@@ -1285,9 +1491,15 @@ class DramaRepository(
 
     suspend fun selectShotTake(shotId: String, take: ShotTake) {
         val shot = dao.getShot(shotId)?.toDomain() ?: return
+        val resolvedLipSyncedPath = if (isLipSyncTake(take, shot)) {
+            take.localVideoPath.trim()
+        } else {
+            ""
+        }
         val updatedShot = shot.copy(
             localVideoPath = take.localVideoPath,
             remoteVideoUrl = take.remoteVideoUrl,
+            lipSyncedVideoPath = resolvedLipSyncedPath,
             providerId = take.providerId,
             modelName = take.modelName,
             status = ShotStatus.COMPLETED,
@@ -1295,6 +1507,24 @@ class DramaRepository(
             updatedAt = System.currentTimeMillis()
         )
         dao.selectShotTakeAtomic(shotId, take.id, updatedShot.toEntity())
+    }
+
+    private fun isLipSyncTake(take: ShotTake, currentShot: StoryboardShot): Boolean {
+        val idLower = take.id.trim().lowercase(Locale.US)
+        if (idLower.startsWith("take_pre_lipsync_")) return false
+        if (idLower.startsWith("take_lipsync_")) return true
+        val note = take.note.trim()
+        if (note.contains("对口型前") || note.contains("原视频")) return false
+        if (note.contains("对口型") || note.contains("口型同步") || note.contains("lipsync", ignoreCase = true)) {
+            return true
+        }
+        val takePath = take.localVideoPath.trim()
+        val currentLipPath = currentShot.lipSyncedVideoPath.trim()
+        if (takePath.isNotEmpty() && currentLipPath.isNotEmpty() && takePath == currentLipPath) {
+            return true
+        }
+        val fileName = File(takePath).name.lowercase(Locale.US)
+        return fileName.startsWith("lipsync_") || fileName.contains("_lipsync")
     }
 
     suspend fun generateScriptAndStoryboard(
@@ -1839,52 +2069,29 @@ class DramaRepository(
             .map { it.toDomain() }
             .sortedBy { it.episodeNumber }
 
-        val novelSample = buildString {
-            for (ep in episodes) {
-                val chapterText = ep.sourceNovelText.trim()
-                if (chapterText.isEmpty()) continue
-                if (isNotEmpty()) append("\n\n")
-                val remaining = 12_000 - length
-                if (remaining <= 0) break
-                append(chapterText.take(remaining))
-                if (length >= 12_000) break
-            }
-        }.trim()
-
-        val combinedText = novelSample.ifBlank {
-            buildList {
-                episodes.forEach { ep ->
-                    val syn = ep.synopsis.trim()
-                    if (syn.isNotEmpty()) add(syn)
-                }
-                val logline = project.logline.trim()
-                if (logline.isNotEmpty()) add(logline)
-            }.joinToString("\n\n").take(12_000).trim()
-        }
+        val combinedText = buildStratifiedNovelSample(
+            episodes = episodes,
+            fallbackLogline = project.logline,
+            maxChars = 12_000
+        )
         require(combinedText.isNotBlank()) { "当前项目暂无可供提取全书圣经的小说正文或剧情简介" }
 
         val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
         val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
         val llmConfig = configStore.getLlmConfig()
 
-        val bundle = scriptGenerator.adaptNovelChapterFaithfully(
+        val bibleResult = scriptGenerator.extractStoryBible(
             config = llmConfig,
-            project = project,
-            chapterNumber = 1,
-            chapterTitle = "${project.title}·全书圣经设定提取",
-            chapterText = combinedText,
-            existingCharacters = existingChars,
-            existingScenes = existingScenes,
-            previousChapterSummary = project.storyBibleNotes,
-            targetShotCount = 6
+            title = project.title,
+            genre = project.genre,
+            sampledNovelText = combinedText
         )
+        val bibleErr = bibleResult.exceptionOrNull()
+        if (bibleErr is CancellationException) throw bibleErr
+        val storyBibleText = bibleResult.getOrDefault("").trim()
 
-        val candidateChars = bundle.characters.ifEmpty {
-            extractOfflineCharactersFromNovel(projectId, combinedText)
-        }
-        val candidateScenes = bundle.scenes.ifEmpty {
-            extractOfflineScenesFromNovel(projectId, project.aspectRatio, combinedText)
-        }
+        val candidateChars = extractOfflineCharactersFromNovel(projectId, combinedText)
+        val candidateScenes = extractOfflineScenesFromNovel(projectId, project.aspectRatio, combinedText)
 
         val existingCharNames = existingChars
             .map { it.name.trim().lowercase() }
@@ -1918,10 +2125,8 @@ class DramaRepository(
         }
 
         val extractedDigest = buildString {
-            val summaryText = bundle.storyMemorySummary.trim()
-                .ifBlank { bundle.episode.synopsis.trim() }
-            if (summaryText.isNotBlank()) {
-                append("【全书剧情脉络】").append(summaryText)
+            if (storyBibleText.isNotBlank()) {
+                append(storyBibleText)
             }
             if (newCharacters.isNotEmpty()) {
                 if (isNotEmpty()) append("\n")
@@ -1949,6 +2154,59 @@ class DramaRepository(
         }
 
         newCharacters.size to newScenes.size
+    }
+
+    internal fun buildStratifiedNovelSample(
+        episodes: List<Episode>,
+        fallbackLogline: String,
+        maxChars: Int = 12_000
+    ): String {
+        val chapters = episodes
+            .sortedBy { it.episodeNumber }
+            .map { it.sourceNovelText.trim() }
+            .filter { it.isNotEmpty() }
+        if (chapters.isEmpty()) {
+            return buildList {
+                episodes.sortedBy { it.episodeNumber }.forEach { ep ->
+                    val syn = ep.synopsis.trim()
+                    if (syn.isNotEmpty()) add(syn)
+                }
+                val logline = fallbackLogline.trim()
+                if (logline.isNotEmpty()) add(logline)
+            }.joinToString("\n\n").take(maxChars).trim()
+        }
+        val fullText = chapters.joinToString("\n\n")
+        if (fullText.length <= maxChars) {
+            return fullText
+        }
+        val segmentBudget = (maxChars / 3).coerceAtLeast(1)
+        val headSlice = if (chapters.size >= 3) {
+            chapters.first().take(segmentBudget)
+        } else {
+            fullText.take(segmentBudget)
+        }
+        val midSlice = if (chapters.size >= 3) {
+            val midChapter = chapters[chapters.size / 2]
+            if (midChapter.length <= segmentBudget) {
+                midChapter
+            } else {
+                val start = ((midChapter.length - segmentBudget) / 2).coerceAtLeast(0)
+                midChapter.substring(start, (start + segmentBudget).coerceAtMost(midChapter.length))
+            }
+        } else {
+            val midStart = ((fullText.length - segmentBudget) / 2).coerceAtLeast(0)
+            fullText.substring(midStart, (midStart + segmentBudget).coerceAtMost(fullText.length))
+        }
+        val tailSlice = if (chapters.size >= 3) {
+            chapters.last().takeLast(segmentBudget)
+        } else {
+            fullText.takeLast(segmentBudget)
+        }
+        return listOf(
+            "【开篇采样】\n$headSlice",
+            "【中段采样】\n$midSlice",
+            "【尾声采样】\n$tailSlice"
+        ).joinToString("\n\n").take(maxChars).trim()
     }
 
     suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> = runSuspendCatching {
@@ -2162,12 +2420,19 @@ class DramaRepository(
         val turnaroundCharacterIds = getTurnaroundCharacterIds(project.id)
         val styleControls = getProjectStyleControls(project.id)
         val effectiveProject = applyStyleControlsToProject(project, styleControls)
+        val continuityDirectives = resolveContinuityDirectivesForShot(
+            projectId = project.id,
+            shot = shot,
+            characters = chars,
+            scene = scene
+        )
         val prompt = PromptCompiler.compileKeyframePrompt(
             project = effectiveProject,
             shot = shot,
             characters = chars,
             scene = scene,
-            turnaroundCharacterIds = turnaroundCharacterIds
+            turnaroundCharacterIds = turnaroundCharacterIds,
+            continuityDirectives = continuityDirectives
         )
         val refUrls = buildList {
             chars.filter { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }
@@ -2184,7 +2449,8 @@ class DramaRepository(
             outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refUrls
+            referenceImageUrls = refUrls,
+            aspectRatio = effectiveProject.aspectRatio
         )
         var publicUrl = generated.remoteUrl
         if (publicUrl.isBlank()) {
@@ -2272,7 +2538,8 @@ class DramaRepository(
                         config = ttsCfg,
                         text = spokenNarration,
                         voiceId = narratorVoiceId,
-                        outputBaseName = "tts_${shot.id}_narration_$timestamp"
+                        outputBaseName = "tts_${shot.id}_narration_$timestamp",
+                        emotion = shot.emotionMood
                     )
                     narrationFile = narrationResult.audioFile
 
@@ -2282,6 +2549,7 @@ class DramaRepository(
                         text = spokenDialogue,
                         voiceId = dialogueVoiceId,
                         outputBaseName = "tts_${shot.id}_dialogue_$timestamp",
+                        emotion = shot.emotionMood,
                         referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
                         referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
                     )
@@ -2327,7 +2595,8 @@ class DramaRepository(
                     config = ttsCfg,
                     text = spokenNarration,
                     voiceId = narratorVoiceId,
-                    outputBaseName = "tts_${shot.id}_narration_$timestamp"
+                    outputBaseName = "tts_${shot.id}_narration_$timestamp",
+                    emotion = shot.emotionMood
                 )
                 val durationMs = result.durationMs.takeIf { it > 0L }
                     ?: withContext(Dispatchers.IO) {
@@ -2348,6 +2617,7 @@ class DramaRepository(
                     text = spokenDialogue,
                     voiceId = voiceId,
                     outputBaseName = "tts_${shot.id}_$timestamp",
+                    emotion = shot.emotionMood,
                     referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
                     referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
                 )
@@ -2356,12 +2626,50 @@ class DramaRepository(
         }
 
         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+        val hadLipSync = latestShot.lipSyncedVideoPath.isNotBlank()
+        var rolledBackVideoPath = latestShot.localVideoPath
+        var restoredTakeId: String? = null
+        if (hadLipSync) {
+            val lipPath = latestShot.lipSyncedVideoPath.trim()
+            if (latestShot.localVideoPath.trim() == lipPath) {
+                val existingTakes = dao.getShotTakes(latestShot.id).map { it.toDomain() }
+                val nonLipSyncTakes = existingTakes.filter { take ->
+                    val path = take.localVideoPath.trim()
+                    path.isNotEmpty() && path != lipPath && !isLipSyncTake(take, latestShot)
+                }
+                val bestOriginalTake = withContext(Dispatchers.IO) {
+                    nonLipSyncTakes.firstOrNull { take ->
+                        val f = File(take.localVideoPath.trim())
+                        f.exists() && f.isFile && f.length() > 0L
+                    }
+                } ?: nonLipSyncTakes.firstOrNull()
+
+                if (bestOriginalTake != null) {
+                    rolledBackVideoPath = bestOriginalTake.localVideoPath
+                    restoredTakeId = bestOriginalTake.id
+                } else {
+                    val diskFallback = withContext(Dispatchers.IO) {
+                        listShotTakes(latestShot.id).firstOrNull { record ->
+                            val path = record.filePath.trim()
+                            path.isNotEmpty() && path != lipPath && File(path).let { it.exists() && it.length() > 0L }
+                        }?.filePath
+                    }
+                    rolledBackVideoPath = diskFallback.orEmpty()
+                }
+            }
+        }
         val updated = latestShot.copy(
             localAudioPath = finalAudioFile.absolutePath,
             audioDurationMs = finalDurationMs,
+            localVideoPath = rolledBackVideoPath,
+            lipSyncedVideoPath = if (hadLipSync) "" else latestShot.lipSyncedVideoPath,
             updatedAt = System.currentTimeMillis()
         )
-        dao.upsertShot(updated.toEntity())
+        if (restoredTakeId != null) {
+            dao.selectShotTakeAtomic(latestShot.id, restoredTakeId, updated.toEntity())
+        } else {
+            dao.upsertShot(updated.toEntity())
+        }
         updated
     }
 
@@ -2379,6 +2687,7 @@ class DramaRepository(
     suspend fun applyLipSyncToShot(shotId: String, audioPublicUrl: String = ""): Result<StoryboardShot> = runSuspendCatching {
         val svc = lipSyncService ?: error("对口型服务未初始化")
         val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+        require(shot.dialogue.isNotBlank() || shot.narration.isBlank()) { "当前分镜为纯旁白镜头，无需进行人物对口型" }
         require(shot.remoteVideoUrl.isNotBlank()) { "请先使用云端视频模型生成带公网地址的视频" }
         var resolvedAudioUrl = audioPublicUrl.trim()
         if (resolvedAudioUrl.isBlank() && shot.localAudioPath.isNotBlank()) {
@@ -2407,12 +2716,54 @@ class DramaRepository(
         val syncedValid = withContext(Dispatchers.IO) { syncedFile.exists() && syncedFile.length() > 0L }
         require(syncedValid) { "对口型生成的视频文件无效" }
         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+        val originalVideoPath = latestShot.localVideoPath.trim()
+        if (originalVideoPath.isNotBlank() &&
+            originalVideoPath != syncedFile.absolutePath &&
+            originalVideoPath != latestShot.lipSyncedVideoPath.trim()
+        ) {
+            val existingTakes = dao.getShotTakes(latestShot.id)
+            val alreadyBackedUp = existingTakes.any { it.localVideoPath.trim() == originalVideoPath }
+            if (!alreadyBackedUp) {
+                withContext(Dispatchers.IO) {
+                    archiveCurrentShotVideoIfNeeded(latestShot)
+                }
+                dao.upsertShotTake(
+                    ShotTake(
+                        id = "take_pre_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                        shotId = latestShot.id,
+                        projectId = latestShot.projectId,
+                        providerId = latestShot.providerId,
+                        modelName = latestShot.modelName,
+                        remoteVideoUrl = latestShot.remoteVideoUrl,
+                        localVideoPath = originalVideoPath,
+                        isSelected = false,
+                        createdAt = System.currentTimeMillis(),
+                        note = "对口型前原视频备份"
+                    ).toEntity()
+                )
+            }
+        }
+        val now = System.currentTimeMillis()
+        val lipSyncTake = ShotTake(
+            id = "take_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            shotId = latestShot.id,
+            projectId = latestShot.projectId,
+            providerId = latestShot.providerId,
+            modelName = cfg.providerType.id.ifBlank { latestShot.modelName },
+            remoteVideoUrl = latestShot.remoteVideoUrl,
+            localVideoPath = syncedFile.absolutePath,
+            isSelected = true,
+            createdAt = now,
+            note = "对口型成片"
+        )
         val updated = latestShot.copy(
             lipSyncedVideoPath = syncedFile.absolutePath,
             localVideoPath = syncedFile.absolutePath,
-            updatedAt = System.currentTimeMillis()
+            audioOffsetMs = 0L,
+            updatedAt = now
         )
-        dao.upsertShot(updated.toEntity())
+        dao.upsertShotTake(lipSyncTake.toEntity())
+        dao.selectShotTakeAtomic(latestShot.id, lipSyncTake.id, updated.toEntity())
         updated
     }
 
@@ -2593,23 +2944,90 @@ class DramaRepository(
             isPublishedToTheater = false,
             updatedAt = System.currentTimeMillis()
         )
+        val createdClonedFiles = mutableListOf<File>()
+        val (clonedCharacters, clonedScenes, clonedEpisodes, clonedShots, clonedTakes) = withContext(Dispatchers.IO) {
+            val copiedByCanonical = LinkedHashMap<String, String>()
+            fun cloneLocalPath(rawPath: String, targetDir: File, prefix: String): String {
+                val trimmed = rawPath.trim()
+                if (trimmed.isEmpty() ||
+                    trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true) ||
+                    trimmed.startsWith("content://", ignoreCase = true) ||
+                    trimmed.startsWith("android.resource://", ignoreCase = true)
+                ) {
+                    return rawPath
+                }
+                val srcFile = File(trimmed)
+                if (!srcFile.exists() || !srcFile.isFile) return rawPath
+                val canonicalKey = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
+                copiedByCanonical[canonicalKey]?.let { return it }
+                if (!targetDir.exists()) targetDir.mkdirs()
+                val ext = srcFile.extension
+                    .trim()
+                    .lowercase(Locale.US)
+                    .replace(Regex("[^a-z0-9]"), "")
+                    .ifBlank { "bin" }
+                val dstFile = File(targetDir, "${prefix}_${UUID.randomUUID().toString().take(8)}.$ext")
+                atomicCopyFile(srcFile, dstFile)
+                createdClonedFiles.add(dstFile)
+                copiedByCanonical[canonicalKey] = dstFile.absolutePath
+                return dstFile.absolutePath
+            }
+
+            val charsCloned = remapped.characters.map { ch ->
+                ch.copy(
+                    voiceReferencePath = cloneLocalPath(ch.voiceReferencePath, audioDir, "clone_voice_${sanitizeToken(ch.id, "char")}"),
+                    referenceImageUrl = cloneLocalPath(ch.referenceImageUrl, keyframesDir, "clone_char_${sanitizeToken(ch.id, "char")}")
+                )
+            }
+            val scenesCloned = remapped.scenes.map { sc ->
+                sc.copy(
+                    localImagePath = cloneLocalPath(sc.localImagePath, keyframesDir, "clone_scene_${sanitizeToken(sc.id, "scene")}"),
+                    referenceImageUrl = cloneLocalPath(sc.referenceImageUrl, keyframesDir, "clone_scene_ref_${sanitizeToken(sc.id, "scene")}")
+                )
+            }
+            val epsCloned = remapped.episodes.map { ep ->
+                ep.copy(
+                    exportedVideoPath = cloneLocalPath(ep.exportedVideoPath, exportsDir, "clone_ep_${sanitizeToken(ep.id, "ep")}")
+                )
+            }
+            val shotsCloned = remapped.shots.map { sh ->
+                sh.copy(
+                    localVideoPath = cloneLocalPath(sh.localVideoPath, shotsDir, "clone_shot_${sanitizeToken(sh.id, "shot")}"),
+                    lipSyncedVideoPath = cloneLocalPath(sh.lipSyncedVideoPath, shotsDir, "clone_lipsync_${sanitizeToken(sh.id, "shot")}"),
+                    keyframeLocalPath = cloneLocalPath(sh.keyframeLocalPath, keyframesDir, "clone_kf_${sanitizeToken(sh.id, "shot")}"),
+                    firstFrameUrl = cloneLocalPath(sh.firstFrameUrl, keyframesDir, "clone_ff_${sanitizeToken(sh.id, "shot")}"),
+                    lastFrameUrl = cloneLocalPath(sh.lastFrameUrl, keyframesDir, "clone_lf_${sanitizeToken(sh.id, "shot")}"),
+                    localAudioPath = cloneLocalPath(sh.localAudioPath, audioDir, "clone_audio_${sanitizeToken(sh.id, "shot")}")
+                )
+            }
+            val takesCloned = remapped.takes.map { tk ->
+                tk.copy(
+                    localVideoPath = cloneLocalPath(tk.localVideoPath, shotTakesDir(tk.shotId), "clone_take_${sanitizeToken(tk.id, "take")}")
+                )
+            }
+            CloneAssetsBundle(charsCloned, scenesCloned, epsCloned, shotsCloned, takesCloned)
+        }
         try {
             dao.upsertProject(clonedProject.toEntity())
-            if (remapped.characters.isNotEmpty()) {
-                dao.upsertCharacters(remapped.characters.map { it.toEntity() })
+            if (clonedCharacters.isNotEmpty()) {
+                dao.upsertCharacters(clonedCharacters.map { it.toEntity() })
             }
-            remapped.scenes.forEach { dao.upsertScene(it.toEntity()) }
-            if (remapped.episodes.isNotEmpty()) {
-                dao.upsertEpisodes(remapped.episodes.map { it.toEntity() })
+            clonedScenes.forEach { dao.upsertScene(it.toEntity()) }
+            if (clonedEpisodes.isNotEmpty()) {
+                dao.upsertEpisodes(clonedEpisodes.map { it.toEntity() })
             }
-            if (remapped.shots.isNotEmpty()) {
-                dao.upsertShots(remapped.shots.map { it.toEntity() })
+            if (clonedShots.isNotEmpty()) {
+                dao.upsertShots(clonedShots.map { it.toEntity() })
             }
-            remapped.takes.forEach { dao.upsertShotTake(it.toEntity()) }
+            clonedTakes.forEach { dao.upsertShotTake(it.toEntity()) }
             clonedProject
         } catch (t: Throwable) {
             withContext(NonCancellable) {
                 runCatching { dao.deleteProjectCascadeAll(clonedProject.id, emptyList()) }
+                withContext(Dispatchers.IO) {
+                    createdClonedFiles.forEach { file -> runCatching { file.delete() } }
+                }
             }
             throw t
         }
@@ -2703,6 +3121,46 @@ class DramaRepository(
                 }
             }
 
+            val mergedPresets = LinkedHashMap<String, PromptPreset>()
+            listOf(primarySidecarStoreDir(), sidecarRootDir)
+                .distinctBy { it.absolutePath }
+                .forEach { dir ->
+                    runCatching { PromptPresetStore(dir).listCustomPresets() }
+                        .getOrDefault(emptyList())
+                        .forEach { preset -> mergedPresets.putIfAbsent(preset.id, preset) }
+                }
+            val promptPresetsJson = mergedPresets.values.toList()
+                .takeIf { it.isNotEmpty() }
+                ?.let { PromptPresetStore.encodePresetsJson(it) }
+
+            val mergedContinuity = LinkedHashMap<String, ContinuityEntry>()
+            continuityCandidateDirs().forEach { dir ->
+                runCatching { ContinuityStateStore(dir).listEntries(projectId) }
+                    .getOrDefault(emptyList())
+                    .forEach { entry -> mergedContinuity.putIfAbsent(entry.id, entry) }
+            }
+            val continuityLedgerJson = mergedContinuity.values.toList()
+                .takeIf { it.isNotEmpty() }
+                ?.let { ContinuityStateStore.encodePayloadJson(projectId, it) }
+
+            val styleControls = getProjectStyleControls(projectId)
+            val styleControlsJson = if (
+                styleControls.moodboardLocalPath.isNotBlank() ||
+                styleControls.moodboardUrl.isNotBlank() ||
+                styleControls.globalSeed != null
+            ) {
+                runCatching { repoJson.encodeToString(styleControls) }.getOrNull()
+            } else {
+                null
+            }
+
+            val projectCharIds = characters.map { it.id }.toSet()
+            val projectVoiceSpeeds = getCharacterVoiceSpeedMap()
+                .filterKeys { it in projectCharIds }
+            val characterVoiceSpeedsJson = projectVoiceSpeeds
+                .takeIf { it.isNotEmpty() }
+                ?.let { runCatching { repoJson.encodeToString(it) }.getOrNull() }
+
             SidecarExportBundle(
                 glossaryJson = glossaryJson,
                 lockedShotIds = lockedShotIds,
@@ -2711,7 +3169,11 @@ class DramaRepository(
                 costLedgerLines = costLedgerLines,
                 lastActiveEpisodeId = lastActiveEpisodeId,
                 reviewNotesJson = reviewNotesJson,
-                characterTurnaroundFiles = characterTurnaroundFiles
+                characterTurnaroundFiles = characterTurnaroundFiles,
+                promptPresetsJson = promptPresetsJson,
+                continuityLedgerJson = continuityLedgerJson,
+                styleControlsJson = styleControlsJson,
+                characterVoiceSpeedsJson = characterVoiceSpeedsJson
             )
         }
 
@@ -2985,6 +3447,72 @@ class DramaRepository(
                 }
             }
         }
+
+        // 9. Merge imported custom prompt presets
+        sidecar.promptPresetsJson
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { rawPresets ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        PromptPresetStore(primarySidecarStoreDir()).importCustomPresetsJson(rawPresets)
+                    }
+                }
+            }
+
+        // 10. Restore imported continuity ledger entries for the new project
+        val rawContinuity = sidecar.continuityLedgerJson
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: sidecar.continuityStateJson?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawContinuity != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    ContinuityStateStore(primarySidecarStoreDir()).importJson(newProjectId, rawContinuity)
+                }
+            }
+        }
+
+        // 11. Restore imported project style controls
+        sidecar.styleControlsJson
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { rawControls ->
+                val decoded = try {
+                    repoJson.decodeFromString<ProjectStyleControls>(rawControls)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (decoded != null) {
+                    updateProjectStyleControls(
+                        projectId = newProjectId,
+                        moodboardLocalPath = decoded.moodboardLocalPath,
+                        moodboardUrl = decoded.moodboardUrl,
+                        globalSeed = decoded.globalSeed
+                    )
+                }
+            }
+
+        // 12. Restore imported character voice speeds
+        sidecar.characterVoiceSpeedsJson
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { rawSpeeds ->
+                val decoded = try {
+                    repoJson.decodeFromString<Map<String, Float>>(rawSpeeds)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                decoded?.forEach { (charId, speed) ->
+                    if (charId.isNotBlank()) {
+                        updateCharacterVoiceSpeed(charId, speed)
+                    }
+                }
+            }
     }
 
     suspend fun importAudioFirstChapter(
@@ -3012,16 +3540,28 @@ class DramaRepository(
         }
 
         val splitResult = withContext(Dispatchers.IO) {
-            AudioFirstChapterSplitter.splitChapterAudio(
-                projectId = project.id,
-                episodeId = episodeId,
-                sourceAudioFile = audioFile,
-                outputDir = chapterAudioDir,
-                subtitleContent = subtitleText,
-                subtitleFormat = subtitleFormat,
-                targetShotMs = targetShotMs,
-                defaultProviderId = project.defaultProviderId.ifBlank { VideoProviderType.LOCAL_DEMO.id }
-            )
+            val tempDecodedWav = File(chapterAudioDir, ".decoded_${sanitizeToken(episodeId, "ep")}.wav")
+            val preparedAudioFile = if (audioFile != null && audioFile.exists() && audioFile.isFile) {
+                GainAndFadeAudioProcessor.ensurePcm16MonoWav(audioFile, tempDecodedWav)
+            } else {
+                audioFile
+            }
+            try {
+                AudioFirstChapterSplitter.splitChapterAudio(
+                    projectId = project.id,
+                    episodeId = episodeId,
+                    sourceAudioFile = preparedAudioFile,
+                    outputDir = chapterAudioDir,
+                    subtitleContent = subtitleText,
+                    subtitleFormat = subtitleFormat,
+                    targetShotMs = targetShotMs,
+                    defaultProviderId = project.defaultProviderId.ifBlank { VideoProviderType.LOCAL_DEMO.id }
+                )
+            } finally {
+                if (preparedAudioFile != audioFile && tempDecodedWav.exists()) {
+                    runCatching { tempDecodedWav.delete() }
+                }
+            }
         }
 
         if (splitResult.shots.isEmpty()) {
@@ -3282,20 +3822,41 @@ class DramaRepository(
         return coordinator.generateShot(shotId, forceNewSubmit)
     }
 
-    suspend fun generateAllShotsInEpisode(episodeId: String): Pair<Int, Int> {
+    suspend fun generateAllShotsInEpisode(
+        episodeId: String,
+        enableTailFrameChaining: Boolean = true
+    ): Pair<Int, Int> {
         if (episodeId.isBlank()) return 0 to 0
-        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
+        val shots = dao.getEpisodeShots(episodeId)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        val lockedShotIds = getLockedShotIds()
         var ok = 0
         var fail = 0
-        for (shot in shots) {
+        for ((index, shot) in shots.withIndex()) {
             currentCoroutineContext().ensureActive()
+            if (shot.id in lockedShotIds) {
+                if (shot.status == ShotStatus.COMPLETED &&
+                    withContext(Dispatchers.IO) { resolveShotVideoFile(shot) != null }
+                ) {
+                    ok++
+                }
+                continue
+            }
             val alreadyCompleted = shot.status == ShotStatus.COMPLETED &&
                 withContext(Dispatchers.IO) { resolveShotVideoFile(shot) != null }
             if (alreadyCompleted) {
                 ok++
                 continue
             }
-            val res = coordinator.generateShot(shot.id)
+            if (enableTailFrameChaining && index > 0 &&
+                shot.keyframeLocalPath.isBlank() && shot.firstFrameUrl.isBlank()
+            ) {
+                val tailRes = extractPreviousTailFrameToShot(shot.id)
+                val tailErr = tailRes.exceptionOrNull()
+                if (tailErr is CancellationException) throw tailErr
+            }
+            val res = generateShotVideo(shot.id)
             val err = res.exceptionOrNull()
             if (err is CancellationException) throw err
             if (res.isSuccess) ok++ else fail++
@@ -3358,45 +3919,117 @@ class DramaRepository(
         }
         require(readyPairs.isNotEmpty()) { "当前剧集尚未生成任何可用分镜视频" }
 
+        val segments = withContext(Dispatchers.IO) {
+            readyPairs.map { (shot, videoFile) ->
+                val audioFile = shot.localAudioPath.takeIf { it.isNotBlank() }
+                    ?.let(::File)
+                    ?.takeIf { it.exists() && it.length() > 0L }
+                val leadChar = shot.characterIds.firstOrNull()?.let { charactersById[it] }
+                ShotRenderSegment(
+                    videoFile = videoFile,
+                    audioFile = audioFile,
+                    dialogue = shot.dialogue,
+                    durationMs = shot.audioDurationMs.takeIf { it > 0L }
+                        ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L),
+                    sfxCue = shot.sfxCue.ifBlank {
+                        BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
+                    },
+                    transitionType = shot.transitionType.ifBlank { "cut" },
+                    trimStartMs = shot.trimStartMs,
+                    trimEndMs = shot.trimEndMs,
+                    audioOffsetMs = shot.audioOffsetMs,
+                    speakerName = leadChar?.name.orEmpty(),
+                    speakerColorHex = leadChar?.accentColor ?: 0L,
+                    narration = shot.narration,
+                    audioDurationMs = shot.audioDurationMs
+                )
+            }
+        }
+        val glossary = getProjectGlossary(episode.projectId)
+        val (introVideoFile, outroVideoFile) = withContext(Dispatchers.IO) {
+            resolveExistingLocalFile(glossary.introVideoPath) to
+                resolveExistingLocalFile(glossary.outroVideoPath)
+        }
+        val resolvedSubtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId)
+        val resolvedHookBanner = episode.hookEnding.trim()
+        val resolvedColdOpenTitle = when {
+            includeChapterTitleCard -> {
+                val epTitle = episode.title.trim().ifBlank { "第${episode.episodeNumber}章" }
+                val projTitle = project?.title?.trim().orEmpty()
+                if (projTitle.isNotBlank() && !epTitle.contains(projTitle)) {
+                    "$projTitle · $epTitle"
+                } else {
+                    epTitle
+                }
+            }
+            episode.episodeNumber == 1 -> project?.title?.trim().orEmpty()
+            else -> ""
+        }
+        val resolvedAspectRatio = project?.aspectRatio?.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
+            ?: VideoAspectRatio.LANDSCAPE_16_9.ratio
+        val resolvedWatermark = watermarkText.trim()
+
+        if (reuseCachedIfUnchanged) {
+            val reusableFile = withContext(Dispatchers.IO) {
+                val fingerprint = RenderFingerprintCache.computeFingerprint(
+                    segments = segments,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = safeBgmVolume,
+                    episodeBadgeText = episodeBadgeText,
+                    normalizeResolution = true,
+                    hookBannerText = resolvedHookBanner,
+                    subtitleStyle = resolvedSubtitleStyle,
+                    respectVerticalSafeArea = true,
+                    coldOpenTitleText = resolvedColdOpenTitle,
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade,
+                    aspectRatio = resolvedAspectRatio,
+                    watermarkText = resolvedWatermark,
+                    qualityPreset = qualityPreset,
+                    introVideoFile = introVideoFile,
+                    outroVideoFile = outroVideoFile
+                )
+                RenderFingerprintCache.findReusableOutputByFingerprint(exportsDir, fingerprint)
+            }
+            if (reusableFile != null && withContext(Dispatchers.IO) { reusableFile.exists() && reusableFile.length() > 0L }) {
+                onProgress(100)
+                val cachedEp = episode.copy(
+                    exportedVideoPath = reusableFile.absolutePath,
+                    exportedAt = System.currentTimeMillis(),
+                    burnSubtitles = burnSubtitles
+                )
+                dao.upsertEpisode(cachedEp.toEntity())
+                _readyVideoUris.update { it + reusableFile.absolutePath }
+                if (exportToGallery) {
+                    runSuspendCatching {
+                        episodeAssembler.saveToPublicMovies(reusableFile, "Huangguo_${episode.id}")
+                    }
+                }
+                return@runSuspendCatching reusableFile.absolutePath
+            }
+        }
+
         val outFile = withContext(Dispatchers.IO) {
             if (!exportsDir.exists()) exportsDir.mkdirs()
+            val inputFiles = buildList {
+                readyPairs.forEach { add(it.second) }
+                segments.mapNotNull { it.audioFile }.forEach { add(it) }
+                bgmFile?.let { add(it) }
+                introVideoFile?.let { add(it) }
+                outroVideoFile?.let { add(it) }
+            }
+            val estimatedBytes = estimateRequiredExportBytes(inputFiles)
+            StorageSpaceGuard.requireAvailableBytes(
+                targetDir = exportsDir,
+                requiredBytes = estimatedBytes
+            ).getOrThrow()
             File(exportsDir, "episode_${episode.id}_${System.currentTimeMillis()}.mp4")
         }
 
         try {
             val composer = mediaComposer
             if (composer != null) {
-                val segments = withContext(Dispatchers.IO) {
-                    readyPairs.map { (shot, videoFile) ->
-                        val audioFile = shot.localAudioPath.takeIf { it.isNotBlank() }
-                            ?.let(::File)
-                            ?.takeIf { it.exists() && it.length() > 0L }
-                        val leadChar = shot.characterIds.firstOrNull()?.let { charactersById[it] }
-                        ShotRenderSegment(
-                            videoFile = videoFile,
-                            audioFile = audioFile,
-                            dialogue = shot.dialogue,
-                            durationMs = shot.audioDurationMs.takeIf { it > 0L }
-                                ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L),
-                            sfxCue = shot.sfxCue.ifBlank {
-                                BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
-                            },
-                            transitionType = shot.transitionType.ifBlank { "cut" },
-                            trimStartMs = shot.trimStartMs,
-                            trimEndMs = shot.trimEndMs,
-                            audioOffsetMs = shot.audioOffsetMs,
-                            speakerName = leadChar?.name.orEmpty(),
-                            speakerColorHex = leadChar?.accentColor ?: 0L,
-                            narration = shot.narration,
-                            audioDurationMs = shot.audioDurationMs
-                        )
-                    }
-                }
-                val glossary = getProjectGlossary(episode.projectId)
-                val (introVideoFile, outroVideoFile) = withContext(Dispatchers.IO) {
-                    resolveExistingLocalFile(glossary.introVideoPath) to
-                        resolveExistingLocalFile(glossary.outroVideoPath)
-                }
                 composer.composeEpisode(
                     segments = segments,
                     outputFile = outFile,
@@ -3405,26 +4038,14 @@ class DramaRepository(
                     bgmVolume = safeBgmVolume,
                     episodeBadgeText = episodeBadgeText,
                     normalizeResolution = true,
-                    hookBannerText = episode.hookEnding.trim(),
-                    subtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId),
+                    hookBannerText = resolvedHookBanner,
+                    subtitleStyle = resolvedSubtitleStyle,
                     respectVerticalSafeArea = true,
-                    coldOpenTitleText = when {
-                        includeChapterTitleCard -> {
-                            val epTitle = episode.title.trim().ifBlank { "第${episode.episodeNumber}章" }
-                            val projTitle = project?.title?.trim().orEmpty()
-                            if (projTitle.isNotBlank() && !epTitle.contains(projTitle)) {
-                                "$projTitle · $epTitle"
-                            } else {
-                                epTitle
-                            }
-                        }
-                        episode.episodeNumber == 1 -> project?.title?.trim().orEmpty()
-                        else -> ""
-                    },
+                    coldOpenTitleText = resolvedColdOpenTitle,
                     includeCliffhangerEndCard = includeCliffhangerEndCard,
                     filmColorGrade = filmColorGrade,
-                    aspectRatio = project?.aspectRatio?.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio } ?: VideoAspectRatio.LANDSCAPE_16_9.ratio,
-                    watermarkText = watermarkText.trim(),
+                    aspectRatio = resolvedAspectRatio,
+                    watermarkText = resolvedWatermark,
                     qualityPreset = qualityPreset,
                     introVideoFile = introVideoFile,
                     outroVideoFile = outroVideoFile,
@@ -3594,6 +4215,11 @@ class DramaRepository(
         val baseName = "longfilm_${projectId}_$timestamp"
         val (outFilmFile, outSrtFile, outChaptersFile) = withContext(Dispatchers.IO) {
             if (!exportsDir.exists()) exportsDir.mkdirs()
+            val estimatedBytes = estimateRequiredExportBytes(readyChapters.map { it.second })
+            StorageSpaceGuard.requireAvailableBytes(
+                targetDir = exportsDir,
+                requiredBytes = estimatedBytes
+            ).getOrThrow()
             Triple(
                 File(exportsDir, "$baseName.mp4"),
                 File(exportsDir, "$baseName.srt"),
@@ -5200,6 +5826,12 @@ class DramaRepository(
         val turnaroundCharacterIds = getTurnaroundCharacterIds(projectId)
         val styleControls = getProjectStyleControls(projectId)
         val effectiveProject = applyStyleControlsToProject(project, styleControls)
+        val continuityDirectives = resolveContinuityDirectivesForShot(
+            projectId = projectId,
+            shot = shot,
+            characters = characters,
+            scene = scene
+        )
         val compiled = PromptCompiler.compileShotPrompt(
             providerType = providerType,
             project = effectiveProject,
@@ -5207,7 +5839,8 @@ class DramaRepository(
             characters = characters,
             scene = scene,
             customNegativePrompt = glossary.customNegativePrompt,
-            turnaroundCharacterIds = turnaroundCharacterIds
+            turnaroundCharacterIds = turnaroundCharacterIds,
+            continuityDirectives = continuityDirectives
         )
         val estimatedTokens = estimatePromptTokens(compiled.prompt, compiled.negativePrompt)
         CompiledPromptPreview(
@@ -5216,6 +5849,114 @@ class DramaRepository(
             estimatedTokens = estimatedTokens
         )
     }
+
+    internal suspend fun resolveContinuityDirectivesForShot(
+        projectId: String,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        scene: SceneAsset? = null
+    ): String {
+        val baseDirs = continuityCandidateDirs()
+        val episodeNumber = dao.getEpisode(shot.episodeId)?.episodeNumber ?: 1
+        val resolvedScene = scene ?: shot.sceneId.trim().takeIf { it.isNotEmpty() }?.let {
+            dao.getScene(it)?.toDomain()
+        }
+        val involvedSubjects = buildSet {
+            val shotCharIds = shot.characterIds.toSet()
+            characters.filter { it.id in shotCharIds }.forEach { ch ->
+                ch.name.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+            shot.dialogueSpeaker.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            resolvedScene?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSceneName ->
+                add(rawSceneName)
+                val strippedSceneName = rawSceneName
+                    .replace(Regex("[（(][^）)]*[）)]"), "")
+                    .trim()
+                if (strippedSceneName.isNotEmpty()) {
+                    add(strippedSceneName)
+                }
+            }
+        }
+
+        val mergedEntries = LinkedHashMap<String, ContinuityEntry>()
+        for (dir in baseDirs) {
+            val store = ContinuityStateStore(dir)
+            val resolved = runCatching {
+                store.resolveActiveForEpisode(
+                    projectId = projectId,
+                    episodeIndex = episodeNumber,
+                    involvedSubjects = involvedSubjects
+                )
+            }.getOrDefault(emptyList())
+            for (entry in resolved) {
+                mergedEntries.putIfAbsent(entry.id, entry)
+            }
+        }
+        if (mergedEntries.isEmpty()) return ""
+        return ContinuityStateStore(baseDirs.first()).formatPromptDirectives(mergedEntries.values.toList())
+    }
+
+    private fun continuityCandidateDirs(): List<File> = buildList {
+        appContext?.filesDir?.let { filesDir ->
+            add(filesDir)
+            add(File(filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
+        }
+        add(sidecarRootDir)
+        add(File(sidecarRootDir, ContinuityStateStore.DEFAULT_SUBDIR))
+    }.distinctBy { it.absolutePath }
+
+    private fun primarySidecarStoreDir(): File = appContext?.filesDir ?: sidecarRootDir
+
+    private suspend fun removeLockedShotIds(shotIds: Set<String>) {
+        val cleanIds = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (cleanIds.isEmpty()) return
+        lockedShotsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = getLockedShotIds().toMutableSet()
+                if (current.removeAll(cleanIds)) {
+                    runCatching {
+                        atomicWriteText(lockedShotsFile, repoJson.encodeToString(current.sorted()))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun removeLastActiveEpisodeForProject(projectId: String) {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) return
+        synchronized(lastActiveEpisodesLock) {
+            val current = readLastActiveEpisodesMap().toMutableMap()
+            if (current.remove(cleanId) != null) {
+                runCatching {
+                    atomicWriteText(lastActiveEpisodesFile, repoJson.encodeToString(current))
+                }
+            }
+        }
+    }
+
+    private fun removeLastActiveEpisodeIfMatches(projectId: String, episodeId: String) {
+        val cleanProj = projectId.trim()
+        val cleanEp = episodeId.trim()
+        if (cleanProj.isEmpty() || cleanEp.isEmpty()) return
+        synchronized(lastActiveEpisodesLock) {
+            val current = readLastActiveEpisodesMap().toMutableMap()
+            if (current[cleanProj] == cleanEp) {
+                current.remove(cleanProj)
+                runCatching {
+                    atomicWriteText(lastActiveEpisodesFile, repoJson.encodeToString(current))
+                }
+            }
+        }
+    }
+
+    private data class CloneAssetsBundle(
+        val characters: List<CharacterAsset>,
+        val scenes: List<SceneAsset>,
+        val episodes: List<Episode>,
+        val shots: List<StoryboardShot>,
+        val takes: List<ShotTake>
+    )
 
     fun getLastActiveEpisodeId(projectId: String): String? {
         val cleanId = projectId.trim()
@@ -6212,20 +6953,87 @@ class DramaRepository(
             }
         }
         val now = System.currentTimeMillis()
-        val normalized = restoredShots
-            .sortedBy { it.shotIndex }
-            .mapIndexed { idx, shot ->
-                shot.copy(
-                    episodeId = episodeId,
-                    shotIndex = idx + 1,
-                    updatedAt = now
-                )
+        val normalized = withContext(Dispatchers.IO) {
+            restoredShots
+                .sortedBy { it.shotIndex }
+                .mapIndexed { idx, shot ->
+                    val validLocalVideo = validateExistingMediaPath(shot.localVideoPath)
+                    val validLipSynced = validateExistingMediaPath(shot.lipSyncedVideoPath)
+                    val validKeyframe = validateExistingMediaPath(shot.keyframeLocalPath)
+                    val validAudio = validateExistingMediaPath(shot.localAudioPath)
+                    val missingVideo = validLocalVideo.isBlank() && validLipSynced.isBlank()
+                    val nextStatus = if (shot.status == ShotStatus.COMPLETED && missingVideo) {
+                        ShotStatus.DRAFT
+                    } else {
+                        shot.status
+                    }
+                    val nextProgress = if (shot.status == ShotStatus.COMPLETED && missingVideo) {
+                        0
+                    } else {
+                        shot.progressPercent
+                    }
+                    shot.copy(
+                        episodeId = episodeId,
+                        shotIndex = idx + 1,
+                        localVideoPath = validLocalVideo,
+                        lipSyncedVideoPath = validLipSynced,
+                        keyframeLocalPath = validKeyframe,
+                        localAudioPath = validAudio,
+                        audioDurationMs = if (validAudio.isBlank()) 0L else shot.audioDurationMs,
+                        status = nextStatus,
+                        progressPercent = nextProgress,
+                        updatedAt = now
+                    )
+                }
+        }
+        runInRoomTransaction {
+            dao.deleteShotsByEpisode(episodeId)
+            if (normalized.isNotEmpty()) {
+                dao.upsertShots(normalized.map { it.toEntity() })
             }
-        dao.deleteShotsByEpisode(episodeId)
-        if (normalized.isNotEmpty()) {
-            dao.upsertShots(normalized.map { it.toEntity() })
         }
         normalized
+    }
+
+    private fun validateExistingMediaPath(rawPath: String): String {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return ""
+        val file = File(trimmed)
+        return if (file.exists() && file.isFile && file.length() > 0L) trimmed else ""
+    }
+
+    private fun estimateRequiredExportBytes(
+        inputFiles: Collection<File>,
+        multiplier: Double = 1.5,
+        minBytes: Long = 32L * 1024L * 1024L
+    ): Long {
+        val totalInputBytes = inputFiles.fold(0L) { acc, file ->
+            val len = if (file.exists() && file.isFile) file.length().coerceAtLeast(0L) else 0L
+            if (Long.MAX_VALUE - acc < len) Long.MAX_VALUE else acc + len
+        }
+        val scaled = (totalInputBytes.toDouble() * multiplier.coerceAtLeast(1.0)).toLong().coerceAtLeast(0L)
+        return maxOf(scaled, minBytes)
+    }
+
+    private suspend fun runInRoomTransaction(block: suspend () -> Unit) {
+        val db = resolveRoomDatabase()
+        if (db != null) {
+            db.withTransaction { block() }
+        } else {
+            block()
+        }
+    }
+
+    private fun resolveRoomDatabase(): RoomDatabase? {
+        val appDb = (appContext?.applicationContext as? HuangguoApp)?.let { app ->
+            runCatching { app.database }.getOrNull()
+        }
+        if (appDb != null) return appDb
+        return runCatching {
+            val field = dao.javaClass.getDeclaredField("__db")
+            field.isAccessible = true
+            field.get(dao) as? RoomDatabase
+        }.getOrNull()
     }
 
     suspend fun deleteEpisodeSnapshot(episodeId: String, snapshotId: String): Boolean =

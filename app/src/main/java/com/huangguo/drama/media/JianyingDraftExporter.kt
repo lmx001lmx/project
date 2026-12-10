@@ -8,6 +8,7 @@ import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -26,6 +27,7 @@ import java.util.zip.ZipOutputStream
 class JianyingDraftExporter {
 
     private val prettyJson = Json { prettyPrint = true }
+    private val compactJson = Json { prettyPrint = false }
 
     fun exportDraftBundle(
         project: DramaProject,
@@ -58,6 +60,7 @@ class JianyingDraftExporter {
         val videoMaterials = mutableListOf<JsonObject>()
         val audioMaterials = mutableListOf<JsonObject>()
         val textMaterials = mutableListOf<JsonObject>()
+        val transitionMaterials = mutableListOf<JsonObject>()
 
         val videoSegments = mutableListOf<JsonObject>()
         val audioSegments = mutableListOf<JsonObject>()
@@ -110,13 +113,25 @@ class JianyingDraftExporter {
                         put("width", canvasWidth)
                         put("height", canvasHeight)
                     }
+                    val transitionMaterial = buildTransitionMaterial(
+                        transitionKey = uniqueShotKey,
+                        rawTransitionType = shot.transitionType,
+                        shotDurationUs = effectiveShotDurationUs
+                    )
+                    val extraRefs = if (transitionMaterial != null) {
+                        transitionMaterials += transitionMaterial.second
+                        listOf(transitionMaterial.first)
+                    } else {
+                        emptyList()
+                    }
                     videoSegments += buildTimelineSegment(
                         segmentId = "seg_vid_$uniqueShotKey",
                         materialId = videoMaterialId,
                         startUs = segmentStartUs,
                         durationUs = effectiveShotDurationUs,
                         includeSourceRange = true,
-                        sourceStartUs = videoSourceStartUs
+                        sourceStartUs = videoSourceStartUs,
+                        extraMaterialRefs = extraRefs
                     )
                 }
             }
@@ -333,6 +348,7 @@ class JianyingDraftExporter {
                 put("videos", buildJsonArray { videoMaterials.forEach { add(it) } })
                 put("audios", buildJsonArray { audioMaterials.forEach { add(it) } })
                 put("texts", buildJsonArray { textMaterials.forEach { add(it) } })
+                put("transitions", buildJsonArray { transitionMaterials.forEach { add(it) } })
             })
             put("tracks", buildJsonArray {
                 add(buildJsonObject {
@@ -380,8 +396,8 @@ class JianyingDraftExporter {
         val draftMetaInfo = buildJsonObject {
             put("draft_id", draftId)
             put("draft_name", draftName)
-            put("draft_root_path", draftDir.absolutePath)
-            put("draft_fold_path", draftDir.absolutePath)
+            put("draft_root_path", "")
+            put("draft_fold_path", "")
             put("draft_removable_storage_device", "")
             put("tm_draft_create", nowUs)
             put("tm_draft_modified", nowUs)
@@ -469,7 +485,8 @@ class JianyingDraftExporter {
         project: DramaProject,
         chapters: List<Pair<Episode, List<StoryboardShot>>>,
         outputZipFile: File,
-        characters: List<CharacterAsset> = emptyList()
+        characters: List<CharacterAsset> = emptyList(),
+        bgmFilesByEpisodeId: Map<String, File> = emptyMap()
     ): File {
         require(chapters.isNotEmpty()) { "至少需要选择一个章节才能导出多章剪映草稿" }
 
@@ -492,10 +509,12 @@ class JianyingDraftExporter {
         val videoMaterials = mutableListOf<JsonObject>()
         val audioMaterials = mutableListOf<JsonObject>()
         val textMaterials = mutableListOf<JsonObject>()
+        val transitionMaterials = mutableListOf<JsonObject>()
 
         val videoSegments = mutableListOf<JsonObject>()
         val audioSegments = mutableListOf<JsonObject>()
         val textSegments = mutableListOf<JsonObject>()
+        val bgmSegments = mutableListOf<JsonObject>()
         val sfxSegments = mutableListOf<JsonObject>()
         val chapterMarkers = mutableListOf<JsonObject>()
 
@@ -559,13 +578,25 @@ class JianyingDraftExporter {
                                 put("episode_id", episode.id)
                                 put("episode_number", episode.episodeNumber)
                             }
+                            val transitionMaterial = buildTransitionMaterial(
+                                transitionKey = uniqueShotKey,
+                                rawTransitionType = shot.transitionType,
+                                shotDurationUs = effectiveShotDurationUs
+                            )
+                            val extraRefs = if (transitionMaterial != null) {
+                                transitionMaterials += transitionMaterial.second
+                                listOf(transitionMaterial.first)
+                            } else {
+                                emptyList()
+                            }
                             videoSegments += buildTimelineSegment(
                                 segmentId = "seg_vid_$uniqueShotKey",
                                 materialId = videoMaterialId,
                                 startUs = segmentStartUs,
                                 durationUs = effectiveShotDurationUs,
                                 includeSourceRange = true,
-                                sourceStartUs = videoSourceStartUs
+                                sourceStartUs = videoSourceStartUs,
+                                extraMaterialRefs = extraRefs
                             )
                         }
                     }
@@ -741,6 +772,30 @@ class JianyingDraftExporter {
                 }
 
                 val chapterDurationUs = (timelineCursorUs - chapterStartUs).coerceAtLeast(0L)
+                val chapterBgmFile = bgmFilesByEpisodeId[episode.id]
+                if (chapterDurationUs > 0L && chapterBgmFile != null && chapterBgmFile.exists() && chapterBgmFile.isFile && chapterBgmFile.canRead() && chapterBgmFile.length() > 0L) {
+                    val bgmExt = sanitizeExtension(chapterBgmFile.extension, fallback = "wav")
+                    val bgmFileName = "ch${chapterIdx + 1}_bgm_$chapterToken.$bgmExt"
+                    val destBgm = File(mediaDir, bgmFileName)
+                    if (copyFileSafely(chapterBgmFile, destBgm)) {
+                        val bgmMaterialId = "bgm_ch${chapterIdx + 1}_$chapterToken"
+                        audioMaterials += buildJsonObject {
+                            put("id", bgmMaterialId)
+                            put("type", "music")
+                            put("name", bgmFileName)
+                            put("path", "media/$bgmFileName")
+                            put("duration", chapterDurationUs)
+                            put("episode_id", episode.id)
+                        }
+                        bgmSegments += buildTimelineSegment(
+                            segmentId = "seg_bgm_ch${chapterIdx + 1}_$chapterToken",
+                            materialId = bgmMaterialId,
+                            startUs = chapterStartUs,
+                            durationUs = chapterDurationUs,
+                            includeSourceRange = true
+                        )
+                    }
+                }
                 chapterMarkers += buildJsonObject {
                     put("id", "marker_ch_${chapterIdx + 1}_$chapterToken")
                     put("episode_id", episode.id)
@@ -771,6 +826,7 @@ class JianyingDraftExporter {
                     put("videos", buildJsonArray { videoMaterials.forEach { add(it) } })
                     put("audios", buildJsonArray { audioMaterials.forEach { add(it) } })
                     put("texts", buildJsonArray { textMaterials.forEach { add(it) } })
+                    put("transitions", buildJsonArray { transitionMaterials.forEach { add(it) } })
                 })
                 put("tracks", buildJsonArray {
                     add(buildJsonObject {
@@ -794,6 +850,15 @@ class JianyingDraftExporter {
                         put("flag", 0)
                         put("segments", buildJsonArray { textSegments.forEach { add(it) } })
                     })
+                    if (bgmSegments.isNotEmpty()) {
+                        add(buildJsonObject {
+                            put("id", "track_bgm_0")
+                            put("type", "audio")
+                            put("attribute", 0)
+                            put("flag", 0)
+                            put("segments", buildJsonArray { bgmSegments.forEach { add(it) } })
+                        })
+                    }
                     if (sfxSegments.isNotEmpty()) {
                         add(buildJsonObject {
                             put("id", "track_sfx_0")
@@ -809,8 +874,8 @@ class JianyingDraftExporter {
             val draftMetaInfo = buildJsonObject {
                 put("draft_id", draftId)
                 put("draft_name", draftName)
-                put("draft_root_path", stagingDir.absolutePath)
-                put("draft_fold_path", stagingDir.absolutePath)
+                put("draft_root_path", "")
+                put("draft_fold_path", "")
                 put("draft_removable_storage_device", "")
                 put("tm_draft_create", nowUs)
                 put("tm_draft_modified", nowUs)
@@ -880,16 +945,94 @@ class JianyingDraftExporter {
         bgAlpha: Double,
         subtitleRole: String
     ): JsonObject = buildJsonObject {
+        val richTextContent = encodeRichTextContent(
+            text = content,
+            fontSize = fontSize,
+            fillArgb = subtitlePreset.fillColorHex
+        )
         put("id", materialId)
         put("type", "subtitle")
         put("subtitle_role", subtitleRole)
-        put("content", content)
+        put("content", richTextContent)
         put("font_size", fontSize)
         put("style_preset", subtitlePreset.id)
         put("fill_color", fillColorHex)
         put("text_color", fillColorHex)
         put("background_color", bgColorHex)
         put("background_alpha", bgAlpha)
+    }
+
+    private fun encodeRichTextContent(
+        text: String,
+        fontSize: Double,
+        fillArgb: Long
+    ): String {
+        val r = ((fillArgb ushr 16) and 0xFFL).toDouble() / 255.0
+        val g = ((fillArgb ushr 8) and 0xFFL).toDouble() / 255.0
+        val b = (fillArgb and 0xFFL).toDouble() / 255.0
+        val alpha = (((fillArgb ushr 24) and 0xFFL).takeIf { it > 0L } ?: 0xFFL).toDouble() / 255.0
+        val richObj = buildJsonObject {
+            put("text", text)
+            put("styles", buildJsonArray {
+                add(buildJsonObject {
+                    put("fill", buildJsonObject {
+                        put("alpha", alpha)
+                        put("content", buildJsonObject {
+                            put("render_type", "solid")
+                            put("solid", buildJsonObject {
+                                put("alpha", alpha)
+                                put("color", buildJsonArray {
+                                    add(r)
+                                    add(g)
+                                    add(b)
+                                })
+                            })
+                        })
+                    })
+                    put("range", buildJsonArray {
+                        add(0)
+                        add(text.length)
+                    })
+                    put("size", fontSize)
+                    put("bold", false)
+                    put("italic", false)
+                    put("underline", false)
+                })
+            })
+        }
+        return compactJson.encodeToString(JsonObject.serializer(), richObj)
+    }
+
+    private fun buildTransitionMaterial(
+        transitionKey: String,
+        rawTransitionType: String,
+        shotDurationUs: Long
+    ): Pair<String, JsonObject>? {
+        val normalized = rawTransitionType.trim().lowercase(Locale.US)
+        if (normalized.isEmpty() || normalized == ShotTransitionType.CUT.id || normalized == "none") {
+            return null
+        }
+        val (displayName, effectId) = when (normalized) {
+            ShotTransitionType.FLASH_WHITE.id -> "闪白" to ShotTransitionType.FLASH_WHITE.id
+            ShotTransitionType.FADE_BLACK.id -> "黑场" to ShotTransitionType.FADE_BLACK.id
+            "dissolve", "cross_dissolve" -> "叠化" to "dissolve"
+            else -> normalized to normalized
+        }
+        val transitionId = "trn_$transitionKey"
+        val durationUs = minOf(DEFAULT_TRANSITION_DURATION_US, (shotDurationUs / 2L).coerceAtLeast(MIN_TRANSITION_DURATION_US))
+            .coerceAtLeast(MIN_TRANSITION_DURATION_US)
+        val obj = buildJsonObject {
+            put("id", transitionId)
+            put("type", "transition")
+            put("name", displayName)
+            put("effect_id", effectId)
+            put("resource_id", effectId)
+            put("category_name", "基础")
+            put("duration", durationUs)
+            put("is_overlap", true)
+            put("transition_type", normalized)
+        }
+        return transitionId to obj
     }
 
     private fun splitSubtitleDurationUs(
@@ -950,10 +1093,14 @@ class JianyingDraftExporter {
         startUs: Long,
         durationUs: Long,
         includeSourceRange: Boolean,
-        sourceStartUs: Long = 0L
+        sourceStartUs: Long = 0L,
+        extraMaterialRefs: List<String> = emptyList()
     ): JsonObject = buildJsonObject {
         put("id", segmentId)
         put("material_id", materialId)
+        if (extraMaterialRefs.isNotEmpty()) {
+            put("extra_material_refs", buildJsonArray { extraMaterialRefs.forEach { add(it) } })
+        }
         if (includeSourceRange) {
             put("source_timerange", buildJsonObject {
                 put("start", sourceStartUs)
@@ -1073,5 +1220,7 @@ class JianyingDraftExporter {
     companion object {
         private const val MIN_TRIM_DURATION_MS = 200L
         private const val MIN_SUBTITLE_PART_US = 450_000L
+        private const val DEFAULT_TRANSITION_DURATION_US = 500_000L
+        private const val MIN_TRANSITION_DURATION_US = 100_000L
     }
 }

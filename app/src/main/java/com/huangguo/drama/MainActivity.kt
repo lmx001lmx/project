@@ -76,10 +76,21 @@ import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
 import com.huangguo.drama.data.exportEpisodeAssSubtitles
 import com.huangguo.drama.data.exportEpisodeFcpXmlBundle
+import com.huangguo.drama.data.exportProjectFcpXmlBundle
 import com.huangguo.drama.data.exportEpisodeStoryboardPdfBundle
 import com.huangguo.drama.data.listShotTakeCandidates
 import com.huangguo.drama.data.presetStore
 import com.huangguo.drama.data.selectShotFinalTake
+import com.huangguo.drama.data.ProjectTemplateManager
+import com.huangguo.drama.data.StoryboardUndoRedoManager
+import com.huangguo.drama.data.UndoRedoState
+import com.huangguo.drama.data.analyzeEpisodePacing
+import com.huangguo.drama.data.applyProjectStyleTemplate
+import com.huangguo.drama.data.autoOptimizeEpisodePacing
+import com.huangguo.drama.data.autoSanitizeEpisodePrompts
+import com.huangguo.drama.data.createProjectFromStyleTemplate
+import com.huangguo.drama.data.exportCurrentProjectAsTemplate
+import com.huangguo.drama.data.lintEpisodePrompts
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.media.AssSubtitleExporter
 import com.huangguo.drama.media.PublishPlatformPreset
@@ -508,17 +519,18 @@ fun HuangguoRootApp(
     var isCreatingProject by remember { mutableStateOf(false) }
     var externalImportBanner by remember { mutableStateOf<String?>(null) }
     var backgroundNotice by remember { mutableStateOf<String?>(null) }
-    var projectProgressMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
-
-    LaunchedEffect(projects) {
-        val progress = linkedMapOf<String, Pair<Int, Int>>()
-        projects.forEach { proj ->
-            val eps = runCatching { repository.observeEpisodes(proj.id).first() }.getOrElse { emptyList() }
-            val doneCount = eps.count { it.exportedVideoPath.isNotBlank() }
-            progress[proj.id] = doneCount to eps.size
-        }
-        projectProgressMap = progress
+    val projectProgressMap by repository.observeAllProjectEpisodeProgress().collectAsState(initial = emptyMap())
+    val undoRedoManager = remember { StoryboardUndoRedoManager() }
+    var selectedPublishPlatform by remember { mutableStateOf(PublishPlatformPreset.BILIBILI_1080P) }
+    var templateRefreshTick by remember { mutableIntStateOf(0) }
+    val availableStyleTemplates = remember(context, templateRefreshTick) {
+        (ProjectTemplateManager.builtInTemplates() +
+            ProjectTemplateManager.listSavedTemplates(File(context.filesDir, "templates")))
+            .distinctBy { it.templateId }
+            .map { it.templateId to it.name }
     }
+
+
 
     LaunchedEffect(pendingExternalUri) {
         val uri = pendingExternalUri ?: return@LaunchedEffect
@@ -665,7 +677,34 @@ fun HuangguoRootApp(
                             providerId = activeProviderId
                         )
                     },
-                    projectShotProgress = projectShotProgress
+                    projectShotProgress = projectShotProgress,
+                    availableTemplates = availableStyleTemplates,
+                    onCreateProjectWithTemplate = { title, templateId ->
+                        if (!isCreatingProject) {
+                            scope.launch {
+                                isCreatingProject = true
+                                try {
+                                    val templatesDir = File(context.filesDir, "templates")
+                                    val allTemplates = ProjectTemplateManager.builtInTemplates() +
+                                        ProjectTemplateManager.listSavedTemplates(templatesDir)
+                                    val matchedTemplate = allTemplates.firstOrNull { it.templateId == templateId }
+                                        ?: ProjectTemplateManager.builtInTemplates().first()
+                                    val created = repository.createProjectFromStyleTemplate(
+                                        title = title,
+                                        template = matchedTemplate,
+                                        baseDir = context.filesDir,
+                                        providerId = activeProviderId
+                                    )
+                                    navController.navigate(buildStudioRoute(created.id))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                } finally {
+                                    isCreatingProject = false
+                                }
+                            }
+                        }
+                    }
                 )
             }
 
@@ -797,6 +836,21 @@ fun HuangguoRootApp(
                     var wave3ContinuityWarningSummary by remember(projectId) { mutableStateOf("") }
                     var wave3PromptPresets by remember(projectId) { mutableStateOf<List<PromptPresetUiItem>>(emptyList()) }
                     var wave3CharAnalyticsSummary by remember(projectId) { mutableStateOf("") }
+                    var activeStudioEpisodeId by remember(projectId) { mutableStateOf(initialEpisodeId.orEmpty()) }
+                    var undoStateVersion by remember(projectId) { mutableIntStateOf(0) }
+                    var wave5PromptLintSummary by remember(projectId) { mutableStateOf("") }
+                    var wave5PromptRiskyCount by remember(projectId) { mutableIntStateOf(0) }
+                    var wave5PromptHighRiskCount by remember(projectId) { mutableIntStateOf(0) }
+                    var wave5PacingScore by remember(projectId) { mutableStateOf<Int?>(null) }
+                    var wave5PacingSummary by remember(projectId) { mutableStateOf("") }
+                    val currentEpisodeIdForUndo = activeStudioEpisodeId.ifBlank { eps.firstOrNull()?.id.orEmpty() }
+                    val undoRedoState = remember(currentEpisodeIdForUndo, undoStateVersion) {
+                        if (currentEpisodeIdForUndo.isNotBlank()) {
+                            undoRedoManager.getState(currentEpisodeIdForUndo)
+                        } else {
+                            UndoRedoState()
+                        }
+                    }
 
                     LaunchedEffect(projectId, eps.size, shots.size, chars.size, wave3RefreshTick) {
                         val cStore = repository.continuityStore(context.filesDir)
@@ -853,8 +907,41 @@ fun HuangguoRootApp(
                         },
                         onSaveCharacter = { ch -> scope.launch { repository.saveCharacter(ch) } },
                         onDeleteCharacter = { chId -> scope.launch { repository.deleteCharacter(chId) } },
-                        onSaveShot = { shot -> scope.launch { repository.saveShot(shot) } },
-                        onDeleteShot = { shotId -> scope.launch { repository.deleteShot(shotId) } },
+                        onSaveShot = { shot ->
+                            val epId = shot.episodeId
+                            val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                            val afterShots = beforeShots.map { if (it.id == shot.id) shot else it }
+                            if (epId.isNotBlank() && beforeShots.isNotEmpty() && beforeShots != afterShots) {
+                                undoRedoManager.recordEdit(
+                                    episodeId = epId,
+                                    label = "编辑分镜 #${shot.shotIndex}",
+                                    beforeShots = beforeShots,
+                                    afterShots = afterShots
+                                )
+                                activeStudioEpisodeId = epId
+                                undoStateVersion++
+                            }
+                            scope.launch { repository.saveShot(shot) }
+                        },
+                        onDeleteShot = { shotId ->
+                            val target = shots.firstOrNull { it.id == shotId }
+                            if (target != null) {
+                                val epId = target.episodeId
+                                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                                val afterShots = beforeShots.filterNot { it.id == shotId }
+                                if (epId.isNotBlank() && beforeShots != afterShots) {
+                                    undoRedoManager.recordEdit(
+                                        episodeId = epId,
+                                        label = "删除分镜 #${target.shotIndex}",
+                                        beforeShots = beforeShots,
+                                        afterShots = afterShots
+                                    )
+                                    activeStudioEpisodeId = epId
+                                    undoStateVersion++
+                                }
+                            }
+                            scope.launch { repository.deleteShot(shotId) }
+                        },
                         onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
                         onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
                         onAssembleEpisode = { epId, burnSubtitles, bgmFile, onProgress ->
@@ -921,7 +1008,22 @@ fun HuangguoRootApp(
                             )
                         },
                         onReorderShot = { epId, shotId, moveUp ->
-                            repository.reorderShot(epId, shotId, moveUp)
+                            val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                            repository.reorderShot(epId, shotId, moveUp).also { res ->
+                                if (res.isSuccess && beforeShots.isNotEmpty()) {
+                                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                                    if (beforeShots != afterShots) {
+                                        undoRedoManager.recordEdit(
+                                            episodeId = epId,
+                                            label = if (moveUp) "上移分镜" else "下移分镜",
+                                            beforeShots = beforeShots,
+                                            afterShots = afterShots
+                                        )
+                                        activeStudioEpisodeId = epId
+                                        undoStateVersion++
+                                    }
+                                }
+                            }
                         },
                         onGenerateBuiltInBgm = { epId, preset ->
                             repository.generateBuiltInBgm(epId, preset)
@@ -1148,6 +1250,14 @@ fun HuangguoRootApp(
                         },
                         initialEpisodeId = initialEpisodeId,
                         onActiveEpisodeChanged = { epId ->
+                            if (activeStudioEpisodeId != epId) {
+                                activeStudioEpisodeId = epId
+                                wave5PromptLintSummary = ""
+                                wave5PromptRiskyCount = 0
+                                wave5PromptHighRiskCount = 0
+                                wave5PacingScore = null
+                                wave5PacingSummary = ""
+                            }
                             if (projectId.isNotBlank()) {
                                 repository.saveLastActiveEpisodeId(projectId, epId)
                             }
@@ -1163,7 +1273,24 @@ fun HuangguoRootApp(
                             }
                         },
                         onDuplicateShot = { shotId ->
-                            repository.duplicateStoryboardShot(shotId)
+                            val srcShot = shots.firstOrNull { it.id == shotId }
+                            val epId = srcShot?.episodeId.orEmpty()
+                            val beforeShots = if (epId.isNotBlank()) shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex } else emptyList()
+                            repository.duplicateStoryboardShot(shotId).also { res ->
+                                if (res.isSuccess && epId.isNotBlank()) {
+                                    val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                                    if (beforeShots != afterShots) {
+                                        undoRedoManager.recordEdit(
+                                            episodeId = epId,
+                                            label = "克隆分镜 #${srcShot?.shotIndex ?: 0}",
+                                            beforeShots = beforeShots,
+                                            afterShots = afterShots
+                                        )
+                                        activeStudioEpisodeId = epId
+                                        undoStateVersion++
+                                    }
+                                }
+                            }
                         },
                         onBindLocalShotVideo = { shotId, videoFile ->
                             repository.bindLocalShotVideo(shotId, videoFile)
@@ -1399,8 +1526,24 @@ fun HuangguoRootApp(
                                         colorGradeSpec = "",
                                         promptSuffix = presetUi.promptSnippet
                                     )
+                                    val isLocked = repository.isShotLocked(shotId)
+                                    if (isLocked) {
+                                        error("该分镜已定稿锁定，请先解锁后再套用预设")
+                                    }
+                                    val beforeShots = shots.filter { it.episodeId == shot.episodeId }.sortedBy { it.shotIndex }
                                     val updated = pStore.applyPresetToShot(shot, preset, isLocked = false)
                                     repository.saveShot(updated)
+                                    val afterShots = beforeShots.map { if (it.id == updated.id) updated else it }
+                                    if (beforeShots != afterShots) {
+                                        undoRedoManager.recordEdit(
+                                            episodeId = shot.episodeId,
+                                            label = "套用预设「${preset.name}」",
+                                            beforeShots = beforeShots,
+                                            afterShots = afterShots
+                                        )
+                                        activeStudioEpisodeId = shot.episodeId
+                                        undoStateVersion++
+                                    }
                                     Result.success(updated)
                                 } catch (e: CancellationException) {
                                     throw e
@@ -1420,7 +1563,21 @@ fun HuangguoRootApp(
                                         colorGradeSpec = "",
                                         promptSuffix = presetUi.promptSnippet
                                     )
+                                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
                                     val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset)
+                                    if (count > 0) {
+                                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                                        if (beforeShots != afterShots) {
+                                            undoRedoManager.recordEdit(
+                                                episodeId = epId,
+                                                label = "全集套用预设「${preset.name}」",
+                                                beforeShots = beforeShots,
+                                                afterShots = afterShots
+                                            )
+                                            activeStudioEpisodeId = epId
+                                            undoStateVersion++
+                                        }
+                                    }
                                     Result.success(count)
                                 } catch (e: CancellationException) {
                                     throw e
@@ -1453,6 +1610,17 @@ fun HuangguoRootApp(
                                             isBuiltIn = false
                                         )
                                     )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onDeleteCustomPreset = { presetId ->
+                                try {
+                                    val deleted = repository.presetStore(context.filesDir).deleteCustomPreset(presetId)
+                                    if (deleted) wave3RefreshTick++
+                                    Result.success(deleted)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -1492,6 +1660,18 @@ fun HuangguoRootApp(
                                     Result.failure(e)
                                 }
                             },
+                            onExportProjectFcpXml = { projId ->
+                                try {
+                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                    val out = File(exportDir, "fcpxml_project_${projId}.fcpxml")
+                                    val res = repository.exportProjectFcpXmlBundle(projId, out)
+                                    Result.success(res.xmlFile.absolutePath)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
                             onExportAssSubtitles = { epId ->
                                 try {
                                     val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
@@ -1523,12 +1703,15 @@ fun HuangguoRootApp(
                                     val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
                                     val ep = eps.firstOrNull { it.id == epId }
                                     val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                                    val coverFile = File(context.filesDir, "covers/${projId}_cover.png").takeIf { it.exists() }
+                                    val coverFile = repository.findLatestProjectCoverFile(projId, ep?.episodeNumber)
+                                        ?: File(context.filesDir, "covers/${projId}_cover.png").takeIf { it.exists() }
+                                    val subtitleFiles = repository.findEpisodeSubtitleFiles(projId, epId)
                                     val res = repository.buildProjectPublishPackage(
                                         projectId = projId,
-                                        platform = PublishPlatformPreset.BILIBILI_1080P,
+                                        platform = selectedPublishPlatform,
                                         videoFile = videoFile,
                                         coverFile = coverFile,
+                                        subtitleFiles = subtitleFiles,
                                         outputRootDir = exportDir
                                     )
                                     Result.success(res.zipFile ?: res.packageDir)
@@ -1558,7 +1741,177 @@ fun HuangguoRootApp(
                                     Result.failure(e)
                                 }
                             },
-                            characterAnalyticsSummary = wave3CharAnalyticsSummary
+                            characterAnalyticsSummary = wave3CharAnalyticsSummary,
+                            availableTemplates = availableStyleTemplates,
+                            onApplyStyleTemplate = { projId, templateId ->
+                                try {
+                                    val templatesDir = File(context.filesDir, "templates")
+                                    val allTemplates = ProjectTemplateManager.builtInTemplates() +
+                                        ProjectTemplateManager.listSavedTemplates(templatesDir)
+                                    val matched = allTemplates.firstOrNull { it.templateId == templateId }
+                                        ?: error("未找到指定风格模板: $templateId")
+                                    val applied = repository.applyProjectStyleTemplate(
+                                        projectId = projId,
+                                        template = matched,
+                                        baseDir = context.filesDir
+                                    )
+                                    check(applied) { "套用风格模板失败" }
+                                    wave3RefreshTick++
+                                    Result.success("已套用风格模板「${matched.name}」")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onExportCurrentTemplate = { projId, templateName ->
+                                try {
+                                    val templatesDir = File(context.filesDir, "templates").apply { mkdirs() }
+                                    val outFile = repository.exportCurrentProjectAsTemplate(
+                                        projectId = projId,
+                                        templateName = templateName,
+                                        templatesDir = templatesDir,
+                                        baseDir = context.filesDir
+                                    )
+                                    templateRefreshTick++
+                                    Result.success(outFile)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            selectedPublishPlatform = selectedPublishPlatform,
+                            onSelectPublishPlatform = { preset ->
+                                selectedPublishPlatform = preset
+                            },
+                            canUndo = undoRedoState.canUndo,
+                            canRedo = undoRedoState.canRedo,
+                            undoCount = undoRedoState.undoCount,
+                            redoCount = undoRedoState.redoCount,
+                            nextUndoLabel = undoRedoState.nextUndoLabel,
+                            nextRedoLabel = undoRedoState.nextRedoLabel,
+                            onUndoShotEdit = { epId ->
+                                try {
+                                    val undone = undoRedoManager.undo(epId)
+                                    if (undone == null) {
+                                        Result.failure(IllegalStateException("当前无可撤销的分镜编辑"))
+                                    } else {
+                                        val (step, _) = undone
+                                        repository.replaceEpisodeShotsAtomically(epId, step.beforeShots)
+                                        activeStudioEpisodeId = epId
+                                        undoStateVersion++
+                                        Result.success("已撤销：${step.label}")
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onRedoShotEdit = { epId ->
+                                try {
+                                    val redone = undoRedoManager.redo(epId)
+                                    if (redone == null) {
+                                        Result.failure(IllegalStateException("当前无可重做的分镜编辑"))
+                                    } else {
+                                        val (step, _) = redone
+                                        repository.replaceEpisodeShotsAtomically(epId, step.afterShots)
+                                        activeStudioEpisodeId = epId
+                                        undoStateVersion++
+                                        Result.success("已重做：${step.label}")
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            promptLintSummary = wave5PromptLintSummary,
+                            promptRiskyShotCount = wave5PromptRiskyCount,
+                            promptHighRiskCount = wave5PromptHighRiskCount,
+                            pacingScore = wave5PacingScore,
+                            pacingSummary = wave5PacingSummary,
+                            onRunPromptLint = { epId ->
+                                try {
+                                    val summary = repository.lintEpisodePrompts(epId)
+                                    wave5PromptLintSummary = summary.summaryText
+                                    wave5PromptRiskyCount = summary.riskyShotCount
+                                    wave5PromptHighRiskCount = summary.highRiskCount
+                                    Result.success(summary.summaryText)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onAutoSanitizePrompts = { epId ->
+                                try {
+                                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                                    val count = repository.autoSanitizeEpisodePrompts(projectId, epId)
+                                    if (count > 0) {
+                                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                                        if (beforeShots != afterShots) {
+                                            undoRedoManager.recordEdit(
+                                                episodeId = epId,
+                                                label = "一键过审改写（$count 镜）",
+                                                beforeShots = beforeShots,
+                                                afterShots = afterShots
+                                            )
+                                            activeStudioEpisodeId = epId
+                                            undoStateVersion++
+                                        }
+                                    }
+                                    val updatedSummary = repository.lintEpisodePrompts(epId)
+                                    wave5PromptLintSummary = updatedSummary.summaryText
+                                    wave5PromptRiskyCount = updatedSummary.riskyShotCount
+                                    wave5PromptHighRiskCount = updatedSummary.highRiskCount
+                                    Result.success(count)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onAnalyzePacing = { epId ->
+                                try {
+                                    val report = repository.analyzeEpisodePacing(epId)
+                                    wave5PacingScore = report.rhythmScore
+                                    wave5PacingSummary = report.summaryText
+                                    Result.success(report.summaryText)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onAutoOptimizePacing = { epId ->
+                                try {
+                                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
+                                    val opt = repository.autoOptimizeEpisodePacing(projectId, epId)
+                                    if (opt.modifiedCount > 0) {
+                                        val afterShots = runCatching { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
+                                        if (beforeShots != afterShots) {
+                                            undoRedoManager.recordEdit(
+                                                episodeId = epId,
+                                                label = "一键节奏优化（${opt.modifiedCount} 镜）",
+                                                beforeShots = beforeShots,
+                                                afterShots = afterShots
+                                            )
+                                            activeStudioEpisodeId = epId
+                                            undoStateVersion++
+                                        }
+                                    }
+                                    val updatedReport = repository.analyzeEpisodePacing(epId)
+                                    wave5PacingScore = updatedReport.rhythmScore
+                                    wave5PacingSummary = updatedReport.summaryText
+                                    Result.success(opt.modifiedCount)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            }
                         )
                     )
                 } else {
@@ -1602,6 +1955,20 @@ fun HuangguoRootApp(
                 }
                 LaunchedEffect(Unit) {
                     maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(2)
+                }
+                val preflightProject = projects.firstOrNull()
+                var preflightEpisodes by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.Episode>>(emptyList()) }
+                var preflightShots by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.StoryboardShot>>(emptyList()) }
+                var preflightContinuityWarnings by remember(preflightProject?.id) { mutableStateOf<List<String>>(emptyList()) }
+                LaunchedEffect(preflightProject?.id) {
+                    val pid = preflightProject?.id ?: return@LaunchedEffect
+                    preflightEpisodes = runCatching { repository.observeEpisodes(pid).first() }.getOrElse { emptyList() }
+                    preflightShots = runCatching { repository.observeProjectShots(pid).first() }.getOrElse { emptyList() }
+                    preflightContinuityWarnings = runCatching {
+                        repository.continuityStore(context.filesDir)
+                            .detectContinuityWarnings(pid, preflightEpisodes.map { it.toEntity() })
+                            .map { "${it.title}：${it.detail}" }
+                    }.getOrElse { emptyList() }
                 }
                 ModelHubAndProfileScreen(
                     videoConfigs = videoConfigs,
@@ -1669,7 +2036,11 @@ fun HuangguoRootApp(
                     onResetProviderCircuit = { providerId ->
                         runCatching { repository.resetVideoProviderCircuit(providerId) }
                         providerHealthStatuses = runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
-                    }
+                    },
+                    activeProject = preflightProject,
+                    activeEpisodes = preflightEpisodes,
+                    activeShots = preflightShots,
+                    activeContinuityWarnings = preflightContinuityWarnings
                 )
             }
         }

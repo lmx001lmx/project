@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.CharacterCastAnalytics
 import com.huangguo.drama.domain.CharacterRelationAnalyzer
@@ -239,6 +240,16 @@ suspend fun DramaRepository.cleanupObsoleteShotTakes(
     if (updatedShot != shot) {
         saveShot(updatedShot)
     }
+    val keptCandidate = candidates.firstOrNull { it.takeId == cleanKeepTakeId }
+    if (keptCandidate != null) {
+        val keepEntityId = takes.firstOrNull { it.id == cleanKeepTakeId }?.id
+            ?: takes.firstOrNull { take ->
+                val takePath = take.localVideoPath.trim().ifBlank { take.remoteVideoUrl.trim() }
+                takePath.isNotEmpty() && takePath == keptCandidate.videoPath.trim()
+            }?.id
+            ?: cleanKeepTakeId
+        dao.deleteObsoleteShotTakes(shot.id, keepEntityId)
+    }
     return report
 }
 
@@ -330,15 +341,7 @@ private suspend fun DramaRepository.findShotAndProjectTakes(
     val cleanShotId = shotId.trim()
     if (cleanShotId.isEmpty()) return null
 
-    val projects = projectsFlow.first()
-    for (project in projects) {
-        val shot = observeProjectShots(project.id).first()
-            .firstOrNull { it.id == cleanShotId }
-        if (shot != null) {
-            val takes = observeProjectTakes(project.id).first()
-                .filter { it.shotId == cleanShotId }
-            return shot to takes
-        }
-    }
-    return null
+    val shot = dao.getShot(cleanShotId)?.toDomain() ?: return null
+    val takes = dao.getShotTakes(cleanShotId).map { it.toDomain() }
+    return shot to takes
 }

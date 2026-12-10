@@ -14,16 +14,21 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 class LipSyncService(
     private val support: HttpAdapterSupport,
     private val outputDir: File
 ) {
 
+    private val lastDownloadTimestampMs = AtomicLong(0L)
+
     fun validateLipSyncInputs(
         videoUrl: String,
         audioUrl: String,
-        durationSeconds: Int = 5
+        durationSeconds: Int = 5,
+        audioSizeBytes: Long? = null
     ): Result<Unit> {
         if (videoUrl.isBlank()) {
             return Result.failure(IllegalArgumentException("对口型视频 URL 不能为空，请先提供有效的 http(s):// 视频地址"))
@@ -37,12 +42,72 @@ class LipSyncService(
         if (!isValidHttpUrl(audioUrl)) {
             return Result.failure(IllegalArgumentException("对口型音频 URL 格式无效，仅支持合法的 http(s):// 地址"))
         }
+        val audioExtension = extractUrlFileExtension(audioUrl)
+        if (audioExtension != null && audioExtension !in SUPPORTED_AUDIO_EXTENSIONS) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "对口型音频扩展名不受支持（.$audioExtension），仅支持 ${SUPPORTED_AUDIO_EXTENSIONS.joinToString("/")}"
+                )
+            )
+        }
+        if (audioSizeBytes != null) {
+            if (audioSizeBytes <= 0L) {
+                return Result.failure(IllegalArgumentException("对口型音频文件不能为空（大小为 0 字节）"))
+            }
+            if (audioSizeBytes > MAX_AUDIO_FILE_BYTES) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "对口型音频文件过大（${audioSizeBytes} 字节），单段上限为 ${MAX_AUDIO_FILE_BYTES / (1024 * 1024)} MB"
+                    )
+                )
+            }
+        }
         if (durationSeconds !in 1..60) {
             return Result.failure(
                 IllegalArgumentException("对口型音画时长需在 1..60 秒范围内（当前为 ${durationSeconds} 秒）")
             )
         }
         return Result.success(Unit)
+    }
+
+    /**
+     * 校验本地对口型音频文件：存在性、非空、大小上限与合法音频扩展名。
+     */
+    fun validateAudioFile(
+        audioFile: File,
+        maxSizeBytes: Long = MAX_AUDIO_FILE_BYTES
+    ): Result<Unit> {
+        if (!audioFile.exists() || !audioFile.isFile) {
+            return Result.failure(IllegalArgumentException("对口型音频文件不存在或非普通文件: ${audioFile.path}"))
+        }
+        val sizeBytes = audioFile.length()
+        if (sizeBytes <= 0L) {
+            return Result.failure(IllegalArgumentException("对口型音频文件不能为空（大小为 0 字节）: ${audioFile.name}"))
+        }
+        if (sizeBytes > maxSizeBytes) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "对口型音频文件过大（${sizeBytes} 字节），上限为 ${maxSizeBytes} 字节: ${audioFile.name}"
+                )
+            )
+        }
+        val ext = audioFile.extension.trim().lowercase(Locale.ROOT)
+        if (ext.isBlank() || ext !in SUPPORTED_AUDIO_EXTENSIONS) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "对口型音频扩展名不受支持（.${ext.ifBlank { "无扩展名" }}），仅支持 ${SUPPORTED_AUDIO_EXTENSIONS.joinToString("/")}"
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    private fun extractUrlFileExtension(rawUrl: String): String? {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return null
+        val lastSegment = parsed.pathSegments.lastOrNull()?.trim().orEmpty()
+        val dotIndex = lastSegment.lastIndexOf('.')
+        if (dotIndex <= 0 || dotIndex >= lastSegment.lastIndex) return null
+        return lastSegment.substring(dotIndex + 1).lowercase(Locale.ROOT)
     }
 
     private fun isValidHttpUrl(rawUrl: String): Boolean {
@@ -62,26 +127,39 @@ class LipSyncService(
         audioUrl: String,
         shotId: String,
         pollIntervalMs: Long = 3000L,
-        maxAttempts: Int = 60
+        maxAttempts: Int = 60,
+        audioDurationSeconds: Int = 5
     ): File {
         if (config.providerType == LipSyncProviderType.DISABLED) {
             throw IllegalStateException("对口型服务未启用")
         }
-        if (videoUrl.isBlank() || audioUrl.isBlank()) {
-            throw IllegalArgumentException("对口型视频与音频 URL 不能为空")
-        }
+        validateLipSyncInputs(
+            videoUrl = videoUrl,
+            audioUrl = audioUrl,
+            durationSeconds = audioDurationSeconds
+        ).getOrThrow()
+        val normalizedVideoUrl = videoUrl.trim()
+        val normalizedAudioUrl = audioUrl.trim()
 
         return when (config.providerType) {
             LipSyncProviderType.KLING_LIPSYNC -> {
-                applyKlingLipSync(config, videoUrl, audioUrl, shotId, pollIntervalMs, maxAttempts)
+                applyKlingLipSync(config, normalizedVideoUrl, normalizedAudioUrl, shotId, pollIntervalMs, maxAttempts)
             }
 
             LipSyncProviderType.MUSETALK_COMPAT -> {
-                applyMuseTalkCompat(config, videoUrl, audioUrl, shotId, pollIntervalMs, maxAttempts)
+                applyMuseTalkCompat(config, normalizedVideoUrl, normalizedAudioUrl, shotId, pollIntervalMs, maxAttempts)
             }
 
             LipSyncProviderType.FAL_LATENTSYNC -> {
-                applyFalLatentSync(config, videoUrl, audioUrl, shotId, pollIntervalMs, maxAttempts)
+                applyFalLatentSync(
+                    config = config,
+                    videoUrl = normalizedVideoUrl,
+                    audioUrl = normalizedAudioUrl,
+                    shotId = shotId,
+                    pollIntervalMs = pollIntervalMs,
+                    maxAttempts = maxAttempts,
+                    audioDurationSeconds = audioDurationSeconds
+                )
             }
 
             LipSyncProviderType.DISABLED -> {
@@ -96,9 +174,14 @@ class LipSyncService(
         audioUrl: String,
         shotId: String,
         pollIntervalMs: Long,
-        maxAttempts: Int
+        maxAttempts: Int,
+        audioDurationSeconds: Int = 5
     ): File {
-        validateLipSyncInputs(videoUrl, audioUrl).getOrThrow()
+        validateLipSyncInputs(
+            videoUrl = videoUrl,
+            audioUrl = audioUrl,
+            durationSeconds = audioDurationSeconds
+        ).getOrThrow()
 
         val root = support.stripPathSuffix(
             config.baseUrl.ifBlank { LipSyncProviderType.FAL_LATENTSYNC.defaultBaseUrl },
@@ -492,6 +575,16 @@ class LipSyncService(
         return mapOf("Authorization" to "Bearer $token")
     }
 
+    private fun nextUniqueTimestampMs(): Long {
+        while (true) {
+            val prev = lastDownloadTimestampMs.get()
+            val next = maxOf(System.currentTimeMillis(), prev + 1L)
+            if (lastDownloadTimestampMs.compareAndSet(prev, next)) {
+                return next
+            }
+        }
+    }
+
     private suspend fun downloadVideo(videoUrl: String, shotId: String): File = withContext(Dispatchers.IO) {
         val parsedUrl = videoUrl.trim().toHttpUrlOrNull()
             ?: throw AdapterException(200, "对口型返回的视频地址无效: $videoUrl")
@@ -499,8 +592,9 @@ class LipSyncService(
             outputDir.mkdirs()
         }
         val safeShotId = shotId.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shot" }
-        val targetFile = File(outputDir, "lipsync_${safeShotId}.mp4")
-        val tmpFile = File(outputDir, "lipsync_${safeShotId}_${System.currentTimeMillis()}.tmp")
+        val timestamp = nextUniqueTimestampMs()
+        val targetFile = File(outputDir, "lipsync_${safeShotId}_${timestamp}.mp4")
+        val tmpFile = File(outputDir, "lipsync_${safeShotId}_${timestamp}_${System.nanoTime()}.tmp")
         val request = Request.Builder().url(parsedUrl).get().build()
         try {
             support.executeCancellable(request) { response ->
@@ -535,5 +629,12 @@ class LipSyncService(
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
             throw t
         }
+    }
+
+    companion object {
+        val SUPPORTED_AUDIO_EXTENSIONS: Set<String> = setOf(
+            "mp3", "wav", "m4a", "aac", "ogg", "flac", "opus", "webm"
+        )
+        const val MAX_AUDIO_FILE_BYTES: Long = 50L * 1024L * 1024L
     }
 }

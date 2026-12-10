@@ -3,6 +3,20 @@ package com.huangguo.drama.domain.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class VideoProviderCapabilities(
+    val supportsLastFrame: Boolean = false,
+    val supportsMultiRef: Boolean = false,
+    val maxReferenceImages: Int = 0,
+    val supportsNegativePrompt: Boolean = false,
+    val supportsSeed: Boolean = false,
+    val supportsAudio: Boolean = false,
+    val supportsCameraControl: Boolean = false,
+    val supportedDurations: List<Int> = listOf(5),
+    val supportedResolutions: List<String> = listOf("720p"),
+    val lastFrameExclusiveWithMultiRef: Boolean = true
+)
+
+@Serializable
 enum class VideoProviderType(
     val id: String,
     val displayName: String,
@@ -84,7 +98,100 @@ enum class VideoProviderType(
         supportsImageToVideo = true,
         supportsLastFrame = false,
         requiresApiKey = false
-    )
+    );
+
+    fun capabilities(): VideoProviderCapabilities = when (this) {
+        SEEDANCE -> VideoProviderCapabilities(
+            supportsLastFrame = true,
+            supportsMultiRef = true,
+            maxReferenceImages = 4,
+            supportsNegativePrompt = false,
+            supportsSeed = true,
+            supportsAudio = true,
+            supportsCameraControl = false,
+            supportedDurations = listOf(4, 5, 6, 7, 8, 9, 10),
+            supportedResolutions = listOf("480p", "720p", "1080p"),
+            lastFrameExclusiveWithMultiRef = true
+        )
+
+        KLING -> VideoProviderCapabilities(
+            supportsLastFrame = true,
+            supportsMultiRef = true,
+            maxReferenceImages = 4,
+            supportsNegativePrompt = true,
+            supportsSeed = false,
+            supportsAudio = false,
+            supportsCameraControl = false,
+            supportedDurations = listOf(5, 10),
+            supportedResolutions = listOf("720p", "1080p"),
+            lastFrameExclusiveWithMultiRef = true
+        )
+
+        HAILUO -> VideoProviderCapabilities(
+            supportsLastFrame = false,
+            supportsMultiRef = false,
+            maxReferenceImages = 0,
+            supportsNegativePrompt = false,
+            supportsSeed = false,
+            supportsAudio = false,
+            supportsCameraControl = false,
+            supportedDurations = listOf(6, 10),
+            supportedResolutions = listOf("768p", "1080p"),
+            lastFrameExclusiveWithMultiRef = false
+        )
+
+        WANX -> VideoProviderCapabilities(
+            supportsLastFrame = false,
+            supportsMultiRef = false,
+            maxReferenceImages = 0,
+            supportsNegativePrompt = true,
+            supportsSeed = true,
+            supportsAudio = false,
+            supportsCameraControl = false,
+            supportedDurations = listOf(4, 5, 6, 7, 8, 9, 10),
+            supportedResolutions = listOf("480p", "720p", "1080p"),
+            lastFrameExclusiveWithMultiRef = false
+        )
+
+        RUNWAY -> VideoProviderCapabilities(
+            supportsLastFrame = false,
+            supportsMultiRef = false,
+            maxReferenceImages = 0,
+            supportsNegativePrompt = false,
+            supportsSeed = true,
+            supportsAudio = false,
+            supportsCameraControl = false,
+            supportedDurations = listOf(5, 10),
+            supportedResolutions = listOf("720p", "1080p"),
+            lastFrameExclusiveWithMultiRef = false
+        )
+
+        CUSTOM_REST -> VideoProviderCapabilities(
+            supportsLastFrame = true,
+            supportsMultiRef = false,
+            maxReferenceImages = 0,
+            supportsNegativePrompt = true,
+            supportsSeed = true,
+            supportsAudio = true,
+            supportsCameraControl = true,
+            supportedDurations = listOf(4, 5, 6, 8, 10),
+            supportedResolutions = listOf("480p", "720p", "1080p"),
+            lastFrameExclusiveWithMultiRef = false
+        )
+
+        LOCAL_DEMO -> VideoProviderCapabilities(
+            supportsLastFrame = false,
+            supportsMultiRef = false,
+            maxReferenceImages = 0,
+            supportsNegativePrompt = false,
+            supportsSeed = false,
+            supportsAudio = false,
+            supportsCameraControl = true,
+            supportedDurations = listOf(3, 4, 5, 6, 8, 10),
+            supportedResolutions = listOf("720p", "1080p"),
+            lastFrameExclusiveWithMultiRef = false
+        )
+    }
 }
 
 @Serializable
@@ -304,7 +411,10 @@ data class VideoGenerationRequest(
     val generateAudio: Boolean = false,
     val referenceImageUrls: List<String> = emptyList(),
     val keyframeLocalPath: String = "",
-    val cameraMovement: String = "PUSH_IN"
+    val cameraMovement: String = "PUSH_IN",
+    val seed: Long? = null,
+    val fps: Int? = null,
+    val cfgScale: Float? = null
 )
 
 @Serializable
@@ -362,5 +472,10 @@ data class ActualCostLedgerEntry(
     val httpCode: Int = 0,
     val taskId: String = "",
     val errorMessage: String = "",
-    val costBasis: String = "provider_rate_estimate"
+    val costBasis: String = "provider_rate_estimate",
+    val stage: String = "VIDEO",
+    val projectId: String = "",
+    val episodeId: String = "",
+    val quantity: Double = 0.0,
+    val unit: String = "sec"
 )

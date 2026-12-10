@@ -4,10 +4,17 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.DramaProjectEntity
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.local.StoryboardShotEntity
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.roundToLong
 
 /**
@@ -47,11 +54,12 @@ class FcpXmlTimelineExporter {
     private data class ResourceAsset(
         val id: String,
         val name: String,
-        val srcUri: String,
-        var durationMs: Long,
+        var srcUri: String,
+        var durationFrames: Long,
         val hasVideo: Boolean,
         val hasAudio: Boolean,
-        val formatId: String? = null
+        val formatId: String? = null,
+        val sourceFile: File? = null
     )
 
     private data class AttachedAudioClip(
@@ -59,17 +67,18 @@ class FcpXmlTimelineExporter {
         val lane: Int,
         val role: String,
         val name: String,
-        val offsetMsInParent: Long,
-        val durationMs: Long
+        val offsetFramesInParent: Long,
+        val startFrames: Long,
+        val durationFrames: Long
     )
 
     private data class ChapterMarkerEntry(
-        val startMsInParent: Long,
+        val startFramesInParent: Long,
         val value: String
     )
 
     private data class ReviewMarkerEntry(
-        val startMsInParent: Long,
+        val startFramesInParent: Long,
         val value: String
     )
 
@@ -77,14 +86,23 @@ class FcpXmlTimelineExporter {
         val isGap: Boolean,
         val assetId: String?,
         val name: String,
-        val offsetMs: Long,
-        val startMs: Long,
-        val durationMs: Long,
+        val offsetFrames: Long,
+        val startFrames: Long,
+        val durationFrames: Long,
         val hasVideo: Boolean,
         val chapterMarkers: MutableList<ChapterMarkerEntry> = mutableListOf(),
         val reviewMarkers: MutableList<ReviewMarkerEntry> = mutableListOf(),
         val resolvedNotes: MutableList<String> = mutableListOf(),
         val attachedAudioClips: MutableList<AttachedAudioClip> = mutableListOf()
+    )
+
+    private data class BuiltTimeline(
+        val xmlContent: String,
+        val episodeCount: Int,
+        val shotCount: Int,
+        val markerCount: Int,
+        val missingMediaCount: Int,
+        val packagedMediaEntries: List<Pair<String, File>>
     )
 
     /**
@@ -134,6 +152,140 @@ class FcpXmlTimelineExporter {
         )
     }
 
+    /**
+     * 导出单集自包含 FCPXML 1.10 工程 ZIP 包。
+     *
+     * 将引用的本地视频、对白音频、SFX 与 BGM 打包到 ZIP 内 `media/` 目录，
+     * XML 中使用相对路径 `file://./media/<filename>`，避免导入 DaVinci Resolve / Final Cut Pro 时离线。
+     */
+    fun exportFcpXmlPackageZip(
+        project: DramaProjectEntity,
+        episode: EpisodeEntity,
+        shots: List<StoryboardShotEntity>,
+        reviewNotes: List<ShotReviewNote> = emptyList(),
+        outputZipFile: File,
+        options: FcpXmlExportOptions = FcpXmlExportOptions(),
+        bgmFile: File? = null
+    ): FcpXmlExportResult {
+        val bgmMap = if (bgmFile != null) mapOf(episode.id to bgmFile) else emptyMap()
+        return exportPackageZipInternal(
+            project = project,
+            episodesWithShots = listOf(episode to shots),
+            reviewNotes = reviewNotes,
+            outputZipFile = outputZipFile,
+            options = options,
+            isMultiChapter = false,
+            bgmFilesByEpisodeId = bgmMap
+        )
+    }
+
+    /**
+     * 导出多章自包含 FCPXML 1.10 工程 ZIP 包。
+     *
+     * 将引用的本地视频、对白音频、SFX 与 BGM 打包到 ZIP 内 `media/` 目录，
+     * XML 中使用相对路径 `file://./media/<filename>`，避免导入 DaVinci Resolve / Final Cut Pro 时离线。
+     */
+    fun exportFcpXmlPackageZip(
+        project: DramaProjectEntity,
+        episodesWithShots: List<Pair<EpisodeEntity, List<StoryboardShotEntity>>>,
+        reviewNotes: List<ShotReviewNote> = emptyList(),
+        outputZipFile: File,
+        options: FcpXmlExportOptions = FcpXmlExportOptions(),
+        bgmFilesByEpisodeId: Map<String, File> = emptyMap()
+    ): FcpXmlExportResult {
+        require(episodesWithShots.isNotEmpty()) { "至少需要选择一个章节才能导出 FCPXML 工程包" }
+        return exportPackageZipInternal(
+            project = project,
+            episodesWithShots = episodesWithShots,
+            reviewNotes = reviewNotes,
+            outputZipFile = outputZipFile,
+            options = options,
+            isMultiChapter = episodesWithShots.size > 1,
+            bgmFilesByEpisodeId = bgmFilesByEpisodeId
+        )
+    }
+
+    private fun exportPackageZipInternal(
+        project: DramaProjectEntity,
+        episodesWithShots: List<Pair<EpisodeEntity, List<StoryboardShotEntity>>>,
+        reviewNotes: List<ShotReviewNote>,
+        outputZipFile: File,
+        options: FcpXmlExportOptions,
+        isMultiChapter: Boolean,
+        bgmFilesByEpisodeId: Map<String, File>
+    ): FcpXmlExportResult {
+        val parentDir = outputZipFile.parentFile ?: File(".")
+        parentDir.mkdirs()
+        val stagingMediaDir = File(parentDir, ".fcpxml_pkg_media_${System.nanoTime()}").apply { mkdirs() }
+        val tmpZip = File(parentDir, ".${outputZipFile.name}.${System.nanoTime()}.tmp")
+        var succeeded = false
+        try {
+            val built = buildTimeline(
+                project = project,
+                episodesWithShots = episodesWithShots,
+                reviewNotes = reviewNotes,
+                companionMediaDir = stagingMediaDir,
+                options = options,
+                isMultiChapter = isMultiChapter,
+                bgmFilesByEpisodeId = bgmFilesByEpisodeId,
+                packageRelativeMedia = true
+            )
+            val xmlEntryName = "${sanitizePathToken(outputZipFile.nameWithoutExtension, "timeline")}.fcpxml"
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 16_384)).use { zos ->
+                val xmlBytes = built.xmlContent.toByteArray(Charsets.UTF_8)
+                zos.putNextEntry(ZipEntry(xmlEntryName))
+                zos.write(xmlBytes)
+                zos.closeEntry()
+
+                val buffer = ByteArray(16_384)
+                for ((mediaFileName, sourceFile) in built.packagedMediaEntries) {
+                    if (!isReadableNonEmptyFile(sourceFile)) continue
+                    val entryName = "media/$mediaFileName"
+                    val entry = ZipEntry(entryName)
+                    if (isAlreadyCompressedMedia(sourceFile)) {
+                        val crc = computeCrc32(sourceFile)
+                        val size = sourceFile.length()
+                        entry.method = ZipEntry.STORED
+                        entry.size = size
+                        entry.compressedSize = size
+                        entry.crc = crc
+                    }
+                    zos.putNextEntry(entry)
+                    BufferedInputStream(FileInputStream(sourceFile), 16_384).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zos.write(buffer, 0, read)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+                zos.flush()
+            }
+
+            if (outputZipFile.exists()) {
+                outputZipFile.delete()
+            }
+            if (!tmpZip.renameTo(outputZipFile)) {
+                tmpZip.copyTo(outputZipFile, overwrite = true)
+                runCatching { tmpZip.delete() }
+            }
+            succeeded = true
+            return FcpXmlExportResult(
+                xmlFile = outputZipFile,
+                episodeCount = built.episodeCount,
+                shotCount = built.shotCount,
+                markerCount = built.markerCount,
+                missingMediaCount = built.missingMediaCount
+            )
+        } finally {
+            if (!succeeded && tmpZip.exists()) {
+                runCatching { tmpZip.delete() }
+            }
+            runCatching { stagingMediaDir.deleteRecursively() }
+        }
+    }
+
     private fun exportInternal(
         project: DramaProjectEntity,
         episodesWithShots: List<Pair<EpisodeEntity, List<StoryboardShotEntity>>>,
@@ -143,6 +295,40 @@ class FcpXmlTimelineExporter {
         isMultiChapter: Boolean,
         bgmFilesByEpisodeId: Map<String, File>
     ): FcpXmlExportResult {
+        val companionMediaDir = File(
+            outputFile.parentFile ?: File("."),
+            "${sanitizePathToken(outputFile.nameWithoutExtension, "fcpxml")}_media"
+        )
+        val built = buildTimeline(
+            project = project,
+            episodesWithShots = episodesWithShots,
+            reviewNotes = reviewNotes,
+            companionMediaDir = companionMediaDir,
+            options = options,
+            isMultiChapter = isMultiChapter,
+            bgmFilesByEpisodeId = bgmFilesByEpisodeId,
+            packageRelativeMedia = false
+        )
+        writeTextAtomically(outputFile, built.xmlContent)
+        return FcpXmlExportResult(
+            xmlFile = outputFile,
+            episodeCount = built.episodeCount,
+            shotCount = built.shotCount,
+            markerCount = built.markerCount,
+            missingMediaCount = built.missingMediaCount
+        )
+    }
+
+    private fun buildTimeline(
+        project: DramaProjectEntity,
+        episodesWithShots: List<Pair<EpisodeEntity, List<StoryboardShotEntity>>>,
+        reviewNotes: List<ShotReviewNote>,
+        companionMediaDir: File,
+        options: FcpXmlExportOptions,
+        isMultiChapter: Boolean,
+        bgmFilesByEpisodeId: Map<String, File>,
+        packageRelativeMedia: Boolean
+    ): BuiltTimeline {
         val fps = options.frameRate.coerceIn(1, 240)
         val width = options.width.coerceAtLeast(16)
         val height = options.height.coerceAtLeast(16)
@@ -151,10 +337,6 @@ class FcpXmlTimelineExporter {
         val frameDuration = "1/${fps}s"
 
         val safeProjectTitle = normalizeLabel(project.title, fallback = "未命名影视项目")
-        val companionMediaDir = File(
-            outputFile.parentFile ?: File("."),
-            "${sanitizePathToken(outputFile.nameWithoutExtension, "fcpxml")}_media"
-        )
 
         val assets = mutableListOf<ResourceAsset>()
         val assetByKey = LinkedHashMap<String, ResourceAsset>()
@@ -164,15 +346,18 @@ class FcpXmlTimelineExporter {
             dedupKey: String,
             name: String,
             srcUri: String,
-            durationMs: Long,
+            durationFrames: Long,
             hasVideo: Boolean,
             hasAudio: Boolean,
-            useFormat: Boolean
+            useFormat: Boolean,
+            sourceFile: File? = null
         ): ResourceAsset {
+            val minAssetFrames = fps.toLong()
+            val normalizedDurationFrames = durationFrames.coerceAtLeast(minAssetFrames)
             val existing = assetByKey[dedupKey]
             if (existing != null) {
-                if (durationMs > existing.durationMs) {
-                    existing.durationMs = durationMs
+                if (normalizedDurationFrames > existing.durationFrames) {
+                    existing.durationFrames = normalizedDurationFrames
                 }
                 return existing
             }
@@ -180,10 +365,11 @@ class FcpXmlTimelineExporter {
                 id = "r${nextResourceSeq++}",
                 name = name,
                 srcUri = srcUri,
-                durationMs = durationMs.coerceAtLeast(1000L),
+                durationFrames = normalizedDurationFrames,
                 hasVideo = hasVideo,
                 hasAudio = hasAudio,
-                formatId = if (useFormat) formatId else null
+                formatId = if (useFormat) formatId else null,
+                sourceFile = sourceFile
             )
             assetByKey[dedupKey] = created
             assets += created
@@ -195,7 +381,7 @@ class FcpXmlTimelineExporter {
             .mapValues { (_, list) -> list.sortedBy { it.createdAt } }
 
         val spineClips = mutableListOf<SpineClip>()
-        var timelineCursorMs = 0L
+        var timelineCursorFrames = 0L
         var totalShotCount = 0
         var totalMarkerCount = 0
         var missingMediaCount = 0
@@ -207,27 +393,28 @@ class FcpXmlTimelineExporter {
                 fallback = if (isMultiChapter) "第${episode.episodeNumber}章" else "第${episode.episodeNumber}集"
             )
             val chapterLabel = "第${episode.episodeNumber}章 $safeEpisodeTitle"
-            val chapterStartMs = timelineCursorMs
+            val chapterStartFrames = timelineCursorFrames
             val chapterFirstClipIndex = spineClips.size
 
             if (orderedShots.isEmpty()) {
                 if (isMultiChapter) {
+                    val gapFrames = msToFrames(1000L, fps)
                     val gapClip = SpineClip(
                         isGap = true,
                         assetId = null,
                         name = chapterLabel,
-                        offsetMs = chapterStartMs,
-                        startMs = 0L,
-                        durationMs = 1000L,
+                        offsetFrames = chapterStartFrames,
+                        startFrames = 0L,
+                        durationFrames = gapFrames,
                         hasVideo = false
                     )
                     gapClip.chapterMarkers += ChapterMarkerEntry(
-                        startMsInParent = 0L,
+                        startFramesInParent = 0L,
                         value = chapterLabel
                     )
                     totalMarkerCount++
                     spineClips += gapClip
-                    timelineCursorMs += 1000L
+                    timelineCursorFrames += gapFrames
                 }
                 return@forEachIndexed
             }
@@ -244,7 +431,10 @@ class FcpXmlTimelineExporter {
                     clipDurationMs = rawDurationMs
                 )
                 val effectiveDurationMs = (trimEndMs - trimStartMs).coerceAtLeast(MIN_TRIM_DURATION_MS)
-                val clipOffsetMs = timelineCursorMs
+                val rawDurationFrames = msToFrames(rawDurationMs, fps)
+                val trimStartFrames = msToFrames(trimStartMs, fps)
+                val effectiveDurationFrames = msToFrames(effectiveDurationMs, fps).coerceAtLeast(1L)
+                val clipOffsetFrames = timelineCursorFrames
                 val shotLabel = buildShotClipName(
                     episodeNumber = episode.episodeNumber,
                     shotIndex = shot.shotIndex.takeIf { it > 0 } ?: (shotIdx + 1),
@@ -258,10 +448,11 @@ class FcpXmlTimelineExporter {
                         dedupKey = canonicalKey,
                         name = existingVideo.name,
                         srcUri = toFileUri(existingVideo),
-                        durationMs = rawDurationMs,
+                        durationFrames = rawDurationFrames,
                         hasVideo = true,
                         hasAudio = true,
-                        useFormat = true
+                        useFormat = true,
+                        sourceFile = existingVideo
                     )
                 } else {
                     missingMediaCount++
@@ -276,10 +467,11 @@ class FcpXmlTimelineExporter {
                         dedupKey = dedupKey,
                         name = placeholderFile.name.ifBlank { "missing_${shot.id}.mp4" },
                         srcUri = toFileUri(placeholderFile),
-                        durationMs = rawDurationMs,
+                        durationFrames = rawDurationFrames,
                         hasVideo = false,
                         hasAudio = false,
-                        useFormat = false
+                        useFormat = false,
+                        sourceFile = null
                     )
                 }
 
@@ -287,15 +479,15 @@ class FcpXmlTimelineExporter {
                     isGap = false,
                     assetId = videoAsset.id,
                     name = shotLabel,
-                    offsetMs = clipOffsetMs,
-                    startMs = trimStartMs,
-                    durationMs = effectiveDurationMs,
+                    offsetFrames = clipOffsetFrames,
+                    startFrames = trimStartFrames,
+                    durationFrames = effectiveDurationFrames,
                     hasVideo = videoAsset.hasVideo
                 )
 
                 if (isMultiChapter && shotIdx == 0) {
                     spineClip.chapterMarkers += ChapterMarkerEntry(
-                        startMsInParent = trimStartMs,
+                        startFramesInParent = trimStartFrames,
                         value = chapterLabel
                     )
                     totalMarkerCount++
@@ -310,7 +502,7 @@ class FcpXmlTimelineExporter {
                         val tagLabel = note.tag.label
                         if (!note.resolved) {
                             spineClip.reviewMarkers += ReviewMarkerEntry(
-                                startMsInParent = trimStartMs,
+                                startFramesInParent = trimStartFrames,
                                 value = "[$tagLabel] $cleanComment"
                             )
                             totalMarkerCount++
@@ -329,23 +521,44 @@ class FcpXmlTimelineExporter {
                         } else {
                             effectiveDurationMs
                         }
+                        val voiceDurationFrames = msToFrames(voiceDurationMs, fps).coerceAtLeast(1L)
                         val voiceAsset = registerAsset(
                             dedupKey = "audio:${resolveCanonicalKey(voiceFile)}",
                             name = voiceFile.name,
                             srcUri = toFileUri(voiceFile),
-                            durationMs = voiceDurationMs,
+                            durationFrames = voiceDurationFrames,
                             hasVideo = false,
                             hasAudio = true,
-                            useFormat = false
+                            useFormat = false,
+                            sourceFile = voiceFile
                         )
-                        val audioRelativeOffsetMs = (trimStartMs + shot.audioOffsetMs).coerceAtLeast(0L)
+                        val audioStartFrames: Long
+                        val audioOffsetFramesInParent: Long
+                        val attachedDurationFrames: Long
+                        if (shot.audioOffsetMs < 0L) {
+                            val headTrimFrames = msToFrames(-shot.audioOffsetMs, fps)
+                                .coerceAtMost((voiceDurationFrames - 1L).coerceAtLeast(0L))
+                            audioStartFrames = headTrimFrames
+                            audioOffsetFramesInParent = trimStartFrames
+                            attachedDurationFrames = (voiceDurationFrames - headTrimFrames)
+                                .coerceAtLeast(1L)
+                                .coerceAtMost(effectiveDurationFrames)
+                        } else {
+                            val positiveOffsetFrames = msToFrames(shot.audioOffsetMs, fps)
+                            audioStartFrames = 0L
+                            audioOffsetFramesInParent = trimStartFrames + positiveOffsetFrames
+                            val remainingClipFrames = (effectiveDurationFrames - positiveOffsetFrames)
+                                .coerceAtLeast(1L)
+                            attachedDurationFrames = voiceDurationFrames.coerceAtMost(remainingClipFrames)
+                        }
                         spineClip.attachedAudioClips += AttachedAudioClip(
                             assetId = voiceAsset.id,
                             lane = LANE_DIALOGUE,
                             role = ROLE_DIALOGUE,
                             name = voiceFile.name,
-                            offsetMsInParent = audioRelativeOffsetMs,
-                            durationMs = voiceDurationMs.coerceAtMost(effectiveDurationMs)
+                            offsetFramesInParent = audioOffsetFramesInParent,
+                            startFrames = audioStartFrames,
+                            durationFrames = attachedDurationFrames
                         )
                     } else {
                         missingMediaCount++
@@ -364,33 +577,37 @@ class FcpXmlTimelineExporter {
                             wavFile = sfxFile,
                             fallbackMs = minOf(effectiveDurationMs, 1000L)
                         ).coerceAtLeast(MIN_TRIM_DURATION_MS)
+                        val sfxDurationFrames = msToFrames(sfxDurationMs, fps).coerceAtLeast(1L)
                         val sfxAsset = registerAsset(
                             dedupKey = "sfx:${resolveCanonicalKey(sfxFile)}",
                             name = sfxName,
                             srcUri = toFileUri(sfxFile),
-                            durationMs = sfxDurationMs,
+                            durationFrames = sfxDurationFrames,
                             hasVideo = false,
                             hasAudio = true,
-                            useFormat = false
+                            useFormat = false,
+                            sourceFile = sfxFile
                         )
                         spineClip.attachedAudioClips += AttachedAudioClip(
                             assetId = sfxAsset.id,
                             lane = LANE_SFX,
                             role = ROLE_EFFECTS,
                             name = sfxName,
-                            offsetMsInParent = trimStartMs,
-                            durationMs = sfxDurationMs.coerceAtMost(effectiveDurationMs)
+                            offsetFramesInParent = trimStartFrames,
+                            startFrames = 0L,
+                            durationFrames = sfxDurationFrames.coerceAtMost(effectiveDurationFrames)
                         )
                     }
                 }
 
                 spineClips += spineClip
-                timelineCursorMs += effectiveDurationMs
+                timelineCursorFrames += effectiveDurationFrames
             }
 
             // BGM 配乐轨 (lane="2", role="music")，挂载于本章首个镜头并覆盖整章时长
-            val chapterDurationMs = (timelineCursorMs - chapterStartMs).coerceAtLeast(0L)
-            if (options.includeBgmAndSfxTracks && chapterDurationMs > 0L && chapterFirstClipIndex < spineClips.size) {
+            val chapterDurationFrames = (timelineCursorFrames - chapterStartFrames).coerceAtLeast(0L)
+            if (options.includeBgmAndSfxTracks && chapterDurationFrames > 0L && chapterFirstClipIndex < spineClips.size) {
+                val chapterDurationMs = ((chapterDurationFrames * 1000L) / fps.toLong()).coerceAtLeast(1000L)
                 val explicitBgm = bgmFilesByEpisodeId[episode.id]
                 val resolvedBgm = resolveOrSynthesizeBgm(
                     episode = episode,
@@ -405,10 +622,11 @@ class FcpXmlTimelineExporter {
                         dedupKey = "bgm:${resolveCanonicalKey(bgmFile)}",
                         name = bgmLabel,
                         srcUri = toFileUri(bgmFile),
-                        durationMs = chapterDurationMs,
+                        durationFrames = chapterDurationFrames,
                         hasVideo = false,
                         hasAudio = true,
-                        useFormat = false
+                        useFormat = false,
+                        sourceFile = bgmFile
                     )
                     val anchorClip = spineClips[chapterFirstClipIndex]
                     anchorClip.attachedAudioClips += AttachedAudioClip(
@@ -416,8 +634,9 @@ class FcpXmlTimelineExporter {
                         lane = LANE_BGM,
                         role = ROLE_MUSIC,
                         name = bgmLabel,
-                        offsetMsInParent = anchorClip.startMs,
-                        durationMs = chapterDurationMs
+                        offsetFramesInParent = anchorClip.startFrames,
+                        startFrames = 0L,
+                        durationFrames = chapterDurationFrames
                     )
                 } else if (explicitBgm != null) {
                     missingMediaCount++
@@ -425,7 +644,23 @@ class FcpXmlTimelineExporter {
             }
         }
 
-        val totalDurationMs = timelineCursorMs
+        val packagedMediaEntries = mutableListOf<Pair<String, File>>()
+        if (packageRelativeMedia) {
+            val usedMediaNames = mutableSetOf<String>()
+            for (asset in assets) {
+                val srcFile = asset.sourceFile ?: continue
+                if (!isReadableNonEmptyFile(srcFile)) continue
+                val uniqueName = buildUniqueMediaFilename(
+                    rawFileName = srcFile.name,
+                    fallbackStem = asset.id,
+                    usedNames = usedMediaNames
+                )
+                asset.srcUri = "file://./media/${encodeUriPathSegment(uniqueName)}"
+                packagedMediaEntries += uniqueName to srcFile
+            }
+        }
+
+        val totalDurationFrames = timelineCursorFrames
         val sequenceName = if (isMultiChapter) {
             "$safeProjectTitle - 多章合集(${episodesWithShots.size}章)"
         } else {
@@ -443,19 +678,18 @@ class FcpXmlTimelineExporter {
             fps = fps,
             eventName = safeProjectTitle,
             projectName = sequenceName,
-            totalDurationMs = totalDurationMs,
+            totalDurationFrames = totalDurationFrames,
             assets = assets,
             spineClips = spineClips
         )
 
-        writeTextAtomically(outputFile, xmlContent)
-
-        return FcpXmlExportResult(
-            xmlFile = outputFile,
+        return BuiltTimeline(
+            xmlContent = xmlContent,
             episodeCount = episodesWithShots.size,
             shotCount = totalShotCount,
             markerCount = totalMarkerCount,
-            missingMediaCount = missingMediaCount
+            missingMediaCount = missingMediaCount,
+            packagedMediaEntries = packagedMediaEntries
         )
     }
 
@@ -468,7 +702,7 @@ class FcpXmlTimelineExporter {
         fps: Int,
         eventName: String,
         projectName: String,
-        totalDurationMs: Long,
+        totalDurationFrames: Long,
         assets: List<ResourceAsset>,
         spineClips: List<SpineClip>
     ): String {
@@ -496,10 +730,8 @@ class FcpXmlTimelineExporter {
                 .append(escapeXml(asset.id))
                 .append("\" name=\"")
                 .append(escapeXml(asset.name))
-                .append("\" src=\"")
-                .append(escapeXml(asset.srcUri))
                 .append("\" start=\"0s\" duration=\"")
-                .append(formatTimeMs(asset.durationMs, fps))
+                .append(formatFrames(asset.durationFrames, fps))
                 .append("\" hasVideo=\"")
                 .append(if (asset.hasVideo) "1" else "0")
                 .append("\" hasAudio=\"")
@@ -526,7 +758,7 @@ class FcpXmlTimelineExporter {
         sb.append("                <sequence format=\"")
             .append(escapeXml(formatId))
             .append("\" duration=\"")
-            .append(formatTimeMs(totalDurationMs, fps))
+            .append(formatFrames(totalDurationFrames, fps))
             .append("\" tcStart=\"0s\" tcFormat=\"NDF\" audioLayout=\"stereo\" audioRate=\"48k\">\n")
         sb.append("                    <spine>\n")
 
@@ -540,9 +772,9 @@ class FcpXmlTimelineExporter {
                 sb.append("                        <gap name=\"")
                     .append(escapeXml(clip.name))
                     .append("\" offset=\"")
-                    .append(formatTimeMs(clip.offsetMs, fps))
+                    .append(formatFrames(clip.offsetFrames, fps))
                     .append("\" start=\"0s\" duration=\"")
-                    .append(formatTimeMs(clip.durationMs, fps))
+                    .append(formatFrames(clip.durationFrames, fps))
                     .append("\"")
                 if (!hasChildren) {
                     sb.append("/>\n")
@@ -553,13 +785,13 @@ class FcpXmlTimelineExporter {
                 sb.append("                        <asset-clip ref=\"")
                     .append(escapeXml(clip.assetId.orEmpty()))
                     .append("\" offset=\"")
-                    .append(formatTimeMs(clip.offsetMs, fps))
+                    .append(formatFrames(clip.offsetFrames, fps))
                     .append("\" name=\"")
                     .append(escapeXml(clip.name))
                     .append("\" start=\"")
-                    .append(formatTimeMs(clip.startMs, fps))
+                    .append(formatFrames(clip.startFrames, fps))
                     .append("\" duration=\"")
-                    .append(formatTimeMs(clip.durationMs, fps))
+                    .append(formatFrames(clip.durationFrames, fps))
                     .append("\"")
                 if (clip.hasVideo) {
                     sb.append(" format=\"").append(escapeXml(formatId)).append("\"")
@@ -574,7 +806,7 @@ class FcpXmlTimelineExporter {
 
             for (chMarker in clip.chapterMarkers) {
                 sb.append("                            <chapter-marker start=\"")
-                    .append(formatTimeMs(chMarker.startMsInParent, fps))
+                    .append(formatFrames(chMarker.startFramesInParent, fps))
                     .append("\" duration=\"")
                     .append(escapeXml(frameDuration))
                     .append("\" value=\"")
@@ -584,7 +816,7 @@ class FcpXmlTimelineExporter {
 
             for (marker in clip.reviewMarkers) {
                 sb.append("                            <marker start=\"")
-                    .append(formatTimeMs(marker.startMsInParent, fps))
+                    .append(formatFrames(marker.startFramesInParent, fps))
                     .append("\" duration=\"1s\" value=\"")
                     .append(escapeXml(marker.value))
                     .append("\"/>\n")
@@ -602,11 +834,13 @@ class FcpXmlTimelineExporter {
                     .append("\" lane=\"")
                     .append(audioClip.lane)
                     .append("\" offset=\"")
-                    .append(formatTimeMs(audioClip.offsetMsInParent, fps))
+                    .append(formatFrames(audioClip.offsetFramesInParent, fps))
                     .append("\" name=\"")
                     .append(escapeXml(audioClip.name))
-                    .append("\" start=\"0s\" duration=\"")
-                    .append(formatTimeMs(audioClip.durationMs, fps))
+                    .append("\" start=\"")
+                    .append(formatFrames(audioClip.startFrames, fps))
+                    .append("\" duration=\"")
+                    .append(formatFrames(audioClip.durationFrames, fps))
                     .append("\" role=\"")
                     .append(escapeXml(audioClip.role))
                     .append("\"/>\n")
@@ -843,6 +1077,50 @@ class FcpXmlTimelineExporter {
         }
     }
 
+    private fun buildUniqueMediaFilename(
+        rawFileName: String,
+        fallbackStem: String,
+        usedNames: MutableSet<String>
+    ): String {
+        val dotIdx = rawFileName.lastIndexOf('.')
+        val rawStem = if (dotIdx > 0) rawFileName.substring(0, dotIdx) else rawFileName
+        val rawExt = if (dotIdx > 0 && dotIdx < rawFileName.length - 1) {
+            rawFileName.substring(dotIdx + 1).lowercase().replace(Regex("[^a-z0-9]"), "")
+        } else {
+            ""
+        }
+        val stem = sanitizePathToken(rawStem, fallbackStem)
+        val extSuffix = if (rawExt.isNotEmpty()) ".$rawExt" else ""
+        var candidate = "$stem$extSuffix"
+        var counter = 1
+        while (!usedNames.add(candidate.lowercase())) {
+            candidate = "${stem}_$counter$extSuffix"
+            counter++
+        }
+        return candidate
+    }
+
+    private fun encodeUriPathSegment(segment: String): String =
+        URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
+    private fun isAlreadyCompressedMedia(file: File): Boolean {
+        val ext = file.extension.lowercase()
+        return ext in COMPRESSED_MEDIA_EXTENSIONS
+    }
+
+    private fun computeCrc32(file: File): Long {
+        val crc = CRC32()
+        val buffer = ByteArray(16_384)
+        BufferedInputStream(FileInputStream(file), 16_384).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                crc.update(buffer, 0, read)
+            }
+        }
+        return crc.value
+    }
+
     companion object {
         private const val MIN_TRIM_DURATION_MS = 200L
         private const val LANE_DIALOGUE = 1
@@ -851,21 +1129,42 @@ class FcpXmlTimelineExporter {
         private const val ROLE_DIALOGUE = "dialogue"
         private const val ROLE_MUSIC = "music"
         private const val ROLE_EFFECTS = "effects"
+        private val COMPRESSED_MEDIA_EXTENSIONS = setOf(
+            "mp4", "mov", "m4v", "mkv", "webm",
+            "mp3", "aac", "m4a", "ogg", "opus",
+            "jpg", "jpeg", "png", "webp"
+        )
+
+        /**
+         * 将毫秒时长按帧率量化为整数帧数（用于帧累加器消除多镜头舍入漂移）。
+         */
+        internal fun msToFrames(ms: Long, fps: Int): Long {
+            if (ms <= 0L) return 0L
+            val safeFps = fps.coerceAtLeast(1).toLong()
+            if (ms % 1000L == 0L) {
+                return (ms / 1000L) * safeFps
+            }
+            return ((ms.toDouble() * safeFps.toDouble()) / 1000.0).roundToLong().coerceAtLeast(1L)
+        }
+
+        /**
+         * 将整数帧数转换为 FCPXML 1.10 标准有理数时间字符串（自动约分）。
+         */
+        internal fun formatFrames(frames: Long, fps: Int): String {
+            if (frames <= 0L) return "0s"
+            val safeFps = fps.coerceAtLeast(1).toLong()
+            val divisor = gcd(frames, safeFps)
+            val num = frames / divisor
+            val den = safeFps / divisor
+            return if (den == 1L) "${num}s" else "$num/${den}s"
+        }
 
         /**
          * 将毫秒时长转换为 FCPXML 1.10 标准有理数时间字符串（帧对齐并约分）。
          */
         internal fun formatTimeMs(ms: Long, fps: Int): String {
             if (ms <= 0L) return "0s"
-            val safeFps = fps.coerceAtLeast(1).toLong()
-            if (ms % 1000L == 0L) {
-                return "${ms / 1000L}s"
-            }
-            val frames = ((ms.toDouble() * safeFps.toDouble()) / 1000.0).roundToLong().coerceAtLeast(1L)
-            val divisor = gcd(frames, safeFps)
-            val num = frames / divisor
-            val den = safeFps / divisor
-            return if (den == 1L) "${num}s" else "$num/${den}s"
+            return formatFrames(msToFrames(ms, fps), fps)
         }
 
         private fun gcd(a: Long, b: Long): Long {

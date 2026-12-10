@@ -26,10 +26,10 @@
 -if @kotlinx.serialization.Serializable class **
 -keep,includedescriptorclasses class <1>$$serializer { *; }
 
-# Keep domain models and data layer serializable/entity/projection models & enums
+# Keep domain models and all @Serializable models across com.huangguo.drama.** (incl. media, data, etc.)
 -keep class com.huangguo.drama.domain.model.** { *; }
 -keep class com.huangguo.drama.data.local.** { *; }
--keep @kotlinx.serialization.Serializable class com.huangguo.drama.data.** { *; }
+-keep @kotlinx.serialization.Serializable class com.huangguo.drama.** { *; }
 -keepclassmembers enum com.huangguo.drama.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);

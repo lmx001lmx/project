@@ -1,5 +1,7 @@
 package com.huangguo.drama.media
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.huangguo.drama.data.local.DramaProjectEntity
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.local.StoryboardShotEntity
@@ -20,8 +22,10 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.util.Locale
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.abs
 
 /**
  * 多平台发布规格预设。
@@ -164,6 +168,7 @@ object PublishPackageGenerator {
     private val CHAPTER_PREFIX_REGEX = Regex("第\\s*[0-9零一二三四五六七八九十百千万两]+\\s*章")
     private val UNSAFE_PATH_CHARS_REGEX = Regex("[^a-zA-Z0-9\\u4E00-\\u9FFF._-]+")
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val ASPECT_RATIO_REGEX = Regex("(\\d+)\\s*:\\s*(\\d+)")
 
     private val prettyJson = Json {
         prettyPrint = true
@@ -372,18 +377,30 @@ object PublishPackageGenerator {
         }
 
         var copiedAssets = 0
+        val directStoredZipEntries = mutableListOf<Pair<String, File>>()
 
         val videoFile = request.videoFile
         if (videoFile != null && videoFile.exists() && videoFile.isFile) {
-            val videoDir = File(packageDir, "video")
-            copyFileAtomically(videoFile, uniqueTargetFile(videoDir, videoFile.name))
+            if (createZip) {
+                // 打 ZIP 时直接从源视频流式 STORED 写入，避免重复落盘拷贝与无效 DEFLATE 压缩
+                val safeVideoName = videoFile.name.ifBlank { "master.mp4" }
+                directStoredZipEntries += "video/$safeVideoName" to videoFile
+            } else {
+                val videoDir = File(packageDir, "video")
+                copyFileAtomically(videoFile, uniqueTargetFile(videoDir, videoFile.name))
+            }
             copiedAssets++
         }
 
         val coverFile = request.coverFile
         if (coverFile != null && coverFile.exists() && coverFile.isFile) {
             val coverDir = File(packageDir, "cover")
-            copyFileAtomically(coverFile, uniqueTargetFile(coverDir, coverFile.name))
+            val targetCover = uniqueTargetFile(coverDir, coverFile.name)
+            adaptCoverImageAtomically(
+                source = coverFile,
+                target = targetCover,
+                coverAspectRatioSpec = request.platform.coverAspectRatio
+            )
             copiedAssets++
         }
 
@@ -403,7 +420,11 @@ object PublishPackageGenerator {
 
         val zipFile = if (createZip) {
             val targetZip = File(outputRootDir, "$packageDirName.zip")
-            zipDirectoryAtomically(packageDir, targetZip)
+            zipDirectoryAtomically(
+                sourceDir = packageDir,
+                targetZip = targetZip,
+                directStoredEntries = directStoredZipEntries
+            )
             targetZip
         } else {
             null
@@ -657,7 +678,195 @@ object PublishPackageGenerator {
         }
     }
 
-    private fun zipDirectoryAtomically(sourceDir: File, targetZip: File) {
+    internal fun parsePrimaryCoverAspectRatio(spec: String): Pair<Int, Int>? {
+        val trimmed = spec.trim()
+        if (trimmed.isEmpty() || trimmed.equals("ORIGINAL", ignoreCase = true)) {
+            return null
+        }
+        val match = ASPECT_RATIO_REGEX.find(trimmed) ?: return null
+        val w = match.groupValues[1].toIntOrNull() ?: return null
+        val h = match.groupValues[2].toIntOrNull() ?: return null
+        return if (w > 0 && h > 0) w to h else null
+    }
+
+    internal fun computeCenterCropRect(
+        srcWidth: Int,
+        srcHeight: Int,
+        ratioWidth: Int,
+        ratioHeight: Int
+    ): IntArray {
+        if (srcWidth <= 0 || srcHeight <= 0 || ratioWidth <= 0 || ratioHeight <= 0) {
+            return intArrayOf(0, 0, srcWidth.coerceAtLeast(0), srcHeight.coerceAtLeast(0))
+        }
+        val srcRatio = srcWidth.toDouble() / srcHeight.toDouble()
+        val targetRatio = ratioWidth.toDouble() / ratioHeight.toDouble()
+        if (abs(srcRatio - targetRatio) < 0.005) {
+            return intArrayOf(0, 0, srcWidth, srcHeight)
+        }
+        val cropW: Int
+        val cropH: Int
+        if (srcRatio > targetRatio) {
+            cropH = srcHeight
+            cropW = (srcHeight * targetRatio).toInt().coerceIn(1, srcWidth)
+        } else {
+            cropW = srcWidth
+            cropH = (srcWidth / targetRatio).toInt().coerceIn(1, srcHeight)
+        }
+        val cropX = ((srcWidth - cropW) / 2).coerceAtLeast(0)
+        val cropY = ((srcHeight - cropH) / 2).coerceAtLeast(0)
+        return intArrayOf(cropX, cropY, cropW, cropH)
+    }
+
+    private fun adaptCoverImageAtomically(
+        source: File,
+        target: File,
+        coverAspectRatioSpec: String
+    ) {
+        val ratio = parsePrimaryCoverAspectRatio(coverAspectRatioSpec)
+        if (ratio == null) {
+            copyFileAtomically(source, target)
+            return
+        }
+        val (ratioW, ratioH) = ratio
+        val croppedViaAndroid = runCatching {
+            cropCoverWithAndroidBitmap(source, target, ratioW, ratioH)
+        }.getOrDefault(false)
+        if (croppedViaAndroid) return
+
+        val croppedViaJvm = runCatching {
+            cropCoverWithJvmImageIo(source, target, ratioW, ratioH)
+        }.getOrDefault(false)
+        if (croppedViaJvm) return
+
+        copyFileAtomically(source, target)
+    }
+
+    private fun cropCoverWithAndroidBitmap(
+        source: File,
+        target: File,
+        ratioW: Int,
+        ratioH: Int
+    ): Boolean {
+        val decoded = BitmapFactory.decodeFile(source.absolutePath) ?: return false
+        var cropped: Bitmap? = null
+        try {
+            val rect = computeCenterCropRect(decoded.width, decoded.height, ratioW, ratioH)
+            val cropX = rect[0]
+            val cropY = rect[1]
+            val cropW = rect[2]
+            val cropH = rect[3]
+            if (cropX == 0 && cropY == 0 && cropW == decoded.width && cropH == decoded.height) {
+                copyFileAtomically(source, target)
+                return true
+            }
+            cropped = Bitmap.createBitmap(decoded, cropX, cropY, cropW, cropH)
+            val parent = target.parentFile ?: File(".")
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("Failed to create parent directory: ${parent.path}")
+            }
+            val tmpFile = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
+            var succeeded = false
+            try {
+                val ext = target.extension.lowercase(Locale.US)
+                val format = if (ext == "jpg" || ext == "jpeg") {
+                    Bitmap.CompressFormat.JPEG
+                } else {
+                    Bitmap.CompressFormat.PNG
+                }
+                val quality = if (format == Bitmap.CompressFormat.JPEG) 92 else 100
+                BufferedOutputStream(FileOutputStream(tmpFile), IO_BUFFER_SIZE).use { out ->
+                    if (!cropped.compress(format, quality, out)) {
+                        return false
+                    }
+                    out.flush()
+                }
+                moveReplacing(tmpFile, target)
+                succeeded = true
+                return true
+            } finally {
+                if (!succeeded && tmpFile.exists()) {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+        } finally {
+            if (cropped != null && cropped !== decoded && !cropped.isRecycled) {
+                cropped.recycle()
+            }
+            if (!decoded.isRecycled) {
+                decoded.recycle()
+            }
+        }
+    }
+
+    private fun cropCoverWithJvmImageIo(
+        source: File,
+        target: File,
+        ratioW: Int,
+        ratioH: Int
+    ): Boolean {
+        val imageIoClass = Class.forName("javax.imageio.ImageIO")
+        val readMethod = imageIoClass.getMethod("read", File::class.java)
+        val bufferedImage = readMethod.invoke(null, source) ?: return false
+        val width = (bufferedImage.javaClass.getMethod("getWidth").invoke(bufferedImage) as Int)
+        val height = (bufferedImage.javaClass.getMethod("getHeight").invoke(bufferedImage) as Int)
+        val rect = computeCenterCropRect(width, height, ratioW, ratioH)
+        val cropX = rect[0]
+        val cropY = rect[1]
+        val cropW = rect[2]
+        val cropH = rect[3]
+        if (cropX == 0 && cropY == 0 && cropW == width && cropH == height) {
+            copyFileAtomically(source, target)
+            return true
+        }
+        val getSubimageMethod = bufferedImage.javaClass.getMethod(
+            "getSubimage",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
+        val cropped = getSubimageMethod.invoke(bufferedImage, cropX, cropY, cropW, cropH)
+        val parent = target.parentFile ?: File(".")
+        if (!parent.exists() && !parent.mkdirs()) {
+            throw IOException("Failed to create parent directory: ${parent.path}")
+        }
+        val tmpFile = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
+        var succeeded = false
+        try {
+            val ext = target.extension.lowercase(Locale.US)
+            val formatName = if (ext == "jpg" || ext == "jpeg") "jpg" else "png"
+            val renderedImageClass = Class.forName("java.awt.image.RenderedImage")
+            val writeMethod = imageIoClass.getMethod("write", renderedImageClass, String::class.java, File::class.java)
+            val written = writeMethod.invoke(null, cropped, formatName, tmpFile) as Boolean
+            if (!written) return false
+            moveReplacing(tmpFile, target)
+            succeeded = true
+            return true
+        } finally {
+            if (!succeeded && tmpFile.exists()) {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    private fun computeCrc32(file: File): Long {
+        val crc = CRC32()
+        val buffer = ByteArray(IO_BUFFER_SIZE)
+        BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                crc.update(buffer, 0, read)
+            }
+        }
+        return crc.value
+    }
+
+    private fun zipDirectoryAtomically(
+        sourceDir: File,
+        targetZip: File,
+        directStoredEntries: List<Pair<String, File>> = emptyList()
+    ) {
         val parent = targetZip.parentFile ?: File(".")
         if (!parent.exists() && !parent.mkdirs()) {
             throw IOException("Failed to create zip parent directory: ${parent.path}")
@@ -666,18 +875,42 @@ object PublishPackageGenerator {
         var succeeded = false
         try {
             val basePath = sourceDir.toPath().toAbsolutePath().normalize()
-            val filesToPack = sourceDir.walkTopDown()
-                .filter { it.isFile }
-                .sortedBy { basePath.relativize(it.toPath().toAbsolutePath().normalize()).toString() }
-                .toList()
+            val directEntryMap = LinkedHashMap<String, File>()
+            for ((entryName, file) in directStoredEntries) {
+                if (file.exists() && file.isFile) {
+                    directEntryMap[entryName.replace(File.separatorChar, '/')] = file
+                }
+            }
 
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpFile), IO_BUFFER_SIZE)).use { zos ->
-                for (file in filesToPack) {
+            val allEntries = mutableListOf<Triple<String, File, Boolean>>()
+            sourceDir.walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".tmp") }
+                .forEach { file ->
                     val relPath = basePath
                         .relativize(file.toPath().toAbsolutePath().normalize())
                         .toString()
                         .replace(File.separatorChar, '/')
-                    zos.putNextEntry(ZipEntry(relPath))
+                    if (relPath !in directEntryMap) {
+                        allEntries += Triple(relPath, file, false)
+                    }
+                }
+            for ((entryName, file) in directEntryMap) {
+                allEntries += Triple(entryName, file, true)
+            }
+            allEntries.sortBy { it.first }
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpFile), IO_BUFFER_SIZE)).use { zos ->
+                for ((relPath, file, useStored) in allEntries) {
+                    val entry = ZipEntry(relPath)
+                    if (useStored) {
+                        val fileSize = file.length()
+                        val crcValue = computeCrc32(file)
+                        entry.method = ZipEntry.STORED
+                        entry.size = fileSize
+                        entry.compressedSize = fileSize
+                        entry.crc = crcValue
+                    }
+                    zos.putNextEntry(entry)
                     BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE).use { input ->
                         input.copyTo(zos, IO_BUFFER_SIZE)
                     }

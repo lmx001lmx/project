@@ -65,11 +65,18 @@ class ContinuityStateStore(private val baseDir: File) {
 
     constructor(context: Context) : this(File(context.filesDir, DEFAULT_SUBDIR))
 
+    private data class CachedEntries(
+        val lastModified: Long,
+        val fileLength: Long,
+        val entries: List<ContinuityEntry>
+    )
+
     private val lock = Any()
+    private val memoryCache = HashMap<String, CachedEntries>()
 
     fun listEntries(projectId: String): List<ContinuityEntry> = synchronized(lock) {
         val file = storeFileFor(projectId)
-        sortEntries(readEntriesLocked(file, projectId.trim()))
+        readEntriesLocked(file, projectId.trim())
     }
 
     fun upsertEntry(entry: ContinuityEntry): List<ContinuityEntry> = synchronized(lock) {
@@ -196,9 +203,17 @@ class ContinuityStateStore(private val baseDir: File) {
     fun formatPromptDirectives(entries: List<ContinuityEntry>): String {
         if (entries.isEmpty()) return ""
 
+        val prioritizedEntries = entries.sortedWith(
+            compareByDescending<ContinuityEntry> { it.startEpisodeIndex }
+                .thenByDescending { it.updatedAtMs }
+                .thenBy { it.category.ordinal }
+                .thenBy { it.subjectName.lowercase() }
+                .thenBy { it.id }
+        )
+
         val lines = mutableListOf<String>()
         lines += "[CONTINUITY LOCK / 跨集连续性约束]"
-        for (entry in entries) {
+        for (entry in prioritizedEntries) {
             val rangeTag = formatEpisodeRange(entry.startEpisodeIndex, entry.endEpisodeIndex)
             val subject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
             lines += "- ${entry.category.promptLabel} (${entry.category.displayName}) | $subject: ${entry.description.trim()} ($rangeTag)"
@@ -443,13 +458,33 @@ class ContinuityStateStore(private val baseDir: File) {
         File(baseDir, "$FILE_PREFIX${toSafeProjectId(projectId)}$FILE_SUFFIX")
 
     private fun readEntriesLocked(file: File, fallbackProjectId: String): List<ContinuityEntry> {
-        if (!file.exists() || !file.isFile) return emptyList()
-        return try {
+        val cacheKey = file.absolutePath
+        if (!file.exists() || !file.isFile) {
+            memoryCache.remove(cacheKey)
+            return emptyList()
+        }
+        val currentLastModified = file.lastModified()
+        val currentLength = file.length()
+        val cached = memoryCache[cacheKey]
+        if (cached != null &&
+            cached.lastModified == currentLastModified &&
+            cached.fileLength == currentLength
+        ) {
+            return cached.entries
+        }
+        val parsed = try {
             val raw = file.readText(Charsets.UTF_8)
             parseEntriesJsonOrNull(raw, fallbackProjectId).orEmpty()
         } catch (_: Exception) {
             emptyList()
         }
+        val sorted = sortEntries(parsed)
+        memoryCache[cacheKey] = CachedEntries(
+            lastModified = currentLastModified,
+            fileLength = currentLength,
+            entries = sorted
+        )
+        return sorted
     }
 
     private fun writeEntriesAtomicallyLocked(
@@ -487,6 +522,12 @@ class ContinuityStateStore(private val baseDir: File) {
                     StandardCopyOption.REPLACE_EXISTING
                 )
             }
+            val sorted = sortEntries(entries)
+            memoryCache[targetFile.absolutePath] = CachedEntries(
+                lastModified = targetFile.lastModified(),
+                fileLength = targetFile.length(),
+                entries = sorted
+            )
         } catch (e: Exception) {
             try {
                 if (tmpFile.exists()) {

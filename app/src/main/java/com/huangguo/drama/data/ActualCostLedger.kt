@@ -2,6 +2,7 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import kotlinx.serialization.json.Json
+import java.lang.reflect.Method
 import java.util.Locale
 
 /**
@@ -34,7 +35,8 @@ data class ActualCostLedgerSummary(
     val byProject: List<LedgerGroupSummary>,
     val byEpisode: List<LedgerGroupSummary>,
     val byProvider: List<LedgerGroupSummary>,
-    val recentEntries: List<ActualCostLedgerEntry>
+    val recentEntries: List<ActualCostLedgerEntry>,
+    val byStage: Map<String, Double> = emptyMap()
 ) {
     companion object {
         val EMPTY = ActualCostLedgerSummary(
@@ -48,7 +50,8 @@ data class ActualCostLedgerSummary(
             byProject = emptyList(),
             byEpisode = emptyList(),
             byProvider = emptyList(),
-            recentEntries = emptyList()
+            recentEntries = emptyList(),
+            byStage = emptyMap()
         )
     }
 }
@@ -72,11 +75,24 @@ object ActualCostLedgerAnalyzer {
 
     const val UNKNOWN_PROJECT_KEY = "__unknown_project__"
     const val UNKNOWN_EPISODE_KEY = "__unknown_episode__"
+    const val DEFAULT_STAGE = "video"
 
     private val lenientJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+    }
+
+    private val entryProjectIdGetter: Method? by lazy {
+        runCatching { ActualCostLedgerEntry::class.java.getMethod("getProjectId") }.getOrNull()
+    }
+
+    private val entryEpisodeIdGetter: Method? by lazy {
+        runCatching { ActualCostLedgerEntry::class.java.getMethod("getEpisodeId") }.getOrNull()
+    }
+
+    private val entryStageGetter: Method? by lazy {
+        runCatching { ActualCostLedgerEntry::class.java.getMethod("getStage") }.getOrNull()
     }
 
     /** 解析 JSONL 文本；空行与损坏行安全跳过。 */
@@ -95,6 +111,27 @@ object ActualCostLedgerAnalyzer {
         return entries
     }
 
+    /**
+     * 解析条目所属阶段（优先读取条目的 `stage` 字段，缺省则按 `action` / `costBasis` 推断）。
+     */
+    fun resolveStage(entry: ActualCostLedgerEntry): String {
+        val explicitStage = readOptionalString(entry, entryStageGetter)
+        if (explicitStage.isNotEmpty()) {
+            return explicitStage.lowercase(Locale.ROOT)
+        }
+        val signal = "${entry.action} ${entry.costBasis}".uppercase(Locale.ROOT)
+        return when {
+            signal.contains("LIP_SYNC") || signal.contains("LIPSYNC") -> "lip_sync"
+            signal.contains("TTS") || signal.contains("AUDIO") || signal.contains("VOICE") || signal.contains("DUB") -> "tts"
+            signal.contains("IMAGE") || signal.contains("KEYFRAME") || signal.contains("PORTRAIT") ||
+                signal.contains("SCENE") || signal.contains("TURNAROUND") || signal.contains("COVER") -> "image"
+            signal.contains("LLM") || signal.contains("SCRIPT") || signal.contains("STORY") ||
+                signal.contains("ADAPT") || signal.contains("BIBLE") || signal.contains("CHAT") -> "llm"
+            signal.contains("BGM") || signal.contains("MUSIC") -> "bgm"
+            else -> DEFAULT_STAGE
+        }
+    }
+
     fun summarize(
         entries: List<ActualCostLedgerEntry>,
         shotContext: Map<String, LedgerShotContext> = emptyMap(),
@@ -102,9 +139,21 @@ object ActualCostLedgerAnalyzer {
     ): ActualCostLedgerSummary {
         if (entries.isEmpty()) return ActualCostLedgerSummary.EMPTY
 
+        val projectLabelById = HashMap<String, String>()
+        val episodeLabelById = HashMap<String, String>()
+        for (ctx in shotContext.values) {
+            if (ctx.projectId.isNotBlank() && ctx.projectLabel.isNotBlank()) {
+                projectLabelById.putIfAbsent(ctx.projectId.trim(), ctx.projectLabel.trim())
+            }
+            if (ctx.episodeId.isNotBlank() && ctx.episodeLabel.isNotBlank()) {
+                episodeLabelById.putIfAbsent(ctx.episodeId.trim(), ctx.episodeLabel.trim())
+            }
+        }
+
         val projectAgg = linkedMapOf<String, MutableAgg>()
         val episodeAgg = linkedMapOf<String, MutableAgg>()
         val providerAgg = linkedMapOf<String, MutableAgg>()
+        val stageAmounts = linkedMapOf<String, Double>()
 
         var succeeded = 0
         var rejected = 0
@@ -126,12 +175,44 @@ object ActualCostLedgerAnalyzer {
             }
 
             val ctx = shotContext[entry.shotId]
-            val projectKey = ctx?.projectId?.takeIf { it.isNotBlank() } ?: UNKNOWN_PROJECT_KEY
-            val projectLabel = ctx?.projectLabel?.takeIf { it.isNotBlank() } ?: "已删除/未知项目"
-            val episodeKey = ctx?.episodeId?.takeIf { it.isNotBlank() } ?: UNKNOWN_EPISODE_KEY
-            val episodeLabel = ctx?.episodeLabel?.takeIf { it.isNotBlank() } ?: "已删除/未知章节"
+            val entryProjectId = readOptionalString(entry, entryProjectIdGetter)
+            val entryEpisodeId = readOptionalString(entry, entryEpisodeIdGetter)
+
+            val projectKey = entryProjectId
+                .ifBlank { ctx?.projectId?.trim().orEmpty() }
+                .ifBlank { UNKNOWN_PROJECT_KEY }
+            val projectLabel = when {
+                projectKey == UNKNOWN_PROJECT_KEY -> "已删除/未知项目"
+                entryProjectId.isNotEmpty() -> {
+                    when {
+                        ctx != null && ctx.projectId.trim() == entryProjectId && ctx.projectLabel.isNotBlank() ->
+                            ctx.projectLabel.trim()
+                        else -> projectLabelById[entryProjectId] ?: entryProjectId
+                    }
+                }
+                !ctx?.projectLabel.isNullOrBlank() -> ctx!!.projectLabel.trim()
+                else -> projectKey
+            }
+
+            val episodeKey = entryEpisodeId
+                .ifBlank { ctx?.episodeId?.trim().orEmpty() }
+                .ifBlank { UNKNOWN_EPISODE_KEY }
+            val episodeLabel = when {
+                episodeKey == UNKNOWN_EPISODE_KEY -> "已删除/未知章节"
+                entryEpisodeId.isNotEmpty() -> {
+                    when {
+                        ctx != null && ctx.episodeId.trim() == entryEpisodeId && ctx.episodeLabel.isNotBlank() ->
+                            ctx.episodeLabel.trim()
+                        else -> episodeLabelById[entryEpisodeId] ?: entryEpisodeId
+                    }
+                }
+                !ctx?.episodeLabel.isNullOrBlank() -> ctx!!.episodeLabel.trim()
+                else -> episodeKey
+            }
+
             val providerKey = entry.providerId.ifBlank { entry.providerName.ifBlank { "unknown" } }
             val providerLabel = entry.providerName.ifBlank { entry.providerId.ifBlank { "未知引擎" } }
+            val stageKey = resolveStage(entry)
 
             projectAgg.getOrPut(projectKey) { MutableAgg(projectLabel) }
                 .add(isSucceeded, amount, duration)
@@ -139,7 +220,12 @@ object ActualCostLedgerAnalyzer {
                 .add(isSucceeded, amount, duration)
             providerAgg.getOrPut(providerKey) { MutableAgg(providerLabel) }
                 .add(isSucceeded, amount, duration)
+            stageAmounts[stageKey] = (stageAmounts[stageKey] ?: 0.0) + amount
         }
+
+        val sortedByStage = stageAmounts.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .associate { it.key to it.value }
 
         return ActualCostLedgerSummary(
             entryCount = entries.size,
@@ -152,7 +238,8 @@ object ActualCostLedgerAnalyzer {
             byProject = projectAgg.toSummaries(),
             byEpisode = episodeAgg.toSummaries(),
             byProvider = providerAgg.toSummaries(),
-            recentEntries = entries.sortedByDescending { it.timestamp }.take(recentLimit.coerceAtLeast(0))
+            recentEntries = entries.sortedByDescending { it.timestamp }.take(recentLimit.coerceAtLeast(0)),
+            byStage = sortedByStage
         )
     }
 
@@ -161,6 +248,17 @@ object ActualCostLedgerAnalyzer {
         entries: List<ActualCostLedgerEntry>,
         shotContext: Map<String, LedgerShotContext> = emptyMap()
     ): String {
+        val projectLabelById = HashMap<String, String>()
+        val episodeLabelById = HashMap<String, String>()
+        for (ctx in shotContext.values) {
+            if (ctx.projectId.isNotBlank() && ctx.projectLabel.isNotBlank()) {
+                projectLabelById.putIfAbsent(ctx.projectId.trim(), ctx.projectLabel.trim())
+            }
+            if (ctx.episodeId.isNotBlank() && ctx.episodeLabel.isNotBlank()) {
+                episodeLabelById.putIfAbsent(ctx.episodeId.trim(), ctx.episodeLabel.trim())
+            }
+        }
+
         val sb = StringBuilder()
         sb.append(
             listOf(
@@ -179,7 +277,8 @@ object ActualCostLedgerAnalyzer {
                 "amount_cny",
                 "cost_basis",
                 "task_id",
-                "error_message"
+                "error_message",
+                "stage"
             ).joinToString(",")
         )
         sb.append('\n')
@@ -187,11 +286,35 @@ object ActualCostLedgerAnalyzer {
         val iso = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         for (entry in entries.sortedBy { it.timestamp }) {
             val ctx = shotContext[entry.shotId]
+            val entryProjectId = readOptionalString(entry, entryProjectIdGetter)
+            val entryEpisodeId = readOptionalString(entry, entryEpisodeIdGetter)
+
+            val projectCell = when {
+                entryProjectId.isNotEmpty() -> {
+                    when {
+                        ctx != null && ctx.projectId.trim() == entryProjectId && ctx.projectLabel.isNotBlank() ->
+                            ctx.projectLabel.trim()
+                        else -> projectLabelById[entryProjectId] ?: entryProjectId
+                    }
+                }
+                else -> ctx?.projectLabel.orEmpty()
+            }
+            val episodeCell = when {
+                entryEpisodeId.isNotEmpty() -> {
+                    when {
+                        ctx != null && ctx.episodeId.trim() == entryEpisodeId && ctx.episodeLabel.isNotBlank() ->
+                            ctx.episodeLabel.trim()
+                        else -> episodeLabelById[entryEpisodeId] ?: entryEpisodeId
+                    }
+                }
+                else -> ctx?.episodeLabel.orEmpty()
+            }
+
             val row = listOf(
                 entry.timestamp.toString(),
                 if (entry.timestamp > 0L) iso.format(java.util.Date(entry.timestamp)) else "",
-                ctx?.projectLabel.orEmpty(),
-                ctx?.episodeLabel.orEmpty(),
+                projectCell,
+                episodeCell,
                 entry.shotId,
                 entry.providerName.ifBlank { entry.providerId },
                 entry.modelName,
@@ -203,12 +326,18 @@ object ActualCostLedgerAnalyzer {
                 String.format(Locale.US, "%.4f", if (entry.amountCny.isFinite()) entry.amountCny else 0.0),
                 entry.costBasis,
                 entry.taskId,
-                entry.errorMessage
+                entry.errorMessage,
+                resolveStage(entry)
             )
             sb.append(row.joinToString(",") { escapeCsv(it) })
             sb.append('\n')
         }
         return sb.toString()
+    }
+
+    private fun readOptionalString(entry: ActualCostLedgerEntry, getter: Method?): String {
+        if (getter == null) return ""
+        return runCatching { (getter.invoke(entry) as? String)?.trim().orEmpty() }.getOrDefault("")
     }
 
     private fun escapeCsv(raw: String): String {

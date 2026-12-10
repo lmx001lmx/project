@@ -36,7 +36,12 @@ import kotlin.math.max
 data class StoryboardPdfOptions(
     val shotsPerPage: Int = 3,
     val includeThumbnails: Boolean = true,
-    val includeReviewNotes: Boolean = true
+    val includeReviewNotes: Boolean = true,
+    val includeVisualPrompt: Boolean = true,
+    val includeDialogue: Boolean = true,
+    val includeNarration: Boolean = true,
+    val includeCameraMeta: Boolean = true,
+    val dynamicFlowPagination: Boolean = true
 )
 
 /**
@@ -100,17 +105,19 @@ object StoryboardPdfExporter {
             emptyMap()
         }
 
-        val perPage = options.shotsPerPage.coerceIn(1, 6)
-        val totalPages = ceil(orderedShots.size.toDouble() / perPage).toInt().coerceAtLeast(1)
+        val pages = buildPaginatedPages(
+            orderedShots = orderedShots,
+            notesByShotId = notesByShotId,
+            options = options
+        )
+        val totalPages = pages.size.coerceAtLeast(1)
 
         val nativeOk = runCatching {
             val document = PdfDocument()
             try {
                 val paints = PdfPaints()
-                for (pageIdx in 0 until totalPages) {
-                    val from = pageIdx * perPage
-                    val to = (from + perPage).coerceAtMost(orderedShots.size)
-                    val pageShots = orderedShots.subList(from, to)
+                for (pageIdx in pages.indices) {
+                    val pageSlots = pages[pageIdx]
 
                     val pageInfo = PdfDocument.PageInfo.Builder(
                         A4_LANDSCAPE_WIDTH_PT,
@@ -124,11 +131,10 @@ object StoryboardPdfExporter {
                             canvas = canvas,
                             project = project,
                             episode = episode,
-                            pageShots = pageShots,
+                            pageSlots = pageSlots,
                             notesByShotId = notesByShotId,
                             pageNumber = pageIdx + 1,
                             totalPages = totalPages,
-                            shotsPerPage = perPage,
                             options = options,
                             paints = paints
                         )
@@ -148,7 +154,8 @@ object StoryboardPdfExporter {
                 project = project,
                 episode = episode,
                 orderedShots = orderedShots,
-                totalPages = totalPages,
+                pages = pages,
+                options = options,
                 outputFile = outputFile
             )
         }
@@ -160,15 +167,135 @@ object StoryboardPdfExporter {
         )
     }
 
+    internal data class PaginatedShotSlot(
+        val shot: StoryboardShotEntity,
+        val cardHeightPt: Float
+    )
+
+    internal fun buildPaginatedPages(
+        orderedShots: List<StoryboardShotEntity>,
+        notesByShotId: Map<String, List<ShotReviewNote>>,
+        options: StoryboardPdfOptions
+    ): List<List<PaginatedShotSlot>> {
+        val perPage = options.shotsPerPage.coerceIn(1, 6)
+        val contentTop = MARGIN_TOP + HEADER_HEIGHT
+        val contentBottom = A4_LANDSCAPE_HEIGHT_PT - MARGIN_BOTTOM
+        val availableHeight = (contentBottom - contentTop).coerceAtLeast(100f)
+        val totalGaps = (perPage - 1).coerceAtLeast(0) * CARD_GAP
+        val baseCardHeight = ((availableHeight - totalGaps) / perPage).coerceAtLeast(64f)
+
+        if (!options.dynamicFlowPagination) {
+            return orderedShots.chunked(perPage).map { chunk ->
+                chunk.map { shot -> PaginatedShotSlot(shot = shot, cardHeightPt = baseCardHeight) }
+            }
+        }
+
+        val cardWidth = (A4_LANDSCAPE_WIDTH_PT - MARGIN_X * 2f).coerceAtLeast(240f)
+        val innerPad = 8f
+        val thumbWidth = (cardWidth * 0.27f).coerceIn(160f, 220f)
+        val textWidthPt = (cardWidth - innerPad * 2f - thumbWidth - 14f).coerceAtLeast(80f)
+
+        val pages = mutableListOf<MutableList<PaginatedShotSlot>>()
+        var currentPage = mutableListOf<PaginatedShotSlot>()
+        var usedHeight = 0f
+
+        for (shot in orderedShots) {
+            val shotNotes = if (options.includeReviewNotes) notesByShotId[shot.id].orEmpty() else emptyList()
+            val cardHeight = measureShotCardHeight(
+                shot = shot,
+                notes = shotNotes,
+                options = options,
+                textWidthPt = textWidthPt,
+                baseCardHeight = baseCardHeight,
+                maxCardHeight = availableHeight
+            )
+            val neededWithGap = if (currentPage.isEmpty()) cardHeight else (CARD_GAP + cardHeight)
+            if (currentPage.isNotEmpty() && (currentPage.size >= perPage || usedHeight + neededWithGap > availableHeight + 0.5f)) {
+                pages += currentPage
+                currentPage = mutableListOf()
+                usedHeight = 0f
+            }
+            if (currentPage.isNotEmpty()) {
+                usedHeight += CARD_GAP
+            }
+            currentPage += PaginatedShotSlot(shot = shot, cardHeightPt = cardHeight)
+            usedHeight += cardHeight
+        }
+        if (currentPage.isNotEmpty()) {
+            pages += currentPage
+        }
+        return pages
+    }
+
+    private fun measureShotCardHeight(
+        shot: StoryboardShotEntity,
+        notes: List<ShotReviewNote>,
+        options: StoryboardPdfOptions,
+        textWidthPt: Float,
+        baseCardHeight: Float,
+        maxCardHeight: Float
+    ): Float {
+        // top pad (8) + badge row (16) + gap (6) + bottom pad (8)
+        var height = 38f
+        val detailMaxLines = if (options.dynamicFlowPagination) 16 else 2
+
+        if (shot.sfxCue.isNotBlank()) {
+            height += estimateWrappedTextHeight("音效：${shot.sfxCue.trim()}", 9.2f, textWidthPt, if (options.dynamicFlowPagination) 4 else 1) + 3f
+        }
+        if (options.includeDialogue && shot.dialogue.isNotBlank()) {
+            height += estimateWrappedTextHeight("台词：${shot.dialogue.trim()}", 9.2f, textWidthPt, detailMaxLines) + 3f
+        }
+        if (options.includeNarration && shot.narration.isNotBlank()) {
+            height += estimateWrappedTextHeight("旁白：${shot.narration.trim()}", 9.2f, textWidthPt, detailMaxLines) + 3f
+        }
+        if (options.includeVisualPrompt && shot.visualPrompt.isNotBlank()) {
+            height += estimateWrappedTextHeight("画面提示：${shot.visualPrompt.trim()}", 8.6f, textWidthPt, detailMaxLines) + 3f
+        }
+        if (options.includeReviewNotes && notes.isNotEmpty()) {
+            val sortedNotes = notes.sortedBy { it.resolved }
+            val notesToMeasure = if (options.dynamicFlowPagination) sortedNotes else sortedNotes.take(2)
+            for (note in notesToMeasure) {
+                val statusLabel = if (note.resolved) "已解决" else "待返修"
+                val noteText = "[$statusLabel · ${note.tag.label}] ${note.comment.trim()}"
+                height += estimateWrappedTextHeight(noteText, 8.6f, textWidthPt, if (options.dynamicFlowPagination) 4 else 1) + 2f
+            }
+        }
+        return max(baseCardHeight, height).coerceAtMost(maxCardHeight)
+    }
+
+    private fun estimateWrappedTextHeight(
+        text: String,
+        fontSizePt: Float,
+        widthPt: Float,
+        maxLines: Int
+    ): Float {
+        if (text.isBlank() || widthPt <= 0f) return 0f
+        val safeWidth = widthPt.coerceAtLeast(fontSizePt)
+        var totalLines = 0
+        for (paragraph in text.split('\n')) {
+            if (paragraph.isEmpty()) {
+                totalLines += 1
+                continue
+            }
+            var lineWidth = 0f
+            for (ch in paragraph) {
+                val charWidth = if (ch.code <= 0x7F) fontSizePt * 0.56f else fontSizePt
+                lineWidth += charWidth
+            }
+            totalLines += ceil((lineWidth / safeWidth).toDouble()).toInt().coerceAtLeast(1)
+        }
+        val clampedLines = totalLines.coerceIn(1, maxLines.coerceAtLeast(1))
+        return clampedLines * (fontSizePt * 1.24f)
+    }
+
     private fun drawPage(
         canvas: Canvas,
         project: DramaProjectEntity,
         episode: EpisodeEntity,
-        pageShots: List<StoryboardShotEntity>,
+        pageSlots: List<PaginatedShotSlot>,
         notesByShotId: Map<String, List<ShotReviewNote>>,
         pageNumber: Int,
         totalPages: Int,
-        shotsPerPage: Int,
         options: StoryboardPdfOptions,
         paints: PdfPaints
     ) {
@@ -185,25 +312,24 @@ object StoryboardPdfExporter {
 
         val contentTop = MARGIN_TOP + HEADER_HEIGHT
         val contentBottom = A4_LANDSCAPE_HEIGHT_PT - MARGIN_BOTTOM
-        val availableHeight = contentBottom - contentTop
-        val totalGaps = (shotsPerPage - 1).coerceAtLeast(0) * CARD_GAP
-        val cardHeight = ((availableHeight - totalGaps) / shotsPerPage).coerceAtLeast(64f)
         val cardLeft = MARGIN_X
         val cardRight = A4_LANDSCAPE_WIDTH_PT - MARGIN_X
 
-        for ((indexOnPage, shot) in pageShots.withIndex()) {
-            val top = contentTop + indexOnPage * (cardHeight + CARD_GAP)
-            val bottom = top + cardHeight
-            val cardRect = RectF(cardLeft, top, cardRight, bottom)
-            val shotNotes = notesByShotId[shot.id].orEmpty()
+        var cursorTop = contentTop
+        for (slot in pageSlots) {
+            val bottom = (cursorTop + slot.cardHeightPt).coerceAtMost(contentBottom)
+            if (bottom - cursorTop < 32f) break
+            val cardRect = RectF(cardLeft, cursorTop, cardRight, bottom)
+            val shotNotes = notesByShotId[slot.shot.id].orEmpty()
             drawShotCard(
                 canvas = canvas,
                 cardRect = cardRect,
-                shot = shot,
+                shot = slot.shot,
                 notes = shotNotes,
                 options = options,
                 paints = paints
             )
+            cursorTop = bottom + CARD_GAP
         }
     }
 
@@ -269,11 +395,17 @@ object StoryboardPdfExporter {
 
         val innerPad = 8f
         val thumbWidth = (cardRect.width() * 0.27f).coerceIn(160f, 220f)
+        val maxThumbHeight = (cardRect.height() - innerPad * 2f).coerceAtLeast(40f)
+        val thumbHeight = if (options.dynamicFlowPagination) {
+            minOf(maxThumbHeight, 168f)
+        } else {
+            maxThumbHeight
+        }
         val thumbRect = RectF(
             cardRect.left + innerPad,
             cardRect.top + innerPad,
             cardRect.left + innerPad + thumbWidth,
-            cardRect.bottom - innerPad
+            cardRect.top + innerPad + thumbHeight
         )
 
         val scaleLabel = resolveScaleLabel(shot.scaleName)
@@ -286,6 +418,7 @@ object StoryboardPdfExporter {
             scaleLabel = scaleLabel,
             movementLabel = movementLabel,
             includeThumbnails = options.includeThumbnails,
+            includeCameraMeta = options.includeCameraMeta,
             paints = paints
         )
 
@@ -303,8 +436,10 @@ object StoryboardPdfExporter {
 
         val metaParts = buildList {
             add("时长 ${shot.durationSeconds.coerceAtLeast(1)}s")
-            add("景别 $scaleLabel")
-            add("运镜 $movementLabel")
+            if (options.includeCameraMeta) {
+                add("景别 $scaleLabel")
+                add("运镜 $movementLabel")
+            }
             if (shot.emotionMood.isNotBlank()) {
                 add("情绪 ${shot.emotionMood.trim()}")
             }
@@ -323,18 +458,20 @@ object StoryboardPdfExporter {
         cursorY = badgeRect.bottom + 6f
         val maxBottomY = cardRect.bottom - innerPad
 
+        val detailMaxLines = if (options.dynamicFlowPagination) 16 else 2
+        val sfxMaxLines = if (options.dynamicFlowPagination) 4 else 1
         val detailLines = buildList {
             if (shot.sfxCue.isNotBlank()) {
-                add(DetailEntry("音效：${shot.sfxCue.trim()}", paints.bodyPaint, maxLines = 1))
+                add(DetailEntry("音效：${shot.sfxCue.trim()}", paints.bodyPaint, maxLines = sfxMaxLines))
             }
-            if (shot.dialogue.isNotBlank()) {
-                add(DetailEntry("台词：${shot.dialogue.trim()}", paints.bodyPaint, maxLines = 2))
+            if (options.includeDialogue && shot.dialogue.isNotBlank()) {
+                add(DetailEntry("台词：${shot.dialogue.trim()}", paints.bodyPaint, maxLines = detailMaxLines))
             }
-            if (shot.narration.isNotBlank()) {
-                add(DetailEntry("旁白：${shot.narration.trim()}", paints.bodyPaint, maxLines = 2))
+            if (options.includeNarration && shot.narration.isNotBlank()) {
+                add(DetailEntry("旁白：${shot.narration.trim()}", paints.bodyPaint, maxLines = detailMaxLines))
             }
-            if (shot.visualPrompt.isNotBlank()) {
-                add(DetailEntry("画面提示：${shot.visualPrompt.trim()}", paints.promptPaint, maxLines = 2))
+            if (options.includeVisualPrompt && shot.visualPrompt.isNotBlank()) {
+                add(DetailEntry("画面提示：${shot.visualPrompt.trim()}", paints.promptPaint, maxLines = detailMaxLines))
             }
         }
 
@@ -356,7 +493,8 @@ object StoryboardPdfExporter {
 
         if (options.includeReviewNotes && notes.isNotEmpty() && cursorY < maxBottomY - 10f) {
             val sortedNotes = notes.sortedBy { it.resolved }
-            val maxNotesToShow = 2
+            val maxNotesToShow = if (options.dynamicFlowPagination) sortedNotes.size else 2
+            val noteMaxLines = if (options.dynamicFlowPagination) 4 else 1
             for (note in sortedNotes.take(maxNotesToShow)) {
                 if (cursorY >= maxBottomY - 10f) break
                 val statusLabel = if (note.resolved) "已解决" else "待返修"
@@ -369,13 +507,13 @@ object StoryboardPdfExporter {
                     left = textLeft,
                     top = cursorY,
                     width = textWidth,
-                    maxLines = 1,
+                    maxLines = noteMaxLines,
                     maxBottomY = maxBottomY
                 )
                 if (h <= 0f) break
                 cursorY += h + 2f
             }
-            if (sortedNotes.size > maxNotesToShow && cursorY < maxBottomY - 8f) {
+            if (!options.dynamicFlowPagination && sortedNotes.size > maxNotesToShow && cursorY < maxBottomY - 8f) {
                 val extra = "另有 ${sortedNotes.size - maxNotesToShow} 条审片批注…"
                 drawWrappedText(
                     canvas = canvas,
@@ -398,6 +536,7 @@ object StoryboardPdfExporter {
         scaleLabel: String,
         movementLabel: String,
         includeThumbnails: Boolean,
+        includeCameraMeta: Boolean,
         paints: PdfPaints
     ) {
         var decodedBitmap: Bitmap? = null
@@ -420,17 +559,19 @@ object StoryboardPdfExporter {
             } else {
                 canvas.drawRect(thumbRect, paints.thumbBgPaint)
                 val line1 = "分镜 #${shot.shotIndex}"
-                val line2 = "$scaleLabel / $movementLabel"
                 val centerX = thumbRect.centerX()
                 val centerY = thumbRect.centerY()
                 canvas.drawText(line1, centerX, centerY - 4f, paints.placeholderTitlePaint)
-                val ellipsizedLine2 = TextUtils.ellipsize(
-                    line2,
-                    paints.placeholderSubPaint,
-                    (thumbRect.width() - 12f).coerceAtLeast(40f),
-                    TextUtils.TruncateAt.END
-                ).toString()
-                canvas.drawText(ellipsizedLine2, centerX, centerY + 12f, paints.placeholderSubPaint)
+                if (includeCameraMeta) {
+                    val line2 = "$scaleLabel / $movementLabel"
+                    val ellipsizedLine2 = TextUtils.ellipsize(
+                        line2,
+                        paints.placeholderSubPaint,
+                        (thumbRect.width() - 12f).coerceAtLeast(40f),
+                        TextUtils.TruncateAt.END
+                    ).toString()
+                    canvas.drawText(ellipsizedLine2, centerX, centerY + 12f, paints.placeholderSubPaint)
+                }
             }
             canvas.restore()
 
@@ -638,32 +779,72 @@ object StoryboardPdfExporter {
     }
 
 
-    private fun writeFallbackPdfAtomically(
+    internal fun writeFallbackPdfAtomically(
         project: DramaProjectEntity,
         episode: EpisodeEntity,
         orderedShots: List<StoryboardShotEntity>,
-        totalPages: Int,
+        pages: List<List<PaginatedShotSlot>>,
+        options: StoryboardPdfOptions,
         outputFile: File
     ) {
+        val totalPages = pages.size.coerceAtLeast(1)
         val parent = outputFile.parentFile ?: File(".")
         if (!parent.exists()) parent.mkdirs()
         val tmpFile = File(parent, ".${outputFile.name}.${System.nanoTime()}.tmp")
         var succeeded = false
         try {
             val objects = mutableListOf<String>()
-            // 1: Catalog, 2: Pages
-            val pageObjIds = (0 until totalPages).map { 3 + it * 2 }
+            // 1: Catalog, 2: Pages, 3: Standard Type1 Font (/F1 -> Helvetica)
+            val fontObjId = 3
+            val pageObjIds = (0 until totalPages).map { 4 + it * 2 }
             objects.add("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
             val kids = pageObjIds.joinToString(" ") { "$it 0 R" }
             objects.add("2 0 obj\n<< /Type /Pages /Kids [$kids] /Count $totalPages >>\nendobj\n")
+            objects.add("$fontObjId 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+
             for (pIdx in 0 until totalPages) {
-                val pageId = 3 + pIdx * 2
+                val pageId = 4 + pIdx * 2
                 val contentId = pageId + 1
-                val summary = "Storyboard Page ${pIdx + 1}/$totalPages - ${project.id} ${episode.id} (${orderedShots.size} shots)"
-                    .replace("(", "[").replace(")", "]")
-                val stream = "BT /F1 12 Tf 36 550 Td ($summary) Tj ET"
-                objects.add("$pageId 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $A4_LANDSCAPE_WIDTH_PT $A4_LANDSCAPE_HEIGHT_PT] /Contents $contentId 0 R >>\nendobj\n")
-                objects.add("$contentId 0 obj\n<< /Length ${stream.toByteArray(Charsets.ISO_8859_1).size} >>\nstream\n$stream\nendstream\nendobj\n")
+                val pageShots = pages.getOrNull(pIdx).orEmpty().map { it.shot }
+                val summary = escapePdfLiteral(
+                    "Storyboard Page ${pIdx + 1}/$totalPages - ${project.id} ${episode.id} (${orderedShots.size} shots)"
+                )
+                val streamBuilder = StringBuilder()
+                streamBuilder.append("BT /F1 12 Tf 36 550 Td ($summary) Tj")
+                var cursorOffsetY = -20
+                for (shot in pageShots) {
+                    val parts = buildList {
+                        add("Shot #${shot.shotIndex} (${shot.durationSeconds.coerceAtLeast(1)}s)")
+                        if (options.includeCameraMeta) {
+                            add("${shot.scaleName}/${shot.cameraMovementName}")
+                        }
+                        if (options.includeDialogue && shot.dialogue.isNotBlank()) {
+                            add("D:${shot.dialogue.trim().take(40)}")
+                        }
+                        if (options.includeNarration && shot.narration.isNotBlank()) {
+                            add("N:${shot.narration.trim().take(40)}")
+                        }
+                        if (options.includeVisualPrompt && shot.visualPrompt.isNotBlank()) {
+                            add("V:${shot.visualPrompt.trim().take(40)}")
+                        }
+                    }
+                    val asciiLine = escapePdfLiteral(
+                        parts.joinToString(" | ").map { ch -> if (ch.code in 0x20..0x7E) ch else '?' }.joinToString("")
+                    )
+                    streamBuilder.append(" 0 $cursorOffsetY Td ($asciiLine) Tj")
+                    cursorOffsetY = -16
+                }
+                streamBuilder.append(" ET")
+                val stream = streamBuilder.toString()
+                val streamBytesLen = stream.toByteArray(Charsets.ISO_8859_1).size
+                objects.add(
+                    "$pageId 0 obj\n" +
+                        "<< /Type /Page /Parent 2 0 R " +
+                        "/MediaBox [0 0 $A4_LANDSCAPE_WIDTH_PT $A4_LANDSCAPE_HEIGHT_PT] " +
+                        "/Resources << /Font << /F1 $fontObjId 0 R >> >> " +
+                        "/Contents $contentId 0 R >>\nendobj\n"
+                )
+                objects.add("$contentId 0 obj\n<< /Length $streamBytesLen >>\nstream\n$stream\nendstream\nendobj\n")
             }
             val sb = StringBuilder()
             sb.append("%PDF-1.4\n")
@@ -692,6 +873,11 @@ object StoryboardPdfExporter {
             }
         }
     }
+
+    private fun escapePdfLiteral(raw: String): String =
+        raw.replace("\\", "\\\\")
+            .replace("(", "\\(")
+            .replace(")", "\\)")
 
     private data class DetailEntry(
         val text: String,

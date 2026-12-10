@@ -39,6 +39,7 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -134,6 +135,20 @@ private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
         ?: uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
 }
 
+internal fun computeProjectProgressRatio(
+    doneChapters: Int,
+    totalChapters: Int,
+    shotProgress: ProjectShotProgressRow?
+): Float {
+    val totalShots = shotProgress?.totalShots ?: 0
+    val completedShots = shotProgress?.completedShots ?: 0
+    return when {
+        totalChapters > 0 -> (doneChapters.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
+        totalShots > 0 -> (completedShots.toFloat() / totalShots.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkbenchProjectsScreen(
@@ -180,6 +195,7 @@ fun WorkbenchProjectsScreen(
     var editGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
     var editAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9.ratio) }
     var isSavingMetadata by remember { mutableStateOf(false) }
+    var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
     val trimmedSearchQuery = searchQuery.trim()
     val filteredProjects = remember(projects, trimmedSearchQuery, sortMode, projectProgressMap, projectShotProgress) {
         val base = if (trimmedSearchQuery.isEmpty()) {
@@ -196,10 +212,15 @@ fun WorkbenchProjectsScreen(
             BookshelfSortMode.PROGRESS -> base.sortedByDescending { proj ->
                 val shotRow = projectShotProgress[proj.id]
                 val (done, total) = projectProgressMap[proj.id] ?: (0 to 0)
-                when {
-                    shotRow != null && shotRow.totalShots > 0 -> shotRow.completedShots.toDouble() / shotRow.totalShots.toDouble()
-                    total > 0 -> done.toDouble() / total.toDouble()
-                    else -> -1.0
+                val hasProgress = total > 0 || (shotRow?.totalShots ?: 0) > 0
+                if (hasProgress) {
+                    computeProjectProgressRatio(
+                        doneChapters = done,
+                        totalChapters = total,
+                        shotProgress = shotRow
+                    )
+                } else {
+                    -1f
                 }
             }
         }
@@ -311,19 +332,28 @@ fun WorkbenchProjectsScreen(
                         if (importer == null) {
                             Result.failure(IllegalStateException("当前环境暂未接入 .docx 小说导入服务"))
                         } else {
-                            val bytes = withContext(Dispatchers.IO) {
-                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.docx")
+                            tempFile = cached
+                            val copied = withContext(Dispatchers.IO) {
+                                context.contentResolver.openInputStream(uri)?.use { input ->
+                                    cached.outputStream().buffered().use { out ->
+                                        input.copyTo(out)
+                                    }
+                                    true
+                                } ?: false
                             }
-                            if (bytes == null || bytes.isEmpty()) {
+                            if (!copied || !cached.exists() || cached.length() == 0L) {
                                 Result.failure(IllegalStateException("无法读取所选 .docx 文件"))
                             } else {
-                                importer(
-                                    bytes.inputStream(),
-                                    defaultTitle,
-                                    DramaGenre.GOD_OF_WAR,
-                                    VideoAspectRatio.LANDSCAPE_16_9.ratio,
-                                    "zh_male_narrator_warm"
-                                )
+                                cached.inputStream().buffered().use { stream ->
+                                    importer(
+                                        stream,
+                                        defaultTitle,
+                                        DramaGenre.GOD_OF_WAR,
+                                        VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                        "zh_male_narrator_warm"
+                                    )
+                                }
                             }
                         }
                     }
@@ -996,11 +1026,11 @@ fun WorkbenchProjectsScreen(
             val totalShotCount = shotProgressRow?.totalShots ?: 0
             val completedShotCount = shotProgressRow?.completedShots ?: 0
             val failedShotCount = shotProgressRow?.failedShots ?: 0
-            val progressRatio = when {
-                totalChapters > 0 -> (doneChapters.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
-                totalShotCount > 0 -> (completedShotCount.toFloat() / totalShotCount.toFloat()).coerceIn(0f, 1f)
-                else -> 0f
-            }
+            val progressRatio = computeProjectProgressRatio(
+                doneChapters = doneChapters,
+                totalChapters = totalChapters,
+                shotProgress = shotProgressRow
+            )
             val isEditingThis = editingProjectId == proj.id
             Column(
                 modifier = Modifier
@@ -1232,7 +1262,7 @@ fun WorkbenchProjectsScreen(
                             }
                             .padding(horizontal = 9.dp, vertical = 5.dp)
                     )
-                    IconButton(onClick = { onDeleteProject(proj.id) }) {
+                    IconButton(onClick = { pendingDeleteProject = proj }) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
                             contentDescription = "删除项目",
@@ -1582,6 +1612,52 @@ fun WorkbenchProjectsScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProject = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            titleContentColor = HuangguoColors.TextPrimary,
+            textContentColor = HuangguoColors.TextSecondary,
+            title = {
+                Text(
+                    text = "确认删除项目「${target.title}」？",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "将永久删除该项目及本地音视频素材，此操作不可恢复。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val deleteId = target.id
+                        pendingDeleteProject = null
+                        if (editingProjectId == deleteId) {
+                            editingProjectId = null
+                        }
+                        onDeleteProject(deleteId)
+                    }
+                ) {
+                    Text(
+                        text = "确认删除",
+                        color = HuangguoColors.CrimsonHot,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProject = null }) {
+                    Text(
+                        text = "取消",
+                        color = HuangguoColors.TextSecondary
+                    )
+                }
+            }
+        )
     }
     }
 }

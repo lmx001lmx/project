@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,11 +69,13 @@ import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.media.FilmColorGrade
+import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -132,6 +135,7 @@ internal fun ProjectStudioAssembleTabHost(
     selectEpisode: (String) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
+    var activeExportJob by remember { mutableStateOf<Job?>(null) }
     AssembleAndPublishTab(
         projectTitle = project.title,
         projectAspectRatio = project.aspectRatio,
@@ -198,7 +202,7 @@ internal fun ProjectStudioAssembleTabHost(
             } else if (episodeIds.isEmpty()) {
                 session.statusBanner = "暂无已成片章节可供合片导出"
             } else if (!session.isMergingLongFilm && !session.isAssembling) {
-                scope.launch {
+                activeExportJob = scope.launch {
                     session.isMergingLongFilm = true
                     onRenderingActiveChanged?.invoke(true)
                     session.statusBanner = "正在合并 ${episodeIds.size} 个已成片章节为完整长视频..."
@@ -213,12 +217,14 @@ internal fun ProjectStudioAssembleTabHost(
                             onFailure = { err -> "多章合片失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {
+                        session.statusBanner = "已取消多章合片导出"
                         throw e
                     } catch (e: Exception) {
                         session.statusBanner = "多章合片失败：${e.message ?: "未知错误"}"
                     } finally {
                         session.isMergingLongFilm = false
                         onRenderingActiveChanged?.invoke(false)
+                        activeExportJob = null
                     }
                 }
             }
@@ -305,9 +311,15 @@ internal fun ProjectStudioAssembleTabHost(
             session.previewBgmPath = bgmPath
             session.previewBgmVolume = bgmVolume
         },
+        hasActiveExportJob = activeExportJob?.isActive == true,
+        onCancelExport = {
+            activeExportJob?.cancel()
+            activeExportJob = null
+            session.statusBanner = "正在取消导出任务..."
+        },
         onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged ->
-            if (!session.isAssembling) {
-                scope.launch {
+            if (!session.isAssembling && !session.isMergingLongFilm) {
+                activeExportJob = scope.launch {
                     session.isAssembling = true
                     onRenderingActiveChanged?.invoke(true)
                     session.mergeProgress = 0
@@ -379,6 +391,7 @@ internal fun ProjectStudioAssembleTabHost(
                             onFailure = { "合成失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {
+                        session.statusBanner = "已取消单集视频导出"
                         throw e
                     } catch (e: Exception) {
                         session.statusBanner = "合成失败：${e.message}"
@@ -386,6 +399,7 @@ internal fun ProjectStudioAssembleTabHost(
                         session.isAssembling = false
                         onRenderingActiveChanged?.invoke(false)
                         session.mergeProgress = 0
+                        activeExportJob = null
                     }
                 }
             }
@@ -916,6 +930,8 @@ internal fun ProjectStudioAssembleTabHost(
             }
         },
         proExportStatus = session.proExportStatus,
+        selectedPublishPlatform = wave3Actions.selectedPublishPlatform,
+        onSelectPublishPlatform = wave3Actions.onSelectPublishPlatform,
         isExportingStoryboardPdf = session.isExportingStoryboardPdf,
         onExportFcpXml = { epId ->
             val exporter = wave3Actions.onExportFcpXml
@@ -960,6 +976,53 @@ internal fun ProjectStudioAssembleTabHost(
                             isError = true
                         )
                         session.statusBanner = msg
+                    }
+                }
+            }
+        },
+        onExportProjectFcpxml = wave3Actions.onExportProjectFcpXml?.let { exporter ->
+            {
+                if (!session.proExportStatus.isBusy) {
+                    scope.launch {
+                        session.proExportStatus = ProExportStatusUi(
+                            isBusy = true,
+                            activeAction = ProExportActionUi.FCPXML_MULTI_CHAPTER
+                        )
+                        session.statusBanner = "正在导出全项目多章 FCPXML 1.10 工程文件..."
+                        try {
+                            exporter(project.id).fold(
+                                onSuccess = { outputPath ->
+                                    val fileName = File(outputPath).name.ifBlank { outputPath }
+                                    val msg = "全项目多章 FCPXML 1.10 已导出：$fileName"
+                                    session.proExportStatus = ProExportStatusUi(
+                                        isBusy = false,
+                                        lastMessage = msg,
+                                        lastOutputPath = outputPath,
+                                        isError = false
+                                    )
+                                    session.statusBanner = msg
+                                },
+                                onFailure = { err ->
+                                    val msg = "导出全项目 FCPXML 失败：${err.message ?: "未知错误"}"
+                                    session.proExportStatus = ProExportStatusUi(
+                                        isBusy = false,
+                                        lastMessage = msg,
+                                        isError = true
+                                    )
+                                    session.statusBanner = msg
+                                }
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val msg = "导出全项目 FCPXML 失败：${e.message ?: "未知错误"}"
+                            session.proExportStatus = ProExportStatusUi(
+                                isBusy = false,
+                                lastMessage = msg,
+                                isError = true
+                            )
+                            session.statusBanner = msg
+                        }
                     }
                 }
             }
@@ -1221,8 +1284,13 @@ private fun AssembleAndPublishTab(
     onBuildPublishMetadataKit: (episodeIds: List<String>) -> Unit = {},
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     proExportStatus: ProExportStatusUi = ProExportStatusUi(),
+    selectedPublishPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
+    onSelectPublishPlatform: ((PublishPlatformPreset) -> Unit)? = null,
     isExportingStoryboardPdf: Boolean = false,
+    hasActiveExportJob: Boolean = false,
+    onCancelExport: () -> Unit = {},
     onExportFcpXml: (episodeId: String) -> Unit = {},
+    onExportProjectFcpxml: (() -> Unit)? = null,
     onExportAssSubtitles: (episodeId: String) -> Unit = {},
     onExportBilingualSubtitles: (episodeId: String) -> Unit = {},
     onGeneratePublishPack: (episodeId: String) -> Unit = {},
@@ -1249,10 +1317,19 @@ private fun AssembleAndPublishTab(
     var selectedBgmPreset by remember(currentEp?.id) { mutableStateOf<BgmMoodPreset?>(null) }
     var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
     var selectedTimelineShotId by remember(currentEp?.id) { mutableStateOf(shots.firstOrNull()?.id) }
+    var previewPositionMs by remember(currentEp?.id) { mutableLongStateOf(0L) }
     LaunchedEffect(shots) {
         if (selectedTimelineShotId == null || shots.none { it.id == selectedTimelineShotId }) {
             selectedTimelineShotId = shots.firstOrNull()?.id
+            previewPositionMs = 0L
         }
+    }
+    val resolvedCurrentShotId = remember(shots, previewPositionMs, selectedTimelineShotId) {
+        resolveShotIdAtPositionMs(
+            shots = shots,
+            positionMs = previewPositionMs,
+            fallbackShotId = selectedTimelineShotId
+        )
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1385,7 +1462,7 @@ private fun AssembleAndPublishTab(
                     } else {
                         "第${currentEp.episodeNumber}集 ${currentEp.title}"
                     },
-                    currentShotId = shots.firstOrNull()?.id.orEmpty(),
+                    currentShotId = resolvedCurrentShotId,
                     onAddQuickReviewNote = onAddQuickReviewNote
                 )
             }
@@ -1490,6 +1567,28 @@ private fun AssembleAndPublishTab(
                             onCleanupProjectCache()
                         }
                     }
+                    if (isMergingLongFilm) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                color = HuangguoColors.MangoGold,
+                                trackColor = HuangguoColors.SurfaceElevated,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (hasActiveExportJob) {
+                                ChipButton(
+                                    label = "取消导出",
+                                    selected = false,
+                                    enabled = true
+                                ) {
+                                    onCancelExport()
+                                }
+                            }
+                        }
+                    }
                     if (lastLongFilmOutput != null) {
                         Text(
                             text = "已合片导出：${lastLongFilmOutput.first.name} + ${lastLongFilmOutput.second.name}",
@@ -1517,7 +1616,10 @@ private fun AssembleAndPublishTab(
                         shots = shots,
                         selectedShotId = selectedTimelineShotId,
                         hasBgm = selectedBgmFile != null,
-                        onSelectShot = { shotId -> selectedTimelineShotId = shotId },
+                        onSelectShot = { shotId ->
+                            selectedTimelineShotId = shotId
+                            previewPositionMs = resolveShotStartPositionMs(shots, shotId)
+                        },
                         onUpdateTrimAndOffset = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
                             onUpdateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
                         },
@@ -2076,12 +2178,27 @@ private fun AssembleAndPublishTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (isMerging || mergeProgress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { (mergeProgress / 100f).coerceIn(0f, 1f) },
-                            color = HuangguoColors.MangoGold,
-                            trackColor = HuangguoColors.SurfaceElevated,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { (mergeProgress / 100f).coerceIn(0f, 1f) },
+                                color = HuangguoColors.MangoGold,
+                                trackColor = HuangguoColors.SurfaceElevated,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (hasActiveExportJob) {
+                                ChipButton(
+                                    label = "取消导出",
+                                    selected = false,
+                                    enabled = true
+                                ) {
+                                    onCancelExport()
+                                }
+                            }
+                        }
                     }
 
                     Row(
@@ -2291,7 +2408,10 @@ private fun AssembleAndPublishTab(
                         onExportFcpxml = { onExportFcpXml(currentEp.id) },
                         onExportAssSubtitle = { onExportAssSubtitles(currentEp.id) },
                         onExportBilingualSubtitles = { onExportBilingualSubtitles(currentEp.id) },
-                        onGeneratePublishPack = { onGeneratePublishPack(currentEp.id) }
+                        onGeneratePublishPack = { onGeneratePublishPack(currentEp.id) },
+                        selectedPlatform = selectedPublishPlatform,
+                        onSelectPlatform = onSelectPublishPlatform,
+                        onExportProjectFcpxml = onExportProjectFcpxml
                     )
                 }
             }
@@ -2352,4 +2472,41 @@ private fun formatQaFileSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
+}
+
+private fun resolveShotEffectiveDurationMs(shot: StoryboardShot): Long {
+    val rawDurationMs = shot.durationSeconds.coerceAtLeast(1) * 1000L
+    val trimmed = when {
+        shot.trimEndMs > shot.trimStartMs -> shot.trimEndMs - shot.trimStartMs
+        shot.trimStartMs in 1L until rawDurationMs -> rawDurationMs - shot.trimStartMs
+        else -> rawDurationMs
+    }
+    return trimmed.coerceAtLeast(500L)
+}
+
+private fun resolveShotStartPositionMs(shots: List<StoryboardShot>, targetShotId: String): Long {
+    var cumulativeMs = 0L
+    for (shot in shots) {
+        if (shot.id == targetShotId) return cumulativeMs
+        cumulativeMs += resolveShotEffectiveDurationMs(shot)
+    }
+    return 0L
+}
+
+private fun resolveShotIdAtPositionMs(
+    shots: List<StoryboardShot>,
+    positionMs: Long,
+    fallbackShotId: String? = null
+): String {
+    if (shots.isEmpty()) return fallbackShotId.orEmpty()
+    val clampedPosMs = positionMs.coerceAtLeast(0L)
+    var cumulativeMs = 0L
+    for (shot in shots) {
+        val nextCumulativeMs = cumulativeMs + resolveShotEffectiveDurationMs(shot)
+        if (clampedPosMs < nextCumulativeMs) {
+            return shot.id
+        }
+        cumulativeMs = nextCumulativeMs
+    }
+    return fallbackShotId?.takeIf { id -> shots.any { it.id == id } } ?: shots.last().id
 }

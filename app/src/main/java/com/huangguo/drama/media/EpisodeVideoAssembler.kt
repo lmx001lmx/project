@@ -2,6 +2,9 @@ package com.huangguo.drama.media
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -9,11 +12,17 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -29,6 +38,30 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal data class VideoFileSpec(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val hasAudio: Boolean,
+    val audioSampleRate: Int = 0,
+    val audioChannelCount: Int = 0
+)
+
+internal data class UnifiedMergeSpec(
+    val targetWidth: Int,
+    val targetHeight: Int,
+    val targetFps: Int,
+    val hasHeterogeneousResolution: Boolean,
+    val hasHeterogeneousFps: Boolean,
+    val hasHeterogeneousAudio: Boolean,
+    val anyHasAudio: Boolean,
+    val allHaveAudio: Boolean,
+    val probedSpecs: List<VideoFileSpec>
+) {
+    val requiresVideoNormalization: Boolean
+        get() = hasHeterogeneousResolution || hasHeterogeneousFps
+}
+
 class EpisodeVideoAssembler(private val context: Context) {
 
     @OptIn(UnstableApi::class)
@@ -41,12 +74,17 @@ class EpisodeVideoAssembler(private val context: Context) {
         require(validFiles.isNotEmpty()) { "没有可用的分镜视频文件，请先生成至少一个镜头" }
 
         outputFile.parentFile?.mkdirs()
+        val targetDir = outputFile.parentFile ?: context.cacheDir
 
         if (validFiles.size == 1) {
             val singleSource = validFiles.first()
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
                 withContext(Dispatchers.IO) {
+                    StorageSpaceGuard.requireAvailableBytes(
+                        targetDir = targetDir,
+                        requiredBytes = singleSource.length()
+                    ).getOrThrow()
                     singleSource.copyTo(outputFile, overwrite = true)
                 }
             }
@@ -54,15 +92,72 @@ class EpisodeVideoAssembler(private val context: Context) {
             return@withContext outputFile
         }
 
+        withContext(Dispatchers.IO) {
+            val estimatedBytes = StorageSpaceGuard.estimateRequiredBytes(
+                inputFiles = validFiles,
+                multiplier = 1.5,
+                minBytes = 32L * 1024L * 1024L
+            )
+            StorageSpaceGuard.requireAvailableBytes(
+                targetDir = targetDir,
+                requiredBytes = estimatedBytes
+            ).getOrThrow()
+        }
+
         val workingOutputFile = File(
-            outputFile.parentFile ?: context.cacheDir,
+            targetDir,
             ".tmp_merge_${System.nanoTime()}_${outputFile.name}"
         )
 
-        val editedItems = validFiles.map { file ->
-            EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file))).build()
+        val probedSpecs = withContext(Dispatchers.IO) {
+            probeAllVideoSpecs(validFiles)
         }
-        val sequence = EditedMediaItemSequence.Builder(editedItems).build()
+        val unifiedSpec = unifyVideoSpecs(probedSpecs)
+        val safeMergeSpec = resolveCodecSafeMergeSpec(
+            requestedWidth = unifiedSpec.targetWidth,
+            requestedHeight = unifiedSpec.targetHeight,
+            requestedFps = unifiedSpec.targetFps
+        )
+        val needResolutionNormalize = unifiedSpec.hasHeterogeneousResolution ||
+            safeMergeSpec.recommendedWidth != safeMergeSpec.requestedWidth ||
+            safeMergeSpec.recommendedHeight != safeMergeSpec.requestedHeight
+        val needFpsNormalize = unifiedSpec.hasHeterogeneousFps ||
+            safeMergeSpec.recommendedFps < safeMergeSpec.requestedFps
+
+        val mergeVideoEffects = buildList<Effect> {
+            if (needResolutionNormalize) {
+                add(
+                    Presentation.createForWidthAndHeight(
+                        safeMergeSpec.recommendedWidth,
+                        safeMergeSpec.recommendedHeight,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    )
+                )
+            }
+            if (needFpsNormalize) {
+                add(
+                    FrameDropEffect.createDefaultFrameDropEffect(
+                        safeMergeSpec.recommendedFps.toFloat()
+                    )
+                )
+            }
+        }
+        val editedItems = validFiles.map { file ->
+            val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file)))
+            if (!unifiedSpec.anyHasAudio) {
+                builder.setRemoveAudio(true)
+            }
+            if (mergeVideoEffects.isNotEmpty()) {
+                builder.setEffects(Effects(emptyList(), mergeVideoEffects))
+            }
+            builder.build()
+        }
+        val sequenceBuilder = EditedMediaItemSequence.Builder(editedItems)
+        if (unifiedSpec.anyHasAudio && unifiedSpec.hasHeterogeneousAudio) {
+            // 存在有声/无声或采样率/声道异构片段时强制统一音频轨，避免 Media3 拼接报轨不匹配异常
+            sequenceBuilder.experimentalSetForceAudioTrack(true)
+        }
+        val sequence = sequenceBuilder.build()
         val composition = Composition.Builder(sequence).build()
 
         val timeoutMs = (validFiles.size * 60_000L).coerceIn(MIN_MERGE_TIMEOUT_MS, MAX_MERGE_TIMEOUT_MS)
@@ -133,6 +228,12 @@ class EpisodeVideoAssembler(private val context: Context) {
 
                 transformer = Transformer.Builder(context)
                     .setLooper(Looper.getMainLooper())
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .setEncoderFactory(
+                        DefaultEncoderFactory.Builder(context)
+                            .setEnableFallback(true)
+                            .build()
+                    )
                     .addListener(listener)
                     .build()
 
@@ -214,6 +315,190 @@ class EpisodeVideoAssembler(private val context: Context) {
             }
             dest.absolutePath
         }
+    }
+
+    internal fun resolveCodecSafeMergeSpec(
+        requestedWidth: Int,
+        requestedHeight: Int,
+        requestedFps: Int = DeviceCodecDiagnostics.FALLBACK_SAFE_FPS,
+        codecReport: DeviceCodecReport? = null
+    ): ExportSafetyRecommendation {
+        val safeW = requestedWidth.coerceAtLeast(16)
+        val safeH = requestedHeight.coerceAtLeast(16)
+        val safeFps = requestedFps.coerceAtLeast(1)
+        val report = codecReport
+            ?: runCatching { DeviceCodecDiagnostics.probeDeviceCodecs() }.getOrNull()
+            ?: DeviceCodecDiagnostics.buildReportFromCapabilities(
+                h264 = emptyList(),
+                hevc = emptyList(),
+                aac = emptyList()
+            )
+        return DeviceCodecDiagnostics.recommendSafeExportSpec(
+            report = report,
+            requestedWidth = safeW,
+            requestedHeight = safeH,
+            requestedFps = safeFps
+        )
+    }
+
+    /**
+     * 探测全部输入视频的分辨率、帧率及音频轨信息，逐个容错，避免仅探测首个文件遗漏后续异构片段。
+     */
+    internal fun probeAllVideoSpecs(files: List<File>): List<VideoFileSpec> {
+        if (files.isEmpty()) return emptyList()
+        return files.map { file -> probeSingleVideoSpec(file) }
+    }
+
+    /**
+     * 对全部探测结果做异构检测与目标规格统一：
+     * - 分辨率异构：取最常见分辨率（并列时取像素面积最大者，再按出现顺序），并标记需要统一缩放裁剪；
+     * - 帧率异构：取全部有效帧率的最小值（保证 FrameDropEffect 仅做平滑降帧不插帧），并标记统一帧率；
+     * - 音轨异构：存在部分有声部分无声，或采样率/声道数不一致时标记异构音轨，交由合片序列统一音轨。
+     */
+    internal fun unifyVideoSpecs(specs: List<VideoFileSpec>): UnifiedMergeSpec {
+        if (specs.isEmpty()) {
+            return UnifiedMergeSpec(
+                targetWidth = DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
+                targetHeight = DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
+                targetFps = DeviceCodecDiagnostics.FALLBACK_SAFE_FPS,
+                hasHeterogeneousResolution = false,
+                hasHeterogeneousFps = false,
+                hasHeterogeneousAudio = false,
+                anyHasAudio = false,
+                allHaveAudio = false,
+                probedSpecs = emptyList()
+            )
+        }
+
+        val normalizedSpecs = specs.map { spec ->
+            spec.copy(
+                width = spec.width.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
+                height = spec.height.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
+                fps = spec.fps.takeIf { it > 0 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS
+            )
+        }
+
+        val resolutionGroups = linkedMapOf<Pair<Int, Int>, Int>()
+        normalizedSpecs.forEach { spec ->
+            val key = spec.width to spec.height
+            resolutionGroups[key] = (resolutionGroups[key] ?: 0) + 1
+        }
+        val hasHeterogeneousResolution = resolutionGroups.size > 1
+        val chosenResolution = resolutionGroups.entries
+            .maxWithOrNull(
+                compareBy<Map.Entry<Pair<Int, Int>, Int>> { it.value }
+                    .thenBy { it.key.first.toLong() * it.key.second.toLong() }
+            )?.key
+            ?: (DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH to DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT)
+
+        val distinctFps = normalizedSpecs.map { it.fps }.distinct()
+        val hasHeterogeneousFps = distinctFps.size > 1
+        val chosenFps = distinctFps.minOrNull()?.coerceAtLeast(1) ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS
+
+        val anyHasAudio = normalizedSpecs.any { it.hasAudio }
+        val allHaveAudio = normalizedSpecs.all { it.hasAudio }
+        val audioProfiles = normalizedSpecs
+            .filter { it.hasAudio && (it.audioSampleRate > 0 || it.audioChannelCount > 0) }
+            .map { it.audioSampleRate to it.audioChannelCount }
+            .distinct()
+        val hasHeterogeneousAudio = (anyHasAudio && !allHaveAudio) || audioProfiles.size > 1
+
+        return UnifiedMergeSpec(
+            targetWidth = chosenResolution.first,
+            targetHeight = chosenResolution.second,
+            targetFps = chosenFps,
+            hasHeterogeneousResolution = hasHeterogeneousResolution,
+            hasHeterogeneousFps = hasHeterogeneousFps,
+            hasHeterogeneousAudio = hasHeterogeneousAudio,
+            anyHasAudio = anyHasAudio,
+            allHaveAudio = allHaveAudio,
+            probedSpecs = normalizedSpecs
+        )
+    }
+
+    private fun probeSingleVideoSpec(file: File): VideoFileSpec {
+        var displayWidth = 0
+        var displayHeight = 0
+        var captureFps = 0
+        var hasAudio = false
+        var audioSampleRate = 0
+        var audioChannelCount = 0
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val rawWidth = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull()
+                ?: 0
+            val rawHeight = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull()
+                ?: 0
+            val rotation = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull()
+                ?: 0
+            displayWidth = if (rotation == 90 || rotation == 270) rawHeight else rawWidth
+            displayHeight = if (rotation == 90 || rotation == 270) rawWidth else rawHeight
+            captureFps = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toFloatOrNull()
+                ?.toInt()
+                ?.takeIf { it > 0 }
+                ?: 0
+            hasAudio = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                ?.equals("yes", ignoreCase = true)
+                ?: false
+        } catch (_: Throwable) {
+            // Robolectric 或损坏样本回退安全默认值
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        // 补充探测精确音轨采样率、声道数与视频帧率（MetadataRetriever 在部分容器下缺失帧率/声道）
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") && captureFps <= 0) {
+                    if (fmt.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        captureFps = runCatching { fmt.getInteger(MediaFormat.KEY_FRAME_RATE) }
+                            .getOrElse {
+                                runCatching { fmt.getFloat(MediaFormat.KEY_FRAME_RATE).toInt() }.getOrDefault(0)
+                            }
+                            .takeIf { it > 0 }
+                            ?: 0
+                    }
+                } else if (mime.startsWith("audio/")) {
+                    hasAudio = true
+                    if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        audioSampleRate = runCatching { fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) }
+                            .getOrDefault(0)
+                    }
+                    if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        audioChannelCount = runCatching { fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }
+                            .getOrDefault(0)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // 忽略 Extractor 探测失败，保留已有结果
+        } finally {
+            runCatching { extractor.release() }
+        }
+
+        return VideoFileSpec(
+            width = displayWidth.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
+            height = displayHeight.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
+            fps = captureFps.takeIf { it > 0 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS,
+            hasAudio = hasAudio,
+            audioSampleRate = audioSampleRate,
+            audioChannelCount = audioChannelCount
+        )
     }
 
     internal fun sanitizeDisplayName(rawName: String): String {
