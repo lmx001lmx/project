@@ -451,532 +451,192 @@ fun VisualTimelineCard(
             if (found >= 0) found else 0
         }
         val activeShot = shots[activeIndex]
-        val scrollState = rememberScrollState()
-        val density = LocalDensity.current
-        val blockWidthsDp = remember(blockWidths) { blockWidths.map { it.value } }
-        var isDraggingPlayhead by remember { mutableStateOf(false) }
-        var dragPositionMs by remember { mutableLongStateOf(currentPositionMs.coerceIn(0L, totalDurationMs.coerceAtLeast(0L))) }
-        var trackViewportWidthPx by remember { mutableIntStateOf(0) }
-        val latestOnSeekToMs by rememberUpdatedState(onSeekToMs)
+        VisualTimelineTracksSection(
+            shots = shots,
+            activeShot = activeShot,
+            effectiveDurations = effectiveDurations,
+            blockWidths = blockWidths,
+            totalDurationMs = totalDurationMs,
+            zoomScale = zoomScale,
+            hasBgm = hasBgm,
+            bgmLabel = bgmLabel,
+            bgmVolume = bgmVolume,
+            lockedShotIds = lockedShotIds,
+            currentPositionMs = currentPositionMs,
+            onSelectShot = onSelectShot,
+            onSeekToMs = onSeekToMs
+        )
 
-        val displayPlayheadMs = (if (isDraggingPlayhead) dragPositionMs else currentPositionMs)
-            .coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
-        val playheadOffsetDp = remember(displayPlayheadMs, effectiveDurations, blockWidthsDp) {
-            mapTimelinePositionMsToDp(
-                positionMs = displayPlayheadMs,
-                effectiveDurationsMs = effectiveDurations,
-                blockWidthsDp = blockWidthsDp
-            )
-        }
-        val playheadOffsetPx = with(density) { playheadOffsetDp.dp.toPx() }
+        VisualTimelineActiveShotPanel(
+            activeShot = activeShot,
+            activeIndex = activeIndex,
+            shotsLastIndex = shots.lastIndex,
+            lockedShotIds = lockedShotIds,
+            onUpdateTrimAndOffset = onUpdateTrimAndOffset,
+            onMoveShot = onMoveShot
+        )
+    }
+}
 
-        LaunchedEffect(currentPositionMs, playheadOffsetPx, trackViewportWidthPx, isDraggingPlayhead) {
-            if (isDraggingPlayhead || trackViewportWidthPx <= 0 || totalDurationMs <= 0L) return@LaunchedEffect
-            val marginPx = (trackViewportWidthPx * 0.2f).coerceAtLeast(24f)
-            val currentScroll = scrollState.value.toFloat()
-            val visibleStart = currentScroll + marginPx
-            val visibleEnd = currentScroll + trackViewportWidthPx - marginPx
-            if (playheadOffsetPx < visibleStart || playheadOffsetPx > visibleEnd) {
-                val targetScroll = (playheadOffsetPx - trackViewportWidthPx * 0.35f)
-                    .roundToInt()
-                    .coerceIn(0, scrollState.maxValue)
-                if (abs(targetScroll - scrollState.value) > 4) {
-                    scrollState.animateScrollTo(targetScroll)
-                }
+@Composable
+private fun VisualTimelineTracksSection(
+    shots: List<StoryboardShot>,
+    activeShot: StoryboardShot,
+    effectiveDurations: List<Long>,
+    blockWidths: List<Dp>,
+    totalDurationMs: Long,
+    zoomScale: Float,
+    hasBgm: Boolean,
+    bgmLabel: String,
+    bgmVolume: Float,
+    lockedShotIds: Set<String>,
+    currentPositionMs: Long,
+    onSelectShot: (String) -> Unit,
+    onSeekToMs: (Long) -> Unit
+) {
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val blockWidthsDp = remember(blockWidths) { blockWidths.map { it.value } }
+    var isDraggingPlayhead by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableLongStateOf(currentPositionMs.coerceIn(0L, totalDurationMs.coerceAtLeast(0L))) }
+    var trackViewportWidthPx by remember { mutableIntStateOf(0) }
+    val latestOnSeekToMs by rememberUpdatedState(onSeekToMs)
+
+    val displayPlayheadMs = (if (isDraggingPlayhead) dragPositionMs else currentPositionMs)
+        .coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+    val playheadOffsetDp = remember(displayPlayheadMs, effectiveDurations, blockWidthsDp) {
+        mapTimelinePositionMsToDp(
+            positionMs = displayPlayheadMs,
+            effectiveDurationsMs = effectiveDurations,
+            blockWidthsDp = blockWidthsDp
+        )
+    }
+    val playheadOffsetPx = with(density) { playheadOffsetDp.dp.toPx() }
+
+    LaunchedEffect(currentPositionMs, playheadOffsetPx, trackViewportWidthPx, isDraggingPlayhead) {
+        if (isDraggingPlayhead || trackViewportWidthPx <= 0 || totalDurationMs <= 0L) return@LaunchedEffect
+        val marginPx = (trackViewportWidthPx * 0.2f).coerceAtLeast(24f)
+        val currentScroll = scrollState.value.toFloat()
+        val visibleStart = currentScroll + marginPx
+        val visibleEnd = currentScroll + trackViewportWidthPx - marginPx
+        if (playheadOffsetPx < visibleStart || playheadOffsetPx > visibleEnd) {
+            val targetScroll = (playheadOffsetPx - trackViewportWidthPx * 0.35f)
+                .roundToInt()
+                .coerceIn(0, scrollState.maxValue)
+            if (abs(targetScroll - scrollState.value) > 4) {
+                scrollState.animateScrollTo(targetScroll)
             }
         }
+    }
 
-        // 4 轨同步横向滚动区域（含顶部时间标尺与贯穿轨道播放头）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(HuangguoColors.SurfaceDark)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                .padding(8.dp),
-            verticalAlignment = Alignment.Top
+    // 4 轨同步横向滚动区域（含顶部时间标尺与贯穿轨道播放头）
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.SurfaceDark)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // 左侧固定轨头
+        Column(
+            modifier = Modifier.width(TRACK_LABEL_WIDTH),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 左侧固定轨头
+            Box(
+                modifier = Modifier
+                    .width(TRACK_LABEL_WIDTH)
+                    .height(TIME_RULER_HEIGHT)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(HuangguoColors.ObsidianBg)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = formatTimelineDurationMmSs(displayPlayheadMs),
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+            TrackHeaderCell(code = "V1", subtitle = "视频", accent = HuangguoColors.MangoGold, height = 56.dp)
+            TrackHeaderCell(code = "A1", subtitle = "配音", accent = HuangguoColors.SkyProcessing, height = 36.dp)
+            TrackHeaderCell(code = "T1", subtitle = "字幕", accent = Color(0xFFD97706), height = 32.dp)
+            TrackHeaderCell(
+                code = "FX",
+                subtitle = if (hasBgm) "效/乐" else "音效",
+                accent = Color(0xFF7C3AED),
+                height = if (hasBgm) 52.dp else 28.dp
+            )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // 右侧同步滚动多轨区
+        val totalTrackWidth = remember(blockWidths) {
+            blockWidths.fold(0.dp) { acc, w -> acc + w } +
+                BLOCK_GAP * (blockWidths.size - 1).coerceAtLeast(0)
+        }
+        val effectiveTrackWidth = totalTrackWidth.coerceAtLeast(MIN_BLOCK_WIDTH)
+        val rulerTicksMs = remember(totalDurationMs, zoomScale) {
+            buildRulerTickMarksMs(totalDurationMs, zoomScale)
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .onSizeChanged { trackViewportWidthPx = it.width }
+                .horizontalScroll(scrollState)
+        ) {
             Column(
-                modifier = Modifier.width(TRACK_LABEL_WIDTH),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // 顶部时间标尺（点击/横向拖拽均可映射毫秒并回调 onSeekToMs）
                 Box(
                     modifier = Modifier
-                        .width(TRACK_LABEL_WIDTH)
+                        .width(effectiveTrackWidth)
                         .height(TIME_RULER_HEIGHT)
                         .clip(RoundedCornerShape(5.dp))
                         .background(HuangguoColors.ObsidianBg)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(5.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = formatTimelineDurationMmSs(displayPlayheadMs),
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-                TrackHeaderCell(code = "V1", subtitle = "视频", accent = HuangguoColors.MangoGold, height = 56.dp)
-                TrackHeaderCell(code = "A1", subtitle = "配音", accent = HuangguoColors.SkyProcessing, height = 36.dp)
-                TrackHeaderCell(code = "T1", subtitle = "字幕", accent = Color(0xFFD97706), height = 32.dp)
-                TrackHeaderCell(
-                    code = "FX",
-                    subtitle = if (hasBgm) "效/乐" else "音效",
-                    accent = Color(0xFF7C3AED),
-                    height = if (hasBgm) 52.dp else 28.dp
-                )
-            }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            // 右侧同步滚动多轨区
-            val totalTrackWidth = remember(blockWidths) {
-                blockWidths.fold(0.dp) { acc, w -> acc + w } +
-                    BLOCK_GAP * (blockWidths.size - 1).coerceAtLeast(0)
-            }
-            val effectiveTrackWidth = totalTrackWidth.coerceAtLeast(MIN_BLOCK_WIDTH)
-            val rulerTicksMs = remember(totalDurationMs, zoomScale) {
-                buildRulerTickMarksMs(totalDurationMs, zoomScale)
-            }
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .onSizeChanged { trackViewportWidthPx = it.width }
-                    .horizontalScroll(scrollState)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // 顶部时间标尺（点击/横向拖拽均可映射毫秒并回调 onSeekToMs）
-                    Box(
-                        modifier = Modifier
-                            .width(effectiveTrackWidth)
-                            .height(TIME_RULER_HEIGHT)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(HuangguoColors.ObsidianBg)
-                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(5.dp))
-                            .testTag(TIMELINE_TIME_RULER_TAG)
-                            .semantics {
-                                contentDescription = "时间轴标尺"
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(5.dp))
+                        .testTag(TIMELINE_TIME_RULER_TAG)
+                        .semantics {
+                            contentDescription = "时间轴标尺"
+                        }
+                        .pointerInput(effectiveDurations, blockWidthsDp, totalDurationMs) {
+                            detectTapGestures { offset ->
+                                val tappedDp = offset.x / density.density
+                                val targetMs = mapTimelineDpToPositionMs(
+                                    offsetDp = tappedDp,
+                                    effectiveDurationsMs = effectiveDurations,
+                                    blockWidthsDp = blockWidthsDp
+                                ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+                                dragPositionMs = targetMs
+                                latestOnSeekToMs(targetMs)
                             }
-                            .pointerInput(effectiveDurations, blockWidthsDp, totalDurationMs) {
-                                detectTapGestures { offset ->
-                                    val tappedDp = offset.x / density.density
+                        }
+                        .pointerInput(effectiveDurations, blockWidthsDp, totalDurationMs) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { startOffset ->
+                                    isDraggingPlayhead = true
+                                    val startDp = startOffset.x / density.density
                                     val targetMs = mapTimelineDpToPositionMs(
-                                        offsetDp = tappedDp,
+                                        offsetDp = startDp,
                                         effectiveDurationsMs = effectiveDurations,
                                         blockWidthsDp = blockWidthsDp
                                     ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
                                     dragPositionMs = targetMs
                                     latestOnSeekToMs(targetMs)
-                                }
-                            }
-                            .pointerInput(effectiveDurations, blockWidthsDp, totalDurationMs) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { startOffset ->
-                                        isDraggingPlayhead = true
-                                        val startDp = startOffset.x / density.density
-                                        val targetMs = mapTimelineDpToPositionMs(
-                                            offsetDp = startDp,
-                                            effectiveDurationsMs = effectiveDurations,
-                                            blockWidthsDp = blockWidthsDp
-                                        ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
-                                        dragPositionMs = targetMs
-                                        latestOnSeekToMs(targetMs)
-                                    },
-                                    onDragEnd = { isDraggingPlayhead = false },
-                                    onDragCancel = { isDraggingPlayhead = false },
-                                    onHorizontalDrag = { change, _ ->
-                                        change.consume()
-                                        val dragDp = change.position.x / density.density
-                                        val targetMs = mapTimelineDpToPositionMs(
-                                            offsetDp = dragDp,
-                                            effectiveDurationsMs = effectiveDurations,
-                                            blockWidthsDp = blockWidthsDp
-                                        ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
-                                        dragPositionMs = targetMs
-                                        latestOnSeekToMs(targetMs)
-                                    }
-                                )
-                            }
-                    ) {
-                        Canvas(modifier = Modifier.matchParentSize()) {
-                            rulerTicksMs.forEach { tickMs ->
-                                val tickX = mapTimelinePositionMsToDp(
-                                    positionMs = tickMs,
-                                    effectiveDurationsMs = effectiveDurations,
-                                    blockWidthsDp = blockWidthsDp
-                                ).dp.toPx().coerceIn(1f, (size.width - 1f).coerceAtLeast(1f))
-                                drawLine(
-                                    color = HuangguoColors.TextMuted.copy(alpha = 0.65f),
-                                    start = Offset(tickX, size.height * 0.55f),
-                                    end = Offset(tickX, size.height),
-                                    strokeWidth = 1.dp.toPx()
-                                )
-                            }
-                        }
-                        rulerTicksMs.forEachIndexed { idx, tickMs ->
-                            if (idx == rulerTicksMs.lastIndex && rulerTicksMs.size > 1) return@forEachIndexed
-                            val tickDp = mapTimelinePositionMsToDp(
-                                positionMs = tickMs,
-                                effectiveDurationsMs = effectiveDurations,
-                                blockWidthsDp = blockWidthsDp
-                            )
-                            Text(
-                                text = formatTimelineDurationMmSs(tickMs),
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 8.sp,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .offset {
-                                        IntOffset(
-                                            x = (tickDp.dp.toPx().roundToInt() + 2).coerceAtLeast(2),
-                                            y = 2
-                                        )
-                                    }
-                            )
-                        }
-                    }
-
-                    // V1 视频轨
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    shots.forEachIndexed { index, shot ->
-                        val isSelected = shot.id == activeShot.id
-                        val effectiveMs = effectiveDurations[index]
-                        val (bgColor, accentColor) = statusTrackColors(shot.status)
-                        val borderColor = if (isSelected) HuangguoColors.MangoGold else accentColor.copy(alpha = 0.65f)
-                        val borderWidth = if (isSelected) 2.dp else 1.dp
-
-                        Column(
-                            modifier = Modifier
-                                .width(blockWidths[index])
-                                .height(56.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (isSelected) {
-                                        bgColor.copy(alpha = (bgColor.alpha + 0.14f).coerceAtMost(1f))
-                                    } else {
-                                        bgColor
-                                    }
-                                )
-                                .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button) { onSelectShot(shot.id) }
-                                .semantics {
-                                    contentDescription = "视频轨分镜#${shot.shotIndex}"
-                                }
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "#${shot.shotIndex}",
-                                    color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%.1fs", effectiveMs / 1000f),
-                                    color = accentColor,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = formatTransitionShortLabel(shot.transitionType),
-                                    color = HuangguoColors.TextSecondary,
-                                    fontSize = 9.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0x880A0B0F))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
-                                if (shot.id in lockedShotIds) {
-                                    Text(
-                                        text = "🔒",
-                                        fontSize = 9.sp,
-                                        maxLines = 1,
-                                        modifier = Modifier.semantics {
-                                            contentDescription = "已锁定分镜#${shot.shotIndex}"
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // A1 配音轨
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    shots.forEachIndexed { index, shot ->
-                        val hasAudio = shot.localAudioPath.isNotBlank()
-                        val isSelected = shot.id == activeShot.id
-                        Box(
-                            modifier = Modifier
-                                .width(blockWidths[index])
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (hasAudio) {
-                                        HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.24f else 0.14f)
-                                    } else {
-                                        HuangguoColors.ObsidianBg.copy(alpha = 0.55f)
-                                    }
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (hasAudio) {
-                                        HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.85f else 0.45f)
-                                    } else {
-                                        HuangguoColors.BorderSubtle.copy(alpha = 0.5f)
-                                    },
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .clickable { onSelectShot(shot.id) }
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (hasAudio) {
-                                WaveformBars(
-                                    seed = shot.id.hashCode(),
-                                    color = HuangguoColors.SkyProcessing.copy(alpha = 0.55f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(22.dp)
-                                )
-                                val offsetText = if (shot.audioOffsetMs != 0L) {
-                                    formatOffsetLabel(shot.audioOffsetMs)
-                                } else {
-                                    "配音"
-                                }
-                                Text(
-                                    text = offsetText,
-                                    color = HuangguoColors.TextPrimary,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xB30A0B0F))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
-                            } else {
-                                Text(
-                                    text = "无配音",
-                                    color = HuangguoColors.TextMuted.copy(alpha = 0.7f),
-                                    fontSize = 9.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // T1 字幕/旁白轨
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    shots.forEachIndexed { index, shot ->
-                        val narrationText = shot.narration.trim()
-                        val dialogueText = shot.dialogue.trim()
-                        val hasNarration = narrationText.isNotEmpty()
-                        val hasDialogue = dialogueText.isNotEmpty()
-                        val hasSubtitle = hasNarration || hasDialogue
-                        val isPureNarration = hasNarration && !hasDialogue
-                        val trackText = formatSubtitleTrackText(shot)
-                        Box(
-                            modifier = Modifier
-                                .width(blockWidths[index])
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    when {
-                                        isPureNarration -> HuangguoColors.InfoSoftBg
-                                        hasSubtitle -> HuangguoColors.WarningSoftBg
-                                        else -> HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
-                                    }
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = when {
-                                        isPureNarration -> HuangguoColors.SkyProcessing.copy(alpha = 0.45f)
-                                        hasSubtitle -> HuangguoColors.MangoGold.copy(alpha = 0.35f)
-                                        else -> HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
-                                    },
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .clickable { onSelectShot(shot.id) }
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = trackText,
-                                color = when {
-                                    isPureNarration -> HuangguoColors.SkyProcessing
-                                    hasSubtitle -> HuangguoColors.WarningInk
-                                    else -> HuangguoColors.TextMuted.copy(alpha = 0.65f)
-                                },
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // FX 音效 / BGM 轨
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        shots.forEachIndexed { index, shot ->
-                            val sfxLabel = formatSfxLabel(shot.sfxCue)
-                            val hasSfx = sfxLabel.isNotEmpty()
-                            Box(
-                                modifier = Modifier
-                                    .width(blockWidths[index])
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(
-                                        if (hasSfx) Color(0xFFF3E8FF) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (hasSfx) {
-                                            Color(0xFF8B5CF6).copy(alpha = 0.45f)
-                                        } else {
-                                            HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
-                                        },
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .clickable { onSelectShot(shot.id) }
-                                    .padding(horizontal = 5.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    text = if (hasSfx) sfxLabel else "—",
-                                    color = if (hasSfx) Color(0xFF6B21A8) else HuangguoColors.TextMuted.copy(alpha = 0.6f),
-                                    fontSize = 9.sp,
-                                    fontWeight = if (hasSfx) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    if (hasBgm) {
-                        Box(
-                            modifier = Modifier
-                                .width(effectiveTrackWidth)
-                                .height(20.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color(0xFFE0E7FF),
-                                            Color(0xFFEDE9FE),
-                                            Color(0xFFFEF3C7)
-                                        )
-                                    )
-                                )
-                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = "BGM 铺底音轨（贯通全集）",
-                                color = Color(0xFF3730A3),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-                }
-
-                // 贯穿全轨道的播放头竖线（非阻塞绘制层）
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val lineX = playheadOffsetDp.dp.toPx().coerceIn(1f, (size.width - 1f).coerceAtLeast(1f))
-                    val headHalfW = 5.dp.toPx()
-                    val headHeight = 7.dp.toPx()
-                    val headPath = Path().apply {
-                        moveTo(lineX - headHalfW, 0f)
-                        lineTo(lineX + headHalfW, 0f)
-                        lineTo(lineX, headHeight)
-                        close()
-                    }
-                    drawPath(path = headPath, color = HuangguoColors.CrimsonHot)
-                    drawLine(
-                        color = HuangguoColors.CrimsonHot,
-                        start = Offset(lineX, headHeight),
-                        end = Offset(lineX, size.height),
-                        strokeWidth = 2.dp.toPx()
-                    )
-                }
-
-                // 播放头顶部拖动把手热区
-                Box(
-                    modifier = Modifier
-                        .offset {
-                            val handleHalfPx = 10.dp.toPx()
-                            IntOffset(
-                                x = (playheadOffsetDp.dp.toPx() - handleHalfPx).roundToInt().coerceAtLeast(0),
-                                y = 0
-                            )
-                        }
-                        .width(20.dp)
-                        .height(TIME_RULER_HEIGHT)
-                        .testTag(TIMELINE_PLAYHEAD_HANDLE_TAG)
-                        .semantics {
-                            contentDescription = "拖动播放头"
-                        }
-                        .pointerInput(effectiveDurations, blockWidthsDp, totalDurationMs) {
-                            var dragStartDp = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    isDraggingPlayhead = true
-                                    dragStartDp = mapTimelinePositionMsToDp(
-                                        positionMs = displayPlayheadMs,
-                                        effectiveDurationsMs = effectiveDurations,
-                                        blockWidthsDp = blockWidthsDp
-                                    )
                                 },
                                 onDragEnd = { isDraggingPlayhead = false },
                                 onDragCancel = { isDraggingPlayhead = false },
-                                onHorizontalDrag = { change, dragAmount ->
+                                onHorizontalDrag = { change, _ ->
                                     change.consume()
-                                    dragStartDp = (dragStartDp + dragAmount / density.density)
-                                        .coerceIn(0f, effectiveTrackWidth.value)
+                                    val dragDp = change.position.x / density.density
                                     val targetMs = mapTimelineDpToPositionMs(
-                                        offsetDp = dragStartDp,
+                                        offsetDp = dragDp,
                                         effectiveDurationsMs = effectiveDurations,
                                         blockWidthsDp = blockWidthsDp
                                     ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
@@ -985,257 +645,650 @@ fun VisualTimelineCard(
                                 }
                             )
                         }
-                )
-            }
-        }
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        rulerTicksMs.forEach { tickMs ->
+                            val tickX = mapTimelinePositionMsToDp(
+                                positionMs = tickMs,
+                                effectiveDurationsMs = effectiveDurations,
+                                blockWidthsDp = blockWidthsDp
+                            ).dp.toPx().coerceIn(1f, (size.width - 1f).coerceAtLeast(1f))
+                            drawLine(
+                                color = HuangguoColors.TextMuted.copy(alpha = 0.65f),
+                                start = Offset(tickX, size.height * 0.55f),
+                                end = Offset(tickX, size.height),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                    }
+                    rulerTicksMs.forEachIndexed { idx, tickMs ->
+                        if (idx == rulerTicksMs.lastIndex && rulerTicksMs.size > 1) return@forEachIndexed
+                        val tickDp = mapTimelinePositionMsToDp(
+                            positionMs = tickMs,
+                            effectiveDurationsMs = effectiveDurations,
+                            blockWidthsDp = blockWidthsDp
+                        )
+                        Text(
+                            text = formatTimelineDurationMmSs(tickMs),
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 8.sp,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        x = (tickDp.dp.toPx().roundToInt() + 2).coerceAtLeast(2),
+                                        y = 2
+                                    )
+                                }
+                        )
+                    }
+                }
 
-        // 选中分镜快捷微调条（无弹窗）
-        val (safeTrimStart, safeTrimEnd) = resolveSafeTrimRangeMs(activeShot)
-        val rawMs = rawShotDurationMs(activeShot)
-        val isActiveShotLocked = activeShot.id in lockedShotIds
-        val isLipSyncLocked = isLipSyncAudioOffsetLocked(activeShot)
-        val canTrimStartMinus = safeTrimStart > 0L
-        val canTrimStartPlus = safeTrimStart + MIN_EFFECTIVE_SHOT_MS < safeTrimEnd
-        val canTrimEndMinus = safeTrimEnd - MIN_EFFECTIVE_SHOT_MS > safeTrimStart
-        val canTrimEndPlus = safeTrimEnd < rawMs
-        val canMovePrev = activeIndex > 0 && !isActiveShotLocked
-        val canMoveNext = activeIndex < shots.lastIndex && !isActiveShotLocked
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(HuangguoColors.SurfaceElevated)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+                // V1 视频轨
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "精剪镜 #${activeShot.shotIndex} · 裁剪 ${
-                        String.format(Locale.US, "%.1fs~%.1fs", safeTrimStart / 1000f, safeTrimEnd / 1000f)
-                    }",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (isLipSyncLocked) {
-                    Text(
-                        text = LIPSYNC_LOCK_HINT_TEXT,
-                        color = HuangguoColors.EmeraldDone,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                shots.forEachIndexed { index, shot ->
+                    val isSelected = shot.id == activeShot.id
+                    val effectiveMs = effectiveDurations[index]
+                    val (bgColor, accentColor) = statusTrackColors(shot.status)
+                    val borderColor = if (isSelected) HuangguoColors.MangoGold else accentColor.copy(alpha = 0.65f)
+                    val borderWidth = if (isSelected) 2.dp else 1.dp
+
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(HuangguoColors.SuccessSoftBg)
-                            .border(1.dp, HuangguoColors.EmeraldDone.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag(TIMELINE_LIPSYNC_LOCK_BADGE_TAG)
-                    )
-                } else {
-                    Text(
-                        text = "音画 ${formatOffsetLabel(activeShot.audioOffsetMs)}",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                            .width(blockWidths[index])
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isSelected) {
+                                    bgColor.copy(alpha = (bgColor.alpha + 0.14f).coerceAtMost(1f))
+                                } else {
+                                    bgColor
+                                }
+                            )
+                            .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { onSelectShot(shot.id) }
+                            .semantics {
+                                contentDescription = "视频轨分镜#${shot.shotIndex}"
+                            }
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "#${shot.shotIndex}",
+                                color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1fs", effectiveMs / 1000f),
+                                color = accentColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = formatTransitionShortLabel(shot.transitionType),
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0x880A0B0F))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                            if (shot.id in lockedShotIds) {
+                                Text(
+                                    text = "🔒",
+                                    fontSize = 9.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "已锁定分镜#${shot.shotIndex}"
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            val activeNarration = activeShot.narration.trim()
-            val activeDialogue = activeShot.dialogue.trim()
-            val voiceStatusLabel = formatVoiceTrackStatusBadge(activeShot)
-            val (voiceBadgeBg, voiceBadgeColor) = when {
-                activeNarration.isNotEmpty() && activeDialogue.isNotEmpty() ->
-                    HuangguoColors.AccentSoftBg to HuangguoColors.MangoGold
-                activeNarration.isNotEmpty() ->
-                    HuangguoColors.InfoSoftBg to HuangguoColors.SkyProcessing
-                activeDialogue.isNotEmpty() ->
-                    HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk
-                else ->
-                    HuangguoColors.SurfaceDark to HuangguoColors.TextMuted
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(HuangguoColors.SurfaceDark)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            // A1 配音轨
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = voiceStatusLabel,
-                        color = voiceBadgeColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
+                shots.forEachIndexed { index, shot ->
+                    val hasAudio = shot.localAudioPath.isNotBlank()
+                    val isSelected = shot.id == activeShot.id
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(voiceBadgeBg)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                    if (activeNarration.isEmpty() && activeDialogue.isEmpty()) {
+                            .width(blockWidths[index])
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (hasAudio) {
+                                    HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.24f else 0.14f)
+                                } else {
+                                    HuangguoColors.ObsidianBg.copy(alpha = 0.55f)
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (hasAudio) {
+                                    HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.85f else 0.45f)
+                                } else {
+                                    HuangguoColors.BorderSubtle.copy(alpha = 0.5f)
+                                },
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .clickable { onSelectShot(shot.id) }
+                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (hasAudio) {
+                            WaveformBars(
+                                seed = shot.id.hashCode(),
+                                color = HuangguoColors.SkyProcessing.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp)
+                            )
+                            val offsetText = if (shot.audioOffsetMs != 0L) {
+                                formatOffsetLabel(shot.audioOffsetMs)
+                            } else {
+                                "配音"
+                            }
+                            Text(
+                                text = offsetText,
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xB30A0B0F))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "无配音",
+                                color = HuangguoColors.TextMuted.copy(alpha = 0.7f),
+                                fontSize = 9.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // T1 字幕/旁白轨
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shots.forEachIndexed { index, shot ->
+                    val narrationText = shot.narration.trim()
+                    val dialogueText = shot.dialogue.trim()
+                    val hasNarration = narrationText.isNotEmpty()
+                    val hasDialogue = dialogueText.isNotEmpty()
+                    val hasSubtitle = hasNarration || hasDialogue
+                    val isPureNarration = hasNarration && !hasDialogue
+                    val trackText = formatSubtitleTrackText(shot)
+                    Box(
+                        modifier = Modifier
+                            .width(blockWidths[index])
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                when {
+                                    isPureNarration -> HuangguoColors.InfoSoftBg
+                                    hasSubtitle -> HuangguoColors.WarningSoftBg
+                                    else -> HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = when {
+                                    isPureNarration -> HuangguoColors.SkyProcessing.copy(alpha = 0.45f)
+                                    hasSubtitle -> HuangguoColors.MangoGold.copy(alpha = 0.35f)
+                                    else -> HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+                                },
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .clickable { onSelectShot(shot.id) }
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
                         Text(
-                            text = "当前分镜为纯画面镜，无旁白或对白字幕",
-                            color = HuangguoColors.TextMuted,
+                            text = trackText,
+                            color = when {
+                                isPureNarration -> HuangguoColors.SkyProcessing
+                                hasSubtitle -> HuangguoColors.WarningInk
+                                else -> HuangguoColors.TextMuted.copy(alpha = 0.65f)
+                            },
                             fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                if (activeNarration.isNotEmpty()) {
-                    Text(
-                        text = "旁白：$activeNarration",
-                        color = HuangguoColors.SkyProcessing,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (activeDialogue.isNotEmpty()) {
-                    Text(
-                        text = "对白：$activeDialogue",
-                        color = HuangguoColors.WarningInk,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
-            if (isActiveShotLocked) {
+            // FX 音效 / BGM 轨
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val sfxLabel = formatSfxLabel(shot.sfxCue)
+                        val hasSfx = sfxLabel.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .width(blockWidths[index])
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (hasSfx) Color(0xFFF3E8FF) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasSfx) {
+                                        Color(0xFF8B5CF6).copy(alpha = 0.45f)
+                                    } else {
+                                        HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectShot(shot.id) }
+                                .padding(horizontal = 5.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = if (hasSfx) sfxLabel else "—",
+                                color = if (hasSfx) Color(0xFF6B21A8) else HuangguoColors.TextMuted.copy(alpha = 0.6f),
+                                fontSize = 9.sp,
+                                fontWeight = if (hasSfx) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (hasBgm) {
+                    Box(
+                        modifier = Modifier
+                            .width(effectiveTrackWidth)
+                            .height(20.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color(0xFFE0E7FF),
+                                        Color(0xFFEDE9FE),
+                                        Color(0xFFFEF3C7)
+                                    )
+                                )
+                            )
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = "BGM 铺底音轨（贯通全集）",
+                            color = Color(0xFF3730A3),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            }
+
+            // 贯穿全轨道的播放头竖线（非阻塞绘制层）
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val lineX = playheadOffsetDp.dp.toPx().coerceIn(1f, (size.width - 1f).coerceAtLeast(1f))
+                val headHalfW = 5.dp.toPx()
+                val headHeight = 7.dp.toPx()
+                val headPath = Path().apply {
+                    moveTo(lineX - headHalfW, 0f)
+                    lineTo(lineX + headHalfW, 0f)
+                    lineTo(lineX, headHeight)
+                    close()
+                }
+                drawPath(path = headPath, color = HuangguoColors.CrimsonHot)
+                drawLine(
+                    color = HuangguoColors.CrimsonHot,
+                    start = Offset(lineX, headHeight),
+                    end = Offset(lineX, size.height),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+
+            // 播放头顶部拖动把手热区
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val handleHalfPx = 10.dp.toPx()
+                        IntOffset(
+                            x = (playheadOffsetDp.dp.toPx() - handleHalfPx).roundToInt().coerceAtLeast(0),
+                            y = 0
+                        )
+                    }
+                    .width(20.dp)
+                    .height(TIME_RULER_HEIGHT)
+                    .testTag(TIMELINE_PLAYHEAD_HANDLE_TAG)
+                    .semantics {
+                        contentDescription = "拖动播放头"
+                    }
+                    .pointerInput(effectiveDurations, blockWidthsDp, totalDurationMs) {
+                        var dragStartDp = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                isDraggingPlayhead = true
+                                dragStartDp = mapTimelinePositionMsToDp(
+                                    positionMs = displayPlayheadMs,
+                                    effectiveDurationsMs = effectiveDurations,
+                                    blockWidthsDp = blockWidthsDp
+                                )
+                            },
+                            onDragEnd = { isDraggingPlayhead = false },
+                            onDragCancel = { isDraggingPlayhead = false },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragStartDp = (dragStartDp + dragAmount / density.density)
+                                    .coerceIn(0f, effectiveTrackWidth.value)
+                                val targetMs = mapTimelineDpToPositionMs(
+                                    offsetDp = dragStartDp,
+                                    effectiveDurationsMs = effectiveDurations,
+                                    blockWidthsDp = blockWidthsDp
+                                ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+                                dragPositionMs = targetMs
+                                latestOnSeekToMs(targetMs)
+                            }
+                        )
+                    }
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun VisualTimelineActiveShotPanel(
+    activeShot: StoryboardShot,
+    activeIndex: Int,
+    shotsLastIndex: Int,
+    lockedShotIds: Set<String>,
+    onUpdateTrimAndOffset: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
+    onMoveShot: (fromIndex: Int, toIndex: Int) -> Unit
+) {
+    // 选中分镜快捷微调条（无弹窗）
+    val (safeTrimStart, safeTrimEnd) = resolveSafeTrimRangeMs(activeShot)
+    val rawMs = rawShotDurationMs(activeShot)
+    val isActiveShotLocked = activeShot.id in lockedShotIds
+    val isLipSyncLocked = isLipSyncAudioOffsetLocked(activeShot)
+    val canTrimStartMinus = safeTrimStart > 0L
+    val canTrimStartPlus = safeTrimStart + MIN_EFFECTIVE_SHOT_MS < safeTrimEnd
+    val canTrimEndMinus = safeTrimEnd - MIN_EFFECTIVE_SHOT_MS > safeTrimStart
+    val canTrimEndPlus = safeTrimEnd < rawMs
+    val canMovePrev = activeIndex > 0 && !isActiveShotLocked
+    val canMoveNext = activeIndex < shotsLastIndex && !isActiveShotLocked
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.SurfaceElevated)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "精剪镜 #${activeShot.shotIndex} · 裁剪 ${
+                    String.format(Locale.US, "%.1fs~%.1fs", safeTrimStart / 1000f, safeTrimEnd / 1000f)
+                }",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (isLipSyncLocked) {
                 Text(
-                    text = "🔒 当前分镜已锁定，前移/后移已禁用",
-                    color = HuangguoColors.MangoAmber,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = LIPSYNC_LOCK_HINT_TEXT,
+                    color = HuangguoColors.EmeraldDone,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(HuangguoColors.WarningSoftBg)
-                        .border(1.dp, HuangguoColors.MangoAmber.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(HuangguoColors.SuccessSoftBg)
+                        .border(1.dp, HuangguoColors.EmeraldDone.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag(TIMELINE_LIPSYNC_LOCK_BADGE_TAG)
+                )
+            } else {
+                Text(
+                    text = "音画 ${formatOffsetLabel(activeShot.audioOffsetMs)}",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
+        }
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        val activeNarration = activeShot.narration.trim()
+        val activeDialogue = activeShot.dialogue.trim()
+        val voiceStatusLabel = formatVoiceTrackStatusBadge(activeShot)
+        val (voiceBadgeBg, voiceBadgeColor) = when {
+            activeNarration.isNotEmpty() && activeDialogue.isNotEmpty() ->
+                HuangguoColors.AccentSoftBg to HuangguoColors.MangoGold
+            activeNarration.isNotEmpty() ->
+                HuangguoColors.InfoSoftBg to HuangguoColors.SkyProcessing
+            activeDialogue.isNotEmpty() ->
+                HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk
+            else ->
+                HuangguoColors.SurfaceDark to HuangguoColors.TextMuted
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(HuangguoColors.SurfaceDark)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TimelineActionChip(
-                    label = "入点-0.5s",
-                    enabled = canTrimStartMinus,
-                    accent = HuangguoColors.MangoGold,
-                    onClick = {
-                        val maxStart = (safeTrimEnd - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L)
-                        val nextStart = (safeTrimStart - TRIM_STEP_MS)
-                            .coerceAtLeast(0L)
-                            .coerceAtMost(maxStart)
-                        val nextEnd = if (activeShot.trimEndMs > 0L) safeTrimEnd else 0L
-                        onUpdateTrimAndOffset(activeShot.id, nextStart, nextEnd, activeShot.audioOffsetMs)
-                    }
+                Text(
+                    text = voiceStatusLabel,
+                    color = voiceBadgeColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(voiceBadgeBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
-                TimelineActionChip(
-                    label = "入点+0.5s",
-                    enabled = canTrimStartPlus,
-                    accent = HuangguoColors.MangoGold,
-                    onClick = {
-                        val maxStart = (safeTrimEnd - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L)
-                        val nextStart = (safeTrimStart + TRIM_STEP_MS).coerceIn(0L, maxStart)
-                        val nextEnd = if (activeShot.trimEndMs > 0L) safeTrimEnd else 0L
-                        onUpdateTrimAndOffset(activeShot.id, nextStart, nextEnd, activeShot.audioOffsetMs)
-                    }
-                )
-                TimelineActionChip(
-                    label = "重置裁剪",
-                    enabled = activeShot.trimStartMs > 0L || activeShot.trimEndMs > 0L,
-                    accent = HuangguoColors.TextSecondary,
-                    onClick = {
-                        onUpdateTrimAndOffset(activeShot.id, 0L, 0L, activeShot.audioOffsetMs)
-                    }
-                )
-                TimelineActionChip(
-                    label = "出点-0.5s",
-                    enabled = canTrimEndMinus,
-                    accent = HuangguoColors.MangoGold,
-                    onClick = {
-                        val minEnd = (safeTrimStart + MIN_EFFECTIVE_SHOT_MS).coerceAtMost(rawMs)
-                        val nextEnd = (safeTrimEnd - TRIM_STEP_MS)
-                            .coerceAtLeast(0L)
-                            .coerceIn(minEnd, rawMs)
-                        onUpdateTrimAndOffset(activeShot.id, safeTrimStart, nextEnd, activeShot.audioOffsetMs)
-                    }
-                )
-                TimelineActionChip(
-                    label = "出点+0.5s",
-                    enabled = canTrimEndPlus,
-                    accent = HuangguoColors.MangoGold,
-                    onClick = {
-                        val minEnd = (safeTrimStart + MIN_EFFECTIVE_SHOT_MS).coerceAtMost(rawMs)
-                        val candidateEnd = (safeTrimEnd + TRIM_STEP_MS)
-                            .coerceAtLeast(0L)
-                            .coerceIn(minEnd, rawMs)
-                        val nextEnd = if (candidateEnd >= rawMs) 0L else candidateEnd
-                        onUpdateTrimAndOffset(activeShot.id, safeTrimStart, nextEnd, activeShot.audioOffsetMs)
-                    }
-                )
-                TimelineActionChip(
-                    label = "音画-0.2s",
-                    enabled = !isLipSyncLocked && activeShot.audioOffsetMs > MIN_AUDIO_OFFSET_MS,
-                    accent = HuangguoColors.SkyProcessing,
-                    onClick = {
-                        if (!isLipSyncLocked) {
-                            val nextOffset = (activeShot.audioOffsetMs - AUDIO_OFFSET_STEP_MS)
-                                .coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
-                            onUpdateTrimAndOffset(activeShot.id, activeShot.trimStartMs, activeShot.trimEndMs, nextOffset)
-                        }
-                    }
-                )
-                TimelineActionChip(
-                    label = "音画+0.2s",
-                    enabled = !isLipSyncLocked && activeShot.audioOffsetMs < MAX_AUDIO_OFFSET_MS,
-                    accent = HuangguoColors.SkyProcessing,
-                    onClick = {
-                        if (!isLipSyncLocked) {
-                            val nextOffset = (activeShot.audioOffsetMs + AUDIO_OFFSET_STEP_MS)
-                                .coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
-                            onUpdateTrimAndOffset(activeShot.id, activeShot.trimStartMs, activeShot.trimEndMs, nextOffset)
-                        }
-                    }
-                )
-                TimelineActionChip(
-                    label = "前移",
-                    enabled = canMovePrev,
-                    accent = HuangguoColors.EmeraldDone,
-                    onClick = {
-                        if (!isActiveShotLocked && activeIndex > 0) {
-                            onMoveShot(activeIndex, activeIndex - 1)
-                        }
-                    }
-                )
-                TimelineActionChip(
-                    label = "后移",
-                    enabled = canMoveNext,
-                    accent = HuangguoColors.EmeraldDone,
-                    onClick = {
-                        if (!isActiveShotLocked && activeIndex < shots.lastIndex) {
-                            onMoveShot(activeIndex, activeIndex + 1)
-                        }
-                    }
+                if (activeNarration.isEmpty() && activeDialogue.isEmpty()) {
+                    Text(
+                        text = "当前分镜为纯画面镜，无旁白或对白字幕",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (activeNarration.isNotEmpty()) {
+                Text(
+                    text = "旁白：$activeNarration",
+                    color = HuangguoColors.SkyProcessing,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            if (activeDialogue.isNotEmpty()) {
+                Text(
+                    text = "对白：$activeDialogue",
+                    color = HuangguoColors.WarningInk,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (isActiveShotLocked) {
+            Text(
+                text = "🔒 当前分镜已锁定，前移/后移已禁用",
+                color = HuangguoColors.MangoAmber,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(HuangguoColors.WarningSoftBg)
+                    .border(1.dp, HuangguoColors.MangoAmber.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TimelineActionChip(
+                label = "入点-0.5s",
+                enabled = canTrimStartMinus,
+                accent = HuangguoColors.MangoGold,
+                onClick = {
+                    val maxStart = (safeTrimEnd - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L)
+                    val nextStart = (safeTrimStart - TRIM_STEP_MS)
+                        .coerceAtLeast(0L)
+                        .coerceAtMost(maxStart)
+                    val nextEnd = if (activeShot.trimEndMs > 0L) safeTrimEnd else 0L
+                    onUpdateTrimAndOffset(activeShot.id, nextStart, nextEnd, activeShot.audioOffsetMs)
+                }
+            )
+            TimelineActionChip(
+                label = "入点+0.5s",
+                enabled = canTrimStartPlus,
+                accent = HuangguoColors.MangoGold,
+                onClick = {
+                    val maxStart = (safeTrimEnd - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L)
+                    val nextStart = (safeTrimStart + TRIM_STEP_MS).coerceIn(0L, maxStart)
+                    val nextEnd = if (activeShot.trimEndMs > 0L) safeTrimEnd else 0L
+                    onUpdateTrimAndOffset(activeShot.id, nextStart, nextEnd, activeShot.audioOffsetMs)
+                }
+            )
+            TimelineActionChip(
+                label = "重置裁剪",
+                enabled = activeShot.trimStartMs > 0L || activeShot.trimEndMs > 0L,
+                accent = HuangguoColors.TextSecondary,
+                onClick = {
+                    onUpdateTrimAndOffset(activeShot.id, 0L, 0L, activeShot.audioOffsetMs)
+                }
+            )
+            TimelineActionChip(
+                label = "出点-0.5s",
+                enabled = canTrimEndMinus,
+                accent = HuangguoColors.MangoGold,
+                onClick = {
+                    val minEnd = (safeTrimStart + MIN_EFFECTIVE_SHOT_MS).coerceAtMost(rawMs)
+                    val nextEnd = (safeTrimEnd - TRIM_STEP_MS)
+                        .coerceAtLeast(0L)
+                        .coerceIn(minEnd, rawMs)
+                    onUpdateTrimAndOffset(activeShot.id, safeTrimStart, nextEnd, activeShot.audioOffsetMs)
+                }
+            )
+            TimelineActionChip(
+                label = "出点+0.5s",
+                enabled = canTrimEndPlus,
+                accent = HuangguoColors.MangoGold,
+                onClick = {
+                    val minEnd = (safeTrimStart + MIN_EFFECTIVE_SHOT_MS).coerceAtMost(rawMs)
+                    val candidateEnd = (safeTrimEnd + TRIM_STEP_MS)
+                        .coerceAtLeast(0L)
+                        .coerceIn(minEnd, rawMs)
+                    val nextEnd = if (candidateEnd >= rawMs) 0L else candidateEnd
+                    onUpdateTrimAndOffset(activeShot.id, safeTrimStart, nextEnd, activeShot.audioOffsetMs)
+                }
+            )
+            TimelineActionChip(
+                label = "音画-0.2s",
+                enabled = !isLipSyncLocked && activeShot.audioOffsetMs > MIN_AUDIO_OFFSET_MS,
+                accent = HuangguoColors.SkyProcessing,
+                onClick = {
+                    if (!isLipSyncLocked) {
+                        val nextOffset = (activeShot.audioOffsetMs - AUDIO_OFFSET_STEP_MS)
+                            .coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+                        onUpdateTrimAndOffset(activeShot.id, activeShot.trimStartMs, activeShot.trimEndMs, nextOffset)
+                    }
+                }
+            )
+            TimelineActionChip(
+                label = "音画+0.2s",
+                enabled = !isLipSyncLocked && activeShot.audioOffsetMs < MAX_AUDIO_OFFSET_MS,
+                accent = HuangguoColors.SkyProcessing,
+                onClick = {
+                    if (!isLipSyncLocked) {
+                        val nextOffset = (activeShot.audioOffsetMs + AUDIO_OFFSET_STEP_MS)
+                            .coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+                        onUpdateTrimAndOffset(activeShot.id, activeShot.trimStartMs, activeShot.trimEndMs, nextOffset)
+                    }
+                }
+            )
+            TimelineActionChip(
+                label = "前移",
+                enabled = canMovePrev,
+                accent = HuangguoColors.EmeraldDone,
+                onClick = {
+                    if (!isActiveShotLocked && activeIndex > 0) {
+                        onMoveShot(activeIndex, activeIndex - 1)
+                    }
+                }
+            )
+            TimelineActionChip(
+                label = "后移",
+                enabled = canMoveNext,
+                accent = HuangguoColors.EmeraldDone,
+                onClick = {
+                    if (!isActiveShotLocked && activeIndex < shotsLastIndex) {
+                        onMoveShot(activeIndex, activeIndex + 1)
+                    }
+                }
+            )
         }
     }
 }
