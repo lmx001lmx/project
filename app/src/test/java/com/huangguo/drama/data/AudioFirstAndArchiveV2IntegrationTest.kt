@@ -220,9 +220,9 @@ class AudioFirstAndArchiveV2IntegrationTest {
         // 5. Cost ledger lines (1 for this project, 1 for another project)
         val ledgerFile = File(testRootDir, "actual_cost_ledger.jsonl")
         val ownLedgerLine =
-            """{"timestampMs":1700000002000,"shotId":"${shot1.id}","episodeId":"${ep1.id}","projectId":"${project.id}","providerId":"seedance","category":"video","amountCny":3.6,"detail":"seedance 5s"}"""
+            """{"id":"ledger_1","timestamp":1700000002000,"shotId":"${shot1.id}","providerId":"seedance","providerName":"即梦 Seedance","modelName":"seedance-1.0","action":"submit","durationSeconds":5,"amountCny":3.6}"""
         val otherLedgerLine =
-            """{"timestampMs":1700000003000,"shotId":"other_shot_1","episodeId":"other_ep_1","projectId":"other_proj_1","providerId":"kling","category":"video","amountCny":9.9,"detail":"other"}"""
+            """{"id":"ledger_2","timestamp":1700000003000,"shotId":"other_shot_1","providerId":"kling","providerName":"可灵 Kling","modelName":"kling-v2","action":"submit","durationSeconds":5,"amountCny":9.9}"""
         ledgerFile.writeText("$ownLedgerLine\n$otherLedgerLine\n", Charsets.UTF_8)
 
         // 6. Last active episode ID
@@ -324,7 +324,8 @@ class AudioFirstAndArchiveV2IntegrationTest {
             title = "",
             audioFile = null,
             subtitleText = srtText,
-            subtitleFormat = "srt"
+            subtitleFormat = "srt",
+            targetShotMs = 3_500L
         )
         assertTrue("SRT import failed: ${srtResult.exceptionOrNull()}", srtResult.isSuccess)
         val srtEpisode = srtResult.getOrThrow()
