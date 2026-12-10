@@ -1,6 +1,8 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -47,6 +49,7 @@ data class PreflightCheckItem(
 )
 
 typealias PreflightItem = PreflightCheckItem
+typealias PreflightIssue = PreflightCheckItem
 
 data class PreflightReport(
     val overallScore: Int,
@@ -80,7 +83,9 @@ class ProductionPreflightChecker(
         imageHostConfig: ImageHostConfig,
         llmConfig: LlmModelConfig,
         probeRemote: Boolean = true,
-        project: DramaProject? = null
+        project: DramaProject? = null,
+        episodes: List<EpisodeEntity> = emptyList(),
+        continuityWarnings: List<Pair<String, String>> = emptyList()
     ): PreflightReport {
         val llmItem = checkLlmStage(llmConfig, probeRemote)
         val imageItem = checkImageStage(imageConfig, probeRemote)
@@ -102,7 +107,12 @@ class ProductionPreflightChecker(
         } else {
             emptyList()
         }
-        val items = baseItems + longFormItems
+        val continuityItems = if (continuityWarnings.isNotEmpty()) {
+            checkContinuityReadiness(episodes = episodes, continuityWarnings = continuityWarnings)
+        } else {
+            emptyList()
+        }
+        val items = baseItems + longFormItems + continuityItems
 
         val overallScore = computeOverallScore(
             llmItem = llmItem,
@@ -246,6 +256,76 @@ class ProductionPreflightChecker(
         }
 
         return listOf(aspectItem, narratorItem, storyBibleItem, faithfulLlmItem)
+    }
+
+    /**
+     * 跨集服化道/角色/道具状态连续性预警检查：
+     * 在存在跨集状态冲突时输出清晰可定位的 WARN 项；无冲突时返回空列表，零侵入。
+     */
+    fun checkContinuityReadiness(
+        episodes: List<EpisodeEntity>,
+        continuityWarnings: List<Pair<String, String>>
+    ): List<PreflightIssue> {
+        val episodeLabelsById = episodes.associate { ep ->
+            val safeTitle = ep.title.trim().ifBlank { "第${ep.episodeNumber}集" }
+            ep.id.trim() to "第${ep.episodeNumber}集《$safeTitle》"
+        }
+        return buildContinuityPreflightIssues(
+            episodeLabelsById = episodeLabelsById,
+            continuityWarnings = continuityWarnings
+        )
+    }
+
+    /**
+     * 领域模型 Episode 列表重载版本，便于上层直接传入领域剧集对象。
+     */
+    @JvmName("checkContinuityReadinessDomain")
+    fun checkContinuityReadiness(
+        episodes: List<Episode>,
+        continuityWarnings: List<Pair<String, String>>
+    ): List<PreflightIssue> {
+        val episodeLabelsById = episodes.associate { ep ->
+            val safeTitle = ep.title.trim().ifBlank { "第${ep.episodeNumber}集" }
+            ep.id.trim() to "第${ep.episodeNumber}集《$safeTitle》"
+        }
+        return buildContinuityPreflightIssues(
+            episodeLabelsById = episodeLabelsById,
+            continuityWarnings = continuityWarnings
+        )
+    }
+
+    private fun buildContinuityPreflightIssues(
+        episodeLabelsById: Map<String, String>,
+        continuityWarnings: List<Pair<String, String>>
+    ): List<PreflightIssue> {
+        if (continuityWarnings.isEmpty()) return emptyList()
+        return continuityWarnings.mapNotNull { (rawTarget, rawDetail) ->
+            val target = rawTarget.trim()
+            val detail = rawDetail.trim()
+            if (target.isEmpty() && detail.isEmpty()) return@mapNotNull null
+
+            val resolvedEpisodeLabel = episodeLabelsById[target]
+            val providerName = when {
+                resolvedEpisodeLabel != null -> resolvedEpisodeLabel
+                target.isNotEmpty() -> target
+                else -> "跨集状态连续性"
+            }
+            val formattedDetail = when {
+                resolvedEpisodeLabel != null && detail.isNotEmpty() ->
+                    "[$resolvedEpisodeLabel] $detail"
+                target.isNotEmpty() && detail.isNotEmpty() ->
+                    "[$target] $detail"
+                detail.isNotEmpty() -> detail
+                else -> "检测到 [$providerName] 存在跨集状态连续性冲突"
+            }
+            PreflightCheckItem(
+                stage = STAGE_CONTINUITY,
+                providerName = providerName,
+                status = PreflightStatus.WARN,
+                detail = formattedDetail,
+                actionHint = "请在「连续性账本」核对跨集服化道、伤势或道具状态，或在镜头 Prompt 中补充连续性约束指令"
+            )
+        }
     }
 
     private suspend fun checkLlmStage(
@@ -807,6 +887,7 @@ class ProductionPreflightChecker(
         const val STAGE_LONGFORM_NARRATOR = "旁白音色配置"
         const val STAGE_LONGFORM_STORY_BIBLE = "全书设定圣经"
         const val STAGE_LONGFORM_FAITHFUL_LLM = "忠实拆章编剧"
+        const val STAGE_CONTINUITY = "跨集连续性预警"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

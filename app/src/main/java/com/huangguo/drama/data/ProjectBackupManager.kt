@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -50,7 +51,10 @@ data class SidecarExportBundle(
     val costLedgerLines: List<String> = emptyList(),
     val lastActiveEpisodeId: String? = null,
     val reviewNotesJson: String? = null,
-    val characterTurnaroundFiles: Map<String, File> = emptyMap()
+    val characterTurnaroundFiles: Map<String, File> = emptyMap(),
+    val continuityStateJson: String? = null,
+    val promptPresetsJson: String? = null,
+    val bilingualSubtitlesJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -60,7 +64,10 @@ data class SidecarExportBundle(
             costLedgerLines.isEmpty() &&
             lastActiveEpisodeId.isNullOrBlank() &&
             reviewNotesJson.isNullOrBlank() &&
-            characterTurnaroundFiles.isEmpty()
+            characterTurnaroundFiles.isEmpty() &&
+            continuityStateJson.isNullOrBlank() &&
+            promptPresetsJson.isNullOrBlank() &&
+            bilingualSubtitlesJson.isNullOrBlank()
 }
 
 /**
@@ -79,7 +86,11 @@ data class SidecarRestorePayload(
     val costLedgerLines: List<String> = emptyList(),
     val lastActiveEpisodeId: String? = null,
     val reviewNotesJson: String? = null,
-    val characterTurnaroundFiles: Map<String, File> = emptyMap()
+    val characterTurnaroundFiles: Map<String, File> = emptyMap(),
+    val continuityStateJson: String? = null,
+    val continuityStateFile: File? = null,
+    val promptPresetsJson: String? = null,
+    val bilingualSubtitlesJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -91,7 +102,11 @@ data class SidecarRestorePayload(
             costLedgerLines.isEmpty() &&
             lastActiveEpisodeId.isNullOrBlank() &&
             reviewNotesJson.isNullOrBlank() &&
-            characterTurnaroundFiles.isEmpty()
+            characterTurnaroundFiles.isEmpty() &&
+            continuityStateJson.isNullOrBlank() &&
+            continuityStateFile == null &&
+            promptPresetsJson.isNullOrBlank() &&
+            bilingualSubtitlesJson.isNullOrBlank()
 }
 
 @Serializable
@@ -108,7 +123,10 @@ data class PortableArchiveSidecarManifest(
     val costLedgerEntryPath: String? = null,
     val lastActiveEpisodeId: String? = null,
     val reviewNotesEntry: String = "",
-    val characterTurnaroundEntries: Map<String, String> = emptyMap()
+    val characterTurnaroundEntries: Map<String, String> = emptyMap(),
+    val continuityStateEntryPath: String? = null,
+    val promptPresetsEntryPath: String? = null,
+    val bilingualSubtitlesEntryPath: String? = null
 )
 
 @Serializable
@@ -155,6 +173,9 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_TAKES_PREFIX = "sidecar/shot_takes/"
     private const val ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY = "sidecar/review_notes.json"
     private const val ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX = "sidecar/character_turnarounds/"
+    private const val ARCHIVE_SIDECAR_CONTINUITY_PREFIX = "sidecar/continuity_"
+    private const val ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY = "sidecar/prompt_presets.json"
+    private const val ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY = "sidecar/bilingual_subtitles.json"
 
     private val backupJson = Json {
         prettyPrint = true
@@ -399,6 +420,9 @@ object ProjectBackupManager {
         var packedLastActiveEpisodeId: String? = null
         var reviewNotesEntry = ""
         val packedCharacterTurnaroundEntries = LinkedHashMap<String, String>()
+        var continuityStateEntryPath: String? = null
+        var promptPresetsEntryPath: String? = null
+        var bilingualSubtitlesEntryPath: String? = null
 
         if (sidecar != null && !sidecar.isEmpty()) {
             // 1. Glossary JSON + intro/outro video assets
@@ -500,6 +524,29 @@ object ProjectBackupManager {
                 packedCharacterTurnaroundEntries[cleanCharacterId] = entryPath
                 turnaroundIdx++
             }
+
+            // 9. Cross-episode continuity state JSON (continuity_<projectId>.json)
+            val rawContinuity = sidecar.continuityStateJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawContinuity != null) {
+                val safeProjectSegment = sanitizeFileSegment(project.id).ifBlank { "project" }
+                val entryPath = "${ARCHIVE_SIDECAR_CONTINUITY_PREFIX}${safeProjectSegment}.json"
+                continuityStateEntryPath = entryPath
+                sidecarTextEntriesToPack[entryPath] = rawContinuity
+            }
+
+            // 10. Custom prompt presets JSON (prompt_presets.json)
+            val rawPromptPresets = sidecar.promptPresetsJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawPromptPresets != null) {
+                promptPresetsEntryPath = ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY] = rawPromptPresets
+            }
+
+            // 11. Bilingual subtitles cache JSON (bilingual_subtitles.json)
+            val rawBilingualSubtitles = sidecar.bilingualSubtitlesJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawBilingualSubtitles != null) {
+                bilingualSubtitlesEntryPath = ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY] = rawBilingualSubtitles
+            }
         }
 
         val sidecarManifest = PortableArchiveSidecarManifest(
@@ -515,7 +562,10 @@ object ProjectBackupManager {
             costLedgerEntryPath = costLedgerEntryPath,
             lastActiveEpisodeId = packedLastActiveEpisodeId,
             reviewNotesEntry = reviewNotesEntry,
-            characterTurnaroundEntries = packedCharacterTurnaroundEntries
+            characterTurnaroundEntries = packedCharacterTurnaroundEntries,
+            continuityStateEntryPath = continuityStateEntryPath,
+            promptPresetsEntryPath = promptPresetsEntryPath,
+            bilingualSubtitlesEntryPath = bilingualSubtitlesEntryPath
         )
 
         val normalizedProject = project.copy(
@@ -648,7 +698,11 @@ object ProjectBackupManager {
                         }
                         normalizedName == ARCHIVE_SIDECAR_GLOSSARY_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_COST_LEDGER_ENTRY ||
-                            normalizedName == ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY -> {
+                            normalizedName == ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY ||
+                            (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
+                                normalizedName.endsWith(".json")) -> {
                             extractedSidecarTexts[normalizedName] = zis.readBytes().toString(Charsets.UTF_8)
                         }
                         normalizedName.startsWith(ARCHIVE_ASSETS_PREFIX) -> {
@@ -871,6 +925,63 @@ object ProjectBackupManager {
                 restoredCharacterTurnaroundFiles[newCharacterId] = file
             }
 
+            val continuityEntryPath = parsedSidecarManifest.continuityStateEntryPath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.takeIf { it.isNotEmpty() }
+            val rawContinuityText = continuityEntryPath?.let { entryKey ->
+                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
+                extractedSidecarTexts[entryKey]
+                    ?: resolveExtractedSidecarFile(entryKey)?.readText(Charsets.UTF_8)
+            }
+            val restoredContinuityJson = rawContinuityText?.let { rawText ->
+                remapContinuityStateJson(
+                    rawContinuityJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId,
+                    characterIdMap = remapResult.characterIdMap,
+                    episodeIdMap = remapResult.episodeIdMap,
+                    shotIdMap = remapResult.shotIdMap
+                )
+            }
+            val restoredContinuityFile = restoredContinuityJson?.let { remappedText ->
+                val fileName = "continuity_${remapResult.newProjectId}.json"
+                val targetFile = resolveSafeSubFile(fileName, targetRootCanonical, rootPathWithSep)
+                if (targetFile != null) {
+                    atomicWriteStream(remappedText.toByteArray(Charsets.UTF_8).inputStream(), targetFile)
+                }
+                targetFile
+            }
+
+            val promptPresetsEntryPath = parsedSidecarManifest.promptPresetsEntryPath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.takeIf { it.isNotEmpty() }
+            val restoredPromptPresetsJson = promptPresetsEntryPath?.let { entryKey ->
+                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
+                extractedSidecarTexts[entryKey]
+                    ?: resolveExtractedSidecarFile(entryKey)?.readText(Charsets.UTF_8)
+            }?.trim()?.takeIf { it.isNotEmpty() }
+
+            val bilingualEntryPath = parsedSidecarManifest.bilingualSubtitlesEntryPath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.takeIf { it.isNotEmpty() }
+            val rawBilingualText = bilingualEntryPath?.let { entryKey ->
+                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
+                extractedSidecarTexts[entryKey]
+                    ?: resolveExtractedSidecarFile(entryKey)?.readText(Charsets.UTF_8)
+            }
+            val restoredBilingualSubtitlesJson = rawBilingualText?.let { rawText ->
+                remapBilingualSubtitlesJson(
+                    rawBilingualJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId,
+                    episodeIdMap = remapResult.episodeIdMap,
+                    shotIdMap = remapResult.shotIdMap
+                )
+            }
+
             SidecarRestorePayload(
                 archiveVersion = effectiveArchiveVersion,
                 glossaryJson = restoredGlossary,
@@ -882,7 +993,11 @@ object ProjectBackupManager {
                 costLedgerLines = restoredCostLedgerLines,
                 lastActiveEpisodeId = restoredLastActiveEpisodeId,
                 reviewNotesJson = restoredReviewNotesJson,
-                characterTurnaroundFiles = restoredCharacterTurnaroundFiles
+                characterTurnaroundFiles = restoredCharacterTurnaroundFiles,
+                continuityStateJson = restoredContinuityJson,
+                continuityStateFile = restoredContinuityFile,
+                promptPresetsJson = restoredPromptPresetsJson,
+                bilingualSubtitlesJson = restoredBilingualSubtitlesJson
             )
         }
 
@@ -1176,6 +1291,202 @@ object ProjectBackupManager {
         }
         if (remappedItems.isEmpty()) return null
         return backupJson.encodeToString(JsonArray.serializer(), JsonArray(remappedItems))
+    }
+
+    /**
+     * 合并导入的自定义镜头光影预设 JSON 与现有预设 JSON：
+     * 保留全部现有预设，按 id（缺省按 name）去重后追加新导入预设。
+     * 支持顶层 JsonArray 或包含 presets/items 数组的 JsonObject。
+     */
+    fun mergePromptPresetsJson(existingJson: String?, importedJson: String?): String? {
+        val cleanExisting = existingJson?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanImported = importedJson?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanImported == null) return cleanExisting
+        if (cleanExisting == null) return cleanImported
+
+        val existingElem = try {
+            backupJson.parseToJsonElement(cleanExisting)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return cleanExisting
+        }
+        val importedElem = try {
+            backupJson.parseToJsonElement(cleanImported)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return cleanExisting
+        }
+
+        fun extractPresetKey(element: JsonElement): String? {
+            val obj = element as? JsonObject ?: return null
+            val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            if (!id.isNullOrEmpty()) return "id:$id"
+            val name = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            if (!name.isNullOrEmpty()) return "name:${name.lowercase(Locale.US)}"
+            return null
+        }
+
+        fun mergeArrays(base: JsonArray, incoming: JsonArray): JsonArray {
+            val merged = ArrayList<JsonElement>(base.size + incoming.size)
+            val seenKeys = HashSet<String>()
+            for (item in base) {
+                merged.add(item)
+                extractPresetKey(item)?.let { seenKeys.add(it) }
+            }
+            for (item in incoming) {
+                val key = extractPresetKey(item)
+                if (key == null || seenKeys.add(key)) {
+                    merged.add(item)
+                }
+            }
+            return JsonArray(merged)
+        }
+
+        if (existingElem is JsonArray && importedElem is JsonArray) {
+            return backupJson.encodeToString(JsonArray.serializer(), mergeArrays(existingElem, importedElem))
+        }
+        if (existingElem is JsonObject && importedElem is JsonObject) {
+            val arrayKey = when {
+                existingElem["presets"] is JsonArray && importedElem["presets"] is JsonArray -> "presets"
+                existingElem["items"] is JsonArray && importedElem["items"] is JsonArray -> "items"
+                else -> null
+            }
+            if (arrayKey != null) {
+                val mergedArr = mergeArrays(
+                    existingElem[arrayKey] as JsonArray,
+                    importedElem[arrayKey] as JsonArray
+                )
+                val mergedObj = buildJsonObject {
+                    for ((k, v) in existingElem) {
+                        put(k, if (k == arrayKey) mergedArr else v)
+                    }
+                }
+                return backupJson.encodeToString(JsonObject.serializer(), mergedObj)
+            }
+        }
+        return cleanExisting
+    }
+
+    private fun remapContinuityStateJson(
+        rawContinuityJson: String,
+        oldProjectId: String,
+        newProjectId: String,
+        characterIdMap: Map<String, String>,
+        episodeIdMap: Map<String, String>,
+        shotIdMap: Map<String, String>
+    ): String? {
+        val trimmed = rawContinuityJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val remapped = remapJsonElementIds(
+            element = element,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = characterIdMap,
+            episodeIdMap = episodeIdMap,
+            shotIdMap = shotIdMap,
+            remapMapKeys = false
+        )
+        return backupJson.encodeToString(JsonElement.serializer(), remapped)
+    }
+
+    private fun remapBilingualSubtitlesJson(
+        rawBilingualJson: String,
+        oldProjectId: String,
+        newProjectId: String,
+        episodeIdMap: Map<String, String>,
+        shotIdMap: Map<String, String>
+    ): String? {
+        val trimmed = rawBilingualJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val remapped = remapJsonElementIds(
+            element = element,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = emptyMap(),
+            episodeIdMap = episodeIdMap,
+            shotIdMap = shotIdMap,
+            remapMapKeys = true
+        )
+        return backupJson.encodeToString(JsonElement.serializer(), remapped)
+    }
+
+    private fun remapJsonElementIds(
+        element: JsonElement,
+        oldProjectId: String,
+        newProjectId: String,
+        characterIdMap: Map<String, String>,
+        episodeIdMap: Map<String, String>,
+        shotIdMap: Map<String, String>,
+        remapMapKeys: Boolean
+    ): JsonElement = when (element) {
+        is JsonObject -> buildJsonObject {
+            for ((rawKey, value) in element) {
+                val mappedKey = if (remapMapKeys) {
+                    episodeIdMap[rawKey]
+                        ?: shotIdMap[rawKey]
+                        ?: if (rawKey == oldProjectId && oldProjectId.isNotBlank()) newProjectId else rawKey
+                } else {
+                    rawKey
+                }
+                val primitive = value as? JsonPrimitive
+                val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                val updatedValue = when (rawKey) {
+                    "projectId" -> JsonPrimitive(newProjectId)
+                    "episodeId" -> {
+                        val mapped = strVal?.trim()?.let { episodeIdMap[it] }
+                        if (mapped != null) JsonPrimitive(mapped) else value
+                    }
+                    "characterId" -> {
+                        val mapped = strVal?.trim()?.let { characterIdMap[it] }
+                        if (mapped != null) JsonPrimitive(mapped) else value
+                    }
+                    "shotId" -> {
+                        val mapped = strVal?.trim()?.let { shotIdMap[it] }
+                        if (mapped != null) JsonPrimitive(mapped) else value
+                    }
+                    else -> remapJsonElementIds(
+                        element = value,
+                        oldProjectId = oldProjectId,
+                        newProjectId = newProjectId,
+                        characterIdMap = characterIdMap,
+                        episodeIdMap = episodeIdMap,
+                        shotIdMap = shotIdMap,
+                        remapMapKeys = remapMapKeys
+                    )
+                }
+                put(mappedKey, updatedValue)
+            }
+        }
+        is JsonArray -> JsonArray(
+            element.map { item ->
+                remapJsonElementIds(
+                    element = item,
+                    oldProjectId = oldProjectId,
+                    newProjectId = newProjectId,
+                    characterIdMap = characterIdMap,
+                    episodeIdMap = episodeIdMap,
+                    shotIdMap = shotIdMap,
+                    remapMapKeys = remapMapKeys
+                )
+            }
+        )
+        else -> element
     }
 
     private fun validateAndNormalizeZipEntryName(

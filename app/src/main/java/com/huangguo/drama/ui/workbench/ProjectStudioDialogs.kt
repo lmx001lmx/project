@@ -1,0 +1,315 @@
+package com.huangguo.drama.ui.workbench
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.domain.model.CameraMovement
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun EditShotDialog(
+    shot: StoryboardShot,
+    characters: List<CharacterAsset>,
+    scenes: List<SceneAsset>,
+    onUploadLocalImage: suspend (File) -> Result<String>,
+    onDismiss: () -> Unit,
+    onSave: (StoryboardShot) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var visualPrompt by remember(shot.id) { mutableStateOf(shot.visualPrompt) }
+    var dialogue by remember(shot.id) { mutableStateOf(shot.dialogue) }
+    var narration by remember(shot.id) { mutableStateOf(shot.narration) }
+    var firstFrameUrl by remember(shot.id) { mutableStateOf(shot.firstFrameUrl) }
+    var keyframeLocalPath by remember(shot.id) { mutableStateOf(shot.keyframeLocalPath) }
+    var uploadNotice by remember(shot.id) { mutableStateOf<String?>(null) }
+    var isUploadingImage by remember(shot.id) { mutableStateOf(false) }
+    var camera by remember(shot.id) { mutableStateOf(shot.cameraMovement) }
+    var scale by remember(shot.id) { mutableStateOf(shot.scale) }
+    var duration by remember(shot.id) { mutableIntStateOf(shot.durationSeconds) }
+    var selectedCharIds by remember(shot.id) { mutableStateOf(shot.characterIds.toSet()) }
+    var selectedSceneId by remember(shot.id) { mutableStateOf(shot.sceneId) }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null && !isUploadingImage) {
+            scope.launch {
+                isUploadingImage = true
+                uploadNotice = "正在读取相册图片..."
+                try {
+                    val copied = withContext(Dispatchers.IO) {
+                        val dest = File(context.cacheDir, "picked_frame_${System.currentTimeMillis()}.jpg")
+                        val ok = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                dest.outputStream().use { out -> input.copyTo(out) }
+                            } != null
+                        }.getOrDefault(false)
+                        if (ok && dest.exists() && dest.length() > 0L) {
+                            dest
+                        } else {
+                            runCatching { dest.delete() }
+                            null
+                        }
+                    }
+                    if (copied != null) {
+                        keyframeLocalPath = copied.absolutePath
+                        uploadNotice = "已选相册图片，正在上传图床..."
+                        val up = onUploadLocalImage(copied)
+                        uploadNotice = up.fold(
+                            onSuccess = { url ->
+                                firstFrameUrl = url
+                                "图床上传成功，已填入首帧 URL"
+                            },
+                            onFailure = { "已保存本地预览（${it.message}）" }
+                        )
+                    } else {
+                        uploadNotice = "读取相册图片失败"
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    uploadNotice = "图片处理失败：${e.message}"
+                } finally {
+                    isUploadingImage = false
+                }
+            }
+        }
+    }
+
+    BackHandler { onDismiss() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB8000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
+            .padding(horizontal = 18.dp, vertical = 24.dp)
+            .imePadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = HuangguoColors.SurfaceDark,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("编辑镜 #${shot.shotIndex}", color = HuangguoColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                OutlinedTextField(value = visualPrompt, onValueChange = { visualPrompt = it }, label = { Text("画面 Prompt 描述") }, minLines = 2, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = dialogue, onValueChange = { dialogue = it }, label = { Text("角色台词 (Dialogue)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = narration, onValueChange = { narration = it }, label = { Text("旁白 (Narration)") }, minLines = 2, maxLines = 4, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = firstFrameUrl, onValueChange = { firstFrameUrl = it }, label = { Text("首帧参考图 URL (图生视频选填)") }, singleLine = true, colors = studioFieldColors(), modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ChipButton(
+                        label = if (isUploadingImage) "上传中..." else "从相册选首帧图并上传",
+                        selected = false,
+                        enabled = !isUploadingImage
+                    ) {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    if (!uploadNotice.isNullOrBlank()) {
+                        Text(uploadNotice.orEmpty(), color = HuangguoColors.MangoGold, fontSize = 10.sp)
+                    }
+                }
+                Text("景别与运镜", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ShotScale.entries.forEach { s ->
+                        ChipButton(s.label, scale == s) { scale = s }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CameraMovement.entries.forEach { c ->
+                        ChipButton(c.label, camera == c) { camera = c }
+                    }
+                }
+                if (characters.isNotEmpty()) {
+                    Text("出场角色一致性绑定", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        characters.forEach { ch ->
+                            val picked = ch.id in selectedCharIds
+                            ChipButton(ch.name, picked) {
+                                selectedCharIds = if (picked) selectedCharIds - ch.id else selectedCharIds + ch.id
+                            }
+                        }
+                    }
+                }
+                if (scenes.isNotEmpty()) {
+                    Text("绑定场景一致性资产", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ChipButton("不绑定", selectedSceneId.isBlank()) { selectedSceneId = "" }
+                        scenes.forEach { sc ->
+                            ChipButton(sc.name, selectedSceneId == sc.id) { selectedSceneId = sc.id }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("时长：", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    listOf(5, 6, 8, 10).forEach { sec ->
+                        ChipButton("${sec}s", duration == sec) { duration = sec }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+                TextButton(onClick = {
+                onSave(
+                    shot.copy(
+                        visualPrompt = visualPrompt,
+                        dialogue = dialogue,
+                        narration = narration,
+                        firstFrameUrl = firstFrameUrl,
+                        keyframeLocalPath = keyframeLocalPath,
+                        sceneId = selectedSceneId,
+                        cameraMovement = camera,
+                        scale = scale,
+                        durationSeconds = duration,
+                        characterIds = selectedCharIds.toList()
+                    )
+                )
+                }) {
+                    Text("保存", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+internal fun VideoSequencePreviewDialog(
+    clips: List<PreviewClip>,
+    aspectRatio: String,
+    bgmPath: String,
+    bgmVolume: Float,
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(HuangguoColors.SurfaceDark)
+                .padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "分镜预演 (${validClips.size} 段连播)",
+                color = HuangguoColors.MangoGold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            if (validClips.isEmpty()) {
+                Text(
+                    text = "没有可播放的本地分镜视频文件",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 32.dp)
+                )
+            } else {
+                InlineCinemaPreviewPlaylist(
+                    clips = validClips,
+                    aspectRatio = aspectRatio,
+                    title = "未渲染整集预演",
+                    bgmPath = bgmPath,
+                    bgmVolume = bgmVolume,
+                    onAddQuickReviewNote = onAddQuickReviewNote,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(onClick = onDismiss) {
+                Text("关闭预演", color = HuangguoColors.TextPrimary)
+            }
+        }
+    }
+}

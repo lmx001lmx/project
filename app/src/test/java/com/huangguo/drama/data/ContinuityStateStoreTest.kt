@@ -1,0 +1,423 @@
+package com.huangguo.drama.data
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.data.local.EpisodeEntity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+class ContinuityStateStoreTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun newStore(): Pair<ContinuityStateStore, File> {
+        val dir = File(tempFolder.root, "continuity_ledger")
+        return ContinuityStateStore(dir) to dir
+    }
+
+    private fun buildEpisode(
+        projectId: String = "proj_1",
+        episodeNumber: Int,
+        title: String = "第${episodeNumber}集"
+    ): EpisodeEntity = EpisodeEntity(
+        id = "ep_${projectId}_$episodeNumber",
+        projectId = projectId,
+        episodeNumber = episodeNumber,
+        title = title,
+        synopsis = "剧情概要 $episodeNumber",
+        hookEnding = "悬念结尾 $episodeNumber",
+        exportedVideoPath = "",
+        exportedAt = 0L
+    )
+
+    @Test
+    fun `crud operations persist to project sidecar file and handle corrupt json gracefully`() {
+        val (store, dir) = newStore()
+        assertTrue(store.listEntries("proj_1").isEmpty())
+
+        val e1 = ContinuityEntry(
+            id = "c1",
+            projectId = "proj_1",
+            category = ContinuityCategory.COSTUME,
+            subjectName = "林默",
+            description = "黑色长款风衣，领口微湿",
+            startEpisodeIndex = 1,
+            endEpisodeIndex = 3,
+            isActive = true,
+            updatedAtMs = 1000L
+        )
+        val e2 = ContinuityEntry(
+            id = "c2",
+            projectId = "proj_1",
+            category = ContinuityCategory.INJURY_MAKEUP,
+            subjectName = "林默",
+            description = "左额头贴白色创可贴",
+            startEpisodeIndex = 2,
+            endEpisodeIndex = null,
+            isActive = true,
+            updatedAtMs = 2000L
+        )
+
+        store.upsertEntry(e1)
+        val afterSecond = store.upsertEntry(e2)
+        assertEquals(2, afterSecond.size)
+
+        val expectedFile = File(dir, "continuity_proj_1.json")
+        assertTrue("应按 continuity_<projectId>.json 命名落盘", expectedFile.isFile)
+        assertFalse("原子写入后不应残留 .tmp 文件", File(dir, "continuity_proj_1.json.tmp").exists())
+
+        // Update existing entry by id
+        val updatedE1 = e1.copy(description = "深灰色破损风衣", endEpisodeIndex = 4, updatedAtMs = 3000L)
+        val afterUpdate = store.upsertEntry(updatedE1)
+        assertEquals(2, afterUpdate.size)
+        assertEquals("深灰色破损风衣", afterUpdate.first { it.id == "c1" }.description)
+        assertEquals(4, afterUpdate.first { it.id == "c1" }.endEpisodeIndex)
+
+        // Delete entry
+        val afterDelete = store.deleteEntry("proj_1", "c1")
+        assertEquals(1, afterDelete.size)
+        assertEquals("c2", afterDelete.single().id)
+        assertNull(afterDelete.single().endEpisodeIndex)
+
+        // replaceAll overwrites project entries
+        store.replaceAll("proj_1", listOf(e1))
+        assertEquals(listOf("c1"), store.listEntries("proj_1").map { it.id })
+
+        // Project isolation
+        assertTrue(store.listEntries("proj_other").isEmpty())
+
+        // Corrupt file degrades safely to empty list
+        expectedFile.writeText("{invalid json", Charsets.UTF_8)
+        assertTrue(store.listEntries("proj_1").isEmpty())
+    }
+
+    @Test
+    fun `resolveActiveForEpisode filters by episode range active flag and involvedSubjects`() {
+        val (store, _) = newStore()
+        store.replaceAll(
+            "proj_1",
+            listOf(
+                ContinuityEntry(
+                    id = "costume_lin",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.COSTUME,
+                    subjectName = "林默",
+                    description = "深蓝西装",
+                    startEpisodeIndex = 1,
+                    endEpisodeIndex = 3,
+                    isActive = true
+                ),
+                ContinuityEntry(
+                    id = "injury_lin_inactive",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.INJURY_MAKEUP,
+                    subjectName = "林默",
+                    description = "已停用的旧伤",
+                    startEpisodeIndex = 1,
+                    endEpisodeIndex = 5,
+                    isActive = false
+                ),
+                ContinuityEntry(
+                    id = "prop_su",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.PROP,
+                    subjectName = "苏晚",
+                    description = "随身携带银色怀表",
+                    startEpisodeIndex = 2,
+                    endEpisodeIndex = null,
+                    isActive = true
+                ),
+                ContinuityEntry(
+                    id = "weather_rain",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.WEATHER_TIME,
+                    subjectName = "全局",
+                    description = "暴雨深夜，路面反光",
+                    startEpisodeIndex = 2,
+                    endEpisodeIndex = 4,
+                    isActive = true
+                ),
+                ContinuityEntry(
+                    id = "future_state",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.LOCATION_STATE,
+                    subjectName = "天台",
+                    description = "护栏被撞断",
+                    startEpisodeIndex = 5,
+                    endEpisodeIndex = null,
+                    isActive = true
+                )
+            )
+        )
+
+        // Episode 1: only costume_lin is active and in range
+        val ep1All = store.resolveActiveForEpisode("proj_1", episodeIndex = 1)
+        assertEquals(listOf("costume_lin"), ep1All.map { it.id })
+
+        // Episode 2 without subject filter: costume_lin, prop_su, weather_rain
+        val ep2All = store.resolveActiveForEpisode("proj_1", episodeIndex = 2)
+        assertEquals(setOf("costume_lin", "prop_su", "weather_rain"), ep2All.map { it.id }.toSet())
+
+        // Episode 2 with involvedSubjects = {"林默"}: keeps 林默 + WEATHER_TIME, excludes 苏晚
+        val ep2LinOnly = store.resolveActiveForEpisode(
+            projectId = "proj_1",
+            episodeIndex = 2,
+            involvedSubjects = setOf("林默")
+        )
+        assertEquals(listOf("costume_lin", "weather_rain"), ep2LinOnly.map { it.id })
+
+        // Episode 4: costume_lin expired (end=3), prop_su (open-ended) & weather_rain (end=4) active
+        val ep4All = store.resolveActiveForEpisode("proj_1", episodeIndex = 4)
+        assertEquals(setOf("prop_su", "weather_rain"), ep4All.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `formatPromptDirectives builds structured bilingual lock block`() {
+        val (store, _) = newStore()
+        assertEquals("", store.formatPromptDirectives(emptyList()))
+
+        val formatted = store.formatPromptDirectives(
+            listOf(
+                ContinuityEntry(
+                    id = "p1",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.COSTUME,
+                    subjectName = "林默",
+                    description = "黑色破损风衣",
+                    startEpisodeIndex = 2,
+                    endEpisodeIndex = 5
+                ),
+                ContinuityEntry(
+                    id = "p2",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.INJURY_MAKEUP,
+                    subjectName = "林默",
+                    description = "左眉骨创可贴",
+                    startEpisodeIndex = 2,
+                    endEpisodeIndex = null
+                ),
+                ContinuityEntry(
+                    id = "p3",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.WEATHER_TIME,
+                    subjectName = "全局",
+                    description = "暴雨夜色",
+                    startEpisodeIndex = 3,
+                    endEpisodeIndex = 3
+                )
+            )
+        )
+
+        assertTrue(formatted.contains("[CONTINUITY LOCK / 跨集连续性约束]"))
+        assertTrue(formatted.contains("Costume (服装) | 林默: 黑色破损风衣 (Ep.2-5)"))
+        assertTrue(formatted.contains("Injury/Makeup (伤妆) | 林默: 左眉骨创可贴 (Ep.2+)"))
+        assertTrue(formatted.contains("Weather/Time (天气时间) | 全局: 暴雨夜色 (Ep.3)"))
+    }
+
+    @Test
+    fun `detectContinuityWarnings flags conflicting active entries and invalid ranges`() {
+        val (store, _) = newStore()
+        store.replaceAll(
+            "proj_1",
+            listOf(
+                ContinuityEntry(
+                    id = "w1",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.COSTUME,
+                    subjectName = "林默",
+                    description = "白色衬衫",
+                    startEpisodeIndex = 1,
+                    endEpisodeIndex = 3,
+                    isActive = true
+                ),
+                ContinuityEntry(
+                    id = "w2",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.COSTUME,
+                    subjectName = "林默",
+                    description = "黑色皮夹克",
+                    startEpisodeIndex = 2,
+                    endEpisodeIndex = 4,
+                    isActive = true
+                ),
+                ContinuityEntry(
+                    id = "w3_inverted",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.PROP,
+                    subjectName = "苏晚",
+                    description = "青铜钥匙",
+                    startEpisodeIndex = 4,
+                    endEpisodeIndex = 2,
+                    isActive = true
+                ),
+                ContinuityEntry(
+                    id = "w4_inactive",
+                    projectId = "proj_1",
+                    category = ContinuityCategory.COSTUME,
+                    subjectName = "林默",
+                    description = "停用的旧礼服",
+                    startEpisodeIndex = 1,
+                    endEpisodeIndex = 4,
+                    isActive = false
+                )
+            )
+        )
+
+        val episodes = (1..4).map { buildEpisode(projectId = "proj_1", episodeNumber = it) }
+        val warnings = store.detectContinuityWarnings("proj_1", episodes)
+
+        // Should detect inverted range ERROR for w3_inverted
+        assertTrue(
+            warnings.any { it.severity == ContinuityStateStore.SEVERITY_ERROR && it.episodeIndex == 4 && it.title.contains("倒置") }
+        )
+
+        // Should detect COSTUME conflict for 林默 on episodes 2 and 3, but NOT episode 1 or 4
+        val costumeConflicts = warnings.filter {
+            it.severity == ContinuityStateStore.SEVERITY_WARNING && it.title.contains("服装")
+        }
+        assertEquals(listOf(2, 3), costumeConflicts.map { it.episodeIndex })
+        assertTrue(costumeConflicts.all { it.detail.contains("白色衬衫") && it.detail.contains("黑色皮夹克") })
+        assertTrue(costumeConflicts.none { it.detail.contains("停用的旧礼服") })
+    }
+
+    @Test
+    fun `extractRuleBasedCandidates extracts costume injury prop weather and location states offline`() {
+        val (store, _) = newStore()
+        val chapterText = """
+            暴雨深夜，整座城市的霓虹倒映在湿滑的街道上。
+            林默换上一件黑色风衣，紧握着那枚冰冷的U盘冲进走廊。
+            他在搏斗中左肩受伤流血，匆忙用绷带包扎了一下。
+            苏晚手持一把黑伞站在门口，身后仓库突然起火燃烧，玻璃碎了一地。
+        """.trimIndent()
+
+        val candidates = store.extractRuleBasedCandidates(
+            projectId = "proj_1",
+            episodeIndex = 3,
+            chapterText = chapterText,
+            characterNames = listOf("林默", "苏晚")
+        )
+
+        assertTrue(candidates.all { it.projectId == "proj_1" && it.startEpisodeIndex == 3 && it.endEpisodeIndex == null })
+
+        assertTrue(
+            "应抽取出天气时间候选",
+            candidates.any { it.category == ContinuityCategory.WEATHER_TIME && it.subjectName == "全局" && it.description.contains("暴雨深夜") }
+        )
+        assertTrue(
+            "应抽取出林默换装候选",
+            candidates.any { it.category == ContinuityCategory.COSTUME && it.subjectName == "林默" && it.description.contains("黑色风衣") }
+        )
+        assertTrue(
+            "应抽取出林默持物候选",
+            candidates.any { it.category == ContinuityCategory.PROP && it.subjectName == "林默" && it.description.contains("U盘") }
+        )
+        assertTrue(
+            "应通过代词回指抽取出林默受伤候选",
+            candidates.any { it.category == ContinuityCategory.INJURY_MAKEUP && it.subjectName == "林默" && it.description.contains("受伤流血") }
+        )
+        assertTrue(
+            "应抽取出苏晚持物候选",
+            candidates.any { it.category == ContinuityCategory.PROP && it.subjectName == "苏晚" && it.description.contains("黑伞") }
+        )
+        assertTrue(
+            "应抽取出场景状态候选",
+            candidates.any { it.category == ContinuityCategory.LOCATION_STATE && it.description.contains("起火燃烧") }
+        )
+    }
+
+    @Test
+    fun `exportJson and importJson support round trip raw array and cross project migration`() {
+        val (store, _) = newStore()
+        val original = listOf(
+            ContinuityEntry(
+                id = "exp_1",
+                projectId = "proj_a",
+                category = ContinuityCategory.COSTUME,
+                subjectName = "林默",
+                description = "黑色西装",
+                startEpisodeIndex = 1,
+                endEpisodeIndex = 2,
+                isActive = true,
+                updatedAtMs = 1111L
+            ),
+            ContinuityEntry(
+                id = "exp_2",
+                projectId = "proj_a",
+                category = ContinuityCategory.WEATHER_TIME,
+                subjectName = "全局",
+                description = "大雪纷飞",
+                startEpisodeIndex = 3,
+                endEpisodeIndex = null,
+                isActive = false,
+                updatedAtMs = 2222L
+            )
+        )
+        store.replaceAll("proj_a", original)
+
+        val exported = store.exportJson("proj_a")
+        assertTrue(exported.contains("黑色西装"))
+        assertTrue(exported.contains("WEATHER_TIME"))
+
+        // Import into another project normalizes projectId and preserves all fields
+        val imported = store.importJson("proj_b", exported)
+        assertEquals(2, imported.size)
+        assertTrue(imported.all { it.projectId == "proj_b" })
+        assertEquals(2, imported.first { it.id == "exp_1" }.endEpisodeIndex)
+        assertNull(imported.first { it.id == "exp_2" }.endEpisodeIndex)
+        assertFalse(imported.first { it.id == "exp_2" }.isActive)
+
+        // Malformed JSON should not corrupt existing project data
+        val badImport = store.importJson("proj_b", "not-valid-json")
+        assertTrue(badImport.isEmpty())
+        assertEquals(2, store.listEntries("proj_b").size)
+
+        // Raw JSON array format is also supported
+        val rawArrayJson = """
+            [
+              {
+                "id": "raw_1",
+                "category": "PROP",
+                "subjectName": "苏晚",
+                "description": "红色信封",
+                "startEpisodeIndex": 1,
+                "isActive": true
+              }
+            ]
+        """.trimIndent()
+        val rawImported = store.importJson("proj_c", rawArrayJson)
+        assertEquals(1, rawImported.size)
+        assertEquals("proj_c", rawImported.single().projectId)
+        assertEquals(ContinuityCategory.PROP, rawImported.single().category)
+        assertEquals("红色信封", rawImported.single().description)
+    }
+
+    @Test
+    fun `context constructor stores ledger under app filesDir`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ContinuityStateStore(context)
+        val saved = store.upsertEntry(
+            ContinuityEntry(
+                id = "ctx_1",
+                projectId = "proj_ctx",
+                category = ContinuityCategory.LOCATION_STATE,
+                subjectName = "旧书店",
+                description = "木门上贴有封条",
+                startEpisodeIndex = 1
+            )
+        )
+        assertEquals(1, saved.size)
+        val expected = File(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR), "continuity_proj_ctx.json")
+        assertTrue(expected.isFile)
+        store.deleteEntry("proj_ctx", "ctx_1")
+    }
+}

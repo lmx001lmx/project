@@ -95,21 +95,27 @@ app/src/main/java/com/huangguo/drama/
 
 ## 5. 最新 CI 验收记录
 
-* **最近远端 CI 验收提交**：`b99f36d8f8be8f71ca0a69ebb0f4b22f5707ff81`（2026-12-10，其后 `c9c5d91` 同步了文档与 P0 收口）
-* **CI Run**：[Android CI & APK Build #48512021640](https://github.com/lmx001lmx/project/actions/runs/48512021640) — `success`
-* **测试结果**：`405 tests completed, 0 failed, 0 skipped`（Gradle HTML 汇总 `100% success`，用时 `1m12.52s`）
-* **CI 产物**：`huangguo-drama-debug-apk`（`16,981,231` bytes）与 `unit-test-reports`（`97,232` bytes）
+* **最新远端绿灯 CI 验收（Wave-1 + Wave-2 合并验收）**：
+  * **提交哈希**：`bcc2d4f030c4ea07ef50ca6537fa3abde2d4bbf3`（2026-12-10）
+  * **CI Run**：[Android CI & APK Build #48571511709](https://github.com/lmx001lmx/project/actions/runs/48571511709) — `success`
+  * **测试结果**：`480 / 480` tests passed（0 failed, 0 skipped）
+  * **CI 产物**：`huangguo-drama-debug-apk`（`17,397,987` bytes）
+* **上一轮基线 CI 验收（参考）**：
+  * **提交哈希**：`b99f36d8f8be8f71ca0a69ebb0f4b22f5707ff81`（其后 `c9c5d91` 同步文档与 P0 收口）
+  * **CI Run**：[Android CI & APK Build #48512021640](https://github.com/lmx001lmx/project/actions/runs/48512021640) — `success`（`405 / 405` tests passed，Debug APK `16,981,231` bytes）
 
-## 6. 本次 12 项工程与导演能力深化明细（本地已完成，待推送）
+## 6. 近期阶段能力推进明细
 
-### Wave-1（5 项底层工程基座）
+### Wave-1 + Wave-2（12 项工程基座与导演核心工具 — 已通过 CI `#48571511709` 绿灯验收）
+
+#### Wave-1（5 项底层工程基座）
 * **便携工程包 v2 全量 Sidecar 迁移 (`ProjectBackupManager` + `DramaRepository`)**：升级 `.zip` 工程包至 `archiveVersion = 2`（向下兼容 v1），无损迁移读音词典/负向词/片头片尾、锁镜、章节 BGM、Take 历史、成本账本、活跃章节、审片批注与角色三视图，导入时自动完成全量 ID 重映射与 Zip Slip 防护。
 * **成片动态时间包络人声闪避 + 渲染指纹缓存 (`BgmDucking` + `GainAndFadeAudioProcessor` + `RenderFingerprintCache` + `EpisodeMediaComposer`)**：按真实人声区间执行 `250ms Attack / 350ms Release` 动态平滑闪避；新增 SHA-256 渲染指纹缓存与「复用未变更渲染缓存」开关。
 * **Audio-First 有声书自动切镜 (`AudioFirstChapterSplitter` + `DramaRepository` + `ProjectStudioScreen`)**：纯端侧支持 SRT/LRC 时间码智能合并与 16-bit PCM WAV 静音能量自动切镜。
 * **大工程 DAO 轻量聚合投影 (`DramaDatabase` + `DramaRepository` + `WorkbenchProjectsScreen` + `ProjectStudioScreen`)**：保持 `version = 5`，新增 SQLite `GROUP BY` 聚合流减少大工程全量 `allShots` 扫描。
 * **Release R8 混淆与签名构建管线 (`app/proguard-rules.pro` + `app/build.gradle.kts`)**：开启 `isMinifyEnabled` / `isShrinkResources` 与环境变量正式签名回退机制。
 
-### Wave-2（7 项导演高频工作流能力）
+#### Wave-2（7 项导演高频工作流能力）
 * **方案三：导演审片批注与返修清单 (`ShotReviewNoteStore` + `DramaRepository` + `InlineCinemaPreviewPlayer` + `ProjectStudioScreen`)**：支持审片播放器底部一键「记批注」、分镜 Tab「仅看待返修」筛选、分镜卡片行内批注增改删与标记已解决、导演工作单 HTML 自动附带批注、以及工程包 v2 无损迁移。
 * **方案四：角色三视图 / 多角度设定表 (`ImageGenerationService` + `PromptCompiler` + `DramaRepository` + `ProjectStudioScreen`)**：支持在线 16:9 宽幅四视角三视图生成（透传定妆照参考图）与离线 1280×720 四分格摄影棚 PNG 绘制；`PromptCompiler` 自动对已有三视图的出场角色注入多角度一致性锚定提示；纳入工程包 v2 迁移。
 * **方案六：章节分镜版本快照与一键回滚 (`EpisodeSnapshotStore` + `DramaRepository` + `ProjectStudioScreen`)**：支持手动保存快照（每章最多 5 版自动淘汰）、重写/批量替换/回滚前自动备份保护，以及工作台分镜 Tab「历史快照」面板一键回滚。
@@ -117,4 +123,13 @@ app/src/main/java/com/huangguo/drama/
 * **方案八：全书风格情绪板与全局随机种子 (`DramaRepository` + `ProjectStudioScreen`)**：项目级持久化 `ProjectStyleControls`（情绪板 URL/本地路径 + 全局数字 Seed），自动注入分镜/关键帧/三视图提示词风格锚定。
 * **方案九：视频 API 熔断器与实时健康度路由 (`ProviderCircuitBreaker` + `VideoGenerationCoordinator` + `DramaRepository` + `ModelHubAndProfileScreen`)**：连续 3 次致命故障自动进入 10 分钟熔断冷却并短路路由至健康备用引擎；模型中心新增「视频引擎健康与熔断状态」卡片，支持单引擎或全部手动重置。
 * **方案十：角色独立语速 & 任意时间戳精准抽帧 (`FrameExtractorHelper` + `DramaRepository` + `ProjectStudioScreen`)**：角色卡片支持 `0.85x / 1.0x / 1.15x / 1.25x`（存储钳位 `0.75f..1.35f`）独立语速并透传 `CloudTtsService`；分镜卡片支持任意毫秒精准抽帧并一键设为下镜首帧。
-* **新增测试套件（11 个新增测试文件 + UI 冒烟测试扩展）**：`PortableArchiveV2SidecarTest`、`DynamicDuckingAndRenderCacheTest`、`AudioFirstChapterSplitterTest`、`LargeProjectDaoProjectionTest`、`AudioFirstAndArchiveV2IntegrationTest`、`ShotReviewNoteStoreTest`、`CharacterTurnaroundEngineTest`、`EpisodeSnapshotStoreTest`、`ProviderCircuitBreakerTest`、`FrameExtractorTimestampTest`、`Wave2DirectorToolsIntegrationTest`，以及 `HuangguoUiSmokeTest` 3 组新增端到端 UI 冒烟测试。
+* **配套测试套件**：11 个新增单元测试/集成测试文件 + `HuangguoUiSmokeTest` 3 组端到端 UI 冒烟测试（总计 `480 / 480` 通过）。
+
+### Wave-3（7 项专业后期、连续性追踪与架构深化 — 本地并行推进中，待主代理集成接线与最终推送）
+1. **跨集服化道 / 伤痕 / 道具 / 天气连续性追踪**：支持跨集状态持久化、正文自动抽取与连续性冲突预警；可插拔 UI 面板 `ContinuityTrackerPanel` 已独立封装于 `ui/workbench/Wave3StudioPanels.kt`（待主代理挂载接线）。
+2. **导演镜头光影预设库**：支持内置与自定义预设标签页、一键套用到当前选中镜头或本集未锁定镜头及自定义预设保存；可插拔 UI 面板 `PromptPresetLibraryPanel` 已独立封装于 `ui/workbench/Wave3StudioPanels.kt`（待主代理挂载接线）。
+3. **专业后期 FCPXML 1.10 导出（达芬奇 / Final Cut Pro）**：支持多轨时间码与音频对齐工程导出；UI 交互入口已集成于 `ProExportAndPublishPanel`（待主代理接线至导出服务）。
+4. **高级 ASS 样式字幕导出**：按角色色标、描边阴影与安全区输出 ASS 样式字幕；UI 交互入口已集成于 `ProExportAndPublishPanel`（待主代理接线）。
+5. **双语 SRT / WebVTT (`.vtt`) 字幕导出**：面向海外分发同步生成双语字幕；UI 交互入口已集成于 `ProExportAndPublishPanel`（待主代理接线）。
+6. **多平台发行物料包（B站 / YouTube / 抖音 / 小红书）**：一键生成多平台标题、简介、标签、时间码与宣发包；UI 交互入口与状态回显已集成于 `ProExportAndPublishPanel`（待主代理接线）。
+7. **`ProjectStudioScreen.kt` 模块化拆分与 Wave-3 独立 UI 集成测试**：`ProjectStudioScreen.kt` 拆分由并行子代理推进；独立面板测试 `app/src/test/java/com/huangguo/drama/ui/workbench/Wave3UiIntegrationTest.kt` 已完成（覆盖三面板折叠/展开、全回调校验、以及 `LazyColumn` 嵌套无滚动冲突验证），待主代理统一挂载集成后推送触发 CI 验收。

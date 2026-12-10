@@ -1,0 +1,656 @@
+package com.huangguo.drama.data
+
+import android.content.Context
+import com.huangguo.drama.data.local.EpisodeEntity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+
+/**
+ * 跨集服化道与状态连续性台账分类。
+ */
+enum class ContinuityCategory(
+    val displayName: String,
+    val promptLabel: String
+) {
+    COSTUME("服装", "Costume"),
+    INJURY_MAKEUP("伤妆", "Injury/Makeup"),
+    PROP("道具", "Prop"),
+    WEATHER_TIME("天气时间", "Weather/Time"),
+    LOCATION_STATE("场景状态", "Location State");
+
+    companion object {
+        fun fromName(raw: String?): ContinuityCategory =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: COSTUME
+    }
+}
+
+/**
+ * 单条跨集连续性状态台账记录。
+ */
+data class ContinuityEntry(
+    val id: String,
+    val projectId: String,
+    val category: ContinuityCategory,
+    val subjectName: String,
+    val description: String,
+    val startEpisodeIndex: Int,
+    val endEpisodeIndex: Int? = null,
+    val isActive: Boolean = true,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * 跨集连续性冲突或配置异常预警。
+ */
+data class ContinuityWarning(
+    val severity: String,
+    val title: String,
+    val detail: String,
+    val episodeIndex: Int
+)
+
+/**
+ * 「跨集服化道与状态连续性台账（Continuity Tracker）」端侧 sidecar 存储引擎。
+ *
+ * 按项目隔离存储为 `continuity_<projectId>.json`，使用 `org.json.JSONObject` / `JSONArray`
+ * 进行零额外依赖序列化，并通过同目录 `.tmp` + `fsync` + 原子替换保障落盘一致性。
+ */
+class ContinuityStateStore(private val baseDir: File) {
+
+    constructor(context: Context) : this(File(context.filesDir, DEFAULT_SUBDIR))
+
+    private val lock = Any()
+
+    fun listEntries(projectId: String): List<ContinuityEntry> = synchronized(lock) {
+        val file = storeFileFor(projectId)
+        sortEntries(readEntriesLocked(file, projectId.trim()))
+    }
+
+    fun upsertEntry(entry: ContinuityEntry): List<ContinuityEntry> = synchronized(lock) {
+        val normalizedProjectId = entry.projectId.trim()
+        require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
+        val normalizedDescription = entry.description.trim()
+        require(normalizedDescription.isNotEmpty()) { "连续性状态描述不能为空" }
+
+        val file = storeFileFor(normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId)
+        val normalizedId = entry.id.trim().ifEmpty { UUID.randomUUID().toString() }
+        val normalizedSubject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
+        val normalizedEntry = entry.copy(
+            id = normalizedId,
+            projectId = normalizedProjectId,
+            subjectName = normalizedSubject,
+            description = normalizedDescription,
+            updatedAtMs = if (entry.updatedAtMs > 0L) entry.updatedAtMs else System.currentTimeMillis()
+        )
+
+        val updated = existing.filterNot { it.id == normalizedId } + normalizedEntry
+        val sorted = sortEntries(updated)
+        writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
+        sorted
+    }
+
+    fun deleteEntry(projectId: String, entryId: String): List<ContinuityEntry> = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        val normalizedEntryId = entryId.trim()
+        val file = storeFileFor(normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId)
+        val remaining = sortEntries(existing.filterNot { it.id == normalizedEntryId })
+        if (remaining.size != existing.size) {
+            writeEntriesAtomicallyLocked(file, normalizedProjectId, remaining)
+        }
+        remaining
+    }
+
+    fun replaceAll(projectId: String, entries: List<ContinuityEntry>) = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
+        val file = storeFileFor(normalizedProjectId)
+        val deduplicated = LinkedHashMap<String, ContinuityEntry>()
+        for (item in entries) {
+            val desc = item.description.trim()
+            if (desc.isEmpty()) continue
+            val normalizedId = item.id.trim().ifEmpty { UUID.randomUUID().toString() }
+            deduplicated[normalizedId] = item.copy(
+                id = normalizedId,
+                projectId = normalizedProjectId,
+                subjectName = item.subjectName.trim().ifEmpty { defaultSubjectFor(item.category) },
+                description = desc,
+                updatedAtMs = if (item.updatedAtMs > 0L) item.updatedAtMs else System.currentTimeMillis()
+            )
+        }
+        val sorted = sortEntries(deduplicated.values.toList())
+        writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
+    }
+
+    fun exportJson(projectId: String): String = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        val entries = sortEntries(readEntriesLocked(storeFileFor(normalizedProjectId), normalizedProjectId))
+        encodePayloadJson(normalizedProjectId, entries)
+    }
+
+    fun importJson(projectId: String, json: String): List<ContinuityEntry> = synchronized(lock) {
+        val normalizedProjectId = projectId.trim()
+        require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
+        val parsed = parseEntriesJsonOrNull(json, normalizedProjectId) ?: return@synchronized emptyList()
+        val deduplicated = LinkedHashMap<String, ContinuityEntry>()
+        for (item in parsed) {
+            val desc = item.description.trim()
+            if (desc.isEmpty()) continue
+            val normalizedId = item.id.trim().ifEmpty { UUID.randomUUID().toString() }
+            deduplicated[normalizedId] = item.copy(
+                id = normalizedId,
+                projectId = normalizedProjectId,
+                subjectName = item.subjectName.trim().ifEmpty { defaultSubjectFor(item.category) },
+                description = desc,
+                updatedAtMs = if (item.updatedAtMs > 0L) item.updatedAtMs else System.currentTimeMillis()
+            )
+        }
+        val sorted = sortEntries(deduplicated.values.toList())
+        writeEntriesAtomicallyLocked(storeFileFor(normalizedProjectId), normalizedProjectId, sorted)
+        sorted
+    }
+
+    fun resolveActiveForEpisode(
+        projectId: String,
+        episodeIndex: Int,
+        involvedSubjects: Set<String> = emptySet()
+    ): List<ContinuityEntry> {
+        val activeInEpisode = listEntries(projectId).filter { entry ->
+            entry.isActive &&
+                entry.startEpisodeIndex <= episodeIndex &&
+                (entry.endEpisodeIndex == null || episodeIndex <= entry.endEpisodeIndex)
+        }
+
+        val normalizedSubjects = involvedSubjects
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+
+        if (normalizedSubjects.isEmpty()) {
+            return activeInEpisode
+        }
+
+        val prioritizedMatched = mutableListOf<ContinuityEntry>()
+        val generalOrWeather = mutableListOf<ContinuityEntry>()
+
+        for (entry in activeInEpisode) {
+            when {
+                matchesAnySubject(entry.subjectName, normalizedSubjects) -> prioritizedMatched += entry
+                entry.category == ContinuityCategory.WEATHER_TIME || isUniversalSubject(entry.subjectName) -> {
+                    generalOrWeather += entry
+                }
+            }
+        }
+
+        return prioritizedMatched + generalOrWeather
+    }
+
+    fun formatPromptDirectives(entries: List<ContinuityEntry>): String {
+        if (entries.isEmpty()) return ""
+
+        val lines = mutableListOf<String>()
+        lines += "[CONTINUITY LOCK / 跨集连续性约束]"
+        for (entry in entries) {
+            val rangeTag = formatEpisodeRange(entry.startEpisodeIndex, entry.endEpisodeIndex)
+            val subject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
+            lines += "- ${entry.category.promptLabel} (${entry.category.displayName}) | $subject: ${entry.description.trim()} ($rangeTag)"
+        }
+        lines += "Strictly preserve the above wardrobe, injury/makeup, props, weather/time, and location continuity across shots."
+        return lines.joinToString("\n")
+    }
+
+    fun detectContinuityWarnings(
+        projectId: String,
+        episodes: List<EpisodeEntity>
+    ): List<ContinuityWarning> {
+        val entries = listEntries(projectId)
+        if (entries.isEmpty()) return emptyList()
+
+        val warnings = mutableListOf<ContinuityWarning>()
+        val maxEpisodeNumber = episodes.maxOfOrNull { it.episodeNumber }
+
+        for (entry in entries) {
+            if (entry.startEpisodeIndex <= 0) {
+                warnings += ContinuityWarning(
+                    severity = SEVERITY_ERROR,
+                    title = "起始集数无效",
+                    detail = "「${entry.subjectName} - ${entry.category.displayName}」的起始集数 (${entry.startEpisodeIndex}) 必须大于 0。",
+                    episodeIndex = entry.startEpisodeIndex
+                )
+            }
+            if (entry.endEpisodeIndex != null && entry.startEpisodeIndex > entry.endEpisodeIndex) {
+                warnings += ContinuityWarning(
+                    severity = SEVERITY_ERROR,
+                    title = "集数区间倒置",
+                    detail = "「${entry.subjectName} - ${entry.category.displayName}」起始集数 (第${entry.startEpisodeIndex}集) 大于结束集数 (第${entry.endEpisodeIndex}集)，该条目不会在任何集数生效。",
+                    episodeIndex = entry.startEpisodeIndex
+                )
+            }
+            if (maxEpisodeNumber != null && maxEpisodeNumber > 0) {
+                if (entry.startEpisodeIndex > maxEpisodeNumber) {
+                    warnings += ContinuityWarning(
+                        severity = SEVERITY_WARNING,
+                        title = "起始集数超出当前剧集范围",
+                        detail = "「${entry.subjectName} - ${entry.category.displayName}」起始于第${entry.startEpisodeIndex}集，但当前项目仅有 $maxEpisodeNumber 集。",
+                        episodeIndex = entry.startEpisodeIndex
+                    )
+                } else if (entry.endEpisodeIndex != null && entry.endEpisodeIndex > maxEpisodeNumber) {
+                    warnings += ContinuityWarning(
+                        severity = SEVERITY_WARNING,
+                        title = "结束集数超出当前剧集范围",
+                        detail = "「${entry.subjectName} - ${entry.category.displayName}」结束于第${entry.endEpisodeIndex}集，超过当前项目总集数 ($maxEpisodeNumber)。",
+                        episodeIndex = entry.endEpisodeIndex
+                    )
+                }
+            }
+        }
+
+        val validActiveEntries = entries.filter { entry ->
+            entry.isActive &&
+                entry.startEpisodeIndex > 0 &&
+                (entry.endEpisodeIndex == null || entry.startEpisodeIndex <= entry.endEpisodeIndex)
+        }
+        if (validActiveEntries.size < 2) {
+            return warnings
+        }
+
+        val episodeIndicesToCheck = buildSet {
+            episodes.forEach { if (it.episodeNumber > 0) add(it.episodeNumber) }
+            if (isEmpty()) {
+                validActiveEntries.forEach { entry ->
+                    add(entry.startEpisodeIndex)
+                    entry.endEpisodeIndex?.let { add(it) }
+                }
+            }
+        }.sorted()
+
+        for (epIndex in episodeIndicesToCheck) {
+            val activeAtEpisode = validActiveEntries.filter { entry ->
+                entry.startEpisodeIndex <= epIndex &&
+                    (entry.endEpisodeIndex == null || epIndex <= entry.endEpisodeIndex)
+            }
+
+            val grouped = activeAtEpisode.groupBy { entry ->
+                entry.category to entry.subjectName.trim().lowercase()
+            }
+
+            for ((key, group) in grouped) {
+                val distinctDescriptions = group.map { it.description.trim() }.distinct()
+                if (distinctDescriptions.size > 1) {
+                    val (category, _) = key
+                    val subjectLabel = group.first().subjectName.trim()
+                    val joinedStates = distinctDescriptions.joinToString(" / ") { "「$it」" }
+                    warnings += ContinuityWarning(
+                        severity = SEVERITY_WARNING,
+                        title = "第${epIndex}集存在${category.displayName}状态冲突",
+                        detail = "主体「$subjectLabel」在第${epIndex}集同时命中 ${distinctDescriptions.size} 条有效${category.displayName}状态：$joinedStates，请检查集数区间或停用旧状态。",
+                        episodeIndex = epIndex
+                    )
+                }
+            }
+        }
+
+        return warnings
+    }
+
+    fun extractRuleBasedCandidates(
+        projectId: String,
+        episodeIndex: Int,
+        chapterText: String,
+        characterNames: List<String>
+    ): List<ContinuityEntry> {
+        val cleanedText = chapterText.trim()
+        if (cleanedText.isEmpty()) return emptyList()
+
+        val normalizedCharacters = characterNames
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedByDescending { it.length }
+            .toList()
+
+        val sentences = SENTENCE_SPLIT_REGEX.split(cleanedText)
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.length >= 3 }
+            .toList()
+
+        val now = System.currentTimeMillis()
+        val seenKeys = mutableSetOf<String>()
+        val results = mutableListOf<ContinuityEntry>()
+        var lastMentionedCharacter: String? = null
+
+        for (sentence in sentences) {
+            val directCharacter = normalizedCharacters.firstOrNull { sentence.contains(it) }
+            val resolvedCharacter = when {
+                directCharacter != null -> {
+                    lastMentionedCharacter = directCharacter
+                    directCharacter
+                }
+                PRONOUN_REGEX.containsMatchIn(sentence) && lastMentionedCharacter != null -> lastMentionedCharacter
+                else -> null
+            }
+
+            val excerpt = sentence.take(MAX_EXTRACTED_DESCRIPTION_LEN)
+
+            if (COSTUME_RULE_REGEX.containsMatchIn(sentence)) {
+                val subject = resolvedCharacter ?: SUBJECT_GLOBAL
+                addCandidateIfUnique(
+                    results = results,
+                    seenKeys = seenKeys,
+                    projectId = projectId,
+                    episodeIndex = episodeIndex,
+                    category = ContinuityCategory.COSTUME,
+                    subjectName = subject,
+                    description = excerpt,
+                    updatedAtMs = now
+                )
+            }
+
+            if (INJURY_RULE_REGEX.containsMatchIn(sentence)) {
+                val subject = resolvedCharacter ?: SUBJECT_GLOBAL
+                addCandidateIfUnique(
+                    results = results,
+                    seenKeys = seenKeys,
+                    projectId = projectId,
+                    episodeIndex = episodeIndex,
+                    category = ContinuityCategory.INJURY_MAKEUP,
+                    subjectName = subject,
+                    description = excerpt,
+                    updatedAtMs = now
+                )
+            }
+
+            if (PROP_RULE_REGEX.containsMatchIn(sentence)) {
+                val subject = resolvedCharacter ?: SUBJECT_GLOBAL
+                addCandidateIfUnique(
+                    results = results,
+                    seenKeys = seenKeys,
+                    projectId = projectId,
+                    episodeIndex = episodeIndex,
+                    category = ContinuityCategory.PROP,
+                    subjectName = subject,
+                    description = excerpt,
+                    updatedAtMs = now
+                )
+            }
+
+            if (WEATHER_TIME_RULE_REGEX.containsMatchIn(sentence)) {
+                addCandidateIfUnique(
+                    results = results,
+                    seenKeys = seenKeys,
+                    projectId = projectId,
+                    episodeIndex = episodeIndex,
+                    category = ContinuityCategory.WEATHER_TIME,
+                    subjectName = SUBJECT_GLOBAL,
+                    description = excerpt,
+                    updatedAtMs = now
+                )
+            }
+
+            if (LOCATION_STATE_RULE_REGEX.containsMatchIn(sentence)) {
+                addCandidateIfUnique(
+                    results = results,
+                    seenKeys = seenKeys,
+                    projectId = projectId,
+                    episodeIndex = episodeIndex,
+                    category = ContinuityCategory.LOCATION_STATE,
+                    subjectName = SUBJECT_SCENE,
+                    description = excerpt,
+                    updatedAtMs = now
+                )
+            }
+        }
+
+        return results
+    }
+
+    private fun addCandidateIfUnique(
+        results: MutableList<ContinuityEntry>,
+        seenKeys: MutableSet<String>,
+        projectId: String,
+        episodeIndex: Int,
+        category: ContinuityCategory,
+        subjectName: String,
+        description: String,
+        updatedAtMs: Long
+    ) {
+        val dedupKey = "${category.name}|${subjectName.lowercase()}|${description.lowercase()}"
+        if (!seenKeys.add(dedupKey)) return
+        results += ContinuityEntry(
+            id = UUID.randomUUID().toString(),
+            projectId = projectId.trim(),
+            category = category,
+            subjectName = subjectName,
+            description = description,
+            startEpisodeIndex = episodeIndex,
+            endEpisodeIndex = null,
+            isActive = true,
+            updatedAtMs = updatedAtMs
+        )
+    }
+
+    private fun storeFileFor(projectId: String): File =
+        File(baseDir, "$FILE_PREFIX${toSafeProjectId(projectId)}$FILE_SUFFIX")
+
+    private fun readEntriesLocked(file: File, fallbackProjectId: String): List<ContinuityEntry> {
+        if (!file.exists() || !file.isFile) return emptyList()
+        return try {
+            val raw = file.readText(Charsets.UTF_8)
+            parseEntriesJsonOrNull(raw, fallbackProjectId).orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeEntriesAtomicallyLocked(
+        targetFile: File,
+        projectId: String,
+        entries: List<ContinuityEntry>
+    ) {
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmpFile = File(parent ?: File("."), "${targetFile.name}.tmp")
+        val encodedBytes = encodePayloadJson(projectId, entries).toByteArray(Charsets.UTF_8)
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                fos.write(encodedBytes)
+                fos.flush()
+                try {
+                    fos.fd.sync()
+                } catch (_: Exception) {
+                    // 某些虚拟文件系统不支持 fsync，忽略即可
+                }
+            }
+            try {
+                Files.move(
+                    tmpFile.toPath(),
+                    targetFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmpFile.toPath(),
+                    targetFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } catch (e: Exception) {
+            try {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            } catch (_: Exception) {
+                // ignore cleanup failure
+            }
+            throw e
+        }
+    }
+
+    private fun sortEntries(entries: List<ContinuityEntry>): List<ContinuityEntry> =
+        entries.sortedWith(
+            compareBy<ContinuityEntry>(
+                { it.startEpisodeIndex },
+                { it.category.ordinal },
+                { it.subjectName.lowercase() },
+                { -it.updatedAtMs },
+                { it.id }
+            )
+        )
+
+    private fun matchesAnySubject(entrySubject: String, involvedSubjects: List<String>): Boolean {
+        val normalizedEntry = entrySubject.trim()
+        if (normalizedEntry.isEmpty()) return false
+        return involvedSubjects.any { target ->
+            normalizedEntry.equals(target, ignoreCase = true) ||
+                normalizedEntry.contains(target, ignoreCase = true) ||
+                target.contains(normalizedEntry, ignoreCase = true)
+        }
+    }
+
+    private fun isUniversalSubject(subjectName: String): Boolean {
+        val normalized = subjectName.trim()
+        if (normalized.isEmpty()) return true
+        return UNIVERSAL_SUBJECTS.any { it.equals(normalized, ignoreCase = true) }
+    }
+
+    private fun defaultSubjectFor(category: ContinuityCategory): String = when (category) {
+        ContinuityCategory.WEATHER_TIME -> SUBJECT_GLOBAL
+        ContinuityCategory.LOCATION_STATE -> SUBJECT_SCENE
+        else -> SUBJECT_GLOBAL
+    }
+
+    private fun formatEpisodeRange(start: Int, end: Int?): String = when {
+        end == null -> "Ep.$start+"
+        end == start -> "Ep.$start"
+        else -> "Ep.$start-$end"
+    }
+
+    companion object {
+        const val DEFAULT_SUBDIR = "continuity_ledger"
+        const val SEVERITY_ERROR = "ERROR"
+        const val SEVERITY_WARNING = "WARNING"
+
+        private const val SCHEMA_VERSION = 1
+        private const val FILE_PREFIX = "continuity_"
+        private const val FILE_SUFFIX = ".json"
+        private const val SUBJECT_GLOBAL = "全局"
+        private const val SUBJECT_SCENE = "当前场景"
+        private const val MAX_EXTRACTED_DESCRIPTION_LEN = 72
+
+        private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_-]")
+        private val SENTENCE_SPLIT_REGEX = Regex("[。！？!?\n；;]+")
+        private val PRONOUN_REGEX = Regex("(他|她|其|自己|本人)")
+
+        private val COSTUME_RULE_REGEX = Regex(
+            "(换上|换了|穿上|披上|身穿|身着|一身|脱下|衣衫破损|衣服湿透|染血的衣|西装|风衣|礼服|长袍|战甲|铠甲|校服|白裙|黑衣|雨衣|外套|斗篷)"
+        )
+        private val INJURY_RULE_REGEX = Regex(
+            "(受伤|负伤|流血|鲜血|渗血|血迹|擦伤|割伤|划伤|刺伤|骨折|脱臼|包扎|绷带|纱布|创可贴|淤青|青紫|伤疤|疤痕|脸色苍白|中毒|泪痕|哭红)"
+        )
+        private val PROP_RULE_REGEX = Regex(
+            "(手持|握着|握紧|拿着|取出|掏出|拔出|戴上|佩戴|拎着|抱着|背着|揣着|长剑|短刀|匕首|手枪|玉佩|戒指|信封|钥匙|U盘|文件袋|黑伞|雨伞|手电筒|怀表)"
+        )
+        private val WEATHER_TIME_RULE_REGEX = Regex(
+            "(暴雨|大雨|倾盆大雨|细雨|小雨|雨夜|雷雨|电闪雷鸣|大雪|暴雪|风雪|浓雾|大雾|烈日|晴空|夕阳|黄昏|傍晚|黎明|清晨|深夜|午夜|黑夜|月光如水|阴沉)"
+        )
+        private val LOCATION_STATE_RULE_REGEX = Regex(
+            "(起火|大火|燃烧|火光冲天|废墟|坍塌|倒塌|玻璃碎|碎裂|停电|断电|漆黑一片|积水|封锁|警戒线|一片狼藉|翻倒|爆炸)"
+        )
+
+        private val UNIVERSAL_SUBJECTS = setOf(
+            "全局", "全员", "通用", "全部", "当前场景", "ALL", "GLOBAL", "SCENE", "GENERAL"
+        )
+
+        fun toSafeProjectId(projectId: String): String {
+            val trimmed = projectId.trim()
+            if (trimmed.isEmpty()) return "unknown"
+            val sanitized = SAFE_ID_REGEX.replace(trimmed, "_").take(64)
+            return if (sanitized == trimmed) {
+                sanitized
+            } else {
+                val suffix = trimmed.hashCode().toUInt().toString(16)
+                "${sanitized.ifEmpty { "proj" }}_$suffix"
+            }
+        }
+
+        fun encodePayloadJson(projectId: String, entries: List<ContinuityEntry>): String {
+            val array = JSONArray()
+            for (entry in entries) {
+                val obj = JSONObject()
+                obj.put("id", entry.id)
+                obj.put("projectId", entry.projectId)
+                obj.put("category", entry.category.name)
+                obj.put("subjectName", entry.subjectName)
+                obj.put("description", entry.description)
+                obj.put("startEpisodeIndex", entry.startEpisodeIndex)
+                if (entry.endEpisodeIndex != null) {
+                    obj.put("endEpisodeIndex", entry.endEpisodeIndex)
+                } else {
+                    obj.put("endEpisodeIndex", JSONObject.NULL)
+                }
+                obj.put("isActive", entry.isActive)
+                obj.put("updatedAtMs", entry.updatedAtMs)
+                array.put(obj)
+            }
+            val root = JSONObject()
+            root.put("version", SCHEMA_VERSION)
+            root.put("projectId", projectId)
+            root.put("entries", array)
+            return root.toString(2)
+        }
+
+        fun parseEntriesJsonOrNull(json: String, fallbackProjectId: String): List<ContinuityEntry>? {
+            val trimmed = json.trim()
+            if (trimmed.isEmpty()) return null
+            return try {
+                val array = when {
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
+                    trimmed.startsWith("{") -> {
+                        val root = JSONObject(trimmed)
+                        root.optJSONArray("entries") ?: return null
+                    }
+                    else -> return null
+                }
+                val result = mutableListOf<ContinuityEntry>()
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val description = obj.optString("description", "").trim()
+                    if (description.isEmpty()) continue
+                    val category = ContinuityCategory.fromName(obj.optString("category", ""))
+                    val endEpisodeIndex = if (obj.has("endEpisodeIndex") && !obj.isNull("endEpisodeIndex")) {
+                        obj.optInt("endEpisodeIndex")
+                    } else {
+                        null
+                    }
+                    result += ContinuityEntry(
+                        id = obj.optString("id", "").trim().ifEmpty { UUID.randomUUID().toString() },
+                        projectId = obj.optString("projectId", "").trim().ifEmpty { fallbackProjectId },
+                        category = category,
+                        subjectName = obj.optString("subjectName", "").trim(),
+                        description = description,
+                        startEpisodeIndex = obj.optInt("startEpisodeIndex", 1),
+                        endEpisodeIndex = endEpisodeIndex,
+                        isActive = obj.optBoolean("isActive", true),
+                        updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
+                    )
+                }
+                result
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}

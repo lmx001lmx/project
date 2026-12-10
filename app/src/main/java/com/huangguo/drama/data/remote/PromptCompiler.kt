@@ -21,6 +21,7 @@ object PromptCompiler {
     private val NEGATIVE_PROMPT_SPLIT_REGEX = Regex("[,，;；\n]+")
     private const val MAX_NARRATION_CONTEXT_CHARS = 120
     private const val MAX_STORY_BIBLE_CHARS = 180
+    private const val MAX_CONTINUITY_DIRECTIVES_CHARS = 360
     private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
     private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf("漫剧", "二次元", "动漫", "anime", "comic")
     private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
@@ -50,7 +51,8 @@ object PromptCompiler {
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null,
         customNegativePrompt: String = "",
-        turnaroundCharacterIds: Set<String> = emptySet()
+        turnaroundCharacterIds: Set<String> = emptySet(),
+        continuityDirectives: String = ""
     ): CompiledShotPrompt {
         val prompt = compileVideoPrompt(
             providerType = providerType,
@@ -58,7 +60,8 @@ object PromptCompiler {
             shot = shot,
             characters = characters,
             scene = scene,
-            turnaroundCharacterIds = turnaroundCharacterIds
+            turnaroundCharacterIds = turnaroundCharacterIds,
+            continuityDirectives = continuityDirectives
         )
         val negativePrompt = compileNegativePrompt(
             project = project,
@@ -112,13 +115,30 @@ object PromptCompiler {
             "(Multi-angle turnaround consistency lock for $enTargets: strictly preserve facial features, hairstyle, and wardrobe details across front, three-quarter, side profile, and back camera angles; no face swapping or outfit drift)"
     }
 
+    /**
+     * 将激活的跨集服化道/状态连续性指令格式化为干净的 Prompt 约束片段。
+     * 空字符串或仅含空白时返回空字符串，对现有编译结果零侵入。
+     */
+    fun buildContinuityConstraintHint(directives: String): String {
+        val cleaned = directives
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("；")
+            .take(MAX_CONTINUITY_DIRECTIVES_CHARS)
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        return "跨集服化道与状态连续性约束：$cleaned"
+    }
+
     fun compileVideoPrompt(
         providerType: VideoProviderType,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null,
-        turnaroundCharacterIds: Set<String> = emptySet()
+        turnaroundCharacterIds: Set<String> = emptySet(),
+        continuityDirectives: String = ""
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         return when (providerType) {
@@ -127,7 +147,8 @@ object PromptCompiler {
                 shot = shot,
                 characters = activeCharacters,
                 scene = scene,
-                turnaroundCharacterIds = turnaroundCharacterIds
+                turnaroundCharacterIds = turnaroundCharacterIds,
+                continuityDirectives = continuityDirectives
             )
             else -> compileChineseDirectorPrompt(
                 providerType = providerType,
@@ -135,7 +156,8 @@ object PromptCompiler {
                 shot = shot,
                 characters = activeCharacters,
                 scene = scene,
-                turnaroundCharacterIds = turnaroundCharacterIds
+                turnaroundCharacterIds = turnaroundCharacterIds,
+                continuityDirectives = continuityDirectives
             )
         }
     }
@@ -145,7 +167,8 @@ object PromptCompiler {
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null,
-        turnaroundCharacterIds: Set<String> = emptySet()
+        turnaroundCharacterIds: Set<String> = emptySet(),
+        continuityDirectives: String = ""
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val isLiveAction = isLiveActionProject(project)
@@ -196,6 +219,11 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(activeCharacters, turnaroundCharacterIds)
         if (turnaroundHint.isNotEmpty()) {
             parts += turnaroundHint
+        }
+
+        val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+        if (continuityHint.isNotEmpty()) {
+            parts += continuityHint
         }
 
         if (scene != null) {
@@ -266,7 +294,8 @@ object PromptCompiler {
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
-        turnaroundCharacterIds: Set<String> = emptySet()
+        turnaroundCharacterIds: Set<String> = emptySet(),
+        continuityDirectives: String = ""
     ): String {
         val segments = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -339,6 +368,11 @@ object PromptCompiler {
             segments += "Turnaround Consistency: $turnaroundHint"
         }
 
+        val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+        if (continuityHint.isNotEmpty()) {
+            segments += "Cross-Episode Continuity Lock: $continuityHint"
+        }
+
         val lightingSegment = if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -385,7 +419,8 @@ object PromptCompiler {
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
-        turnaroundCharacterIds: Set<String> = emptySet()
+        turnaroundCharacterIds: Set<String> = emptySet(),
+        continuityDirectives: String = ""
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -428,6 +463,11 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(characters, turnaroundCharacterIds)
         if (turnaroundHint.isNotEmpty()) {
             sections += "【角色三视图多角度锚定】$turnaroundHint"
+        }
+
+        val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+        if (continuityHint.isNotEmpty()) {
+            sections += "【跨集连续性约束】$continuityHint"
         }
 
         val sceneContent = if (scene != null) {
