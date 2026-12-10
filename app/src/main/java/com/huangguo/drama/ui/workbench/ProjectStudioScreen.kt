@@ -861,7 +861,7 @@ private fun ProjectStudioScriptTabHost(
                         val res = adapter(epId, targetShots)
                         session.statusBanner = res.fold(
                             onSuccess = { generatedShots ->
-                                selectedEpisodeId = epId
+                                selectEpisode(epId)
                                 "已按原著忠实拆解生成 ${generatedShots.size} 个分镜！"
                             },
                             onFailure = { err -> "原著忠实拆解失败：${err.message ?: "未知错误"}" }
@@ -961,7 +961,7 @@ private fun ProjectStudioScriptTabHost(
                         val res = onGenerateNextEpisode(project.id)
                         session.statusBanner = res.fold(
                             onSuccess = { ep ->
-                                selectedEpisodeId = ep.id
+                                selectEpisode(ep.id)
                                 "已续写生成 ${ep.title}！"
                             },
                             onFailure = { "续写下一集失败：${it.message}" }
@@ -983,7 +983,7 @@ private fun ProjectStudioScriptTabHost(
                     try {
                         val out = onGenerateScript(premise, epCount, shotsPerEp)
                         session.statusBanner = out.note
-                        out.episodes.firstOrNull()?.let { selectedEpisodeId = it.id }
+                        out.episodes.firstOrNull()?.let { selectEpisode(it.id) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1003,7 +1003,7 @@ private fun ProjectStudioScriptTabHost(
                         val res = onImportNovelSplitEpisodes(project.id, novelText, count)
                         session.statusBanner = res.fold(
                             onSuccess = { eps ->
-                                eps.firstOrNull()?.let { selectedEpisodeId = it.id }
+                                eps.firstOrNull()?.let { selectEpisode(it.id) }
                                 "已从长小说拆出 ${eps.size} 集剧本与分镜！"
                             },
                             onFailure = { "长小说拆集失败：${it.message}" }
@@ -1061,7 +1061,7 @@ private fun ProjectStudioScriptTabHost(
                         val res = splitter(epId)
                         session.statusBanner = res.fold(
                             onSuccess = { (firstEp, secondEp) ->
-                                selectedEpisodeId = firstEp.id
+                                selectEpisode(firstEp.id)
                                 "已对半拆章：「${firstEp.title}」与「${secondEp.title}」"
                             },
                             onFailure = { err -> "对半拆章失败：${err.message ?: "未知错误"}" }
@@ -1088,7 +1088,7 @@ private fun ProjectStudioScriptTabHost(
                         val res = merger(epId)
                         session.statusBanner = res.fold(
                             onSuccess = { mergedEp ->
-                                selectedEpisodeId = mergedEp.id
+                                selectEpisode(mergedEp.id)
                                 "已与下章合并为「${mergedEp.title}」"
                             },
                             onFailure = { err -> "与下章合并失败：${err.message ?: "未知错误"}" }
