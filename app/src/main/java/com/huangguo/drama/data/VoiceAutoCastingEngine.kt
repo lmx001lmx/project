@@ -41,7 +41,7 @@ object VoiceAutoCastingEngine {
     private val NARRATOR_KEYWORDS = listOf("旁白", "解说", "叙述", "narrator", "storyteller")
     private val ELDER_KEYWORDS = listOf(
         "长者", "老年", "老者", "老人", "爷爷", "奶奶", "老祖", "太后",
-        "太爷", "师父", "师尊", "掌门", "长老", "沧桑", "暮年", "elder", "sage", "old"
+        "太爷", "师父", "师尊", "掌门", "长老", "沧桑", "暮年", "elder", "sage", "senior"
     )
     private val VILLAIN_KEYWORDS = listOf(
         "反派", "阴鸷", "狠辣", "恶毒", "黑化", "魔尊", "魔王", "奸臣",
@@ -201,8 +201,8 @@ object VoiceAutoCastingEngine {
             ELDER_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.ELDER
             VILLAIN_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.VILLAIN
             TEEN_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.TEEN
-            FEMALE_COLD_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.FEMALE_COLD
             FEMALE_SWEET_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.FEMALE_SWEET
+            FEMALE_COLD_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.FEMALE_COLD
             MALE_BOSS_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.MALE_BOSS
             MALE_YOUTH_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.MALE_YOUTH
             else -> VoiceArchetype.MALE_YOUTH
