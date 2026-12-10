@@ -124,6 +124,7 @@ internal fun ProjectStudioAssembleTabHost(
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
     onAssembleEpisodeWithCache: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, reuseCachedIfUnchanged: Boolean, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     wave2Actions: ProjectStudioWave2Actions,
+    wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     scope: CoroutineScope,
     session: ProjectStudioSessionState,
     episodeState: ProjectStudioEpisodeState,
@@ -914,6 +915,219 @@ internal fun ProjectStudioAssembleTabHost(
                 }
             }
         },
+        proExportStatus = session.proExportStatus,
+        isExportingStoryboardPdf = session.isExportingStoryboardPdf,
+        onExportFcpXml = { epId ->
+            val exporter = wave3Actions.onExportFcpXml
+            if (exporter == null) {
+                session.statusBanner = "当前环境暂未接入 FCPXML 1.10 导出服务"
+            } else if (!session.proExportStatus.isBusy) {
+                scope.launch {
+                    session.proExportStatus = ProExportStatusUi(
+                        isBusy = true,
+                        activeAction = ProExportActionUi.FCPXML_1_10
+                    )
+                    session.statusBanner = "正在导出 FCPXML 1.10 工程文件..."
+                    try {
+                        exporter(epId).fold(
+                            onSuccess = { file ->
+                                val msg = "FCPXML 1.10 已导出：${file.name}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    lastOutputPath = file.absolutePath,
+                                    isError = false
+                                )
+                                session.statusBanner = msg
+                            },
+                            onFailure = { err ->
+                                val msg = "导出 FCPXML 失败：${err.message ?: "未知错误"}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    isError = true
+                                )
+                                session.statusBanner = msg
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = "导出 FCPXML 失败：${e.message ?: "未知错误"}"
+                        session.proExportStatus = ProExportStatusUi(
+                            isBusy = false,
+                            lastMessage = msg,
+                            isError = true
+                        )
+                        session.statusBanner = msg
+                    }
+                }
+            }
+        },
+        onExportAssSubtitles = { epId ->
+            val exporter = wave3Actions.onExportAssSubtitles
+            if (exporter == null) {
+                session.statusBanner = "当前环境暂未接入 ASS 样式字幕导出服务"
+            } else if (!session.proExportStatus.isBusy) {
+                scope.launch {
+                    session.proExportStatus = ProExportStatusUi(
+                        isBusy = true,
+                        activeAction = ProExportActionUi.ASS_SUBTITLE
+                    )
+                    session.statusBanner = "正在导出 ASS 样式字幕..."
+                    try {
+                        exporter(epId).fold(
+                            onSuccess = { file ->
+                                val msg = "ASS 样式字幕已导出：${file.name}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    lastOutputPath = file.absolutePath,
+                                    isError = false
+                                )
+                                session.statusBanner = msg
+                            },
+                            onFailure = { err ->
+                                val msg = "导出 ASS 字幕失败：${err.message ?: "未知错误"}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    isError = true
+                                )
+                                session.statusBanner = msg
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = "导出 ASS 字幕失败：${e.message ?: "未知错误"}"
+                        session.proExportStatus = ProExportStatusUi(
+                            isBusy = false,
+                            lastMessage = msg,
+                            isError = true
+                        )
+                        session.statusBanner = msg
+                    }
+                }
+            }
+        },
+        onExportBilingualSubtitles = { epId ->
+            val exporter = wave3Actions.onExportBilingualSubtitles
+            if (exporter == null) {
+                session.statusBanner = "当前环境暂未接入双语 SRT/VTT 导出服务"
+            } else if (!session.proExportStatus.isBusy) {
+                scope.launch {
+                    session.proExportStatus = ProExportStatusUi(
+                        isBusy = true,
+                        activeAction = ProExportActionUi.BILINGUAL_SRT_VTT
+                    )
+                    session.statusBanner = "正在导出中英双语 SRT/VTT 字幕..."
+                    try {
+                        exporter(epId).fold(
+                            onSuccess = { (srtFile, vttFile) ->
+                                val msg = "双语字幕已导出：${srtFile.name} + ${vttFile.name}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    lastOutputPath = srtFile.absolutePath,
+                                    isError = false
+                                )
+                                session.statusBanner = msg
+                            },
+                            onFailure = { err ->
+                                val msg = "导出双语字幕失败：${err.message ?: "未知错误"}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    isError = true
+                                )
+                                session.statusBanner = msg
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = "导出双语字幕失败：${e.message ?: "未知错误"}"
+                        session.proExportStatus = ProExportStatusUi(
+                            isBusy = false,
+                            lastMessage = msg,
+                            isError = true
+                        )
+                        session.statusBanner = msg
+                    }
+                }
+            }
+        },
+        onGeneratePublishPack = { epId ->
+            val generator = wave3Actions.onGeneratePublishPack
+            if (generator == null) {
+                session.statusBanner = "当前环境暂未接入多平台发行包生成服务"
+            } else if (!session.proExportStatus.isBusy) {
+                scope.launch {
+                    session.proExportStatus = ProExportStatusUi(
+                        isBusy = true,
+                        activeAction = ProExportActionUi.MULTI_PLATFORM_PUBLISH_PACK
+                    )
+                    session.statusBanner = "正在生成多平台发行包..."
+                    try {
+                        generator(project.id, epId).fold(
+                            onSuccess = { file ->
+                                val msg = "多平台发行包已生成：${file.name}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    lastOutputPath = file.absolutePath,
+                                    isError = false
+                                )
+                                session.statusBanner = msg
+                            },
+                            onFailure = { err ->
+                                val msg = "生成多平台发行包失败：${err.message ?: "未知错误"}"
+                                session.proExportStatus = ProExportStatusUi(
+                                    isBusy = false,
+                                    lastMessage = msg,
+                                    isError = true
+                                )
+                                session.statusBanner = msg
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = "生成多平台发行包失败：${e.message ?: "未知错误"}"
+                        session.proExportStatus = ProExportStatusUi(
+                            isBusy = false,
+                            lastMessage = msg,
+                            isError = true
+                        )
+                        session.statusBanner = msg
+                    }
+                }
+            }
+        },
+        onExportStoryboardPdf = { epId ->
+            val exporter = wave3Actions.onExportStoryboardPdf
+            if (exporter == null) {
+                session.statusBanner = "当前环境暂未接入导演分镜 PDF 导出服务"
+            } else if (!session.isExportingStoryboardPdf) {
+                scope.launch {
+                    session.isExportingStoryboardPdf = true
+                    session.statusBanner = "正在导出导演分镜 PDF..."
+                    try {
+                        exporter(epId).fold(
+                            onSuccess = { file -> session.statusBanner = "导演分镜 PDF 已导出：${file.name}" },
+                            onFailure = { err -> session.statusBanner = "导出导演分镜 PDF 失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "导出导演分镜 PDF 失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isExportingStoryboardPdf = false
+                    }
+                }
+            }
+        },
         onOpenTheater = onOpenTheater
     )
 }
@@ -1006,6 +1220,13 @@ private fun AssembleAndPublishTab(
     isBuildingPublishKit: Boolean = false,
     onBuildPublishMetadataKit: (episodeIds: List<String>) -> Unit = {},
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    proExportStatus: ProExportStatusUi = ProExportStatusUi(),
+    isExportingStoryboardPdf: Boolean = false,
+    onExportFcpXml: (episodeId: String) -> Unit = {},
+    onExportAssSubtitles: (episodeId: String) -> Unit = {},
+    onExportBilingualSubtitles: (episodeId: String) -> Unit = {},
+    onGeneratePublishPack: (episodeId: String) -> Unit = {},
+    onExportStoryboardPdf: (episodeId: String) -> Unit = {},
     onOpenTheater: () -> Unit
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
@@ -2041,6 +2262,37 @@ private fun AssembleAndPublishTab(
                     }
 
 
+                }
+            }
+
+            item(key = "wave3_pro_export_${currentEp.id}") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Start,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChipButton(
+                            label = if (isExportingStoryboardPdf) "导出导演分镜 PDF 中..." else "导出导演分镜 PDF",
+                            selected = false,
+                            enabled = !isExportingStoryboardPdf
+                        ) {
+                            onExportStoryboardPdf(currentEp.id)
+                        }
+                    }
+
+                    ProExportAndPublishPanel(
+                        status = proExportStatus,
+                        canExport = !isMerging,
+                        initiallyExpanded = false,
+                        onExportFcpxml = { onExportFcpXml(currentEp.id) },
+                        onExportAssSubtitle = { onExportAssSubtitles(currentEp.id) },
+                        onExportBilingualSubtitles = { onExportBilingualSubtitles(currentEp.id) },
+                        onGeneratePublishPack = { onGeneratePublishPack(currentEp.id) }
+                    )
                 }
             }
         } else {

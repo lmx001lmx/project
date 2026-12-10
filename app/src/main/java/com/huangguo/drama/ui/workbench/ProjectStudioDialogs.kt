@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
@@ -309,6 +312,170 @@ internal fun VideoSequencePreviewDialog(
             Spacer(modifier = Modifier.height(8.dp))
             TextButton(onClick = onDismiss) {
                 Text("关闭预演", color = HuangguoColors.TextPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+fun ProjectStyleTemplateDialog(
+    templates: List<Pair<String, String>>,
+    currentProjectTitle: String = "",
+    selectedTemplateId: String? = null,
+    onApplyTemplate: (templateId: String, templateName: String) -> Unit,
+    onExportCurrentTemplate: ((templateName: String) -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    var activeId by remember(selectedTemplateId, templates) {
+        mutableStateOf(selectedTemplateId ?: templates.firstOrNull()?.first)
+    }
+    var exportName by remember(currentProjectTitle) {
+        mutableStateOf(
+            if (currentProjectTitle.isNotBlank()) "${currentProjectTitle}风格模板" else "我的风格模板"
+        )
+    }
+    val activeTemplate = templates.firstOrNull { it.first == activeId }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = HuangguoColors.SurfaceDark,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .imePadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "项目风格模板",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "选择内置或已保存模板一键套用，或将当前项目配置导出为新模板",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+                if (templates.isEmpty()) {
+                    Text(
+                        text = "暂无可用风格模板",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        templates.forEach { (templateId, templateName) ->
+                            val selected = activeId == templateId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
+                                    .border(
+                                        1.dp,
+                                        if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { activeId = templateId }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = templateName,
+                                        color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = templateId,
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (selected) "已选中" else "选择",
+                                    color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+                if (onExportCurrentTemplate != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = exportName,
+                            onValueChange = { exportName = it },
+                            label = { Text("导出模板名称") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            ChipButton(
+                                label = "导出当前项目模板",
+                                selected = true
+                            ) {
+                                onExportCurrentTemplate(exportName.trim().ifBlank { "自定义风格模板" })
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("关闭", color = HuangguoColors.TextSecondary)
+                    }
+                    TextButton(
+                        enabled = activeTemplate != null,
+                        onClick = {
+                            activeTemplate?.let { (id, name) ->
+                                onApplyTemplate(id, name)
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = "一键套用",
+                            color = if (activeTemplate != null) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }

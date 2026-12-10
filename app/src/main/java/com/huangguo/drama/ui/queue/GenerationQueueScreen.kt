@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +71,25 @@ internal fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): St
     }
 }
 
+internal fun isQueueTaskFailed(task: QueueTaskItem): Boolean {
+    if (task.isRunning) return false
+    val label = task.stateLabel.trim()
+    return label.contains("失败") ||
+        label.contains("错误") ||
+        label.contains("异常") ||
+        label.contains("fail", ignoreCase = true) ||
+        label.contains("error", ignoreCase = true)
+}
+
+private enum class QueueTaskFilter(
+    val label: String,
+    val testTag: String
+) {
+    ALL("全部", "queue_filter_all"),
+    RUNNING("进行中", "queue_filter_running"),
+    FAILED("失败", "queue_filter_failed")
+}
+
 private enum class QueueLogFilter(val label: String) {
     ALL("全部"),
     SUCCESS("成功"),
@@ -88,15 +108,27 @@ fun GenerationQueueScreen(
     onPruneCompletedWork: (() -> Unit)? = null,
     onCancelAllWork: (() -> Unit)? = null,
     onRunNowTask: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRetryAllFailed: (() -> Unit)? = null,
+    onExportCostLedgerCsv: (() -> String)? = null
 ) {
+    var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
     var queueNotice by remember { mutableStateOf<String?>(null) }
+    var csvExportNotice by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     val runningCount = remember(activeTasks) { activeTasks.count { it.isRunning } }
+    val failedTaskCount = remember(activeTasks) { activeTasks.count { isQueueTaskFailed(it) } }
     val successCount = remember(taskLogs) { taskLogs.count { it.success } }
     val failedCount = remember(taskLogs) { taskLogs.count { !it.success } }
+    val filteredTasks = remember(activeTasks, selectedTaskFilter) {
+        when (selectedTaskFilter) {
+            QueueTaskFilter.ALL -> activeTasks
+            QueueTaskFilter.RUNNING -> activeTasks.filter { it.isRunning }
+            QueueTaskFilter.FAILED -> activeTasks.filter { isQueueTaskFailed(it) }
+        }
+    }
 
     val filteredLogs = remember(taskLogs, selectedFilter) {
         when (selectedFilter) {
@@ -279,6 +311,98 @@ fun GenerationQueueScreen(
                     }
                 }
 
+                val showRetryAllFailed = failedTaskCount > 0 || failedCount > 0 || onRetryAllFailed != null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (showRetryAllFailed) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("queue_retry_all_failed_btn")
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.AccentSoftBg)
+                                .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val retryAll = onRetryAllFailed
+                                    if (retryAll != null) {
+                                        retryAll()
+                                        queueNotice = "已重新入队全部失败任务"
+                                    } else {
+                                        queueNotice = "当前环境暂未接入失败任务重跑服务"
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "重跑全部失败项",
+                                color = HuangguoColors.FlameOrange,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("queue_export_cost_csv_btn")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val exportCsv = onExportCostLedgerCsv
+                                csvExportNotice = if (exportCsv != null) {
+                                    exportCsv().ifBlank { "花费账本 CSV 已导出" }
+                                } else {
+                                    "当前环境暂未接入真实花费 CSV 导出服务"
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "导出真实花费 CSV",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (!csvExportNotice.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("queue_export_cost_csv_notice")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InfoSoftBg)
+                            .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = csvExportNotice.orEmpty(),
+                            color = HuangguoColors.SkyProcessing,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "关闭",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { csvExportNotice = null }
+                        )
+                    }
+                }
+
                 if (!queueNotice.isNullOrBlank()) {
                     Row(
                         modifier = Modifier
@@ -311,38 +435,74 @@ fun GenerationQueueScreen(
 
         // Running Background Tasks Section
         item(key = "active_tasks_header") {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = HuangguoIcons.AutoAwesome,
-                        contentDescription = null,
-                        tint = HuangguoColors.SkyProcessing,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = HuangguoIcons.AutoAwesome,
+                            contentDescription = null,
+                            tint = HuangguoColors.SkyProcessing,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "后台出片任务 (${filteredTasks.size})",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     Text(
-                        text = "后台出片任务 (${activeTasks.size})",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        text = if (runningCount > 0) "$runningCount 项执行中" else "当前空闲",
+                        color = if (runningCount > 0) HuangguoColors.SkyProcessing else HuangguoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
-                Text(
-                    text = if (runningCount > 0) "$runningCount 项执行中" else "当前空闲",
-                    color = if (runningCount > 0) HuangguoColors.SkyProcessing else HuangguoColors.TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QueueTaskFilter.entries.forEach { filter ->
+                        val selected = selectedTaskFilter == filter
+                        val count = when (filter) {
+                            QueueTaskFilter.ALL -> activeTasks.size
+                            QueueTaskFilter.RUNNING -> runningCount
+                            QueueTaskFilter.FAILED -> failedTaskCount
+                        }
+                        Text(
+                            text = "${filter.label} ($count)",
+                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .testTag(filter.testTag)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) HuangguoColors.SkyProcessing else HuangguoColors.SurfaceCard)
+                                .border(
+                                    1.dp,
+                                    if (selected) HuangguoColors.SkyProcessing else HuangguoColors.BorderSubtle,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { selectedTaskFilter = filter }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
         }
 
-        if (activeTasks.isEmpty()) {
+        if (filteredTasks.isEmpty()) {
             item(key = "empty_active_tasks") {
                 Column(
                     modifier = Modifier
@@ -355,7 +515,7 @@ fun GenerationQueueScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "暂无正在运行的后台出片任务",
+                        text = if (activeTasks.isEmpty()) "暂无正在运行的后台出片任务" else "当前筛选下暂无后台出片任务",
                         color = HuangguoColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -368,11 +528,12 @@ fun GenerationQueueScreen(
                 }
             }
         } else {
-            items(activeTasks, key = { "task_${it.id}" }) { task ->
+            items(filteredTasks, key = { "task_${it.id}" }) { task ->
                 val clamped = task.progressPercent.coerceIn(0, 100)
                 val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
                 val isProjectBatchMode = task.workMode.trim() == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
                     modeLabel == "全书后台多章连制"
+                val isFailedTask = isQueueTaskFailed(task)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -382,6 +543,7 @@ fun GenerationQueueScreen(
                         .border(
                             1.dp,
                             when {
+                                isFailedTask -> HuangguoColors.CrimsonHot.copy(alpha = 0.5f)
                                 isProjectBatchMode && task.isRunning -> HuangguoColors.MangoGold.copy(alpha = 0.5f)
                                 task.isRunning -> HuangguoColors.SkyProcessing.copy(alpha = 0.5f)
                                 else -> HuangguoColors.BorderSubtle
@@ -406,6 +568,7 @@ fun GenerationQueueScreen(
                                     .clip(CircleShape)
                                     .background(
                                         when {
+                                            isFailedTask -> HuangguoColors.CrimsonHot
                                             isProjectBatchMode && task.isRunning -> HuangguoColors.MangoGold
                                             task.isRunning -> HuangguoColors.SkyProcessing
                                             else -> HuangguoColors.EmeraldDone

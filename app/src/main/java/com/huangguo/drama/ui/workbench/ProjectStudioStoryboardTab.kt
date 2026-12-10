@@ -71,6 +71,9 @@ import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ShotTakeRecord
+import com.huangguo.drama.data.TakeCandidateInfo
+import com.huangguo.drama.data.TakeCleanupReport
+import com.huangguo.drama.data.TakeStorageCleaner
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -141,6 +144,7 @@ internal fun ProjectStudioStoryboardTabHost(
     onPreviewCompiledPrompt: (suspend (projectId: String, shotId: String) -> Result<CompiledPromptPreview>)? = null,
     episodeProgressById: Map<String, EpisodeShotProgressRow>,
     wave2Actions: ProjectStudioWave2Actions,
+    wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     scope: CoroutineScope,
     session: ProjectStudioSessionState,
     episodeState: ProjectStudioEpisodeState,
@@ -932,6 +936,132 @@ internal fun ProjectStudioStoryboardTabHost(
             session.previewBgmPath = ""
             session.previewBgmVolume = 0f
         },
+        continuityStates = wave3Actions.continuityStates,
+        continuityWarningsCount = wave3Actions.continuityWarningsCount,
+        continuityWarningSummary = wave3Actions.continuityWarningSummary,
+        isExtractingContinuity = session.isExtractingContinuity,
+        onAddContinuityState = { category, subject, description ->
+            val adder = wave3Actions.onAddContinuityState
+            if (adder == null) {
+                session.statusBanner = "当前环境暂未接入连续性台账服务"
+            } else if (selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    try {
+                        adder(project.id, selectedEpisodeId, category, subject, description).fold(
+                            onSuccess = { session.statusBanner = "已新增连续性状态：$subject" },
+                            onFailure = { err -> session.statusBanner = "新增连续性状态失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "新增连续性状态失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
+        onDeleteContinuityState = { stateId ->
+            val deleter = wave3Actions.onDeleteContinuityState
+            if (deleter == null) {
+                session.statusBanner = "当前环境暂未接入连续性台账删除服务"
+            } else {
+                scope.launch {
+                    try {
+                        deleter(stateId).fold(
+                            onSuccess = { session.statusBanner = "已删除连续性状态" },
+                            onFailure = { err -> session.statusBanner = "删除连续性状态失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "删除连续性状态失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
+        onAutoExtractContinuity = {
+            val extractor = wave3Actions.onAutoExtractContinuity
+            if (extractor == null) {
+                session.statusBanner = "当前环境暂未接入连续性自动抽取服务"
+            } else if (!session.isExtractingContinuity && selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    session.isExtractingContinuity = true
+                    session.statusBanner = "正在从章节正文抽取连续性状态..."
+                    try {
+                        extractor(project.id, selectedEpisodeId).fold(
+                            onSuccess = { count -> session.statusBanner = "已从章节自动抽取 $count 条连续性状态" },
+                            onFailure = { err -> session.statusBanner = "自动抽取连续性失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "自动抽取连续性失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isExtractingContinuity = false
+                    }
+                }
+            }
+        },
+        promptPresets = wave3Actions.promptPresets,
+        onApplyPresetToShot = { shotId, preset ->
+            val applier = wave3Actions.onApplyPresetToShot
+            if (applier == null) {
+                session.statusBanner = "当前环境暂未接入光影预设套用服务"
+            } else {
+                scope.launch {
+                    try {
+                        applier(shotId, preset).fold(
+                            onSuccess = { updated -> session.statusBanner = "已将「${preset.name}」套用至镜 #${updated.shotIndex}" },
+                            onFailure = { err -> session.statusBanner = "套用预设失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "套用预设失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
+        onApplyPresetToEpisode = { preset ->
+            val applier = wave3Actions.onApplyPresetToEpisode
+            if (applier == null) {
+                session.statusBanner = "当前环境暂未接入全集光影预设套用服务"
+            } else if (selectedEpisodeId.isNotBlank()) {
+                scope.launch {
+                    try {
+                        applier(selectedEpisodeId, preset).fold(
+                            onSuccess = { count -> session.statusBanner = "已将「${preset.name}」批量套用至 $count 个未锁定镜头" },
+                            onFailure = { err -> session.statusBanner = "批量套用预设失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "批量套用预设失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
+        onSaveCustomPresetFromShot = { name, category, promptSnippet ->
+            val saver = wave3Actions.onSaveCustomPresetFromShot
+            if (saver == null) {
+                session.statusBanner = "当前环境暂未接入自定义预设保存服务"
+            } else {
+                scope.launch {
+                    try {
+                        saver(project.id, name, category, promptSnippet).fold(
+                            onSuccess = { created -> session.statusBanner = "已保存自定义预设「${created.name}」" },
+                            onFailure = { err -> session.statusBanner = "保存自定义预设失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "保存自定义预设失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
+        onLoadShotTakes = wave3Actions.onLoadShotTakes,
+        onSelectFinalTake = wave3Actions.onSelectFinalTake,
+        onCleanupObsoleteTakes = wave3Actions.onCleanupObsoleteTakes,
         onSpeakDialogue = onSpeakDialogue
     )
 
@@ -1004,6 +1134,20 @@ private fun StoryboardPipelineTab(
     onPreviewBatchReplace: (episodeIdOrNull: String?, findText: String, replaceText: String, fieldScope: BatchReplaceFieldScope) -> Unit = { _, _, _, _ -> },
     onApplyBatchReplace: (episodeIdOrNull: String?, findText: String, replaceText: String, fieldScope: BatchReplaceFieldScope) -> Unit = { _, _, _, _ -> },
     onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit = { _, _, _ -> },
+    continuityStates: List<ContinuityStateUiItem> = emptyList(),
+    continuityWarningsCount: Int = 0,
+    continuityWarningSummary: String = "",
+    isExtractingContinuity: Boolean = false,
+    onAddContinuityState: (ContinuityCategoryUi, String, String) -> Unit = { _, _, _ -> },
+    onDeleteContinuityState: (String) -> Unit = {},
+    onAutoExtractContinuity: () -> Unit = {},
+    promptPresets: List<PromptPresetUiItem> = emptyList(),
+    onApplyPresetToShot: (shotId: String, preset: PromptPresetUiItem) -> Unit = { _, _ -> },
+    onApplyPresetToEpisode: (preset: PromptPresetUiItem) -> Unit = {},
+    onSaveCustomPresetFromShot: (name: String, category: String, promptSnippet: String) -> Unit = { _, _, _ -> },
+    onLoadShotTakes: (suspend (shotId: String) -> List<TakeCandidateInfo>)? = null,
+    onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)? = null,
+    onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)? = null,
     onStatusMessage: (String) -> Unit = {},
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onSpeakDialogue: (String) -> Unit
@@ -1037,6 +1181,10 @@ private fun StoryboardPipelineTab(
     var shotAudioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var pendingVideoShotId by remember { mutableStateOf<String?>(null) }
     var isCopyingShotVideo by remember { mutableStateOf(false) }
+    var abCompareShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
+    var abCompareCandidates by remember(selectedEpisodeId) { mutableStateOf<List<TakeCandidateInfo>>(emptyList()) }
+    var isLoadingAbTakes by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var selectedPresetShotId by remember(selectedEpisodeId) { mutableStateOf(shots.firstOrNull()?.id) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
@@ -2166,6 +2314,32 @@ Row(
                         expandedTakesShotId = if (expandedTakesShotId == shot.id) null else shot.id
                     }
                     ChipButton(
+                        label = if (isLoadingAbTakes && abCompareShot?.id == shot.id) "加载Take..." else "A/B 对比",
+                        selected = abCompareShot?.id == shot.id,
+                        enabled = !isLoadingAbTakes
+                    ) {
+                        selectedPresetShotId = shot.id
+                        val loader = onLoadShotTakes
+                        if (loader == null) {
+                            onStatusMessage("当前环境暂未接入 Take A/B 对比服务")
+                        } else {
+                            scope.launch {
+                                isLoadingAbTakes = true
+                                try {
+                                    val list = loader(shot.id)
+                                    abCompareShot = shot
+                                    abCompareCandidates = list
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    onStatusMessage("加载候选 Take 失败：${e.message ?: "未知错误"}")
+                                } finally {
+                                    isLoadingAbTakes = false
+                                }
+                            }
+                        }
+                    }
+                    ChipButton(
                         label = if (promptPreviewBusy) "编译中..." else "查看最终提示词",
                         selected = expandedPromptShotId == shot.id,
                         enabled = !promptPreviewBusy
@@ -2547,6 +2721,109 @@ Row(
                 }
             }
         }
+
+        if (currentEp != null) {
+            item(key = "wave3_continuity_tracker_${currentEp.id}") {
+                ContinuityTrackerPanel(
+                    currentEpisodeIndex = currentEp.episodeNumber,
+                    activeStates = continuityStates,
+                    warningCount = continuityWarningsCount,
+                    warningSummary = continuityWarningSummary,
+                    isExtracting = isExtractingContinuity,
+                    initiallyExpanded = false,
+                    onAddState = onAddContinuityState,
+                    onDeleteState = onDeleteContinuityState,
+                    onAutoExtractFromChapter = onAutoExtractContinuity
+                )
+            }
+            item(key = "wave3_prompt_presets_${currentEp.id}") {
+                val targetPresetShot = shots.firstOrNull { it.id == selectedPresetShotId } ?: shots.firstOrNull()
+                val unlockedCount = shots.count { it.id !in lockedShotIds }
+                PromptPresetLibraryPanel(
+                    presets = promptPresets,
+                    selectedShotLabel = targetPresetShot?.let { "镜 #${it.shotIndex}" },
+                    unlockedShotCount = unlockedCount,
+                    initiallyExpanded = false,
+                    onApplyToSelectedShot = { preset ->
+                        if (targetPresetShot != null) {
+                            onApplyPresetToShot(targetPresetShot.id, preset)
+                        } else {
+                            onStatusMessage("当前集暂无可套用的分镜")
+                        }
+                    },
+                    onApplyToUnlockedShots = { preset ->
+                        onApplyPresetToEpisode(preset)
+                    },
+                    onSaveCustomPreset = { name, category, promptSnippet ->
+                        onSaveCustomPresetFromShot(name, category, promptSnippet)
+                    }
+                )
+            }
+        }
+    }
+
+    abCompareShot?.let { targetShot ->
+        ShotTakeComparisonDialog(
+            shotTitle = "镜 #${targetShot.shotIndex}",
+            candidates = abCompareCandidates,
+            onDismiss = {
+                abCompareShot = null
+                abCompareCandidates = emptyList()
+            },
+            onSelectFinalTake = { takeId ->
+                val selector = onSelectFinalTake
+                if (selector == null) {
+                    onStatusMessage("当前环境暂未接入定稿 Take 切换服务")
+                } else {
+                    scope.launch {
+                        try {
+                            selector(targetShot.id, takeId).fold(
+                                onSuccess = {
+                                    onStatusMessage("已将所选 Take 设为镜 #${targetShot.shotIndex} 定稿")
+                                    onLoadShotTakes?.let { loader ->
+                                        abCompareCandidates = runCatching { loader(targetShot.id) }.getOrElse { abCompareCandidates }
+                                    }
+                                },
+                                onFailure = { err ->
+                                    onStatusMessage("设置定稿失败：${err.message ?: "未知错误"}")
+                                }
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onStatusMessage("设置定稿失败：${e.message ?: "未知错误"}")
+                        }
+                    }
+                }
+            },
+            onCleanupObsoleteTakes = { keepTakeId ->
+                val cleaner = onCleanupObsoleteTakes
+                if (cleaner == null) {
+                    onStatusMessage("当前环境暂未接入废弃 Take 清理服务")
+                } else {
+                    scope.launch {
+                        try {
+                            cleaner(targetShot.id, keepTakeId).fold(
+                                onSuccess = { report ->
+                                    val freed = TakeStorageCleaner.formatMegabytes(report.reclaimedBytes)
+                                    onStatusMessage("已清理 ${report.deletedCount} 个废弃 Take，释放 $freed")
+                                    onLoadShotTakes?.let { loader ->
+                                        abCompareCandidates = runCatching { loader(targetShot.id) }.getOrElse { abCompareCandidates }
+                                    }
+                                },
+                                onFailure = { err ->
+                                    onStatusMessage("清理废弃 Take 失败：${err.message ?: "未知错误"}")
+                                }
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onStatusMessage("清理废弃 Take 失败：${e.message ?: "未知错误"}")
+                        }
+                    }
+                }
+            }
+        )
     }
 
     editingShot?.let { target ->

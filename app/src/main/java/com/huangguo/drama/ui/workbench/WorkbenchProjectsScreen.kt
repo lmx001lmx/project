@@ -154,11 +154,14 @@ fun WorkbenchProjectsScreen(
     onImportNovelMarkdown: (suspend (rawText: String, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
     onImportNovelFileAsProject: (suspend (file: File, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
     projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    availableTemplates: List<Pair<String, String>> = emptyList(),
+    onCreateProjectWithTemplate: ((title: String, templateId: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showCreateDialog by remember { mutableStateOf(false) }
+    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
     var draftTitle by remember { mutableStateOf("") }
     var draftGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
     var draftLogline by remember { mutableStateOf("") }
@@ -481,6 +484,7 @@ fun WorkbenchProjectsScreen(
                             draftStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图"
                             draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
                             draftProviderId = activeDefaultProviderId
+                            selectedTemplateId = null
                             showCreateDialog = true
                         },
                         icon = {
@@ -661,6 +665,53 @@ fun WorkbenchProjectsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    if (availableTemplates.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "风格模板",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(availableTemplates, key = { it.first }) { (templateId, templateName) ->
+                                    val isSelected = selectedTemplateId == templateId
+                                    Text(
+                                        text = templateName,
+                                        color = if (isSelected) Color.White else HuangguoColors.MangoGold,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isSelected) HuangguoColors.MangoGold else HuangguoColors.AccentSoftBg)
+                                            .border(
+                                                1.dp,
+                                                HuangguoColors.MangoGold.copy(alpha = if (isSelected) 1f else 0.35f),
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable {
+                                                selectedTemplateId = templateId
+                                                if (draftTitle.isBlank()) {
+                                                    draftTitle = templateName
+                                                }
+                                                showCreateDialog = true
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (!statusBanner.isNullOrBlank()) {
@@ -733,6 +784,7 @@ fun WorkbenchProjectsScreen(
                                     draftStyle = tpl.style
                                     draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
                                     draftProviderId = activeDefaultProviderId
+                                    selectedTemplateId = null
                                     showCreateDialog = true
                                 }
                                 .padding(12.dp)
@@ -1371,6 +1423,44 @@ fun WorkbenchProjectsScreen(
                         colors = fieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (availableTemplates.isNotEmpty()) {
+                        Text("可选风格模板", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item(key = "no_template") {
+                                val selected = selectedTemplateId == null
+                                Text(
+                                    text = "自定义",
+                                    color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                        .clickable { selectedTemplateId = null }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            items(availableTemplates, key = { it.first }) { (templateId, templateName) ->
+                                val selected = selectedTemplateId == templateId
+                                Text(
+                                    text = templateName,
+                                    color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                        .clickable { selectedTemplateId = templateId }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                     Text("题材分类", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -1453,7 +1543,18 @@ fun WorkbenchProjectsScreen(
                         }
                         TextButton(
                             onClick = {
-                                if (onCreateProjectWithAspectRatio != null) {
+                                val chosenTemplateId = selectedTemplateId
+                                val templateCreator = onCreateProjectWithTemplate
+                                if (chosenTemplateId != null && templateCreator != null) {
+                                    val chosenTemplateName = availableTemplates
+                                        .firstOrNull { it.first == chosenTemplateId }
+                                        ?.second
+                                        .orEmpty()
+                                    templateCreator(
+                                        draftTitle.trim().ifBlank { chosenTemplateName.ifBlank { "未命名短剧" } },
+                                        chosenTemplateId
+                                    )
+                                } else if (onCreateProjectWithAspectRatio != null) {
                                     onCreateProjectWithAspectRatio(
                                         draftTitle.trim(),
                                         draftGenre,
@@ -1471,6 +1572,7 @@ fun WorkbenchProjectsScreen(
                                         draftProviderId
                                     )
                                 }
+                                selectedTemplateId = null
                                 showCreateDialog = false
                             }
                         ) {

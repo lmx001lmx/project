@@ -61,6 +61,8 @@ import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.ShotTakeRecord
+import com.huangguo.drama.data.TakeCandidateInfo
+import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
@@ -104,6 +106,29 @@ data class ProjectStudioWave2Actions(
     val onLoadCharacterVoiceSpeeds: (suspend () -> Map<String, Float>)? = null,
     val onUpdateCharacterVoiceSpeed: (suspend (characterId: String, speed: Float) -> Float)? = null,
     val onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
+)
+
+data class ProjectStudioWave3Actions(
+    val continuityStates: List<ContinuityStateUiItem> = emptyList(),
+    val continuityWarningsCount: Int = 0,
+    val continuityWarningSummary: String = "",
+    val onAddContinuityState: (suspend (projectId: String, episodeId: String, category: ContinuityCategoryUi, subject: String, description: String) -> Result<Unit>)? = null,
+    val onDeleteContinuityState: (suspend (stateId: String) -> Result<Unit>)? = null,
+    val onAutoExtractContinuity: (suspend (projectId: String, episodeId: String) -> Result<Int>)? = null,
+    val promptPresets: List<PromptPresetUiItem> = emptyList(),
+    val onApplyPresetToShot: (suspend (shotId: String, preset: PromptPresetUiItem) -> Result<StoryboardShot>)? = null,
+    val onApplyPresetToEpisode: (suspend (episodeId: String, preset: PromptPresetUiItem) -> Result<Int>)? = null,
+    val onSaveCustomPresetFromShot: (suspend (projectId: String, name: String, category: String, promptSnippet: String) -> Result<PromptPresetUiItem>)? = null,
+    val onLoadShotTakes: (suspend (shotId: String) -> List<TakeCandidateInfo>)? = null,
+    val onSelectFinalTake: (suspend (shotId: String, takeId: String) -> Result<Unit>)? = null,
+    val onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)? = null,
+    val onExportFcpXml: (suspend (episodeId: String) -> Result<File>)? = null,
+    val onExportAssSubtitles: (suspend (episodeId: String) -> Result<File>)? = null,
+    val onExportBilingualSubtitles: (suspend (episodeId: String) -> Result<Pair<File, File>>)? = null,
+    val onGeneratePublishPack: (suspend (projectId: String, episodeId: String) -> Result<File>)? = null,
+    val onExportStoryboardPdf: (suspend (episodeId: String) -> Result<File>)? = null,
+    val onAutoCastVoices: (suspend (projectId: String) -> Result<Int>)? = null,
+    val characterAnalyticsSummary: String = ""
 )
 
 internal class ProjectStudioSessionState {
@@ -178,6 +203,10 @@ internal class ProjectStudioSessionState {
     var isRestoringSnapshot by mutableStateOf(false)
     var isBatchReplacing by mutableStateOf(false)
     var isSavingStyleControls by mutableStateOf(false)
+    var isExtractingContinuity by mutableStateOf(false)
+    var proExportStatus by mutableStateOf(ProExportStatusUi())
+    var isExportingStoryboardPdf by mutableStateOf(false)
+    var isAutoCastingVoices by mutableStateOf(false)
 }
 
 internal class ProjectStudioEpisodeState {
@@ -314,6 +343,7 @@ fun ProjectStudioScreen(
     onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
     onAssembleEpisodeWithCache: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, reuseCachedIfUnchanged: Boolean, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     wave2Actions: ProjectStudioWave2Actions = ProjectStudioWave2Actions(),
+    wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -457,6 +487,7 @@ fun ProjectStudioScreen(
                 onCleanupUnusedAssets = onCleanupUnusedAssets,
                 onDeriveSceneVariant = onDeriveSceneVariant,
                 wave2Actions = wave2Actions,
+                wave3Actions = wave3Actions,
                 scope = scope,
                 session = session
             )
@@ -502,6 +533,7 @@ fun ProjectStudioScreen(
                 onPreviewCompiledPrompt = onPreviewCompiledPrompt,
                 episodeProgressById = episodeProgressById,
                 wave2Actions = wave2Actions,
+                wave3Actions = wave3Actions,
                 scope = scope,
                 session = session,
                 episodeState = episodeState,
@@ -552,6 +584,7 @@ fun ProjectStudioScreen(
                 episodeProgressById = episodeProgressById,
                 onAssembleEpisodeWithCache = onAssembleEpisodeWithCache,
                 wave2Actions = wave2Actions,
+                wave3Actions = wave3Actions,
                 scope = scope,
                 session = session,
                 episodeState = episodeState,

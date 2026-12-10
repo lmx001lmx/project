@@ -95,7 +95,12 @@ app/src/main/java/com/huangguo/drama/
 
 ## 5. 最新 CI 验收记录
 
-* **最新远端绿灯 CI 验收（Wave-1 + Wave-2 合并验收）**：
+* **最新远端绿灯 CI 验收（Wave-3 全链路集成验收）**：
+  * **提交哈希**：`7610d4219c7d03b20edb9bde384eef0f850756c1`（2026-12-10）
+  * **CI Run**：[Android CI & APK Build #48587542275](https://github.com/lmx001lmx/project/actions/runs/48587542275) — `success`
+  * **测试结果**：`526 / 526` tests passed（0 failed, 0 skipped）
+  * **CI 产物**：`huangguo-drama-debug-apk`（`17,668,081` bytes）
+* **上一轮绿灯 CI 验收（Wave-1 + Wave-2 合并验收）**：
   * **提交哈希**：`bcc2d4f030c4ea07ef50ca6537fa3abde2d4bbf3`（2026-12-10）
   * **CI Run**：[Android CI & APK Build #48571511709](https://github.com/lmx001lmx/project/actions/runs/48571511709) — `success`
   * **测试结果**：`480 / 480` tests passed（0 failed, 0 skipped）
@@ -125,7 +130,7 @@ app/src/main/java/com/huangguo/drama/
 * **方案十：角色独立语速 & 任意时间戳精准抽帧 (`FrameExtractorHelper` + `DramaRepository` + `ProjectStudioScreen`)**：角色卡片支持 `0.85x / 1.0x / 1.15x / 1.25x`（存储钳位 `0.75f..1.35f`）独立语速并透传 `CloudTtsService`；分镜卡片支持任意毫秒精准抽帧并一键设为下镜首帧。
 * **配套测试套件**：11 个新增单元测试/集成测试文件 + `HuangguoUiSmokeTest` 3 组端到端 UI 冒烟测试（总计 `480 / 480` 通过）。
 
-### Wave-3（7 项专业后期、连续性追踪与架构深化 — 本地并行推进中，待主代理集成接线与最终推送）
+### Wave-3（7 项专业后期、连续性追踪与架构深化 — 已通过 CI `#48587542275` 绿灯验收）
 1. **跨集服化道 / 伤痕 / 道具 / 天气连续性追踪**：支持跨集状态持久化、正文自动抽取与连续性冲突预警；可插拔 UI 面板 `ContinuityTrackerPanel` 已独立封装于 `ui/workbench/Wave3StudioPanels.kt`（待主代理挂载接线）。
 2. **导演镜头光影预设库**：支持内置与自定义预设标签页、一键套用到当前选中镜头或本集未锁定镜头及自定义预设保存；可插拔 UI 面板 `PromptPresetLibraryPanel` 已独立封装于 `ui/workbench/Wave3StudioPanels.kt`（待主代理挂载接线）。
 3. **专业后期 FCPXML 1.10 导出（达芬奇 / Final Cut Pro）**：支持多轨时间码与音频对齐工程导出；UI 交互入口已集成于 `ProExportAndPublishPanel`（待主代理接线至导出服务）。
@@ -133,3 +138,7 @@ app/src/main/java/com/huangguo/drama/
 5. **双语 SRT / WebVTT (`.vtt`) 字幕导出**：面向海外分发同步生成双语字幕；UI 交互入口已集成于 `ProExportAndPublishPanel`（待主代理接线）。
 6. **多平台发行物料包（B站 / YouTube / 抖音 / 小红书）**：一键生成多平台标题、简介、标签、时间码与宣发包；UI 交互入口与状态回显已集成于 `ProExportAndPublishPanel`（待主代理接线）。
 7. **`ProjectStudioScreen.kt` 模块化拆分与 Wave-3 独立 UI 集成测试**：`ProjectStudioScreen.kt` 拆分由并行子代理推进；独立面板测试 `app/src/test/java/com/huangguo/drama/ui/workbench/Wave3UiIntegrationTest.kt` 已完成（覆盖三面板折叠/展开、全回调校验、以及 `LazyColumn` 嵌套无滚动冲突验证），待主代理统一挂载集成后推送触发 CI 验收。
+
+### Wave-4（方案 H~M — 已由 10 个子代理全面推进完成，待集成交叉核对与推送）
+* **全链路推进状态**：Wave-4（方案 H~M）已由 10 个并行子代理全面推进完成，当前处于待主代理集成交叉核对与统一推送触发 CI 验收阶段。
+* **UI 集成测试覆盖 (`Wave4StudioWiringTest.kt`)**：新增 Robolectric + `createComposeRule()` 全链路接线集成测试，覆盖 `ProjectStudioScreen` 默认调用与传入自定义 `ProjectStudioWave3Actions` 的 100% 兼容性渲染验证，以及 `ProjectStyleTemplateDialog` 展开、模板选择与回调触发验证。

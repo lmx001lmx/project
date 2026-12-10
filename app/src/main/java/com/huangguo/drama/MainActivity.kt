@@ -63,6 +63,31 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ContinuityCategory
+import com.huangguo.drama.data.ContinuityEntry
+import com.huangguo.drama.data.PresetCategory
+import com.huangguo.drama.data.PromptPreset
+import com.huangguo.drama.data.analyzeProjectCharacterRelations
+import com.huangguo.drama.data.applyPromptPresetToEpisodeShots
+import com.huangguo.drama.data.autoCastProjectVoices
+import com.huangguo.drama.data.buildProjectPublishPackage
+import com.huangguo.drama.data.cleanupObsoleteShotTakes
+import com.huangguo.drama.data.continuityStore
+import com.huangguo.drama.data.exportActualCostLedgerCsv
+import com.huangguo.drama.data.exportEpisodeAssSubtitles
+import com.huangguo.drama.data.exportEpisodeFcpXmlBundle
+import com.huangguo.drama.data.exportEpisodeStoryboardPdfBundle
+import com.huangguo.drama.data.listShotTakeCandidates
+import com.huangguo.drama.data.presetStore
+import com.huangguo.drama.data.selectShotFinalTake
+import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.media.AssSubtitleExporter
+import com.huangguo.drama.media.PublishPlatformPreset
+import com.huangguo.drama.ui.workbench.ContinuityCategoryUi
+import com.huangguo.drama.ui.workbench.ContinuityStateUiItem
+import com.huangguo.drama.ui.workbench.ProjectStudioWave3Actions
+import com.huangguo.drama.ui.workbench.PromptPresetUiItem
+import kotlinx.coroutines.CancellationException
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.UnusedProjectAssets
@@ -662,6 +687,31 @@ fun HuangguoRootApp(
                     onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
                     onPruneCompletedWork = { repository.pruneCompletedGenerationWork() },
                     onCancelAllWork = { repository.cancelAllGenerationWork() },
+                    onRetryAllFailed = {
+                        val failedWorks = batchWorkInfos.filter { it.state == WorkInfo.State.FAILED }
+                        var requeuedCount = 0
+                        failedWorks.forEach { workInfo ->
+                            val workName = BatchGenerationScheduler.runNowIgnoringPowerLimits(
+                                context = context,
+                                tags = workInfo.tags,
+                                policy = backgroundPolicy
+                            )
+                            if (workName != null) {
+                                requeuedCount++
+                            }
+                        }
+                        backgroundNotice = if (requeuedCount == 0) {
+                            "当前没有可重跑的失败后台任务"
+                        } else {
+                            "已重新入队 $requeuedCount 个失败后台任务"
+                        }
+                    },
+                    onExportCostLedgerCsv = {
+                        val ledgerFile = File(context.filesDir, "actual_cost_ledger.jsonl")
+                        val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                        val outCsv = File(exportDir, "cost_ledger_${System.currentTimeMillis()}.csv")
+                        repository.exportActualCostLedgerCsv(ledgerFile, outCsv).absolutePath
+                    },
                     onRunNowTask = { taskId ->
                         val workInfo = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
                         if (workInfo == null) {
@@ -742,6 +792,53 @@ fun HuangguoRootApp(
 
                 val activeProj = project
                 if (activeProj != null) {
+                    var wave3RefreshTick by remember(projectId) { mutableIntStateOf(0) }
+                    var wave3ContinuityItems by remember(projectId) { mutableStateOf<List<ContinuityStateUiItem>>(emptyList()) }
+                    var wave3ContinuityWarningCount by remember(projectId) { mutableIntStateOf(0) }
+                    var wave3ContinuityWarningSummary by remember(projectId) { mutableStateOf("") }
+                    var wave3PromptPresets by remember(projectId) { mutableStateOf<List<PromptPresetUiItem>>(emptyList()) }
+                    var wave3CharAnalyticsSummary by remember(projectId) { mutableStateOf("") }
+
+                    LaunchedEffect(projectId, eps.size, shots.size, chars.size, wave3RefreshTick) {
+                        val cStore = repository.continuityStore(context.filesDir)
+                        val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
+                        val entries = cStore.listEntries(projectId)
+                        val warnings = cStore.detectContinuityWarnings(projectId, epEntities)
+                        wave3ContinuityWarningCount = warnings.size
+                        wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
+                        wave3ContinuityItems = entries.map { entry ->
+                            ContinuityStateUiItem(
+                                id = entry.id,
+                                category = when (entry.category) {
+                                    ContinuityCategory.COSTUME -> ContinuityCategoryUi.COSTUME
+                                    ContinuityCategory.INJURY_MAKEUP -> ContinuityCategoryUi.INJURY
+                                    ContinuityCategory.PROP -> ContinuityCategoryUi.PROP
+                                    ContinuityCategory.WEATHER_TIME -> ContinuityCategoryUi.WEATHER
+                                    ContinuityCategory.LOCATION_STATE -> ContinuityCategoryUi.OTHER
+                                },
+                                subject = entry.subjectName,
+                                description = entry.description,
+                                startEpisodeIndex = entry.startEpisodeIndex,
+                                endEpisodeIndex = entry.endEpisodeIndex,
+                                isWarning = warnings.any { w -> w.detail.contains(entry.subjectName) },
+                                warningMessage = warnings.firstOrNull { w -> w.detail.contains(entry.subjectName) }?.detail.orEmpty()
+                            )
+                        }
+                        val pStore = repository.presetStore(context.filesDir)
+                        wave3PromptPresets = pStore.listAllPresets().map { p ->
+                            PromptPresetUiItem(
+                                id = p.id,
+                                name = p.name,
+                                category = p.category.label,
+                                promptSnippet = p.promptSuffix,
+                                cameraSpec = listOf(p.lensSpec, p.lightingSpec).filter { it.isNotBlank() }.joinToString(" · "),
+                                isBuiltIn = p.isBuiltIn
+                            )
+                        }
+                        wave3CharAnalyticsSummary = runCatching {
+                            repository.analyzeProjectCharacterRelations(projectId).summaryText
+                        }.getOrDefault("")
+                    }
                     val episodeProgressById by repository
                         .observeProjectEpisodeProgress(activeProj.id)
                         .collectAsState(initial = emptyMap())
@@ -1224,6 +1321,245 @@ fun HuangguoRootApp(
                             onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
                                 repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
                             }
+                        ),
+                        wave3Actions = ProjectStudioWave3Actions(
+                            continuityStates = wave3ContinuityItems,
+                            continuityWarningsCount = wave3ContinuityWarningCount,
+                            continuityWarningSummary = wave3ContinuityWarningSummary,
+                            onAddContinuityState = { projId, epId, catUi, subject, desc ->
+                                try {
+                                    val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: 1
+                                    val mappedCat = when (catUi) {
+                                        ContinuityCategoryUi.COSTUME -> ContinuityCategory.COSTUME
+                                        ContinuityCategoryUi.INJURY -> ContinuityCategory.INJURY_MAKEUP
+                                        ContinuityCategoryUi.PROP -> ContinuityCategory.PROP
+                                        ContinuityCategoryUi.WEATHER -> ContinuityCategory.WEATHER_TIME
+                                        ContinuityCategoryUi.OTHER -> ContinuityCategory.LOCATION_STATE
+                                    }
+                                    repository.continuityStore(context.filesDir).upsertEntry(
+                                        ContinuityEntry(
+                                            id = "cont_${System.currentTimeMillis()}",
+                                            projectId = projId,
+                                            category = mappedCat,
+                                            subjectName = subject.trim(),
+                                            description = desc.trim(),
+                                            startEpisodeIndex = epIdx
+                                        )
+                                    )
+                                    wave3RefreshTick++
+                                    Result.success(Unit)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onDeleteContinuityState = { stateId ->
+                                try {
+                                    repository.continuityStore(context.filesDir).deleteEntry(projectId, stateId)
+                                    wave3RefreshTick++
+                                    Result.success(Unit)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onAutoExtractContinuity = { projId, epId ->
+                                try {
+                                    val ep = eps.firstOrNull { it.id == epId }
+                                    val rawText = ep?.sourceNovelText?.ifBlank { ep.synopsis }.orEmpty()
+                                    val cStore = repository.continuityStore(context.filesDir)
+                                    val candidates = cStore.extractRuleBasedCandidates(
+                                        projectId = projId,
+                                        episodeIndex = ep?.episodeNumber ?: 1,
+                                        chapterText = rawText,
+                                        characterNames = chars.map { it.name }
+                                    )
+                                    candidates.forEach { cStore.upsertEntry(it) }
+                                    wave3RefreshTick++
+                                    Result.success(candidates.size)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            promptPresets = wave3PromptPresets,
+                            onApplyPresetToShot = { shotId, presetUi ->
+                                try {
+                                    val shot = shots.firstOrNull { it.id == shotId }
+                                        ?: error("未找到指定分镜")
+                                    val pStore = repository.presetStore(context.filesDir)
+                                    val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
+                                        id = presetUi.id,
+                                        name = presetUi.name,
+                                        category = PresetCategory.CUSTOM,
+                                        lensSpec = presetUi.cameraSpec,
+                                        lightingSpec = "",
+                                        colorGradeSpec = "",
+                                        promptSuffix = presetUi.promptSnippet
+                                    )
+                                    val updated = pStore.applyPresetToShot(shot, preset, isLocked = false)
+                                    repository.saveShot(updated)
+                                    Result.success(updated)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onApplyPresetToEpisode = { epId, presetUi ->
+                                try {
+                                    val pStore = repository.presetStore(context.filesDir)
+                                    val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
+                                        id = presetUi.id,
+                                        name = presetUi.name,
+                                        category = PresetCategory.CUSTOM,
+                                        lensSpec = presetUi.cameraSpec,
+                                        lightingSpec = "",
+                                        colorGradeSpec = "",
+                                        promptSuffix = presetUi.promptSnippet
+                                    )
+                                    val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset)
+                                    Result.success(count)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onSaveCustomPresetFromShot = { _, name, _, snippet ->
+                                try {
+                                    val saved = repository.presetStore(context.filesDir).saveCustomPreset(
+                                        PromptPreset(
+                                            id = "custom_${System.currentTimeMillis()}",
+                                            name = name.trim(),
+                                            category = PresetCategory.CUSTOM,
+                                            lensSpec = "自定义",
+                                            lightingSpec = "",
+                                            colorGradeSpec = "",
+                                            promptSuffix = snippet.trim(),
+                                            isBuiltIn = false
+                                        )
+                                    )
+                                    wave3RefreshTick++
+                                    Result.success(
+                                        PromptPresetUiItem(
+                                            id = saved.id,
+                                            name = saved.name,
+                                            category = saved.category.label,
+                                            promptSnippet = saved.promptSuffix,
+                                            cameraSpec = saved.lensSpec,
+                                            isBuiltIn = false
+                                        )
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onLoadShotTakes = { shotId ->
+                                repository.listShotTakeCandidates(shotId)
+                            },
+                            onSelectFinalTake = { shotId, takeId ->
+                                try {
+                                    check(repository.selectShotFinalTake(shotId, takeId)) { "未能切换定稿 Take" }
+                                    Result.success(Unit)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onCleanupObsoleteTakes = { shotId, keepTakeId ->
+                                try {
+                                    Result.success(repository.cleanupObsoleteShotTakes(shotId, keepTakeId))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onExportFcpXml = { epId ->
+                                try {
+                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                    val out = File(exportDir, "fcpxml_${epId}.fcpxml")
+                                    Result.success(repository.exportEpisodeFcpXmlBundle(projectId, epId, out).xmlFile)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onExportAssSubtitles = { epId ->
+                                try {
+                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                    val out = File(exportDir, "subtitles_${epId}.ass")
+                                    Result.success(repository.exportEpisodeAssSubtitles(projectId, epId, out))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onExportBilingualSubtitles = { epId ->
+                                try {
+                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                    val epShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }.map { it.toEntity() }
+                                    val srtOut = File(exportDir, "bilingual_${epId}.srt")
+                                    val vttOut = File(exportDir, "bilingual_${epId}.vtt")
+                                    AssSubtitleExporter.exportBilingualSrt(epShots, emptyMap(), srtOut)
+                                    AssSubtitleExporter.exportBilingualVtt(epShots, emptyMap(), vttOut)
+                                    Result.success(srtOut to vttOut)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onGeneratePublishPack = { projId, epId ->
+                                try {
+                                    val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
+                                    val ep = eps.firstOrNull { it.id == epId }
+                                    val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                                    val coverFile = File(context.filesDir, "covers/${projId}_cover.png").takeIf { it.exists() }
+                                    val res = repository.buildProjectPublishPackage(
+                                        projectId = projId,
+                                        platform = PublishPlatformPreset.BILIBILI_1080P,
+                                        videoFile = videoFile,
+                                        coverFile = coverFile,
+                                        outputRootDir = exportDir
+                                    )
+                                    Result.success(res.zipFile ?: res.packageDir)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onExportStoryboardPdf = { epId ->
+                                try {
+                                    val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                    val out = File(exportDir, "storyboard_${epId}.pdf")
+                                    Result.success(repository.exportEpisodeStoryboardPdfBundle(projectId, epId, out).pdfFile)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            onAutoCastVoices = { projId ->
+                                try {
+                                    Result.success(repository.autoCastProjectVoices(projId).assignedCount)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                }
+                            },
+                            characterAnalyticsSummary = wave3CharAnalyticsSummary
                         )
                     )
                 } else {

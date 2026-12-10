@@ -96,6 +96,7 @@ internal fun ProjectStudioAssetsTabHost(
     onCleanupUnusedAssets: (suspend (projectId: String) -> Result<Int>)? = null,
     onDeriveSceneVariant: (suspend (projectId: String, sceneId: String, variantLabel: String) -> Result<SceneAsset>)? = null,
     wave2Actions: ProjectStudioWave2Actions,
+    wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     scope: CoroutineScope,
     session: ProjectStudioSessionState
 ) {
@@ -530,6 +531,31 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
+        isAutoCastingVoices = session.isAutoCastingVoices,
+        characterAnalyticsSummary = wave3Actions.characterAnalyticsSummary,
+        onAutoCastVoices = {
+            val caster = wave3Actions.onAutoCastVoices
+            if (caster == null) {
+                session.statusBanner = "当前环境暂未接入智能分角配音服务"
+            } else if (!session.isAutoCastingVoices) {
+                scope.launch {
+                    session.isAutoCastingVoices = true
+                    session.statusBanner = "正在执行智能分角配音..."
+                    try {
+                        caster(project.id).fold(
+                            onSuccess = { count -> session.statusBanner = "已完成 $count 个角色的智能分角配音！" },
+                            onFailure = { err -> session.statusBanner = "智能分角配音失败：${err.message ?: "未知错误"}" }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "智能分角配音失败：${e.message ?: "未知错误"}"
+                    } finally {
+                        session.isAutoCastingVoices = false
+                    }
+                }
+            }
+        },
         onStatusMessage = { msg -> session.statusBanner = msg }
     )
 
@@ -573,6 +599,9 @@ private fun CharacterAssetsTab(
     onGenerateCharacterTurnaround: (characterId: String) -> Unit = {},
     characterVoiceSpeeds: Map<String, Float> = emptyMap(),
     onUpdateCharacterVoiceSpeed: (characterId: String, speed: Float) -> Unit = { _, _ -> },
+    isAutoCastingVoices: Boolean = false,
+    characterAnalyticsSummary: String = "",
+    onAutoCastVoices: () -> Unit = {},
     onStatusMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -820,6 +849,32 @@ private fun CharacterAssetsTab(
                     enabled = !isAutoAssigningVoices && characters.isNotEmpty()
                 ) {
                     onAutoAssignCharacterVoices()
+                }
+                ChipButton(
+                    label = if (isAutoCastingVoices) "智能分角配音中..." else "一键智能分角配音",
+                    selected = false,
+                    enabled = !isAutoCastingVoices && characters.isNotEmpty()
+                ) {
+                    onAutoCastVoices()
+                }
+            }
+            if (characterAnalyticsSummary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(HuangguoColors.InsetSurface)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = characterAnalyticsSummary,
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
                 }
             }
         }
