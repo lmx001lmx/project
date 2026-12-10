@@ -7,15 +7,21 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -32,9 +38,83 @@ data class ProjectBackupSummary(
     val filePath: String
 )
 
+/**
+ * 跨设备工程包（archiveVersion = 2）导出时附带的 Sidecar 状态数据。
+ * 所有字段均可选，缺省时与旧版工程包完全兼容。
+ */
+data class SidecarExportBundle(
+    val glossaryJson: String? = null,
+    val lockedShotIds: Set<String> = emptySet(),
+    val episodeBgmFiles: Map<String, File> = emptyMap(),
+    val shotTakeFiles: Map<String, List<File>> = emptyMap(),
+    val costLedgerLines: List<String> = emptyList(),
+    val lastActiveEpisodeId: String? = null,
+    val reviewNotesJson: String? = null,
+    val characterTurnaroundFiles: Map<String, File> = emptyMap()
+) {
+    fun isEmpty(): Boolean =
+        glossaryJson.isNullOrBlank() &&
+            lockedShotIds.isEmpty() &&
+            episodeBgmFiles.isEmpty() &&
+            shotTakeFiles.isEmpty() &&
+            costLedgerLines.isEmpty() &&
+            lastActiveEpisodeId.isNullOrBlank() &&
+            reviewNotesJson.isNullOrBlank() &&
+            characterTurnaroundFiles.isEmpty()
+}
+
+/**
+ * 跨设备工程包导入后还原出的 Sidecar 状态数据，
+ * 所有 projectId / episodeId / shotId 均已重映射为新生成的 ID，
+ * 媒体文件路径已指向解压目录中原子写入的本地文件。
+ */
+data class SidecarRestorePayload(
+    val archiveVersion: Int = ProjectBackupManager.ARCHIVE_VERSION_V1,
+    val glossaryJson: String? = null,
+    val introVideoFile: File? = null,
+    val outroVideoFile: File? = null,
+    val lockedShotIds: Set<String> = emptySet(),
+    val episodeBgmFiles: Map<String, File> = emptyMap(),
+    val shotTakeFiles: Map<String, List<File>> = emptyMap(),
+    val costLedgerLines: List<String> = emptyList(),
+    val lastActiveEpisodeId: String? = null,
+    val reviewNotesJson: String? = null,
+    val characterTurnaroundFiles: Map<String, File> = emptyMap()
+) {
+    fun isEmpty(): Boolean =
+        glossaryJson.isNullOrBlank() &&
+            introVideoFile == null &&
+            outroVideoFile == null &&
+            lockedShotIds.isEmpty() &&
+            episodeBgmFiles.isEmpty() &&
+            shotTakeFiles.isEmpty() &&
+            costLedgerLines.isEmpty() &&
+            lastActiveEpisodeId.isNullOrBlank() &&
+            reviewNotesJson.isNullOrBlank() &&
+            characterTurnaroundFiles.isEmpty()
+}
+
+@Serializable
+data class PortableArchiveSidecarManifest(
+    val archiveVersion: Int = ProjectBackupManager.ARCHIVE_VERSION_V2,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val originalProjectId: String = "",
+    val glossaryEntryPath: String? = null,
+    val introVideoEntryPath: String? = null,
+    val outroVideoEntryPath: String? = null,
+    val lockedShotIds: List<String> = emptyList(),
+    val episodeBgmEntries: Map<String, String> = emptyMap(),
+    val shotTakeEntries: Map<String, List<String>> = emptyMap(),
+    val costLedgerEntryPath: String? = null,
+    val lastActiveEpisodeId: String? = null,
+    val reviewNotesEntry: String = "",
+    val characterTurnaroundEntries: Map<String, String> = emptyMap()
+)
+
 @Serializable
 data class ProjectBackupPayload(
     val schemaVersion: Int = ProjectBackupManager.SCHEMA_VERSION,
+    val archiveVersion: Int = ProjectBackupManager.ARCHIVE_VERSION_V1,
     val exportedAt: Long = System.currentTimeMillis(),
     val project: DramaProject,
     val characters: List<CharacterAsset> = emptyList(),
@@ -50,7 +130,9 @@ data class RemappedProjectBackup(
     val scenes: List<SceneAsset>,
     val episodes: List<Episode>,
     val shots: List<StoryboardShot>,
-    val takes: List<ShotTake>
+    val takes: List<ShotTake>,
+    val archiveVersion: Int = ProjectBackupManager.ARCHIVE_VERSION_V1,
+    val sidecar: SidecarRestorePayload = SidecarRestorePayload(archiveVersion = archiveVersion)
 )
 
 typealias ImportedProjectBundle = RemappedProjectBackup
@@ -58,8 +140,21 @@ typealias ImportedProjectBundle = RemappedProjectBackup
 object ProjectBackupManager {
 
     const val SCHEMA_VERSION = 1
+    const val ARCHIVE_VERSION_V1 = 1
+    const val ARCHIVE_VERSION_V2 = 2
+    const val CURRENT_ARCHIVE_VERSION = ARCHIVE_VERSION_V2
+
     private const val ARCHIVE_JSON_ENTRY = "project_backup.json"
     private const val ARCHIVE_ASSETS_PREFIX = "assets/"
+    private const val ARCHIVE_SIDECAR_PREFIX = "sidecar/"
+    private const val ARCHIVE_SIDECAR_MANIFEST_ENTRY = "sidecar/manifest.json"
+    private const val ARCHIVE_SIDECAR_GLOSSARY_ENTRY = "sidecar/glossary.json"
+    private const val ARCHIVE_SIDECAR_COST_LEDGER_ENTRY = "sidecar/cost_ledger.jsonl"
+    private const val ARCHIVE_SIDECAR_MEDIA_PREFIX = "sidecar/media/"
+    private const val ARCHIVE_SIDECAR_BGM_PREFIX = "sidecar/episode_bgm/"
+    private const val ARCHIVE_SIDECAR_TAKES_PREFIX = "sidecar/shot_takes/"
+    private const val ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY = "sidecar/review_notes.json"
+    private const val ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX = "sidecar/character_turnarounds/"
 
     private val backupJson = Json {
         prettyPrint = true
@@ -68,6 +163,23 @@ object ProjectBackupManager {
         coerceInputValues = true
         isLenient = true
     }
+
+    private val compactJson = Json {
+        prettyPrint = false
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
+    }
+
+    private data class IdentifierRemapResult(
+        val bundle: RemappedProjectBackup,
+        val oldProjectId: String,
+        val newProjectId: String,
+        val characterIdMap: Map<String, String>,
+        val episodeIdMap: Map<String, String>,
+        val shotIdMap: Map<String, String>
+    )
 
     fun exportProjectBackup(
         project: DramaProject,
@@ -122,6 +234,7 @@ object ProjectBackupManager {
         )
         val payload = ProjectBackupPayload(
             schemaVersion = SCHEMA_VERSION,
+            archiveVersion = ARCHIVE_VERSION_V1,
             exportedAt = now,
             project = normalizedProject,
             characters = characters,
@@ -146,6 +259,9 @@ object ProjectBackupManager {
                 tempFile.copyTo(outputFile, overwrite = true)
                 tempFile.delete()
             }
+        } catch (e: CancellationException) {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            throw e
         } catch (t: Throwable) {
             runCatching { if (tempFile.exists()) tempFile.delete() }
             throw t
@@ -162,13 +278,32 @@ object ProjectBackupManager {
         )
     }
 
+    fun exportPortableProjectArchive(
+        project: DramaProject,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        episodes: List<Episode>,
+        shots: List<StoryboardShot>,
+        outputZipFile: File,
+        sidecar: SidecarExportBundle? = null
+    ): File = exportPortableArchiveZip(
+        project = project,
+        characters = characters,
+        scenes = scenes,
+        episodes = episodes,
+        shots = shots,
+        outputZipFile = outputZipFile,
+        sidecar = sidecar
+    )
+
     fun exportPortableArchiveZip(
         project: DramaProject,
         characters: List<CharacterAsset>,
         scenes: List<SceneAsset>,
         episodes: List<Episode>,
         shots: List<StoryboardShot>,
-        outputZipFile: File
+        outputZipFile: File,
+        sidecar: SidecarExportBundle? = null
     ): File {
         outputZipFile.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
@@ -180,35 +315,56 @@ object ProjectBackupManager {
         val relativeToFile = LinkedHashMap<String, File>()
         val usedEntryNames = HashSet<String>()
 
-        fun packLocalAsset(rawPath: String, prefix: String): String {
-            val localFile = resolveExistingLocalFile(rawPath) ?: return rawPath
-            val canonical = runCatching { localFile.canonicalPath }.getOrElse { localFile.absolutePath }
-            canonicalToRelative[canonical]?.let { return it }
-
-            val ext = localFile.extension
+        fun allocateUniqueEntryPath(dirPrefix: String, prefix: String, sourceFile: File): String {
+            val ext = sourceFile.extension
                 .trim()
                 .lowercase(Locale.US)
                 .replace(Regex("[^a-z0-9]"), "")
                 .take(8)
             val safePrefix = sanitizeFileSegment(prefix).ifBlank { "asset" }
-            val safeBase = sanitizeFileSegment(localFile.nameWithoutExtension).ifBlank { "file" }
+            val safeBase = sanitizeFileSegment(sourceFile.nameWithoutExtension).ifBlank { "file" }
             var candidateName = if (ext.isNotEmpty()) {
                 "${safePrefix}_${safeBase}.$ext"
             } else {
                 "${safePrefix}_${safeBase}"
             }
             var suffix = 1
-            while (!usedEntryNames.add(candidateName)) {
+            var fullPath = "$dirPrefix$candidateName"
+            while (!usedEntryNames.add(fullPath)) {
                 candidateName = if (ext.isNotEmpty()) {
                     "${safePrefix}_${safeBase}_${suffix}.$ext"
                 } else {
                     "${safePrefix}_${safeBase}_${suffix}"
                 }
+                fullPath = "$dirPrefix$candidateName"
                 suffix++
             }
-            val relativePath = "$ARCHIVE_ASSETS_PREFIX$candidateName"
+            return fullPath
+        }
+
+        fun packLocalAsset(rawPath: String, prefix: String): String {
+            val localFile = resolveExistingLocalFile(rawPath) ?: return rawPath
+            val canonical = runCatching { localFile.canonicalPath }.getOrElse { localFile.absolutePath }
+            canonicalToRelative[canonical]?.let { return it }
+
+            val relativePath = allocateUniqueEntryPath(ARCHIVE_ASSETS_PREFIX, prefix, localFile)
             canonicalToRelative[canonical] = relativePath
             relativeToFile[relativePath] = localFile
+            return relativePath
+        }
+
+        val sidecarMediaCanonicalToRelative = LinkedHashMap<String, String>()
+        val sidecarFilesToPack = LinkedHashMap<String, File>()
+        val sidecarTextEntriesToPack = LinkedHashMap<String, String>()
+
+        fun packSidecarMediaFile(rawPath: String, prefix: String): String? {
+            val localFile = resolveExistingLocalFile(rawPath) ?: return null
+            val canonical = runCatching { localFile.canonicalPath }.getOrElse { localFile.absolutePath }
+            sidecarMediaCanonicalToRelative[canonical]?.let { return it }
+
+            val relativePath = allocateUniqueEntryPath(ARCHIVE_SIDECAR_MEDIA_PREFIX, prefix, localFile)
+            sidecarMediaCanonicalToRelative[canonical] = relativePath
+            sidecarFilesToPack[relativePath] = localFile
             return relativePath
         }
 
@@ -228,6 +384,140 @@ object ProjectBackupManager {
             )
         }
 
+        val now = System.currentTimeMillis()
+        val projectCharacterIds = characters.map { it.id }.toSet()
+        val projectEpisodeIds = episodes.map { it.id }.toSet()
+        val projectShotIds = shots.map { it.id }.toSet()
+
+        var glossaryEntryPath: String? = null
+        var introVideoEntryPath: String? = null
+        var outroVideoEntryPath: String? = null
+        val packedLockedShotIds = mutableListOf<String>()
+        val packedEpisodeBgmEntries = LinkedHashMap<String, String>()
+        val packedShotTakeEntries = LinkedHashMap<String, List<String>>()
+        var costLedgerEntryPath: String? = null
+        var packedLastActiveEpisodeId: String? = null
+        var reviewNotesEntry = ""
+        val packedCharacterTurnaroundEntries = LinkedHashMap<String, String>()
+
+        if (sidecar != null && !sidecar.isEmpty()) {
+            // 1. Glossary JSON + intro/outro video assets
+            val rawGlossary = sidecar.glossaryJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawGlossary != null) {
+                val rewrittenGlossary = rewriteGlossaryForExport(
+                    rawGlossaryJson = rawGlossary,
+                    packIntro = { path ->
+                        packSidecarMediaFile(path, "intro").also { packed ->
+                            if (packed != null) introVideoEntryPath = packed
+                        }
+                    },
+                    packOutro = { path ->
+                        packSidecarMediaFile(path, "outro").also { packed ->
+                            if (packed != null) outroVideoEntryPath = packed
+                        }
+                    }
+                )
+                glossaryEntryPath = ARCHIVE_SIDECAR_GLOSSARY_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_GLOSSARY_ENTRY] = rewrittenGlossary
+            }
+
+            // 2. Locked shot IDs belonging to this project
+            sidecar.lockedShotIds
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && (projectShotIds.isEmpty() || it in projectShotIds) }
+                .distinct()
+                .sorted()
+                .forEach { packedLockedShotIds.add(it) }
+
+            // 3. Episode BGM files belonging to this project
+            for ((episodeId, bgmFile) in sidecar.episodeBgmFiles) {
+                val cleanEpisodeId = episodeId.trim()
+                if (cleanEpisodeId.isEmpty()) continue
+                if (projectEpisodeIds.isNotEmpty() && cleanEpisodeId !in projectEpisodeIds) continue
+                if (!bgmFile.exists() || !bgmFile.isFile) continue
+                val epTag = sanitizeFileSegment(cleanEpisodeId).ifBlank { "ep" }
+                val entryPath = allocateUniqueEntryPath(ARCHIVE_SIDECAR_BGM_PREFIX, "bgm_$epTag", bgmFile)
+                sidecarFilesToPack[entryPath] = bgmFile
+                packedEpisodeBgmEntries[cleanEpisodeId] = entryPath
+            }
+
+            // 4. Shot take files belonging to this project
+            for ((shotId, takeFiles) in sidecar.shotTakeFiles) {
+                val cleanShotId = shotId.trim()
+                if (cleanShotId.isEmpty()) continue
+                if (projectShotIds.isNotEmpty() && cleanShotId !in projectShotIds) continue
+                val shotTag = sanitizeFileSegment(cleanShotId).ifBlank { "shot" }
+                val shotDirPrefix = "$ARCHIVE_SIDECAR_TAKES_PREFIX$shotTag/"
+                val entryPaths = mutableListOf<String>()
+                for ((index, takeFile) in takeFiles.withIndex()) {
+                    if (!takeFile.exists() || !takeFile.isFile) continue
+                    val entryPath = allocateUniqueEntryPath(shotDirPrefix, "take_${index + 1}", takeFile)
+                    sidecarFilesToPack[entryPath] = takeFile
+                    entryPaths.add(entryPath)
+                }
+                if (entryPaths.isNotEmpty()) {
+                    packedShotTakeEntries[cleanShotId] = entryPaths
+                }
+            }
+
+            // 5. Cost ledger JSONL slice
+            val validLedgerLines = sidecar.costLedgerLines
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (validLedgerLines.isNotEmpty()) {
+                costLedgerEntryPath = ARCHIVE_SIDECAR_COST_LEDGER_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_COST_LEDGER_ENTRY] =
+                    validLedgerLines.joinToString("\n")
+            }
+
+            // 6. Last active episode ID
+            val activeEp = sidecar.lastActiveEpisodeId?.trim()?.takeIf { it.isNotEmpty() }
+            if (activeEp != null && (projectEpisodeIds.isEmpty() || activeEp in projectEpisodeIds)) {
+                packedLastActiveEpisodeId = activeEp
+            }
+
+            // 7. Director review notes JSON
+            val rawReviewNotes = sidecar.reviewNotesJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawReviewNotes != null) {
+                reviewNotesEntry = ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY] = rawReviewNotes
+            }
+
+            // 8. Character turnaround sheet files belonging to this project
+            var turnaroundIdx = 0
+            for ((characterId, turnaroundFile) in sidecar.characterTurnaroundFiles) {
+                val cleanCharacterId = characterId.trim()
+                if (cleanCharacterId.isEmpty()) continue
+                if (cleanCharacterId !in projectCharacterIds) continue
+                if (!turnaroundFile.exists() || !turnaroundFile.isFile || turnaroundFile.length() <= 0L) continue
+                val entryPath = allocateUniqueEntryPath(
+                    ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX,
+                    "char_$turnaroundIdx",
+                    turnaroundFile
+                )
+                sidecarFilesToPack[entryPath] = turnaroundFile
+                packedCharacterTurnaroundEntries[cleanCharacterId] = entryPath
+                turnaroundIdx++
+            }
+        }
+
+        val sidecarManifest = PortableArchiveSidecarManifest(
+            archiveVersion = ARCHIVE_VERSION_V2,
+            exportedAt = now,
+            originalProjectId = project.id,
+            glossaryEntryPath = glossaryEntryPath,
+            introVideoEntryPath = introVideoEntryPath,
+            outroVideoEntryPath = outroVideoEntryPath,
+            lockedShotIds = packedLockedShotIds,
+            episodeBgmEntries = packedEpisodeBgmEntries,
+            shotTakeEntries = packedShotTakeEntries,
+            costLedgerEntryPath = costLedgerEntryPath,
+            lastActiveEpisodeId = packedLastActiveEpisodeId,
+            reviewNotesEntry = reviewNotesEntry,
+            characterTurnaroundEntries = packedCharacterTurnaroundEntries
+        )
+
         val normalizedProject = project.copy(
             aspectRatio = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
             narratorVoiceId = project.narratorVoiceId,
@@ -235,7 +525,8 @@ object ProjectBackupManager {
         )
         val payload = ProjectBackupPayload(
             schemaVersion = SCHEMA_VERSION,
-            exportedAt = System.currentTimeMillis(),
+            archiveVersion = ARCHIVE_VERSION_V2,
+            exportedAt = now,
             project = normalizedProject,
             characters = rewrittenCharacters,
             scenes = rewrittenScenes,
@@ -263,6 +554,25 @@ object ProjectBackupManager {
                     }
                     zos.closeEntry()
                 }
+
+                val manifestBytes = backupJson.encodeToString(sidecarManifest).toByteArray(Charsets.UTF_8)
+                zos.putNextEntry(ZipEntry(ARCHIVE_SIDECAR_MANIFEST_ENTRY))
+                zos.write(manifestBytes)
+                zos.closeEntry()
+
+                for ((entryPath, textContent) in sidecarTextEntriesToPack) {
+                    zos.putNextEntry(ZipEntry(entryPath))
+                    zos.write(textContent.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+
+                for ((entryPath, sourceFile) in sidecarFilesToPack) {
+                    zos.putNextEntry(ZipEntry(entryPath))
+                    FileInputStream(sourceFile).use { fis ->
+                        fis.copyTo(zos)
+                    }
+                    zos.closeEntry()
+                }
             }
             if (outputZipFile.exists()) {
                 outputZipFile.delete()
@@ -271,6 +581,9 @@ object ProjectBackupManager {
                 tempZipFile.copyTo(outputZipFile, overwrite = true)
                 tempZipFile.delete()
             }
+        } catch (e: CancellationException) {
+            runCatching { if (tempZipFile.exists()) tempZipFile.delete() }
+            throw e
         } catch (t: Throwable) {
             runCatching { if (tempZipFile.exists()) tempZipFile.delete() }
             throw t
@@ -278,6 +591,14 @@ object ProjectBackupManager {
 
         return outputZipFile
     }
+
+    fun importPortableProjectArchive(
+        zipFile: File,
+        assetsTargetDir: File
+    ): ImportedProjectBundle = importPortableArchiveZip(
+        zipFile = zipFile,
+        assetsTargetDir = assetsTargetDir
+    )
 
     fun importPortableArchiveZip(
         zipFile: File,
@@ -296,43 +617,72 @@ object ProjectBackupManager {
         }
 
         var rawBackupJson: String? = null
+        var rawSidecarManifestJson: String? = null
         val extractedAssets = LinkedHashMap<String, String>()
+        val extractedSidecarFiles = LinkedHashMap<String, File>()
+        val extractedSidecarTexts = LinkedHashMap<String, String>()
+        val createdFiles = mutableListOf<File>()
 
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                val normalizedName = entry.name.replace('\\', '/')
-                if (normalizedName.startsWith("/") || normalizedName.contains("..")) {
-                    throw SecurityException("检测到非法 Zip Slip 路径穿越条目: ${entry.name}")
-                }
-                val resolvedTarget = File(targetRootCanonical, normalizedName).canonicalFile
-                if (resolvedTarget != targetRootCanonical && !resolvedTarget.path.startsWith(rootPathWithSep)) {
-                    throw SecurityException("检测到非法 Zip Slip 路径穿越条目: ${entry.name}")
-                }
+        try {
+            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val normalizedName = validateAndNormalizeZipEntryName(
+                        rawName = entry.name,
+                        targetRootCanonical = targetRootCanonical,
+                        rootPathWithSep = rootPathWithSep
+                    )
+                    val resolvedTarget = File(targetRootCanonical, normalizedName).canonicalFile
 
-                if (entry.isDirectory) {
+                    if (entry.isDirectory) {
+                        zis.closeEntry()
+                        continue
+                    }
+
+                    when {
+                        normalizedName == ARCHIVE_JSON_ENTRY -> {
+                            rawBackupJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        normalizedName == ARCHIVE_SIDECAR_MANIFEST_ENTRY -> {
+                            rawSidecarManifestJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        normalizedName == ARCHIVE_SIDECAR_GLOSSARY_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_COST_LEDGER_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY -> {
+                            extractedSidecarTexts[normalizedName] = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        normalizedName.startsWith(ARCHIVE_ASSETS_PREFIX) -> {
+                            atomicWriteStream(zis, resolvedTarget)
+                            createdFiles.add(resolvedTarget)
+                            extractedAssets[normalizedName] = resolvedTarget.absolutePath
+                        }
+                        normalizedName.startsWith(ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX) -> {
+                            val turnaroundRelPath = normalizedName.removePrefix(ARCHIVE_SIDECAR_PREFIX)
+                            validateAndNormalizeZipEntryName(
+                                rawName = turnaroundRelPath,
+                                targetRootCanonical = targetRootCanonical,
+                                rootPathWithSep = rootPathWithSep
+                            )
+                            val turnaroundTarget = File(targetRootCanonical, turnaroundRelPath).canonicalFile
+                            atomicWriteStream(zis, turnaroundTarget)
+                            createdFiles.add(turnaroundTarget)
+                            extractedSidecarFiles[normalizedName] = turnaroundTarget
+                        }
+                        normalizedName.startsWith(ARCHIVE_SIDECAR_PREFIX) -> {
+                            atomicWriteStream(zis, resolvedTarget)
+                            createdFiles.add(resolvedTarget)
+                            extractedSidecarFiles[normalizedName] = resolvedTarget
+                        }
+                    }
                     zis.closeEntry()
-                    continue
                 }
-
-                when {
-                    normalizedName == ARCHIVE_JSON_ENTRY -> {
-                        rawBackupJson = zis.readBytes().toString(Charsets.UTF_8)
-                    }
-                    normalizedName.startsWith(ARCHIVE_ASSETS_PREFIX) -> {
-                        resolvedTarget.parentFile?.let { parent ->
-                            if (!parent.exists() && !parent.mkdirs()) {
-                                throw IOException("无法创建资产子目录: ${parent.absolutePath}")
-                            }
-                        }
-                        FileOutputStream(resolvedTarget).use { fos ->
-                            zis.copyTo(fos)
-                        }
-                        extractedAssets[normalizedName] = resolvedTarget.absolutePath
-                    }
-                }
-                zis.closeEntry()
             }
+        } catch (e: CancellationException) {
+            cleanupFiles(createdFiles)
+            throw e
+        } catch (t: Throwable) {
+            cleanupFiles(createdFiles)
+            throw t
         }
 
         val jsonText = rawBackupJson?.trim()
@@ -341,8 +691,34 @@ object ProjectBackupManager {
 
         val parsedPayload = try {
             backupJson.decodeFromString<ProjectBackupPayload>(jsonText)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             throw IllegalArgumentException("工程包 JSON 格式损坏或字段缺失: ${t.message}", t)
+        }
+
+        if (parsedPayload.schemaVersion !in 1..SCHEMA_VERSION) {
+            throw IllegalArgumentException("不支持的备份 schemaVersion: ${parsedPayload.schemaVersion}")
+        }
+
+        val parsedSidecarManifest = rawSidecarManifestJson?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { manifestText ->
+                try {
+                    backupJson.decodeFromString<PortableArchiveSidecarManifest>(manifestText)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    throw IllegalArgumentException("工程包 sidecar 清单格式损坏: ${t.message}", t)
+                }
+            }
+
+        val effectiveArchiveVersion = maxOf(
+            parsedPayload.archiveVersion,
+            parsedSidecarManifest?.archiveVersion ?: ARCHIVE_VERSION_V1
+        )
+        if (effectiveArchiveVersion !in ARCHIVE_VERSION_V1..CURRENT_ARCHIVE_VERSION) {
+            throw IllegalArgumentException("不支持的工程包 archiveVersion: $effectiveArchiveVersion")
         }
 
         fun restoreAssetPath(rawPath: String): String {
@@ -351,12 +727,27 @@ object ProjectBackupManager {
                 return rawPath
             }
             extractedAssets[normalized]?.let { return it }
-            val candidate = File(targetRootCanonical, normalized).canonicalFile
-            return if (candidate.path.startsWith(rootPathWithSep) && candidate.exists() && candidate.isFile) {
+            val candidate = resolveSafeSubFile(normalized, targetRootCanonical, rootPathWithSep)
+            return if (candidate != null && candidate.exists() && candidate.isFile) {
                 candidate.absolutePath
             } else {
                 rawPath
             }
+        }
+
+        fun resolveExtractedSidecarFile(rawEntryPath: String?): File? {
+            val normalized = rawEntryPath?.trim()?.replace('\\', '/')?.takeIf { it.isNotEmpty() } ?: return null
+            if (!normalized.startsWith(ARCHIVE_SIDECAR_PREFIX)) return null
+            validateAndNormalizeZipEntryName(normalized, targetRootCanonical, rootPathWithSep)
+            extractedSidecarFiles[normalized]?.takeIf { it.exists() && it.isFile }?.let { return it }
+            if (normalized.startsWith(ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX)) {
+                val turnaroundRelPath = normalized.removePrefix(ARCHIVE_SIDECAR_PREFIX)
+                resolveSafeSubFile(turnaroundRelPath, targetRootCanonical, rootPathWithSep)
+                    ?.takeIf { it.exists() && it.isFile }
+                    ?.let { return it }
+            }
+            val candidate = resolveSafeSubFile(normalized, targetRootCanonical, rootPathWithSep)
+            return candidate?.takeIf { it.exists() && it.isFile }
         }
 
         val restoredPayload = parsedPayload.copy(
@@ -374,13 +765,131 @@ object ProjectBackupManager {
             }
         )
 
-        val tempJsonFile = File.createTempFile("portable_import_", ".json", assetsTargetDir)
-        return try {
-            tempJsonFile.writeText(backupJson.encodeToString(restoredPayload), Charsets.UTF_8)
-            importProjectBackup(tempJsonFile)
-        } finally {
-            runCatching { if (tempJsonFile.exists()) tempJsonFile.delete() }
+        val remapResult = remapIdentifiersInternal(restoredPayload)
+
+        val restoredSidecar = if (parsedSidecarManifest == null) {
+            SidecarRestorePayload(archiveVersion = effectiveArchiveVersion)
+        } else {
+            val introFile = resolveExtractedSidecarFile(parsedSidecarManifest.introVideoEntryPath)
+            val outroFile = resolveExtractedSidecarFile(parsedSidecarManifest.outroVideoEntryPath)
+
+            val glossaryEntry = parsedSidecarManifest.glossaryEntryPath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.takeIf { it.isNotEmpty() }
+            val rawRestoredGlossary = glossaryEntry?.let { entryKey ->
+                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
+                extractedSidecarTexts[entryKey]
+                    ?: resolveExtractedSidecarFile(entryKey)?.readText(Charsets.UTF_8)
+            }
+            val restoredGlossary = rawRestoredGlossary?.let { rawText ->
+                rewriteGlossaryForImport(
+                    rawGlossaryJson = rawText,
+                    resolveSidecarFile = { entryPath -> resolveExtractedSidecarFile(entryPath) },
+                    fallbackIntroFile = introFile,
+                    fallbackOutroFile = outroFile
+                )
+            }
+
+            val restoredLockedShotIds = parsedSidecarManifest.lockedShotIds
+                .mapNotNull { oldShotId -> remapResult.shotIdMap[oldShotId.trim()] }
+                .toCollection(LinkedHashSet())
+
+            val restoredEpisodeBgmFiles = LinkedHashMap<String, File>()
+            for ((oldEpisodeId, entryPath) in parsedSidecarManifest.episodeBgmEntries) {
+                val newEpisodeId = remapResult.episodeIdMap[oldEpisodeId.trim()] ?: continue
+                val file = resolveExtractedSidecarFile(entryPath) ?: continue
+                restoredEpisodeBgmFiles[newEpisodeId] = file
+            }
+
+            val restoredShotTakeFiles = LinkedHashMap<String, List<File>>()
+            for ((oldShotId, entryPaths) in parsedSidecarManifest.shotTakeEntries) {
+                val newShotId = remapResult.shotIdMap[oldShotId.trim()] ?: continue
+                val files = entryPaths.mapNotNull { entryPath -> resolveExtractedSidecarFile(entryPath) }
+                if (files.isNotEmpty()) {
+                    restoredShotTakeFiles[newShotId] = files
+                }
+            }
+
+            val ledgerEntry = parsedSidecarManifest.costLedgerEntryPath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.takeIf { it.isNotEmpty() }
+            val rawLedgerText = ledgerEntry?.let { entryKey ->
+                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
+                extractedSidecarTexts[entryKey]
+                    ?: resolveExtractedSidecarFile(entryKey)?.readText(Charsets.UTF_8)
+            }
+            val oldProjectIdForLedger = parsedSidecarManifest.originalProjectId.ifBlank {
+                remapResult.oldProjectId
+            }
+            val restoredCostLedgerLines = rawLedgerText
+                ?.lineSequence()
+                ?.mapNotNull { line ->
+                    remapCostLedgerLine(
+                        rawLine = line,
+                        oldProjectId = oldProjectIdForLedger,
+                        newProjectId = remapResult.newProjectId,
+                        episodeIdMap = remapResult.episodeIdMap,
+                        shotIdMap = remapResult.shotIdMap
+                    )
+                }
+                ?.toList()
+                .orEmpty()
+
+            val restoredLastActiveEpisodeId = parsedSidecarManifest.lastActiveEpisodeId
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { oldEpId -> remapResult.episodeIdMap[oldEpId] }
+
+            val reviewNotesEntryPath = parsedSidecarManifest.reviewNotesEntry
+                .trim()
+                .replace('\\', '/')
+                .takeIf { it.isNotEmpty() }
+            val rawReviewNotesText = reviewNotesEntryPath?.let { entryKey ->
+                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
+                extractedSidecarTexts[entryKey]
+                    ?: resolveExtractedSidecarFile(entryKey)?.readText(Charsets.UTF_8)
+            }
+            val restoredReviewNotesJson = rawReviewNotesText?.let { rawText ->
+                remapReviewNotesJson(
+                    rawReviewNotesJson = rawText,
+                    newProjectId = remapResult.newProjectId,
+                    episodeIdMap = remapResult.episodeIdMap,
+                    shotIdMap = remapResult.shotIdMap
+                )
+            }
+
+            val restoredCharacterTurnaroundFiles = LinkedHashMap<String, File>()
+            for ((oldCharacterId, entryPath) in parsedSidecarManifest.characterTurnaroundEntries) {
+                val normalizedEntryPath = entryPath.trim().replace('\\', '/')
+                if (normalizedEntryPath.isNotEmpty()) {
+                    validateAndNormalizeZipEntryName(normalizedEntryPath, targetRootCanonical, rootPathWithSep)
+                }
+                val newCharacterId = remapResult.characterIdMap[oldCharacterId.trim()] ?: continue
+                val file = resolveExtractedSidecarFile(normalizedEntryPath) ?: continue
+                restoredCharacterTurnaroundFiles[newCharacterId] = file
+            }
+
+            SidecarRestorePayload(
+                archiveVersion = effectiveArchiveVersion,
+                glossaryJson = restoredGlossary,
+                introVideoFile = introFile,
+                outroVideoFile = outroFile,
+                lockedShotIds = restoredLockedShotIds,
+                episodeBgmFiles = restoredEpisodeBgmFiles,
+                shotTakeFiles = restoredShotTakeFiles,
+                costLedgerLines = restoredCostLedgerLines,
+                lastActiveEpisodeId = restoredLastActiveEpisodeId,
+                reviewNotesJson = restoredReviewNotesJson,
+                characterTurnaroundFiles = restoredCharacterTurnaroundFiles
+            )
         }
+
+        return remapResult.bundle.copy(
+            archiveVersion = effectiveArchiveVersion,
+            sidecar = restoredSidecar
+        )
     }
 
     fun importProjectFromFile(backupFile: File): RemappedProjectBackup =
@@ -397,6 +906,8 @@ object ProjectBackupManager {
 
         val payload = try {
             backupJson.decodeFromString<ProjectBackupPayload>(raw)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             throw IllegalArgumentException("备份文件 JSON 格式损坏或字段缺失: ${t.message}", t)
         }
@@ -408,8 +919,12 @@ object ProjectBackupManager {
         return remapIdentifiers(payload)
     }
 
-    fun remapIdentifiers(payload: ProjectBackupPayload): RemappedProjectBackup {
+    fun remapIdentifiers(payload: ProjectBackupPayload): RemappedProjectBackup =
+        remapIdentifiersInternal(payload).bundle
+
+    private fun remapIdentifiersInternal(payload: ProjectBackupPayload): IdentifierRemapResult {
         val now = System.currentTimeMillis()
+        val oldProjectId = payload.project.id
         val newProjectId = newId("proj")
 
         val characterIdMap = LinkedHashMap<String, String>(payload.characters.size)
@@ -482,14 +997,260 @@ object ProjectBackupManager {
             updatedAt = now
         )
 
-        return RemappedProjectBackup(
+        val bundle = RemappedProjectBackup(
             project = remappedProject,
             characters = remappedCharacters,
             scenes = remappedScenes,
             episodes = remappedEpisodes,
             shots = remappedShots,
-            takes = remappedTakes
+            takes = remappedTakes,
+            archiveVersion = payload.archiveVersion,
+            sidecar = SidecarRestorePayload(archiveVersion = payload.archiveVersion)
         )
+        return IdentifierRemapResult(
+            bundle = bundle,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = characterIdMap,
+            episodeIdMap = episodeIdMap,
+            shotIdMap = shotIdMap
+        )
+    }
+
+    private fun rewriteGlossaryForExport(
+        rawGlossaryJson: String,
+        packIntro: (String) -> String?,
+        packOutro: (String) -> String?
+    ): String {
+        val element = try {
+            backupJson.parseToJsonElement(rawGlossaryJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return rawGlossaryJson
+        }
+        val obj = element as? JsonObject ?: return rawGlossaryJson
+        val rewritten = buildJsonObject {
+            for ((key, value) in obj) {
+                val primitive = value as? JsonPrimitive
+                val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                val updated = when (key) {
+                    "introVideoPath" -> {
+                        val packed = strVal?.let { packIntro(it) }
+                        if (packed != null) JsonPrimitive(packed) else value
+                    }
+                    "outroVideoPath" -> {
+                        val packed = strVal?.let { packOutro(it) }
+                        if (packed != null) JsonPrimitive(packed) else value
+                    }
+                    else -> value
+                }
+                put(key, updated)
+            }
+        }
+        return backupJson.encodeToString(JsonObject.serializer(), rewritten)
+    }
+
+    private fun rewriteGlossaryForImport(
+        rawGlossaryJson: String,
+        resolveSidecarFile: (String) -> File?,
+        fallbackIntroFile: File?,
+        fallbackOutroFile: File?
+    ): String {
+        val element = try {
+            backupJson.parseToJsonElement(rawGlossaryJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return rawGlossaryJson
+        }
+        val obj = element as? JsonObject ?: return rawGlossaryJson
+        val rewritten = buildJsonObject {
+            for ((key, value) in obj) {
+                val primitive = value as? JsonPrimitive
+                val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                val updated = when (key) {
+                    "introVideoPath" -> {
+                        val restored = strVal?.let { resolveSidecarFile(it) } ?: fallbackIntroFile
+                        if (restored != null) JsonPrimitive(restored.absolutePath) else value
+                    }
+                    "outroVideoPath" -> {
+                        val restored = strVal?.let { resolveSidecarFile(it) } ?: fallbackOutroFile
+                        if (restored != null) JsonPrimitive(restored.absolutePath) else value
+                    }
+                    else -> value
+                }
+                put(key, updated)
+            }
+        }
+        return backupJson.encodeToString(JsonObject.serializer(), rewritten)
+    }
+
+    private fun remapCostLedgerLine(
+        rawLine: String,
+        oldProjectId: String,
+        newProjectId: String,
+        episodeIdMap: Map<String, String>,
+        shotIdMap: Map<String, String>
+    ): String? {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            compactJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val obj = element as? JsonObject ?: return trimmed
+        val remapped = buildJsonObject {
+            for ((key, value) in obj) {
+                val primitive = value as? JsonPrimitive
+                val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                val updated = when (key) {
+                    "shotId" -> {
+                        val mapped = strVal?.let { shotIdMap[it] }
+                        if (mapped != null) JsonPrimitive(mapped) else value
+                    }
+                    "episodeId" -> {
+                        val mapped = strVal?.let { episodeIdMap[it] }
+                        if (mapped != null) JsonPrimitive(mapped) else value
+                    }
+                    "projectId" -> {
+                        if (strVal != null && (strVal == oldProjectId || oldProjectId.isBlank())) {
+                            JsonPrimitive(newProjectId)
+                        } else {
+                            value
+                        }
+                    }
+                    else -> value
+                }
+                put(key, updated)
+            }
+        }
+        return compactJson.encodeToString(JsonObject.serializer(), remapped)
+    }
+
+    private fun remapReviewNotesJson(
+        rawReviewNotesJson: String,
+        newProjectId: String,
+        episodeIdMap: Map<String, String>,
+        shotIdMap: Map<String, String>
+    ): String? {
+        val trimmed = rawReviewNotesJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+        val array = element as? JsonArray ?: return null
+        val remappedItems = ArrayList<JsonObject>(array.size)
+        for (item in array) {
+            val obj = item as? JsonObject ?: continue
+            val oldShotId = (obj["shotId"] as? JsonPrimitive)
+                ?.takeIf { it.isString }
+                ?.content
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val mappedShotId = oldShotId?.let { shotIdMap[it] } ?: continue
+            val remappedObj = buildJsonObject {
+                for ((key, value) in obj) {
+                    val primitive = value as? JsonPrimitive
+                    val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                    val updated = when (key) {
+                        "shotId" -> JsonPrimitive(mappedShotId)
+                        "episodeId" -> {
+                            val mapped = strVal?.trim()?.let { episodeIdMap[it] }
+                            if (mapped != null) JsonPrimitive(mapped) else value
+                        }
+                        "projectId" -> JsonPrimitive(newProjectId)
+                        else -> value
+                    }
+                    put(key, updated)
+                }
+            }
+            remappedItems.add(remappedObj)
+        }
+        if (remappedItems.isEmpty()) return null
+        return backupJson.encodeToString(JsonArray.serializer(), JsonArray(remappedItems))
+    }
+
+    private fun validateAndNormalizeZipEntryName(
+        rawName: String,
+        targetRootCanonical: File,
+        rootPathWithSep: String
+    ): String {
+        if (rawName.indexOf('\u0000') >= 0) {
+            throw SecurityException("检测到非法 Zip Slip 空字节条目: $rawName")
+        }
+        val normalizedName = rawName.replace('\\', '/')
+        if (normalizedName.isBlank() ||
+            normalizedName.startsWith("/") ||
+            Regex("^[a-zA-Z]:/").containsMatchIn(normalizedName) ||
+            normalizedName.split('/').any { it == ".." }
+        ) {
+            throw SecurityException("检测到非法 Zip Slip 路径穿越条目: $rawName")
+        }
+        val resolvedTarget = File(targetRootCanonical, normalizedName).canonicalFile
+        if (resolvedTarget != targetRootCanonical && !resolvedTarget.path.startsWith(rootPathWithSep)) {
+            throw SecurityException("检测到非法 Zip Slip 路径穿越条目: $rawName")
+        }
+        return normalizedName
+    }
+
+    private fun resolveSafeSubFile(
+        normalizedRelativePath: String,
+        targetRootCanonical: File,
+        rootPathWithSep: String
+    ): File? {
+        if (normalizedRelativePath.isBlank() ||
+            normalizedRelativePath.startsWith("/") ||
+            normalizedRelativePath.split('/').any { it == ".." }
+        ) {
+            return null
+        }
+        val candidate = File(targetRootCanonical, normalizedRelativePath).canonicalFile
+        return if (candidate.path.startsWith(rootPathWithSep)) candidate else null
+    }
+
+    private fun atomicWriteStream(input: InputStream, targetFile: File) {
+        targetFile.parentFile?.let { parent ->
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("无法创建目标目录: ${parent.absolutePath}")
+            }
+        }
+        val tempFile = File(
+            targetFile.parentFile ?: File("."),
+            ".${targetFile.name}.${UUID.randomUUID().toString().take(8)}.tmp"
+        )
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                input.copyTo(fos)
+                fos.fd.sync()
+            }
+            if (targetFile.exists() && !targetFile.delete()) {
+                throw IOException("无法覆盖目标文件: ${targetFile.absolutePath}")
+            }
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+        } catch (e: CancellationException) {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            throw e
+        } catch (t: Throwable) {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            throw t
+        }
+    }
+
+    private fun cleanupFiles(files: List<File>) {
+        for (file in files) {
+            runCatching { if (file.exists()) file.delete() }
+        }
     }
 
     private fun resolveExistingLocalFile(rawPath: String): File? {

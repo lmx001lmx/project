@@ -50,7 +50,8 @@ class VideoGenerationCoordinator(
     private val adapterRegistry: VideoModelAdapterRegistry,
     private val httpClient: OkHttpClient,
     private val shotsDir: File,
-    private val imageHostUploader: ImageHostUploader? = ImageHostUploader(httpClient)
+    private val imageHostUploader: ImageHostUploader? = ImageHostUploader(httpClient),
+    private val circuitBreaker: ProviderCircuitBreaker = ProviderCircuitBreaker.shared
 ) {
 
     private class VideoQualityException(
@@ -134,6 +135,31 @@ class VideoGenerationCoordinator(
 
         val gate = concurrencyGate
         return gate.withPermit {
+            val preRoutedFallback = if (
+                enableFailover &&
+                primaryConfig.providerType != VideoProviderType.LOCAL_DEMO &&
+                !circuitBreaker.isAllowingRequest(primaryConfig.providerType.id)
+            ) {
+                selectFallbackConfig(primaryConfig, requireHealthy = true)
+            } else {
+                null
+            }
+
+            val activeConfig = preRoutedFallback ?: primaryConfig
+            val activeForceNewSubmit = if (preRoutedFallback != null) true else forceNewSubmit
+            val activeSubmissionAction = if (preRoutedFallback != null) "CIRCUIT_FAILOVER_SUBMIT" else "SUBMIT"
+
+            if (preRoutedFallback != null) {
+                logEvent(
+                    providerName = preRoutedFallback.providerType.displayName,
+                    shotId = shotId,
+                    action = "CIRCUIT_ROUTING",
+                    httpCode = 0,
+                    success = true,
+                    message = "主引擎 ${primaryConfig.providerType.displayName} 处于冷却熔断，直接路由至健康备用引擎 ${preRoutedFallback.providerType.displayName}"
+                )
+            }
+
             try {
                 val done = executeWithConfig(
                     project = project,
@@ -143,8 +169,9 @@ class VideoGenerationCoordinator(
                     scene = scene,
                     firstFrame = firstFrame,
                     referenceImageUrls = referenceImageUrls,
-                    config = primaryConfig,
-                    forceNewSubmit = forceNewSubmit
+                    config = activeConfig,
+                    forceNewSubmit = activeForceNewSubmit,
+                    submissionAction = activeSubmissionAction
                 )
                 Result.success(done)
             } catch (e: CancellationException) {
@@ -153,12 +180,22 @@ class VideoGenerationCoordinator(
                 val httpCode = (primaryError as? AdapterException)?.httpCode ?: 0
                 val raw = (primaryError as? AdapterException)?.rawBody.orEmpty()
                 val msg = primaryError.message ?: "视频生成异常"
-                logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
+                recordFatalCircuitFailureIfNeeded(activeConfig, primaryError)
+                logEvent(activeConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
 
                 val shouldFailover = primaryError is IOException ||
                     (primaryError is AdapterException && (primaryError.httpCode == 429 || primaryError.httpCode == 408 || primaryError.httpCode >= 500))
-                val fallbackConfig = if (enableFailover && shouldFailover && primaryConfig.providerType != VideoProviderType.LOCAL_DEMO) {
-                    selectFallbackConfig(primaryConfig)
+                val excludedIds = if (preRoutedFallback != null) {
+                    setOf(primaryConfig.providerType.id, activeConfig.providerType.id)
+                } else {
+                    setOf(activeConfig.providerType.id)
+                }
+                val fallbackConfig = if (enableFailover && shouldFailover && activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
+                    selectFallbackConfig(
+                        primaryConfig = activeConfig,
+                        requireHealthy = preRoutedFallback != null,
+                        excludedProviderIds = excludedIds
+                    )
                 } else {
                     null
                 }
@@ -170,7 +207,7 @@ class VideoGenerationCoordinator(
                         action = "FAILOVER",
                         httpCode = 0,
                         success = true,
-                        message = "主引擎 ${primaryConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
+                        message = "主引擎 ${activeConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
                     )
                     return@withPermit try {
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
@@ -193,6 +230,7 @@ class VideoGenerationCoordinator(
                         val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
                         val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
                         val fbMsg = fallbackError.message ?: "备用引擎视频生成异常"
+                        recordFatalCircuitFailureIfNeeded(fallbackConfig, fallbackError)
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
                         val failed = latestShot.copy(
                             status = ShotStatus.FAILED,
@@ -208,7 +246,7 @@ class VideoGenerationCoordinator(
 
                 if (primaryError is VideoQualityException) {
                     logEvent(
-                        providerName = primaryConfig.providerType.displayName,
+                        providerName = activeConfig.providerType.displayName,
                         shotId = shotId,
                         action = "QUALITY_RETRY",
                         httpCode = 0,
@@ -225,7 +263,7 @@ class VideoGenerationCoordinator(
                             scene = scene,
                             firstFrame = firstFrame,
                             referenceImageUrls = referenceImageUrls,
-                            config = primaryConfig,
+                            config = activeConfig,
                             forceNewSubmit = true,
                             submissionAction = "QUALITY_RETRY_SUBMIT"
                         )
@@ -236,6 +274,7 @@ class VideoGenerationCoordinator(
                         val retryHttpCode = (retryError as? AdapterException)?.httpCode ?: 0
                         val retryRaw = (retryError as? AdapterException)?.rawBody.orEmpty()
                         val retryMsg = retryError.message ?: "同引擎质检重试失败"
+                        recordFatalCircuitFailureIfNeeded(activeConfig, retryError)
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
                         val failed = latestShot.copy(
                             status = ShotStatus.FAILED,
@@ -244,7 +283,7 @@ class VideoGenerationCoordinator(
                             updatedAt = System.currentTimeMillis()
                         )
                         dao.upsertShot(failed.toEntity())
-                        logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", retryHttpCode, false, retryMsg, retryRaw)
+                        logEvent(activeConfig.providerType.displayName, shotId, "ERROR", retryHttpCode, false, retryMsg, retryRaw)
                         Result.failure(retryError)
                     }
                 }
@@ -338,13 +377,34 @@ class VideoGenerationCoordinator(
         return file.takeIf { it.exists() && it.isFile && it.length() > 0L }
     }
 
-    private suspend fun selectFallbackConfig(primaryConfig: VideoModelConfig): VideoModelConfig? {
-        return configStore.getVideoConfigs().firstOrNull { candidate ->
+    private suspend fun selectFallbackConfig(
+        primaryConfig: VideoModelConfig,
+        requireHealthy: Boolean = false,
+        excludedProviderIds: Set<String> = emptySet()
+    ): VideoModelConfig? {
+        val candidates = configStore.getVideoConfigs().filter { candidate ->
             candidate.enabled &&
                 candidate.isReadyForRemote() &&
                 candidate.providerType != VideoProviderType.LOCAL_DEMO &&
                 candidate.providerType != primaryConfig.providerType &&
+                candidate.providerType.id !in excludedProviderIds &&
                 runCatching { adapterRegistry.get(candidate.providerType) }.isSuccess
+        }
+        val healthy = candidates.firstOrNull { candidate ->
+            circuitBreaker.isAllowingRequest(candidate.providerType.id)
+        }
+        return if (requireHealthy) healthy else (healthy ?: candidates.firstOrNull())
+    }
+
+    private fun recordFatalCircuitFailureIfNeeded(config: VideoModelConfig, error: Throwable) {
+        if (config.providerType == VideoProviderType.LOCAL_DEMO) return
+        val httpCode = (error as? AdapterException)?.httpCode
+        val errorMsg = error.message.orEmpty()
+        if (circuitBreaker.isFatalCircuitFailure(httpCode, errorMsg)) {
+            circuitBreaker.recordFatalFailure(
+                providerId = config.providerType.id,
+                reason = errorMsg.ifBlank { error.javaClass.simpleName }
+            )
         }
     }
 
@@ -562,6 +622,8 @@ class VideoGenerationCoordinator(
                 runCatching { if (localFile.exists()) localFile.delete() }
                 throw VideoQualityException(qualityReport.reason)
             }
+
+            circuitBreaker.recordSuccess(config.providerType.id)
 
             val done = current.copy(
                 status = ShotStatus.COMPLETED,

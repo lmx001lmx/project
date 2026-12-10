@@ -112,7 +112,8 @@ data class ShotRenderSegment(
     val audioOffsetMs: Long = 0L,
     val speakerName: String = "",
     val speakerColorHex: Long = 0L,
-    val narration: String = ""
+    val narration: String = "",
+    val audioDurationMs: Long = 0L
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -130,7 +131,8 @@ class EpisodeMediaComposer(private val context: Context) {
         val audioItems: List<EditedMediaItem>,
         val bgmDurationMs: Long,
         val introDurationMs: Long = 0L,
-        val outroDurationMs: Long = 0L
+        val outroDurationMs: Long = 0L,
+        val voiceDurationsMs: List<Long> = emptyList()
     )
 
     @OptIn(UnstableApi::class)
@@ -153,6 +155,7 @@ class EpisodeMediaComposer(private val context: Context) {
         qualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
         introVideoFile: File? = null,
         outroVideoFile: File? = null,
+        reuseCachedIfUnchanged: Boolean = false,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
@@ -184,12 +187,52 @@ class EpisodeMediaComposer(private val context: Context) {
         val validIntroVideoFile = introVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
         val validOutroVideoFile = outroVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
 
+        val renderFingerprint = if (reuseCachedIfUnchanged) {
+            withContext(Dispatchers.IO) {
+                RenderFingerprintCache.computeFingerprint(
+                    segments = validSegments,
+                    burnSubtitles = burnSubtitles,
+                    bgmFile = bgmFile,
+                    bgmVolume = bgmVolume,
+                    episodeBadgeText = episodeBadgeText,
+                    normalizeResolution = normalizeResolution,
+                    hookBannerText = hookBannerText,
+                    subtitleStyle = subtitleStyle,
+                    respectVerticalSafeArea = respectVerticalSafeArea,
+                    coldOpenTitleText = coldOpenTitleText,
+                    includeCliffhangerEndCard = includeCliffhangerEndCard,
+                    filmColorGrade = filmColorGrade,
+                    aspectRatio = aspectRatio,
+                    watermarkText = watermarkText,
+                    qualityPreset = qualityPreset,
+                    introVideoFile = validIntroVideoFile,
+                    outroVideoFile = validOutroVideoFile
+                )
+            }
+        } else {
+            null
+        }
+        if (reuseCachedIfUnchanged && renderFingerprint != null) {
+            val cacheHit = withContext(Dispatchers.IO) {
+                RenderFingerprintCache.tryReuseCachedOutput(renderFingerprint, outputFile)
+            }
+            if (cacheHit) {
+                onProgress(100)
+                return@withContext outputFile
+            }
+        }
+
         if (validSegments.size == 1 && !hasAudioTrack && !hasSubtitles && !hasBgmCandidate && !hasEpisodeBadge && !normalizeResolution && !hasSfx && !hasTransition && !hasHookBanner && !hasColdOpenTitle && !hasTrim && !hasCliffhangerEndCard && !hasFilmColorGrade && !hasWatermark && introVideoFile == null && outroVideoFile == null) {
             val singleSource = validSegments.first().videoFile
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
                 withContext(Dispatchers.IO) {
                     singleSource.copyTo(outputFile, overwrite = true)
+                }
+            }
+            if (reuseCachedIfUnchanged && renderFingerprint != null) {
+                withContext(Dispatchers.IO) {
+                    RenderFingerprintCache.recordRenderedOutput(renderFingerprint, outputFile)
                 }
             }
             onProgress(100)
@@ -250,6 +293,7 @@ class EpisodeMediaComposer(private val context: Context) {
                 }
 
                 val audioItems = mutableListOf<EditedMediaItem>()
+                val voiceDurationsMs = MutableList(validSegments.size) { 0L }
                 if (hasAudioTrack) {
                     val gapDir = File(context.cacheDir, "composer_gaps").apply { mkdirs() }
                     if (validIntroVideoFile != null && probedIntroDurationMs > 0L) {
@@ -277,6 +321,14 @@ class EpisodeMediaComposer(private val context: Context) {
 
                         val effectiveAudioFile: File? = when {
                             hasReadableAudio && audio != null -> {
+                                val rawVoiceMs = segment.audioDurationMs.takeIf { it > 0L }
+                                    ?: if (audio.extension.equals("wav", ignoreCase = true)) {
+                                        GainAndFadeAudioProcessor.readWavDurationMs(audio).takeIf { it > 0L }
+                                    } else {
+                                        null
+                                    }
+                                    ?: probeMediaInfo(audio, fallbackMs = videoDurMs).durationMs
+                                voiceDurationsMs[index] = rawVoiceMs
                                 val normalizedAudio = if (audio.extension.equals("wav", ignoreCase = true)) {
                                     val normFile = File(gapDir, "norm_${index}_${System.nanoTime()}.wav")
                                     generatedGapFiles += normFile
@@ -385,7 +437,8 @@ class EpisodeMediaComposer(private val context: Context) {
                     audioItems = audioItems,
                     bgmDurationMs = probedBgmDurationMs,
                     introDurationMs = probedIntroDurationMs,
-                    outroDurationMs = probedOutroDurationMs
+                    outroDurationMs = probedOutroDurationMs,
+                    voiceDurationsMs = voiceDurationsMs
                 )
             }
 
@@ -681,25 +734,15 @@ class EpisodeMediaComposer(private val context: Context) {
                     totalVideoDurationMs = totalVideoDurationMs
                 )
                 if (bgmClips.isNotEmpty()) {
-                    val segmentDurationsMs = buildList {
-                        if (prepared.introDurationMs > 0L) add(prepared.introDurationMs)
-                        addAll(effectiveDurationsMs)
-                        if (prepared.outroDurationMs > 0L) add(prepared.outroDurationMs)
-                    }
-                    val segmentHasVoiceover = buildList {
-                        if (prepared.introDurationMs > 0L) add(false)
-                        validSegments.forEach { seg ->
-                            val audio = seg.audioFile
-                            add(audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L)
-                        }
-                        if (prepared.outroDurationMs > 0L) add(false)
-                    }
-                    val duckingIntervalsMs = computeDialogueDuckingIntervalsMs(
-                        durationsMs = segmentDurationsMs,
-                        hasVoiceover = segmentHasVoiceover
+                    val duckIntervals = buildVoiceDuckingIntervalsMs(
+                        segments = validSegments,
+                        effectiveDurationsMs = effectiveDurationsMs,
+                        voiceDurationsMs = prepared.voiceDurationsMs,
+                        introDurationMs = prepared.introDurationMs
                     )
                     val resolvedBaseGain = bgmVolume.coerceIn(0.05f, 1.0f)
                     val resolvedDuckedGain = resolveVoiceDuckedBgmGain(bgmVolume)
+                    val resolvedDuckedGainRatio = (resolvedDuckedGain / resolvedBaseGain).coerceIn(0.05f, 1.0f)
 
                     var clipOffsetMs = 0L
                     val bgmEditedItems = bgmClips.mapIndexed { index, clipMs ->
@@ -716,17 +759,17 @@ class EpisodeMediaComposer(private val context: Context) {
                             MediaItem.fromUri(Uri.fromFile(bgmFile))
                         }
 
-                        val clipDuckingIntervals = if (bgmClips.size == 1) {
-                            duckingIntervalsMs
+                        val clipDuckIntervals = if (bgmClips.size == 1) {
+                            duckIntervals
                         } else {
                             val clipEndMs = clipOffsetMs + clipMs
-                            duckingIntervalsMs.mapNotNull { range ->
-                                if (range.last < clipOffsetMs || range.first > clipEndMs) {
+                            duckIntervals.mapNotNull { interval ->
+                                if (interval.endMs <= clipOffsetMs || interval.startMs >= clipEndMs) {
                                     null
                                 } else {
-                                    val localStart = (range.first - clipOffsetMs).coerceAtLeast(0L)
-                                    val localEnd = (range.last - clipOffsetMs).coerceAtMost(clipMs)
-                                    if (localEnd >= localStart) localStart..localEnd else null
+                                    val localStart = (interval.startMs - clipOffsetMs).coerceAtLeast(0L)
+                                    val localEnd = (interval.endMs - clipOffsetMs).coerceAtMost(clipMs)
+                                    if (localEnd > localStart) DuckingInterval(localStart, localEnd) else null
                                 }
                             }
                         }
@@ -737,7 +780,10 @@ class EpisodeMediaComposer(private val context: Context) {
                             fadeInMs = if (index == 0) 800L else 0L,
                             fadeOutMs = if (index == bgmClips.lastIndex) 1000L else 0L,
                             totalDurationMs = if (bgmClips.size == 1) totalVideoDurationMs else clipMs,
-                            duckingIntervalsMs = clipDuckingIntervals
+                            duckReleaseMs = BgmDucking.DEFAULT_RELEASE_MS,
+                            duckIntervalsMs = clipDuckIntervals,
+                            duckedGainRatio = resolvedDuckedGainRatio,
+                            duckAttackMs = BgmDucking.DEFAULT_ATTACK_MS
                         )
                         clipOffsetMs += clipMs
 
@@ -853,7 +899,14 @@ class EpisodeMediaComposer(private val context: Context) {
             }
         }
 
-        resultFile ?: throw IllegalStateException("视频合成超时（超过 ${timeoutMs / 1000L} 秒）")
+        val completedFile = resultFile
+            ?: throw IllegalStateException("视频合成超时（超过 ${timeoutMs / 1000L} 秒）")
+        if (reuseCachedIfUnchanged && renderFingerprint != null) {
+            withContext(Dispatchers.IO) {
+                RenderFingerprintCache.recordRenderedOutput(renderFingerprint, completedFile)
+            }
+        }
+        completedFile
     }
 
     private fun probeMediaInfo(file: File, fallbackMs: Long): MediaProbeInfo {
@@ -936,6 +989,52 @@ class EpisodeMediaComposer(private val context: Context) {
             cursorMs = end
         }
         return intervals
+    }
+
+    internal fun buildVoiceDuckingIntervalsMs(
+        segments: List<ShotRenderSegment>,
+        effectiveDurationsMs: List<Long>,
+        voiceDurationsMs: List<Long> = emptyList(),
+        introDurationMs: Long = 0L
+    ): List<DuckingInterval> {
+        if (segments.isEmpty()) return emptyList()
+
+        val rawIntervals = mutableListOf<DuckingInterval>()
+        var cursorMs = introDurationMs.coerceAtLeast(0L)
+        segments.forEachIndexed { index, segment ->
+            val segDurMs = effectiveDurationsMs.getOrElse(index) { segment.durationMs }.coerceAtLeast(0L)
+            val segStartMs = cursorMs
+            val segEndMs = cursorMs + segDurMs
+            val audio = segment.audioFile
+            val hasVoice = audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
+            if (hasVoice && segDurMs > 0L && audio != null) {
+                val rawVoiceDurMs = voiceDurationsMs.getOrNull(index)?.takeIf { it > 0L }
+                    ?: segment.audioDurationMs.takeIf { it > 0L }
+                    ?: if (audio.extension.equals("wav", ignoreCase = true)) {
+                        GainAndFadeAudioProcessor.readWavDurationMs(audio).takeIf { it > 0L }
+                    } else {
+                        null
+                    }
+                    ?: segDurMs
+
+                val clampedOffsetMs = segment.audioOffsetMs.coerceIn(-MAX_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+                val duckStart: Long
+                val duckEnd: Long
+                if (clampedOffsetMs >= 0L) {
+                    duckStart = (segStartMs + clampedOffsetMs).coerceAtMost(segEndMs)
+                    duckEnd = (duckStart + rawVoiceDurMs).coerceAtMost(segEndMs)
+                } else {
+                    duckStart = segStartMs
+                    val remainingVoiceMs = (rawVoiceDurMs + clampedOffsetMs).coerceAtLeast(0L)
+                    duckEnd = (segStartMs + remainingVoiceMs).coerceAtMost(segEndMs)
+                }
+                if (duckEnd > duckStart) {
+                    rawIntervals += DuckingInterval(startMs = duckStart, endMs = duckEnd)
+                }
+            }
+            cursorMs = segEndMs
+        }
+        return BgmDucking.mergeDuckingIntervals(rawIntervals)
     }
 
     internal fun resolveTargetResolution(aspectRatio: String): Pair<Int, Int> {

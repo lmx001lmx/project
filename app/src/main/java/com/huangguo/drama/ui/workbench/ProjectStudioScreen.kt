@@ -95,11 +95,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import com.huangguo.drama.data.AudioVideoSyncIssue
+import com.huangguo.drama.data.BatchReplaceFieldScope
+import com.huangguo.drama.data.BatchReplacePreview
+import com.huangguo.drama.data.EpisodeSnapshot
+import com.huangguo.drama.data.ProjectStyleControls
+import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.data.UnusedProjectAssets
+import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -130,7 +137,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import java.util.UUID
 
 @Composable
@@ -254,6 +264,26 @@ fun ProjectStudioScreen(
     onBuildPublishMetadataKit: (suspend (projectId: String, episodeIds: List<String>) -> Result<String>)? = null,
     onAssembleEpisodePro: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     onRenderingActiveChanged: ((Boolean) -> Unit)? = null,
+    episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
+    onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
+    onAssembleEpisodeWithCache: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, reuseCachedIfUnchanged: Boolean, onProgress: (Int) -> Unit) -> Result<String>)? = null,
+    onLoadEpisodeReviewNotes: (suspend (episodeId: String) -> List<ShotReviewNote>)? = null,
+    onAddShotReviewNote: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String) -> ShotReviewNote)? = null,
+    onToggleShotReviewNoteResolved: (suspend (noteId: String, resolved: Boolean) -> ShotReviewNote?)? = null,
+    onDeleteShotReviewNote: (suspend (noteId: String) -> Boolean)? = null,
+    onGenerateCharacterTurnaround: (suspend (projectId: String, characterId: String) -> Result<File>)? = null,
+    onLoadTurnaroundCharacterIds: (suspend (projectId: String) -> Set<String>)? = null,
+    onLoadEpisodeSnapshots: (suspend (episodeId: String) -> List<EpisodeSnapshot>)? = null,
+    onSaveEpisodeSnapshot: (suspend (projectId: String, episodeId: String, label: String) -> Result<EpisodeSnapshot>)? = null,
+    onRestoreEpisodeSnapshot: (suspend (episodeId: String, snapshotId: String) -> Result<List<StoryboardShot>>)? = null,
+    onDeleteEpisodeSnapshot: (suspend (episodeId: String, snapshotId: String) -> Boolean)? = null,
+    onPreviewBatchReplace: (suspend (projectId: String, episodeId: String?, findText: String, replaceText: String, scope: BatchReplaceFieldScope, ignoreCase: Boolean) -> BatchReplacePreview)? = null,
+    onApplyBatchReplace: (suspend (projectId: String, episodeId: String?, findText: String, replaceText: String, scope: BatchReplaceFieldScope, ignoreCase: Boolean) -> Result<BatchReplacePreview>)? = null,
+    onLoadStyleControls: (suspend (projectId: String) -> ProjectStyleControls)? = null,
+    onUpdateStyleControls: (suspend (projectId: String, moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> ProjectStyleControls)? = null,
+    onLoadCharacterVoiceSpeeds: (suspend () -> Map<String, Float>)? = null,
+    onUpdateCharacterVoiceSpeed: (suspend (characterId: String, speed: Float) -> Float)? = null,
+    onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -284,6 +314,7 @@ fun ProjectStudioScreen(
     var isGeneratingScript by remember { mutableStateOf(false) }
     var isImportingNovel by remember { mutableStateOf(false) }
     var isImportingNovelFile by remember { mutableStateOf(false) }
+    var isImportingAudioFirst by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
     var isAdaptingFaithfully by remember { mutableStateOf(false) }
     var isBatchAdaptingFaithfully by remember { mutableStateOf(false) }
@@ -350,6 +381,42 @@ fun ProjectStudioScreen(
     var isExportingMultiJianying by remember { mutableStateOf(false) }
     var isGeneratingCustomCover by remember { mutableStateOf(false) }
     var isBuildingPublishKit by remember { mutableStateOf(false) }
+    var episodeReviewNotes by remember(selectedEpisodeId) { mutableStateOf<List<ShotReviewNote>>(emptyList()) }
+    var episodeSnapshots by remember(selectedEpisodeId) { mutableStateOf<List<EpisodeSnapshot>>(emptyList()) }
+    var turnaroundCharacterIds by remember(project.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var styleControls by remember(project.id) { mutableStateOf(ProjectStyleControls()) }
+    var characterVoiceSpeeds by remember(project.id) { mutableStateOf<Map<String, Float>>(emptyMap()) }
+    var isSavingSnapshot by remember { mutableStateOf(false) }
+    var isRestoringSnapshot by remember { mutableStateOf(false) }
+    var isBatchReplacing by remember { mutableStateOf(false) }
+    var batchReplacePreview by remember(project.id, selectedEpisodeId) { mutableStateOf<BatchReplacePreview?>(null) }
+    var isSavingStyleControls by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedEpisodeId, onLoadEpisodeReviewNotes) {
+        if (selectedEpisodeId.isNotBlank() && onLoadEpisodeReviewNotes != null) {
+            episodeReviewNotes = runCatching { onLoadEpisodeReviewNotes(selectedEpisodeId) }.getOrElse { emptyList() }
+        }
+    }
+    LaunchedEffect(selectedEpisodeId, onLoadEpisodeSnapshots) {
+        if (selectedEpisodeId.isNotBlank() && onLoadEpisodeSnapshots != null) {
+            episodeSnapshots = runCatching { onLoadEpisodeSnapshots(selectedEpisodeId) }.getOrElse { emptyList() }
+        }
+    }
+    LaunchedEffect(project.id, characters.size, onLoadTurnaroundCharacterIds) {
+        if (onLoadTurnaroundCharacterIds != null) {
+            turnaroundCharacterIds = runCatching { onLoadTurnaroundCharacterIds(project.id) }.getOrElse { emptySet() }
+        }
+    }
+    LaunchedEffect(project.id, onLoadStyleControls) {
+        if (onLoadStyleControls != null) {
+            styleControls = runCatching { onLoadStyleControls(project.id) }.getOrElse { ProjectStyleControls() }
+        }
+    }
+    LaunchedEffect(project.id, characters.size, onLoadCharacterVoiceSpeeds) {
+        if (onLoadCharacterVoiceSpeeds != null) {
+            characterVoiceSpeeds = runCatching { onLoadCharacterVoiceSpeeds() }.getOrElse { emptyMap() }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -876,6 +943,56 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                episodeProgressById = episodeProgressById,
+                isImportingAudioFirst = isImportingAudioFirst,
+                onImportAudioFirstChapter = { title, audioFile, subtitleText, subtitleFormat ->
+                    if (isImportingAudioFirst) {
+                        Result.failure(IllegalStateException("正在执行有声书自动切镜，请稍候"))
+                    } else {
+                        isImportingAudioFirst = true
+                        statusBanner = "正在按有声书节奏自动切镜建章..."
+                        try {
+                            val res = onImportAudioFirstChapter(title, audioFile, subtitleText, subtitleFormat)
+                            res.onSuccess { ep ->
+                                selectEpisode(ep.id)
+                                statusBanner = "已通过有声书自动切镜新建章节：${ep.title}"
+                            }.onFailure { err ->
+                                statusBanner = "有声书自动切镜失败：${err.message ?: "未知错误"}"
+                            }
+                            res
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            statusBanner = "有声书自动切镜失败：${e.message ?: "未知错误"}"
+                            Result.failure(e)
+                        } finally {
+                            isImportingAudioFirst = false
+                        }
+                    }
+                },
+                styleControls = styleControls,
+                isSavingStyleControls = isSavingStyleControls,
+                onSaveStyleControls = { moodboardLocalPath, moodboardUrl, globalSeed ->
+                    val updater = onUpdateStyleControls
+                    if (updater == null) {
+                        statusBanner = "当前环境暂未接入风格锚定保存服务"
+                    } else if (!isSavingStyleControls) {
+                        scope.launch {
+                            isSavingStyleControls = true
+                            try {
+                                val updated = updater(project.id, moodboardLocalPath, moodboardUrl, globalSeed)
+                                styleControls = updated
+                                statusBanner = "已保存风格情绪板与全局种子锚定"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "保存风格锚定失败：${e.message ?: "未知错误"}"
+                            } finally {
+                                isSavingStyleControls = false
+                            }
+                        }
+                    }
+                },
                 onJumpToStoryboard = { epId ->
                     selectEpisode(epId)
                     selectedTab = 2
@@ -1262,6 +1379,57 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                turnaroundCharacterIds = turnaroundCharacterIds,
+                onGenerateCharacterTurnaround = { charId ->
+                    val generator = onGenerateCharacterTurnaround
+                    if (generator == null) {
+                        statusBanner = "当前环境暂未接入三视图设定表生成服务"
+                    } else {
+                        val lockKey = "turnaround:$charId"
+                        if (lockKey !in busyAssetActions) {
+                            scope.launch {
+                                busyAssetActions = busyAssetActions + lockKey
+                                statusBanner = "正在生成角色三视图设定表..."
+                                try {
+                                    val res = generator(project.id, charId)
+                                    statusBanner = res.fold(
+                                        onSuccess = { file ->
+                                            turnaroundCharacterIds = turnaroundCharacterIds + charId
+                                            "三视图设定表已生成：${file.name}"
+                                        },
+                                        onFailure = { err -> "生成三视图设定表失败：${err.message ?: "未知错误"}" }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    statusBanner = "生成三视图设定表失败：${e.message ?: "未知错误"}"
+                                } finally {
+                                    busyAssetActions = busyAssetActions - lockKey
+                                }
+                            }
+                        }
+                    }
+                },
+                characterVoiceSpeeds = characterVoiceSpeeds,
+                onUpdateCharacterVoiceSpeed = { charId, speed ->
+                    val updater = onUpdateCharacterVoiceSpeed
+                    if (updater == null) {
+                        characterVoiceSpeeds = characterVoiceSpeeds + (charId to speed)
+                        statusBanner = "当前环境暂未接入语速保存服务"
+                    } else {
+                        scope.launch {
+                            try {
+                                val applied = updater(charId, speed)
+                                characterVoiceSpeeds = characterVoiceSpeeds + (charId to applied)
+                                statusBanner = "已更新角色语速为 ${String.format(Locale.US, "%.2fx", applied).replace("0x", "x")}"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "更新角色语速失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                },
                 onStatusMessage = { msg -> statusBanner = msg }
             )
 
@@ -1270,6 +1438,7 @@ fun ProjectStudioScreen(
                 episodes = episodes,
                 selectedEpisodeId = selectedEpisodeId,
                 onSelectEpisode = selectEpisode,
+                episodeProgressById = episodeProgressById,
                 shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
                 characters = characters,
                 videoConfigs = videoConfigs,
@@ -1824,12 +1993,225 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                episodeReviewNotes = episodeReviewNotes,
+                onAddReviewNote = { shotId, tag, comment ->
+                    val adder = onAddShotReviewNote
+                    if (adder == null) {
+                        statusBanner = "当前环境暂未接入审片批注服务"
+                    } else if (selectedEpisodeId.isNotBlank()) {
+                        scope.launch {
+                            try {
+                                val created = adder(project.id, selectedEpisodeId, shotId, tag, comment)
+                                episodeReviewNotes = listOf(created) + episodeReviewNotes.filterNot { it.id == created.id }
+                                statusBanner = "已添加审片批注（${tag.label}）"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                },
+                onToggleReviewNoteResolved = { noteId, resolved ->
+                    val toggler = onToggleShotReviewNoteResolved
+                    if (toggler != null) {
+                        scope.launch {
+                            try {
+                                val updated = toggler(noteId, resolved)
+                                if (updated != null) {
+                                    episodeReviewNotes = episodeReviewNotes.map { if (it.id == noteId) updated else it }
+                                }
+                                statusBanner = if (resolved) "批注已标记为已解决" else "批注已重新打开"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "更新批注状态失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                },
+                onDeleteReviewNote = { noteId ->
+                    val deleter = onDeleteShotReviewNote
+                    if (deleter != null) {
+                        scope.launch {
+                            try {
+                                if (deleter(noteId)) {
+                                    episodeReviewNotes = episodeReviewNotes.filterNot { it.id == noteId }
+                                    statusBanner = "已删除审片批注"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "删除批注失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                },
+                episodeSnapshots = episodeSnapshots,
+                isSavingSnapshot = isSavingSnapshot,
+                isRestoringSnapshot = isRestoringSnapshot,
+                onSaveSnapshot = { label ->
+                    val saver = onSaveEpisodeSnapshot
+                    if (saver == null) {
+                        statusBanner = "当前环境暂未接入历史快照服务"
+                    } else if (!isSavingSnapshot && selectedEpisodeId.isNotBlank()) {
+                        scope.launch {
+                            isSavingSnapshot = true
+                            try {
+                                val res = saver(project.id, selectedEpisodeId, label)
+                                res.fold(
+                                    onSuccess = { snap ->
+                                        episodeSnapshots = (listOf(snap) + episodeSnapshots.filterNot { it.id == snap.id }).take(5)
+                                        statusBanner = "已保存历史快照「${snap.label}」（${snap.shotCount}镜）"
+                                    },
+                                    onFailure = { err ->
+                                        statusBanner = "保存历史快照失败：${err.message ?: "未知错误"}"
+                                    }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "保存历史快照失败：${e.message ?: "未知错误"}"
+                            } finally {
+                                isSavingSnapshot = false
+                            }
+                        }
+                    }
+                },
+                onRestoreSnapshot = { snapshotId ->
+                    val restorer = onRestoreEpisodeSnapshot
+                    if (restorer == null) {
+                        statusBanner = "当前环境暂未接入历史快照回滚服务"
+                    } else if (!isRestoringSnapshot && selectedEpisodeId.isNotBlank()) {
+                        scope.launch {
+                            isRestoringSnapshot = true
+                            try {
+                                val res = restorer(selectedEpisodeId, snapshotId)
+                                statusBanner = res.fold(
+                                    onSuccess = { restored -> "已一键回滚至历史快照（共 ${restored.size} 镜）" },
+                                    onFailure = { err -> "回滚快照失败：${err.message ?: "未知错误"}" }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "回滚快照失败：${e.message ?: "未知错误"}"
+                            } finally {
+                                isRestoringSnapshot = false
+                            }
+                        }
+                    }
+                },
+                onDeleteSnapshot = { snapshotId ->
+                    val deleter = onDeleteEpisodeSnapshot
+                    if (deleter != null && selectedEpisodeId.isNotBlank()) {
+                        scope.launch {
+                            try {
+                                if (deleter(selectedEpisodeId, snapshotId)) {
+                                    episodeSnapshots = episodeSnapshots.filterNot { it.id == snapshotId }
+                                    statusBanner = "已删除该历史快照"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "删除快照失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                },
+                isBatchReplacing = isBatchReplacing,
+                batchReplacePreview = batchReplacePreview,
+                onPreviewBatchReplace = { epIdOrNull, findText, replaceText, fieldScope ->
+                    val previewer = onPreviewBatchReplace
+                    if (previewer == null) {
+                        statusBanner = "当前环境暂未接入批量替换预览服务"
+                    } else if (findText.isEmpty()) {
+                        statusBanner = "请输入要查找的文本"
+                    } else if (!isBatchReplacing) {
+                        scope.launch {
+                            isBatchReplacing = true
+                            try {
+                                val preview = previewer(project.id, epIdOrNull, findText, replaceText, fieldScope, false)
+                                batchReplacePreview = preview
+                                statusBanner = "预览命中 ${preview.matchedShotCount} 镜（${preview.totalOccurrences} 处），跳过锁定 ${preview.skippedLockedShotCount} 镜"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "预览批量替换失败：${e.message ?: "未知错误"}"
+                            } finally {
+                                isBatchReplacing = false
+                            }
+                        }
+                    }
+                },
+                onApplyBatchReplace = { epIdOrNull, findText, replaceText, fieldScope ->
+                    val applier = onApplyBatchReplace
+                    if (applier == null) {
+                        statusBanner = "当前环境暂未接入批量替换执行服务"
+                    } else if (findText.isEmpty()) {
+                        statusBanner = "请输入要查找的文本"
+                    } else if (!isBatchReplacing) {
+                        scope.launch {
+                            isBatchReplacing = true
+                            try {
+                                val res = applier(project.id, epIdOrNull, findText, replaceText, fieldScope, false)
+                                res.fold(
+                                    onSuccess = { result ->
+                                        batchReplacePreview = result
+                                        statusBanner = "批量替换完成：更新 ${result.matchedShotCount} 镜（${result.totalOccurrences} 处），跳过锁定 ${result.skippedLockedShotCount} 镜"
+                                    },
+                                    onFailure = { err ->
+                                        statusBanner = "执行批量替换失败：${err.message ?: "未知错误"}"
+                                    }
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "执行批量替换失败：${e.message ?: "未知错误"}"
+                            } finally {
+                                isBatchReplacing = false
+                            }
+                        }
+                    }
+                },
+                onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextFirst ->
+                    val extractor = onExtractShotFrameAtMs
+                    if (extractor == null) {
+                        statusBanner = "当前环境暂未接入精准抽帧服务"
+                    } else {
+                        val lockKey = "extract_frame:$shotId"
+                        if (lockKey !in busyShotActions) {
+                            scope.launch {
+                                busyShotActions = busyShotActions + lockKey
+                                statusBanner = "正在精准抽取 ${timestampMs}ms 视频帧..."
+                                try {
+                                    val res = extractor(shotId, timestampMs, setAsNextFirst)
+                                    statusBanner = res.fold(
+                                        onSuccess = { frameFile ->
+                                            if (setAsNextFirst) {
+                                                "已抽取帧（${frameFile.name}）并设为下镜首帧！"
+                                            } else {
+                                                "已精准抽取视频帧：${frameFile.name}"
+                                            }
+                                        },
+                                        onFailure = { err -> "精准抽帧失败：${err.message ?: "未知错误"}" }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    statusBanner = "精准抽帧失败：${e.message ?: "未知错误"}"
+                                } finally {
+                                    busyShotActions = busyShotActions - lockKey
+                                }
+                            }
+                        }
+                    }
+                },
                 onStatusMessage = { msg -> statusBanner = msg },
-                onPreviewShot = { path ->
+                onPreviewShot = { shotId, shotNumber, path ->
                     previewClips = listOf(
                         PreviewClip(
-                            shotId = "single_preview",
-                            shotNumber = 1,
+                            shotId = shotId,
+                            shotNumber = shotNumber,
                             videoPath = path
                         )
                     )
@@ -1997,6 +2379,7 @@ fun ProjectStudioScreen(
                     }
                 },
                 onSelectEpisode = selectEpisode,
+                episodeProgressById = episodeProgressById,
                 shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
                 lockedShotIds = lockedShotIds,
                 isMerging = isAssembling,
@@ -2011,7 +2394,7 @@ fun ProjectStudioScreen(
                     previewBgmPath = bgmPath
                     previewBgmVolume = bgmVolume
                 },
-                onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset ->
+                onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged ->
                     if (!isAssembling) {
                         scope.launch {
                             isAssembling = true
@@ -2022,6 +2405,21 @@ fun ProjectStudioScreen(
                                     scope.launch { mergeProgress = pct }
                                 }
                                 val res = when {
+                                    onAssembleEpisodeWithCache != null -> {
+                                        onAssembleEpisodeWithCache(
+                                            epId,
+                                            burnSubtitles,
+                                            bgmFile,
+                                            bgmVolume,
+                                            includeCliffhangerEndCard,
+                                            includeChapterTitleCard,
+                                            filmColorGrade,
+                                            watermarkText.trim(),
+                                            qualityPreset,
+                                            reuseCachedIfUnchanged,
+                                            progressCb
+                                        )
+                                    }
                                     onAssembleEpisodePro != null -> {
                                         onAssembleEpisodePro(
                                             epId,
@@ -2589,6 +2987,25 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                onAddQuickReviewNote = if (onAddShotReviewNote != null) {
+                    { shotId, tag, comment ->
+                        if (selectedEpisodeId.isNotBlank()) {
+                            scope.launch {
+                                try {
+                                    val created = onAddShotReviewNote(project.id, selectedEpisodeId, shotId, tag, comment)
+                                    episodeReviewNotes = listOf(created) + episodeReviewNotes.filterNot { it.id == created.id }
+                                    statusBanner = "已添加审片批注（${tag.label}）"
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
                 onOpenTheater = onOpenTheater
             )
         }
@@ -2600,6 +3017,25 @@ fun ProjectStudioScreen(
             aspectRatio = project.aspectRatio,
             bgmPath = previewBgmPath,
             bgmVolume = previewBgmVolume,
+            onAddQuickReviewNote = if (onAddShotReviewNote != null) {
+                { shotId, tag, comment ->
+                    if (selectedEpisodeId.isNotBlank()) {
+                        scope.launch {
+                            try {
+                                val created = onAddShotReviewNote(project.id, selectedEpisodeId, shotId, tag, comment)
+                                episodeReviewNotes = listOf(created) + episodeReviewNotes.filterNot { it.id == created.id }
+                                statusBanner = "已添加审片批注（${tag.label}）"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                }
+            } else {
+                null
+            },
             onDismiss = {
                 previewClips = null
                 previewBgmPath = ""
@@ -2651,6 +3087,12 @@ private fun ScriptAndAiSplitTab(
     projectGlossary: ProjectGlossaryConfig? = null,
     isSavingGlossary: Boolean = false,
     onSaveProjectGlossary: (ProjectGlossaryConfig) -> Unit = {},
+    episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
+    isImportingAudioFirst: Boolean = false,
+    onImportAudioFirstChapter: suspend (title: String, audioFile: File?, subtitleText: String?, subtitleFormat: String?) -> Result<Episode> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置有声书自动切镜")) },
+    styleControls: ProjectStyleControls = ProjectStyleControls(),
+    isSavingStyleControls: Boolean = false,
+    onSaveStyleControls: (moodboardLocalPath: String, moodboardUrl: String, globalSeed: Long?) -> Unit = { _, _, _ -> },
     onJumpToStoryboard: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -2679,6 +3121,16 @@ private fun ScriptAndAiSplitTab(
     var showBatchManageEpisodes by remember(project.id) { mutableStateOf(false) }
     var selectedDeleteEpIds by remember(project.id, episodes) { mutableStateOf<Set<String>>(emptySet()) }
     var showGlossaryCard by remember(project.id) { mutableStateOf(false) }
+    var showStyleControlsCard by remember(project.id) { mutableStateOf(false) }
+    var moodboardUrlDraft by remember(project.id, styleControls.moodboardUrl) { mutableStateOf(styleControls.moodboardUrl) }
+    var moodboardLocalPathDraft by remember(project.id, styleControls.moodboardLocalPath) { mutableStateOf(styleControls.moodboardLocalPath) }
+    var globalSeedDraft by remember(project.id, styleControls.globalSeed) { mutableStateOf(styleControls.globalSeed?.toString().orEmpty()) }
+    var showAudioFirstPanel by remember(project.id) { mutableStateOf(false) }
+    var audioFirstTitle by remember(project.id) { mutableStateOf("") }
+    var audioFirstSubtitleText by remember(project.id) { mutableStateOf("") }
+    var audioFirstFile by remember(project.id) { mutableStateOf<File?>(null) }
+    var audioFirstFileName by remember(project.id) { mutableStateOf("") }
+    var isCopyingAudioFirst by remember(project.id) { mutableStateOf(false) }
     var pronunciationDraft by remember(project.id, projectGlossary) {
         mutableStateOf(
             projectGlossary?.pronunciationMap?.entries
@@ -2743,6 +3195,57 @@ private fun ScriptAndAiSplitTab(
         }
     }
 
+    val audioFirstPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null || isCopyingAudioFirst) return@rememberLauncherForActivityResult
+        scope.launch {
+            isCopyingAudioFirst = true
+            try {
+                val picked = withContext(Dispatchers.IO) {
+                    val displayName = runCatching {
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                        }
+                    }.getOrNull()?.trim().orEmpty()
+                    val ext = resolveBgmExtension(displayName, context.contentResolver.getType(uri))
+                    val dest = File(context.cacheDir, "audio_first_${System.currentTimeMillis()}.$ext")
+                    val ok = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        } != null
+                    }.getOrDefault(false)
+                    if (ok && dest.exists() && dest.length() > 0L) {
+                        dest to displayName.ifBlank { dest.name }
+                    } else {
+                        runCatching { dest.delete() }
+                        null
+                    }
+                }
+                if (picked != null) {
+                    audioFirstFile = picked.first
+                    audioFirstFileName = picked.second
+                    onStatusMessage("已选择音频文件：${picked.second}")
+                } else {
+                    onStatusMessage("读取本地音频文件失败")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onStatusMessage("读取本地音频异常：${e.message ?: "未知错误"}")
+            } finally {
+                isCopyingAudioFirst = false
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -2788,6 +3291,20 @@ private fun ScriptAndAiSplitTab(
                         .height(6.dp)
                         .clip(RoundedCornerShape(99.dp))
                 )
+                if (episodeProgressById.isNotEmpty()) {
+                    val aggTotalShots = episodeProgressById.values.sumOf { it.totalShots }
+                    val aggCompletedShots = episodeProgressById.values.sumOf { it.completedShots }
+                    val aggFailedShots = episodeProgressById.values.sumOf { it.failedShots }
+                    if (aggTotalShots > 0) {
+                        val failPart = if (aggFailedShots > 0) " · 失败 $aggFailedShots" else ""
+                        Text(
+                            text = "全书分镜聚合：已完成 $aggCompletedShots / $aggTotalShots 镜$failPart",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
 
@@ -3090,6 +3607,125 @@ private fun ScriptAndAiSplitTab(
                             maxBudgetCny = budgetValue
                         }
                     }
+                }
+            }
+        }
+
+        item(key = "audio_first_chapter_split_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(
+                        1.dp,
+                        if (showAudioFirstPanel) HuangguoColors.MangoGold.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAudioFirstPanel = !showAudioFirstPanel },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "有声书自动切镜 (Audio-First)",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "选取音频或粘贴 SRT/LRC 字幕，自动按停顿与节奏切镜建章",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (showAudioFirstPanel) "收起" else "展开",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (showAudioFirstPanel) {
+                    OutlinedTextField(
+                        value = audioFirstTitle,
+                        onValueChange = { audioFirstTitle = it },
+                        label = { Text("章节标题（可选）") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChipButton(
+                            label = if (isCopyingAudioFirst) "读取音频中..." else "选取本地音频",
+                            selected = audioFirstFile != null,
+                            enabled = !isCopyingAudioFirst && !isImportingAudioFirst
+                        ) {
+                            audioFirstPicker.launch("audio/*")
+                        }
+                        Text(
+                            text = if (audioFirstFileName.isNotBlank()) "已选：$audioFirstFileName" else "未选择音频（可仅粘贴字幕）",
+                            color = if (audioFirstFileName.isNotBlank()) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (audioFirstFile != null) {
+                            Text(
+                                text = "清除",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.clickable {
+                                    audioFirstFile = null
+                                    audioFirstFileName = ""
+                                }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = audioFirstSubtitleText,
+                        onValueChange = { audioFirstSubtitleText = it },
+                        label = { Text("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）") },
+                        minLines = 3,
+                        maxLines = 6,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    MangoGradientButton(
+                        text = if (isImportingAudioFirst) "切镜建章中..." else "开始切镜建章",
+                        enabled = !isImportingAudioFirst && !isCopyingAudioFirst && (audioFirstFile != null || audioFirstSubtitleText.isNotBlank()),
+                        onClick = {
+                            scope.launch {
+                                val res = onImportAudioFirstChapter(
+                                    audioFirstTitle.trim(),
+                                    audioFirstFile,
+                                    audioFirstSubtitleText.ifBlank { null },
+                                    null
+                                )
+                                if (res.isSuccess) {
+                                    showAudioFirstPanel = false
+                                    audioFirstTitle = ""
+                                    audioFirstSubtitleText = ""
+                                    audioFirstFile = null
+                                    audioFirstFileName = ""
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -3448,6 +4084,114 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
+        item(key = "project_style_controls_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showStyleControlsCard = !showStyleControlsCard },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "风格情绪板 & 全局种子",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val seedLabel = styleControls.globalSeed?.toString() ?: "随机"
+                        val moodLabel = if (styleControls.moodboardUrl.isNotBlank() || styleControls.moodboardLocalPath.isNotBlank()) "已配置情绪板" else "未配置情绪板"
+                        Text(
+                            text = "$moodLabel · 全局 Seed：$seedLabel",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ChipButton(
+                        label = if (showStyleControlsCard) "收起" else "展开",
+                        selected = showStyleControlsCard
+                    ) {
+                        showStyleControlsCard = !showStyleControlsCard
+                    }
+                }
+                if (showStyleControlsCard) {
+                    OutlinedTextField(
+                        value = moodboardUrlDraft,
+                        onValueChange = { moodboardUrlDraft = it },
+                        label = { Text("风格情绪板图片 URL (选填)") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = moodboardLocalPathDraft,
+                        onValueChange = { moodboardLocalPathDraft = it },
+                        label = { Text("风格情绪板本地路径 (选填)") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = globalSeedDraft,
+                        onValueChange = { globalSeedDraft = it },
+                        label = { Text("全局数字 Seed（留空表示随机）") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !isSavingStyleControls,
+                            onClick = {
+                                moodboardUrlDraft = ""
+                                moodboardLocalPathDraft = ""
+                                globalSeedDraft = ""
+                            }
+                        ) {
+                            Text("清空", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        ChipButton(
+                            label = if (isSavingStyleControls) "保存中..." else "保存风格锚定",
+                            selected = true,
+                            enabled = !isSavingStyleControls
+                        ) {
+                            val trimmedSeed = globalSeedDraft.trim()
+                            val parsedSeed = if (trimmedSeed.isEmpty()) {
+                                null
+                            } else {
+                                trimmedSeed.toLongOrNull()
+                            }
+                            if (trimmedSeed.isNotEmpty() && parsedSeed == null) {
+                                onStatusMessage("全局 Seed 必须为纯数字，或留空表示随机")
+                            } else {
+                                onSaveStyleControls(
+                                    moodboardLocalPathDraft.trim(),
+                                    moodboardUrlDraft.trim(),
+                                    parsedSeed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Column(
                 modifier = Modifier
@@ -3776,6 +4520,10 @@ private fun CharacterAssetsTab(
     isCleaningUnusedAssets: Boolean = false,
     onCleanupUnusedAssets: () -> Unit = {},
     onDeriveSceneVariant: (sceneId: String, variantLabel: String) -> Unit = { _, _ -> },
+    turnaroundCharacterIds: Set<String> = emptySet(),
+    onGenerateCharacterTurnaround: (characterId: String) -> Unit = {},
+    characterVoiceSpeeds: Map<String, Float> = emptyMap(),
+    onUpdateCharacterVoiceSpeed: (characterId: String, speed: Float) -> Unit = { _, _ -> },
     onStatusMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -4124,11 +4872,53 @@ private fun CharacterAssetsTab(
                         color = HuangguoColors.WarningInk,
                         fontSize = 11.sp
                     )
-                    Text(
-                        text = if (hasVoiceRef) "已绑定参考干声" else "未绑定参考干声",
-                        color = if (hasVoiceRef) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
-                        fontSize = 11.sp
-                    )
+                    val hasTurnaround = char.id in turnaroundCharacterIds
+                    val turnaroundBusy = "turnaround:${char.id}" in busyAssetActions
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (hasVoiceRef) "已绑定参考干声" else "未绑定参考干声",
+                            color = if (hasVoiceRef) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = if (hasTurnaround) "已生成三视图" else "未生成三视图",
+                            color = if (hasTurnaround) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (hasTurnaround) HuangguoColors.SuccessSoftBg else HuangguoColors.InsetSurface)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    val activeVoiceSpeed = characterVoiceSpeeds[char.id] ?: 1.0f
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = "语速：",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                        listOf(
+                            0.85f to "0.85x",
+                            1.0f to "1.0x",
+                            1.15f to "1.15x",
+                            1.25f to "1.25x"
+                        ).forEach { (speedVal, speedLabel) ->
+                            ChipButton(
+                                label = speedLabel,
+                                selected = abs(activeVoiceSpeed - speedVal) < 0.01f
+                            ) {
+                                onUpdateCharacterVoiceSpeed(char.id, speedVal)
+                            }
+                        }
+                    }
                     if (char.referenceImageUrl.isNotBlank()) {
                         Text("参考图：${char.referenceImageUrl}", color = HuangguoColors.SkyProcessing, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -4142,6 +4932,11 @@ private fun CharacterAssetsTab(
                             selected = portraitModel != null,
                             enabled = !portraitBusy
                         ) { onGenerateCharacterPortrait(char.id) }
+                        ChipButton(
+                            label = if (turnaroundBusy) "生成三视图中..." else "生成三视图设定表",
+                            selected = hasTurnaround,
+                            enabled = !turnaroundBusy
+                        ) { onGenerateCharacterTurnaround(char.id) }
                         val charRefImgBusy = "char_ref_img:${char.id}" in busyAssetActions
                         ChipButton(
                             label = if (charRefImgBusy) "导入参考图中..." else "相册导入参考图",
@@ -4474,6 +5269,7 @@ private fun StoryboardPipelineTab(
     episodes: List<Episode>,
     selectedEpisodeId: String,
     onSelectEpisode: (String) -> Unit,
+    episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
     shots: List<StoryboardShot>,
     characters: List<CharacterAsset>,
     videoConfigs: List<VideoModelConfig>,
@@ -4518,8 +5314,23 @@ private fun StoryboardPipelineTab(
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit = { _, _ -> },
     compiledPromptsByShot: Map<String, CompiledPromptPreview> = emptyMap(),
     onPreviewCompiledPrompt: (shotId: String) -> Unit = {},
+    episodeReviewNotes: List<ShotReviewNote> = emptyList(),
+    onAddReviewNote: (shotId: String, tag: ReviewIssueTag, comment: String) -> Unit = { _, _, _ -> },
+    onToggleReviewNoteResolved: (noteId: String, resolved: Boolean) -> Unit = { _, _ -> },
+    onDeleteReviewNote: (noteId: String) -> Unit = {},
+    episodeSnapshots: List<EpisodeSnapshot> = emptyList(),
+    isSavingSnapshot: Boolean = false,
+    isRestoringSnapshot: Boolean = false,
+    onSaveSnapshot: (label: String) -> Unit = {},
+    onRestoreSnapshot: (snapshotId: String) -> Unit = {},
+    onDeleteSnapshot: (snapshotId: String) -> Unit = {},
+    isBatchReplacing: Boolean = false,
+    batchReplacePreview: BatchReplacePreview? = null,
+    onPreviewBatchReplace: (episodeIdOrNull: String?, findText: String, replaceText: String, fieldScope: BatchReplaceFieldScope) -> Unit = { _, _, _, _ -> },
+    onApplyBatchReplace: (episodeIdOrNull: String?, findText: String, replaceText: String, fieldScope: BatchReplaceFieldScope) -> Unit = { _, _, _, _ -> },
+    onExtractShotFrameAtMs: (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Unit = { _, _, _ -> },
     onStatusMessage: (String) -> Unit = {},
-    onPreviewShot: (String) -> Unit,
+    onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
     onSpeakDialogue: (String) -> Unit
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
@@ -4535,6 +5346,18 @@ private fun StoryboardPipelineTab(
     var shotStatusFilter by remember(selectedEpisodeId) { mutableStateOf("ALL") }
     var expandedTakesShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var expandedPromptShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var showSnapshotsPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var snapshotLabelDraft by remember(selectedEpisodeId) { mutableStateOf("") }
+    var showBatchReplacePanel by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var batchFindText by remember(selectedEpisodeId) { mutableStateOf("") }
+    var batchReplaceText by remember(selectedEpisodeId) { mutableStateOf("") }
+    var batchReplaceScope by remember(selectedEpisodeId) { mutableStateOf(BatchReplaceFieldScope.ALL) }
+    var batchReplaceWholeBook by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var expandedReviewShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var reviewNoteTagDraft by remember(selectedEpisodeId) { mutableStateOf(ReviewIssueTag.entries.first()) }
+    var reviewNoteCommentDraft by remember(selectedEpisodeId) { mutableStateOf("") }
+    var expandedExtractFrameShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var extractFrameMsDraft by remember(selectedEpisodeId) { mutableStateOf("1500") }
     var playingAudioShotId by remember { mutableStateOf<String?>(null) }
     var shotAudioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var pendingVideoShotId by remember { mutableStateOf<String?>(null) }
@@ -4597,11 +5420,15 @@ private fun StoryboardPipelineTab(
         }
     }
 
-    val filteredShots = remember(shots, shotStatusFilter, lockedShotIds) {
+    val unresolvedReviewShotIds = remember(episodeReviewNotes) {
+        episodeReviewNotes.filter { !it.resolved }.map { it.shotId }.toSet()
+    }
+    val filteredShots = remember(shots, shotStatusFilter, lockedShotIds, unresolvedReviewShotIds) {
         when (shotStatusFilter) {
             "PENDING" -> shots.filter { it.status != ShotStatus.COMPLETED }
             "FAILED" -> shots.filter { it.status == ShotStatus.FAILED }
             "LOCKED" -> shots.filter { it.id in lockedShotIds }
+            "NEEDS_REVIEW" -> shots.filter { it.id in unresolvedReviewShotIds }
             else -> shots
         }
     }
@@ -4619,7 +5446,8 @@ private fun StoryboardPipelineTab(
                     episodes = episodes,
                     selectedEpisodeId = selectedEpisodeId,
                     onSelectEpisode = onSelectEpisode,
-                    onStatusMessage = onStatusMessage
+                    onStatusMessage = onStatusMessage,
+                    episodeProgressById = episodeProgressById
                 )
             }
             item(key = "shot_status_filter_row") {
@@ -4634,13 +5462,239 @@ private fun StoryboardPipelineTab(
                         "ALL" to "全部",
                         "PENDING" to "待出片",
                         "FAILED" to "失败",
-                        "LOCKED" to "已锁定"
+                        "LOCKED" to "已锁定",
+                        "NEEDS_REVIEW" to "仅看待返修 (${unresolvedReviewShotIds.size})"
                     ).forEach { (filterKey, filterLabel) ->
                         ChipButton(
                             label = filterLabel,
                             selected = shotStatusFilter == filterKey
                         ) {
                             shotStatusFilter = filterKey
+                        }
+                    }
+                    ChipButton(
+                        label = "历史快照",
+                        selected = showSnapshotsPanel
+                    ) {
+                        showSnapshotsPanel = !showSnapshotsPanel
+                    }
+                    ChipButton(
+                        label = "批量替换",
+                        selected = showBatchReplacePanel
+                    ) {
+                        showBatchReplacePanel = !showBatchReplacePanel
+                    }
+                }
+            }
+            if (showSnapshotsPanel) {
+                item(key = "episode_snapshots_panel") {
+                    val snapDateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "分镜历史快照（最多保留 5 条）",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            ChipButton(
+                                label = if (isSavingSnapshot) "保存中..." else "保存当前快照",
+                                selected = true,
+                                enabled = !isSavingSnapshot && selectedEpisodeId.isNotBlank()
+                            ) {
+                                val lbl = snapshotLabelDraft.trim().ifBlank {
+                                    "快照 ${snapDateFmt.format(Date())}"
+                                }
+                                snapshotLabelDraft = ""
+                                onSaveSnapshot(lbl)
+                            }
+                        }
+                        OutlinedTextField(
+                            value = snapshotLabelDraft,
+                            onValueChange = { snapshotLabelDraft = it },
+                            label = { Text("快照备注（选填）") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (episodeSnapshots.isEmpty()) {
+                            Text(
+                                text = "暂无历史快照，点击「保存当前快照」留存当前分镜版本",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.5.sp
+                            )
+                        } else {
+                            episodeSnapshots.take(5).forEach { snap ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(HuangguoColors.InsetSurface)
+                                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = snap.label.ifBlank { "版本快照" },
+                                            color = HuangguoColors.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${snapDateFmt.format(Date(snap.createdAt))} · ${snap.shotCount}镜 · ${snap.totalDurationSeconds}s",
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        ChipButton(
+                                            label = if (isRestoringSnapshot) "回滚中..." else "一键回滚",
+                                            selected = true,
+                                            enabled = !isRestoringSnapshot
+                                        ) {
+                                            onRestoreSnapshot(snap.id)
+                                        }
+                                        ChipButton(
+                                            label = "删除",
+                                            selected = false,
+                                            enabled = !isRestoringSnapshot
+                                        ) {
+                                            onDeleteSnapshot(snap.id)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (showBatchReplacePanel) {
+                item(key = "batch_replace_panel") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "分镜文本批量查找替换",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ChipButton(
+                                    label = "本集",
+                                    selected = !batchReplaceWholeBook
+                                ) { batchReplaceWholeBook = false }
+                                ChipButton(
+                                    label = "全书",
+                                    selected = batchReplaceWholeBook
+                                ) { batchReplaceWholeBook = true }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = batchFindText,
+                            onValueChange = { batchFindText = it },
+                            label = { Text("查找词") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = batchReplaceText,
+                            onValueChange = { batchReplaceText = it },
+                            label = { Text("替换为") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BatchReplaceFieldScope.entries.forEach { scopeOption ->
+                                ChipButton(
+                                    label = scopeOption.label,
+                                    selected = batchReplaceScope == scopeOption
+                                ) {
+                                    batchReplaceScope = scopeOption
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ChipButton(
+                                label = if (isBatchReplacing) "处理中..." else "预览命中",
+                                selected = false,
+                                enabled = !isBatchReplacing && batchFindText.isNotEmpty()
+                            ) {
+                                val targetEpId = if (batchReplaceWholeBook) null else selectedEpisodeId.takeIf { it.isNotBlank() }
+                                onPreviewBatchReplace(targetEpId, batchFindText, batchReplaceText, batchReplaceScope)
+                            }
+                            ChipButton(
+                                label = if (isBatchReplacing) "替换中..." else "执行替换",
+                                selected = true,
+                                enabled = !isBatchReplacing && batchFindText.isNotEmpty()
+                            ) {
+                                val targetEpId = if (batchReplaceWholeBook) null else selectedEpisodeId.takeIf { it.isNotBlank() }
+                                onApplyBatchReplace(targetEpId, batchFindText, batchReplaceText, batchReplaceScope)
+                            }
+                        }
+                        batchReplacePreview?.let { preview ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.InsetSurface)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "命中 ${preview.matchedShotCount} 镜（共 ${preview.totalOccurrences} 处）· 跳过已锁定 ${preview.skippedLockedShotCount} 镜",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                preview.samplePreviews.take(3).forEach { sample ->
+                                    Text(
+                                        text = "• $sample",
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -4703,9 +5757,11 @@ private fun StoryboardPipelineTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val epProgress = episodeProgressById[selectedEpisodeId]
+                    val displayTotalShots = epProgress?.totalShots ?: shots.size
                     MangoGradientButton(
-                        text = if (isBatchGenerating) "批量生成中..." else "一键生成本集 (${shots.size}镜)",
-                        enabled = !isBatchGenerating && shots.isNotEmpty(),
+                        text = if (isBatchGenerating) "批量生成中..." else "一键生成本集 (${displayTotalShots}镜)",
+                        enabled = !isBatchGenerating && displayTotalShots > 0,
                         onClick = { onBatchGenerate(selectedEpisodeId) },
                         icon = {
                             Icon(
@@ -4755,7 +5811,7 @@ private fun StoryboardPipelineTab(
                     ) {
                         showInsertShotPanel = !showInsertShotPanel
                     }
-                    val failedShotCountInline = shots.count { it.status == ShotStatus.FAILED }
+                    val failedShotCountInline = episodeProgressById[selectedEpisodeId]?.failedShots ?: shots.count { it.status == ShotStatus.FAILED }
                     if (failedShotCountInline > 0) {
                         ChipButton(
                             label = if (isBatchGenerating) "重试中..." else "重试失败分镜 ($failedShotCountInline)",
@@ -5122,6 +6178,35 @@ Row(
                             text = "已保护，批量重生成时跳过",
                             color = HuangguoColors.MangoGold,
                             fontSize = 10.sp
+                        )
+                    }
+                }
+                val shotReviewNotes = episodeReviewNotes.filter { it.shotId == shot.id }
+                val unresolvedShotNotes = shotReviewNotes.filter { !it.resolved }
+                if (unresolvedShotNotes.isNotEmpty()) {
+                    val primaryNote = unresolvedShotNotes.first()
+                    val countSuffix = if (unresolvedShotNotes.size > 1) " 等${unresolvedShotNotes.size}条" else ""
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(HuangguoColors.ErrorSoftBg)
+                            .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                            .clickable {
+                                expandedReviewShotId = if (expandedReviewShotId == shot.id) null else shot.id
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "待返修 · ${primaryNote.tag.label}$countSuffix：${primaryNote.comment}",
+                            color = HuangguoColors.ErrorInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -5596,6 +6681,173 @@ Row(
                             onPreviewCompiledPrompt(shot.id)
                         }
                     }
+                    ChipButton(
+                        label = when {
+                            expandedReviewShotId == shot.id -> "收起批注"
+                            shotReviewNotes.isNotEmpty() -> "批注 (${shotReviewNotes.size})"
+                            else -> "批注"
+                        },
+                        selected = expandedReviewShotId == shot.id || unresolvedShotNotes.isNotEmpty()
+                    ) {
+                        expandedReviewShotId = if (expandedReviewShotId == shot.id) null else shot.id
+                    }
+                    val extractFrameBusy = "extract_frame:${shot.id}" in busyShotActions
+                    if (shot.localVideoPath.isNotBlank() || shot.status == ShotStatus.COMPLETED) {
+                        ChipButton(
+                            label = if (extractFrameBusy) "抽帧中..." else "精准抽帧",
+                            selected = expandedExtractFrameShotId == shot.id,
+                            enabled = !extractFrameBusy
+                        ) {
+                            expandedExtractFrameShotId = if (expandedExtractFrameShotId == shot.id) null else shot.id
+                        }
+                    }
+                }
+
+                if (expandedReviewShotId == shot.id) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "导演审片批注（${shotReviewNotes.size} 条）",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        shotReviewNotes.forEach { note ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                    Text(
+                                        text = "${note.tag.label}${if (note.resolved) " · 已解决" else " · 待返修"}",
+                                        color = if (note.resolved) HuangguoColors.EmeraldDone else HuangguoColors.ErrorInk,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = note.comment,
+                                        color = HuangguoColors.TextPrimary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    ChipButton(
+                                        label = if (note.resolved) "重开" else "已解决",
+                                        selected = note.resolved
+                                    ) {
+                                        onToggleReviewNoteResolved(note.id, !note.resolved)
+                                    }
+                                    ChipButton(
+                                        label = "删除",
+                                        selected = false
+                                    ) {
+                                        onDeleteReviewNote(note.id)
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ReviewIssueTag.entries.forEach { tag ->
+                                ChipButton(
+                                    label = tag.label,
+                                    selected = reviewNoteTagDraft == tag
+                                ) {
+                                    reviewNoteTagDraft = tag
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = reviewNoteCommentDraft,
+                            onValueChange = { reviewNoteCommentDraft = it },
+                            label = { Text("批注意见") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            ChipButton(
+                                label = "保存批注",
+                                selected = true
+                            ) {
+                                val body = reviewNoteCommentDraft.trim().ifBlank { reviewNoteTagDraft.label }
+                                onAddReviewNote(shot.id, reviewNoteTagDraft, body)
+                                reviewNoteCommentDraft = ""
+                            }
+                        }
+                    }
+                }
+
+                if (expandedExtractFrameShotId == shot.id) {
+                    val extractFrameBusy = "extract_frame:${shot.id}" in busyShotActions
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "精准毫秒级抽帧（抽取并承接至下一镜首帧）",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(500L to "0.5s", 1500L to "1.5s", 3000L to "3.0s").forEach { (msVal, lbl) ->
+                                ChipButton(
+                                    label = lbl,
+                                    selected = extractFrameMsDraft.trim() == msVal.toString()
+                                ) {
+                                    extractFrameMsDraft = msVal.toString()
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = extractFrameMsDraft,
+                            onValueChange = { extractFrameMsDraft = it },
+                            label = { Text("抽帧时间戳 (毫秒)") },
+                            singleLine = true,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            ChipButton(
+                                label = if (extractFrameBusy) "抽帧中..." else "抽取并设为下镜首帧",
+                                selected = true,
+                                enabled = !extractFrameBusy
+                            ) {
+                                val parsedMs = extractFrameMsDraft.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 1500L
+                                onExtractShotFrameAtMs(shot.id, parsedMs, true)
+                                expandedExtractFrameShotId = null
+                            }
+                        }
+                    }
                 }
 
                 if (expandedTakesShotId == shot.id) {
@@ -5746,7 +6998,7 @@ Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(HuangguoColors.SuccessSoftBg)
-                                .clickable { onPreviewShot(shot.localVideoPath) }
+                                .clickable { onPreviewShot(shot.id, shot.shotIndex, shot.localVideoPath) }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -5838,6 +7090,7 @@ private fun AssembleAndPublishTab(
     isCleaningCache: Boolean = false,
     onCleanupProjectCache: () -> Unit = {},
     onSelectEpisode: (String) -> Unit,
+    episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
     shots: List<StoryboardShot>,
     lockedShotIds: Set<String> = emptySet(),
     isMerging: Boolean,
@@ -5862,7 +7115,8 @@ private fun AssembleAndPublishTab(
         includeChapterTitleCard: Boolean,
         filmColorGrade: FilmColorGrade,
         watermarkText: String,
-        qualityPreset: ExportQualityPreset
+        qualityPreset: ExportQualityPreset,
+        reuseCachedIfUnchanged: Boolean
     ) -> Unit,
     onExportSrt: (episodeId: String) -> Unit,
     onExportJianying: (episodeId: String) -> Unit,
@@ -5902,6 +7156,7 @@ private fun AssembleAndPublishTab(
     onGenerateCustomLongFilmCover: (customTitle: String, customSubtitle: String, badgeText: String) -> Unit = { _, _, _ -> },
     isBuildingPublishKit: Boolean = false,
     onBuildPublishMetadataKit: (episodeIds: List<String>) -> Unit = {},
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     onOpenTheater: () -> Unit
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
@@ -5913,6 +7168,7 @@ private fun AssembleAndPublishTab(
     var selectedColorGrade by remember(currentEp?.id) { mutableStateOf(FilmColorGrade.NATURAL) }
     var selectedQualityPreset by remember(currentEp?.id) { mutableStateOf(ExportQualityPreset.CINEMA_1080P) }
     var watermarkText by remember(currentEp?.id) { mutableStateOf("") }
+    var reuseCachedIfUnchanged by remember(currentEp?.id) { mutableStateOf(true) }
     var showImportSrtPanel by remember(currentEp?.id) { mutableStateOf(false) }
     var importSrtDraft by remember(currentEp?.id) { mutableStateOf("") }
     var showCustomCoverPanel by remember(projectTitle) { mutableStateOf(false) }
@@ -6043,7 +7299,8 @@ private fun AssembleAndPublishTab(
                     episodes = episodes,
                     selectedEpisodeId = selectedEpisodeId,
                     onSelectEpisode = onSelectEpisode,
-                    onStatusMessage = onStatusMessage
+                    onStatusMessage = onStatusMessage,
+                    episodeProgressById = episodeProgressById
                 )
             }
         }
@@ -6057,7 +7314,9 @@ private fun AssembleAndPublishTab(
                         "$projectTitle · 第${currentEp.episodeNumber}集 ${currentEp.title}"
                     } else {
                         "第${currentEp.episodeNumber}集 ${currentEp.title}"
-                    }
+                    },
+                    currentShotId = shots.firstOrNull()?.id.orEmpty(),
+                    onAddQuickReviewNote = onAddQuickReviewNote
                 )
             }
             item(key = "long_film_and_cache_actions") {
@@ -6755,6 +8014,52 @@ private fun AssembleAndPublishTab(
                         )
                     }
 
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(
+                                1.dp,
+                                if (reuseCachedIfUnchanged) HuangguoColors.MangoGold.copy(alpha = 0.4f) else HuangguoColors.BorderSubtle,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                reuseCachedIfUnchanged = !reuseCachedIfUnchanged
+                                onStatusMessage(
+                                    if (reuseCachedIfUnchanged) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "复用未变更渲染缓存",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "输入未变时秒级复用上次成片",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        ChipButton(
+                            label = if (reuseCachedIfUnchanged) "已开启" else "已关闭",
+                            selected = reuseCachedIfUnchanged
+                        ) {
+                            reuseCachedIfUnchanged = !reuseCachedIfUnchanged
+                            onStatusMessage(
+                                if (reuseCachedIfUnchanged) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
+                            )
+                        }
+                    }
+
                     MangoGradientButton(
                         text = if (isMerging) "合成导出中..." else "合成导出 MP4",
                         enabled = readyClips.isNotEmpty() && !isMerging,
@@ -6768,7 +8073,8 @@ private fun AssembleAndPublishTab(
                                 enableChapterTitleCard,
                                 selectedColorGrade,
                                 watermarkText.trim(),
-                                selectedQualityPreset
+                                selectedQualityPreset,
+                                reuseCachedIfUnchanged
                             )
                         },
                         icon = {
@@ -7110,6 +8416,7 @@ private fun VideoSequencePreviewDialog(
     aspectRatio: String,
     bgmPath: String,
     bgmVolume: Float,
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
@@ -7144,6 +8451,7 @@ private fun VideoSequencePreviewDialog(
                     title = "未渲染整集预演",
                     bgmPath = bgmPath,
                     bgmVolume = bgmVolume,
+                    onAddQuickReviewNote = onAddQuickReviewNote,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -7160,7 +8468,8 @@ private fun EpisodeQuickNavigatorBar(
     episodes: List<Episode>,
     selectedEpisodeId: String,
     onSelectEpisode: (String) -> Unit,
-    onStatusMessage: (String) -> Unit = {}
+    onStatusMessage: (String) -> Unit = {},
+    episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap()
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val filteredEpisodes = remember(episodes, searchQuery) {
@@ -7207,8 +8516,14 @@ private fun EpisodeQuickNavigatorBar(
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(filteredEpisodes, key = { it.id }) { ep ->
+                val epRow = episodeProgressById[ep.id]
+                val epLabel = if (epRow != null && epRow.totalShots > 0) {
+                    "第${ep.episodeNumber}集 (${epRow.completedShots}/${epRow.totalShots})"
+                } else {
+                    "第${ep.episodeNumber}集"
+                }
                 ChipButton(
-                    label = "第${ep.episodeNumber}集",
+                    label = epLabel,
                     selected = ep.id == selectedEpisodeId
                 ) { onSelectEpisode(ep.id) }
             }

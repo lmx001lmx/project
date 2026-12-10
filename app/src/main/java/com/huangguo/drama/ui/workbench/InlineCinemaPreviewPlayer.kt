@@ -23,7 +23,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -70,6 +74,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.ui.PlayerView
+import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.media.resolveVoiceDuckedBgmGain
 import com.huangguo.drama.ui.components.HuangguoIcons
@@ -103,6 +108,8 @@ fun InlineCinemaPreviewPlayer(
     videoPath: String,
     aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
     title: String = "",
+    currentShotId: String = "",
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val resolvedRatio = remember(aspectRatio) { VideoAspectRatio.fromRatio(aspectRatio) }
@@ -187,7 +194,9 @@ fun InlineCinemaPreviewPlayer(
                 videoPath = trimmedPath,
                 videoFile = videoFile,
                 resolvedRatio = resolvedRatio,
-                viewportModifier = viewportModifier
+                viewportModifier = viewportModifier,
+                currentShotId = currentShotId,
+                onAddQuickReviewNote = onAddQuickReviewNote
             )
         }
     }
@@ -204,6 +213,7 @@ fun InlineCinemaPreviewPlaylist(
     title: String = "未渲染整集预演",
     bgmPath: String = "",
     bgmVolume: Float = 0f,
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
@@ -234,6 +244,7 @@ fun InlineCinemaPreviewPlaylist(
     var durationMs by remember(validClips) { mutableLongStateOf(0L) }
     var currentClipIndex by remember(validClips) { mutableIntStateOf(0) }
     var playbackSpeed by remember(validClips) { mutableFloatStateOf(1.0f) }
+    var showQuickReviewBar by remember(validClips) { mutableStateOf(false) }
 
     val player = remember(validClips) {
         runCatching {
@@ -493,6 +504,14 @@ fun InlineCinemaPreviewPlaylist(
                     player?.play()
                 }
             )
+            if (onAddQuickReviewNote != null) {
+                MinimalControlChip(
+                    label = if (showQuickReviewBar) "收起批注" else "记批注",
+                    icon = null,
+                    isActive = showQuickReviewBar,
+                    onClick = { showQuickReviewBar = !showQuickReviewBar }
+                )
+            }
             Spacer(modifier = Modifier.weight(1f))
             PLAYBACK_SPEED_OPTIONS.forEach { (speed, label) ->
                 MinimalControlChip(
@@ -508,6 +527,17 @@ fun InlineCinemaPreviewPlaylist(
                     }
                 )
             }
+        }
+        if (showQuickReviewBar && onAddQuickReviewNote != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            InlineQuickReviewNoteBar(
+                shotLabel = "镜 #${currentClip.shotNumber}",
+                onSave = { tag, comment ->
+                    onAddQuickReviewNote(currentClip.shotId, tag, comment)
+                    showQuickReviewBar = false
+                },
+                onCancel = { showQuickReviewBar = false }
+            )
         }
     }
 }
@@ -746,7 +776,9 @@ private fun ActiveCinemaPreviewStage(
     videoPath: String,
     videoFile: File,
     resolvedRatio: VideoAspectRatio,
-    viewportModifier: Modifier
+    viewportModifier: Modifier,
+    currentShotId: String = "",
+    onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -758,6 +790,7 @@ private fun ActiveCinemaPreviewStage(
     var isSeeking by remember(videoPath) { mutableStateOf(false) }
     var seekDraftPositionMs by remember(videoPath) { mutableLongStateOf(0L) }
     var playbackSpeed by remember(videoPath) { mutableFloatStateOf(1.0f) }
+    var showQuickReviewBar by remember(videoPath) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoPath) {
         runCatching {
@@ -999,6 +1032,14 @@ private fun ActiveCinemaPreviewStage(
                         }
                     }
                 )
+                if (onAddQuickReviewNote != null) {
+                    MinimalControlChip(
+                        label = if (showQuickReviewBar) "收起批注" else "记批注",
+                        icon = null,
+                        isActive = showQuickReviewBar,
+                        onClick = { showQuickReviewBar = !showQuickReviewBar }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(6.dp))
@@ -1037,6 +1078,16 @@ private fun ActiveCinemaPreviewStage(
                     }
                 )
             }
+        }
+        if (showQuickReviewBar && onAddQuickReviewNote != null) {
+            InlineQuickReviewNoteBar(
+                shotLabel = if (currentShotId.isNotBlank()) "当前镜头" else "成片审片",
+                onSave = { tag, comment ->
+                    onAddQuickReviewNote(currentShotId, tag, comment)
+                    showQuickReviewBar = false
+                },
+                onCancel = { showQuickReviewBar = false }
+            )
         }
     }
 }
@@ -1125,6 +1176,90 @@ private fun MinimalControlChip(
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun InlineQuickReviewNoteBar(
+    shotLabel: String,
+    onSave: (ReviewIssueTag, String) -> Unit,
+    onCancel: () -> Unit
+) {
+    var selectedTag by remember { mutableStateOf(ReviewIssueTag.entries.first()) }
+    var commentDraft by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "快捷审片批注 · $shotLabel",
+                color = HuangguoColors.TextPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "取消",
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.clickable(onClick = onCancel)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ReviewIssueTag.entries.forEach { tag ->
+                MinimalControlChip(
+                    label = tag.label,
+                    icon = null,
+                    isActive = selectedTag == tag,
+                    onClick = { selectedTag = tag }
+                )
+            }
+        }
+        OutlinedTextField(
+            value = commentDraft,
+            onValueChange = { commentDraft = it },
+            placeholder = { Text("简短记录返修意见（如：第2秒口型偏慢）", fontSize = 11.5.sp) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = HuangguoColors.MangoGold,
+                unfocusedBorderColor = HuangguoColors.BorderSubtle,
+                focusedTextColor = HuangguoColors.TextPrimary,
+                unfocusedTextColor = HuangguoColors.TextPrimary,
+                focusedContainerColor = HuangguoColors.InsetSurface,
+                unfocusedContainerColor = HuangguoColors.InsetSurface
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            MinimalControlChip(
+                label = "保存批注",
+                icon = null,
+                isActive = true,
+                onClick = {
+                    val trimmed = commentDraft.trim().ifBlank { selectedTag.label }
+                    onSave(selectedTag, trimmed)
+                    commentDraft = ""
+                }
+            )
+        }
     }
 }
 

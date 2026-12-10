@@ -1,6 +1,8 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.DramaDao
+import com.huangguo.drama.data.local.EpisodeShotProgressRow
+import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.data.local.WatchHistoryEntity
@@ -22,8 +24,12 @@ import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ProductionPreflightChecker
 import com.huangguo.drama.data.remote.PromptCompiler
+import com.huangguo.drama.data.remote.ProviderCircuitBreaker
+import com.huangguo.drama.data.remote.ProviderHealthStatus
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
@@ -56,6 +62,7 @@ import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.AudioFirstChapterSplitter
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.BuiltInBgmSynthesizer
 import com.huangguo.drama.media.BuiltInSfxSynthesizer
@@ -168,6 +175,27 @@ data class CompiledPromptPreview(
     val estimatedTokens: Int
 )
 
+enum class BatchReplaceFieldScope(val label: String) {
+    VISUAL_PROMPT("画面提示词"),
+    DIALOGUE("对白"),
+    NARRATION("旁白"),
+    ALL("全部字段")
+}
+
+data class BatchReplacePreview(
+    val matchedShotCount: Int,
+    val skippedLockedShotCount: Int,
+    val totalOccurrences: Int,
+    val samplePreviews: List<String> = emptyList()
+)
+
+@Serializable
+data class ProjectStyleControls(
+    val moodboardLocalPath: String = "",
+    val moodboardUrl: String = "",
+    val globalSeed: Long? = null
+)
+
 class DramaRepository(
     private val dao: DramaDao,
     private val configStore: SecureConfigStore,
@@ -205,9 +233,18 @@ class DramaRepository(
     private val lockedShotsMutex = Mutex()
     private val shotTakesRootDir: File = File(exportsDir.parentFile ?: exportsDir, "shot_takes")
     private val glossaryMutex = Mutex()
+    private val costLedgerMutex = Mutex()
     private val lastActiveEpisodesFile: File = File(exportsDir.parentFile ?: exportsDir, "last_active_episodes.json")
     private val lastActiveEpisodesLock = Any()
-    private val episodeBgmDir: File = File(exportsDir.parentFile ?: exportsDir, "episode_bgm")
+    private val sidecarRootDir: File = exportsDir.parentFile ?: exportsDir
+    private val episodeBgmDir: File = File(sidecarRootDir, "episode_bgm")
+    private val shotReviewNoteStore = ShotReviewNoteStore(File(sidecarRootDir, "shot_review_notes.json"))
+    private val characterTurnaroundsDir: File = File(sidecarRootDir, "character_turnarounds")
+    private val episodeSnapshotStore = EpisodeSnapshotStore(File(sidecarRootDir, "episode_snapshots"))
+    private val projectStyleControlsFile: File = File(sidecarRootDir, "project_style_controls.json")
+    private val projectStyleControlsMutex = Mutex()
+    private val characterVoiceSpeedsFile: File = File(sidecarRootDir, "character_voice_speeds.json")
+    private val characterVoiceSpeedsMutex = Mutex()
     private val repoJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -236,6 +273,15 @@ class DramaRepository(
 
     fun observeEpisodeShots(episodeId: String): Flow<List<StoryboardShot>> =
         dao.observeEpisodeShots(episodeId).map { list -> list.map { it.toDomain() } }
+
+    fun observeProjectEpisodeProgress(projectId: String): Flow<Map<String, EpisodeShotProgressRow>> =
+        dao.observeProjectEpisodeProgress(projectId).map { rows -> rows.associateBy { it.episodeId } }
+
+    suspend fun getProjectEpisodeProgress(projectId: String): Map<String, EpisodeShotProgressRow> =
+        dao.getProjectEpisodeProgress(projectId).associateBy { it.episodeId }
+
+    fun observeAllProjectShotProgress(): Flow<Map<String, ProjectShotProgressRow>> =
+        dao.observeAllProjectShotProgress().map { rows -> rows.associateBy { it.projectId } }
 
     val theaterDramasFlow: Flow<List<TheaterDramaItem>> =
         dao.observeTheaterDramas().map { list -> list.map { it.toDomain() } }
@@ -436,6 +482,13 @@ class DramaRepository(
 
         dao.deleteProjectCascadeAll(projectId, linkedDramaIds)
         cleanupEpisodeBgmAssets(projectEpisodes.map { it.id })
+        shotReviewNoteStore.deleteNotesForProject(projectId)
+        episodeSnapshotStore.deleteSnapshotsForProject(projectId)
+        deleteProjectStyleControls(projectId)
+        projectCharacters.forEach { character ->
+            deleteCharacterTurnaroundFileQuietly(character.id)
+            deleteCharacterVoiceSpeed(character.id)
+        }
 
         val deletedPaths = withContext(Dispatchers.IO) {
             val removed = mutableSetOf<String>()
@@ -484,6 +537,8 @@ class DramaRepository(
 
         dao.deleteEpisodeCascade(episodeId, publishedTheaterEpId)
         cleanupEpisodeBgmAssets(listOf(episodeId))
+        shotReviewNoteStore.deleteNotesForEpisode(episodeId)
+        episodeSnapshotStore.deleteSnapshotsForEpisode(episodeId)
 
         if (pathsToDelete.isNotEmpty()) {
             withContext(Dispatchers.IO) {
@@ -501,6 +556,8 @@ class DramaRepository(
         if (characterId.isBlank()) return
         val character = dao.getCharacter(characterId)
         dao.deleteCharacter(characterId)
+        deleteCharacterTurnaroundFileQuietly(characterId)
+        deleteCharacterVoiceSpeed(characterId)
         val pathsToDelete = buildSet {
             if (character != null) {
                 if (character.voiceReferencePath.startsWith("/")) add(character.voiceReferencePath)
@@ -1216,6 +1273,7 @@ class DramaRepository(
         }
 
         dao.deleteShotCascade(shotId)
+        shotReviewNoteStore.deleteNotesForShot(shotId)
 
         if (pathsToDelete.isNotEmpty()) {
             withContext(Dispatchers.IO) {
@@ -1695,6 +1753,22 @@ class DramaRepository(
         if (newScenesToInsert.isNotEmpty()) {
             newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
         }
+        val existingShotsBeforeAdapt = dao.getEpisodeShots(episode.id)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        if (existingShotsBeforeAdapt.isNotEmpty()) {
+            try {
+                episodeSnapshotStore.saveSnapshot(
+                    projectId = project.id,
+                    episodeId = episode.id,
+                    label = "改写前自动备份",
+                    shots = existingShotsBeforeAdapt
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
         dao.deleteTakesByEpisode(episode.id)
         dao.deleteShotsByEpisode(episode.id)
         dao.saveGeneratedScriptAtomic(
@@ -2053,12 +2127,14 @@ class DramaRepository(
             "我是${character.name.ifBlank { "主角" }}，这一局，该由我来改写规则了。"
         }
         val ttsCfg = configStore.getTtsConfig()
-        val voiceId = character.voiceId.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
+        val charSpeed = getCharacterVoiceSpeed(character.id)
+        val effectiveTtsCfg = ttsCfg.copy(speed = charSpeed)
+        val voiceId = character.voiceId.takeIf { it.isNotBlank() } ?: effectiveTtsCfg.defaultVoiceId
         val outputBaseName = "audition_${character.id}_${System.currentTimeMillis()}"
 
         val audioFile = if (cloudTtsService != null) {
             cloudTtsService.synthesizeDialogue(
-                config = ttsCfg,
+                config = effectiveTtsCfg,
                 text = line,
                 voiceId = voiceId,
                 outputBaseName = outputBaseName,
@@ -2083,11 +2159,23 @@ class DramaRepository(
         val chars = dao.getCharacters(project.id).map { it.toDomain() }
         val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
         val imgCfg = configStore.getImageConfig()
-        val prompt = PromptCompiler.compileKeyframePrompt(project, shot, chars, scene)
+        val turnaroundCharacterIds = getTurnaroundCharacterIds(project.id)
+        val styleControls = getProjectStyleControls(project.id)
+        val effectiveProject = applyStyleControlsToProject(project, styleControls)
+        val prompt = PromptCompiler.compileKeyframePrompt(
+            project = effectiveProject,
+            shot = shot,
+            characters = chars,
+            scene = scene,
+            turnaroundCharacterIds = turnaroundCharacterIds
+        )
         val refUrls = buildList {
             chars.filter { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }
                 .forEach { add(it.referenceImageUrl) }
             scene?.referenceImageUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            styleControls.moodboardUrl.trim().takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }?.let { add(it) }
         }.distinct()
         val generated = svc.generateKeyframe(
             config = imgCfg,
@@ -2188,8 +2276,9 @@ class DramaRepository(
                     )
                     narrationFile = narrationResult.audioFile
 
+                    val speakerSpeed = speaker?.id?.let { getCharacterVoiceSpeed(it) } ?: ttsCfg.speed
                     val dialogueResult = tts.synthesizeDialogue(
-                        config = ttsCfg,
+                        config = ttsCfg.copy(speed = speakerSpeed),
                         text = spokenDialogue,
                         voiceId = dialogueVoiceId,
                         outputBaseName = "tts_${shot.id}_dialogue_$timestamp",
@@ -2253,8 +2342,9 @@ class DramaRepository(
                     .firstNotNullOfOrNull { cid -> chars.firstOrNull { it.id == cid } }
                     ?: chars.firstOrNull()
                 val voiceId = speaker?.voiceId?.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
+                val speakerSpeed = speaker?.id?.let { getCharacterVoiceSpeed(it) } ?: ttsCfg.speed
                 val result = tts.synthesizeDialogue(
-                    config = ttsCfg,
+                    config = ttsCfg.copy(speed = speakerSpeed),
                     text = spokenDialogue,
                     voiceId = voiceId,
                     outputBaseName = "tts_${shot.id}_$timestamp",
@@ -2527,6 +2617,19 @@ class DramaRepository(
 
     suspend fun exportPortableProjectZip(projectId: String): Result<File> = runSuspendCatching {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
+        val safeId = projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "proj" }
+        val outputZipFile = withContext(Dispatchers.IO) {
+            val backupDir = File(exportsDir, "backups").apply { if (!exists()) mkdirs() }
+            File(backupDir, "huangguo_portable_${safeId}_${System.currentTimeMillis()}.zip")
+        }
+        exportPortableProjectArchive(projectId, outputZipFile).getOrThrow()
+    }
+
+    suspend fun exportPortableProjectArchive(
+        projectId: String,
+        outputZipFile: File
+    ): Result<File> = runSuspendCatching {
+        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
         val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
         val characters = dao.getCharacters(projectId).map { it.toDomain() }
         val scenes = dao.getScenes(projectId).map { it.toDomain() }
@@ -2537,22 +2640,98 @@ class DramaRepository(
             .map { it.toDomain() }
             .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
 
+        val projectEpisodeIds = episodes.map { it.id }.toSet()
+        val projectShotIds = shots.map { it.id }.toSet()
+
+        val sidecarBundle = withContext(Dispatchers.IO) {
+            val glossaryJson = try {
+                glossaryFile(projectId)
+                    .takeIf { it.exists() && it.isFile }
+                    ?.readText(Charsets.UTF_8)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+
+            val lockedShotIds = getLockedShotIds()
+                .filterTo(LinkedHashSet()) { it in projectShotIds }
+
+            val episodeBgmFiles = LinkedHashMap<String, File>()
+            for (episode in episodes) {
+                val bgmPath = getEpisodeBgmPath(episode.id)
+                if (bgmPath.isNotBlank()) {
+                    val file = File(bgmPath)
+                    if (file.exists() && file.isFile && file.length() > 0L) {
+                        episodeBgmFiles[episode.id] = file
+                    }
+                }
+            }
+
+            val shotTakeFiles = LinkedHashMap<String, List<File>>()
+            for (shot in shots) {
+                val dir = shotTakesDir(shot.id)
+                if (dir.exists() && dir.isDirectory) {
+                    val files = dir.listFiles()
+                        ?.filter { it.isFile && it.length() > 0L && !isOrphanedTempFile(it) }
+                        ?.sortedBy { parseTakeTimestamp(it) }
+                        .orEmpty()
+                    if (files.isNotEmpty()) {
+                        shotTakeFiles[shot.id] = files
+                    }
+                }
+            }
+
+            val costLedgerLines = collectProjectCostLedgerLines(
+                projectId = projectId,
+                projectEpisodeIds = projectEpisodeIds,
+                projectShotIds = projectShotIds
+            )
+
+            val lastActiveEpisodeId = getLastActiveEpisodeId(projectId)
+                ?.takeIf { projectEpisodeIds.isEmpty() || it in projectEpisodeIds }
+
+            val reviewNotesJson = shotReviewNoteStore.exportProjectNotesJson(projectId)
+
+            val characterTurnaroundFiles = LinkedHashMap<String, File>()
+            for (character in characters) {
+                val turnaroundFile = getCharacterTurnaroundFile(character.id)
+                if (turnaroundFile != null) {
+                    characterTurnaroundFiles[character.id] = turnaroundFile
+                }
+            }
+
+            SidecarExportBundle(
+                glossaryJson = glossaryJson,
+                lockedShotIds = lockedShotIds,
+                episodeBgmFiles = episodeBgmFiles,
+                shotTakeFiles = shotTakeFiles,
+                costLedgerLines = costLedgerLines,
+                lastActiveEpisodeId = lastActiveEpisodeId,
+                reviewNotesJson = reviewNotesJson,
+                characterTurnaroundFiles = characterTurnaroundFiles
+            )
+        }
+
         withContext(Dispatchers.IO) {
-            val backupDir = File(exportsDir, "backups").apply { if (!exists()) mkdirs() }
-            val safeId = project.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "proj" }
-            val outputZipFile = File(backupDir, "huangguo_portable_${safeId}_${System.currentTimeMillis()}.zip")
-            ProjectBackupManager.exportPortableArchiveZip(
+            ProjectBackupManager.exportPortableProjectArchive(
                 project = project,
                 characters = characters,
                 scenes = scenes,
                 episodes = episodes,
                 shots = shots,
-                outputZipFile = outputZipFile
+                outputZipFile = outputZipFile,
+                sidecar = sidecarBundle
             )
         }
     }
 
-    suspend fun importPortableProjectZip(zipFile: File): Result<DramaProject> = runSuspendCatching {
+    suspend fun importPortableProjectZip(zipFile: File): Result<DramaProject> =
+        importPortableProjectArchive(zipFile)
+
+    suspend fun importPortableProjectArchive(zipFile: File): Result<DramaProject> = runSuspendCatching {
         val valid = withContext(Dispatchers.IO) {
             zipFile.exists() && zipFile.isFile && zipFile.length() > 0L
         }
@@ -2561,31 +2740,375 @@ class DramaRepository(
             exportsDir.parentFile ?: exportsDir,
             "portable_assets_${UUID.randomUUID().toString().take(8)}"
         )
-        val bundle = withContext(Dispatchers.IO) {
-            ProjectBackupManager.importPortableArchiveZip(
+        val imported = withContext(Dispatchers.IO) {
+            ProjectBackupManager.importPortableProjectArchive(
                 zipFile = zipFile,
                 assetsTargetDir = assetsTargetDir
             )
         }
         try {
-            dao.upsertProject(bundle.project.toEntity())
-            if (bundle.characters.isNotEmpty()) {
-                dao.upsertCharacters(bundle.characters.map { it.toEntity() })
+            dao.upsertProject(imported.project.toEntity())
+            if (imported.characters.isNotEmpty()) {
+                dao.upsertCharacters(imported.characters.map { it.toEntity() })
             }
-            bundle.scenes.forEach { dao.upsertScene(it.toEntity()) }
-            if (bundle.episodes.isNotEmpty()) {
-                dao.upsertEpisodes(bundle.episodes.map { it.toEntity() })
+            imported.scenes.forEach { dao.upsertScene(it.toEntity()) }
+            if (imported.episodes.isNotEmpty()) {
+                dao.upsertEpisodes(imported.episodes.map { it.toEntity() })
             }
-            if (bundle.shots.isNotEmpty()) {
-                dao.upsertShots(bundle.shots.map { it.toEntity() })
+            if (imported.shots.isNotEmpty()) {
+                dao.upsertShots(imported.shots.map { it.toEntity() })
             }
-            bundle.takes.forEach { dao.upsertShotTake(it.toEntity()) }
-            bundle.project
+            imported.takes.forEach { dao.upsertShotTake(it.toEntity()) }
+
+            if (!imported.sidecar.isEmpty()) {
+                restoreImportedSidecar(
+                    newProjectId = imported.project.id,
+                    sidecar = imported.sidecar
+                )
+            }
+            imported.project
         } catch (t: Throwable) {
             withContext(NonCancellable) {
-                runCatching { dao.deleteProjectCascadeAll(bundle.project.id, emptyList()) }
+                runCatching { dao.deleteProjectCascadeAll(imported.project.id, emptyList()) }
             }
             throw t
+        }
+    }
+
+    private fun collectProjectCostLedgerLines(
+        projectId: String,
+        projectEpisodeIds: Set<String>,
+        projectShotIds: Set<String>
+    ): List<String> {
+        if (!costLedgerFile.exists() || !costLedgerFile.isFile) return emptyList()
+        return try {
+            val matched = mutableListOf<String>()
+            for (rawLine in costLedgerFile.readLines(Charsets.UTF_8)) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) continue
+                val belongs = try {
+                    val obj = repoJson.parseToJsonElement(trimmed) as? JsonObject
+                    if (obj != null) {
+                        val lineProjectId = (obj["projectId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                        val lineEpisodeId = (obj["episodeId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                        val lineShotId = (obj["shotId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                        lineProjectId == projectId ||
+                            (lineEpisodeId != null && lineEpisodeId in projectEpisodeIds) ||
+                            (lineShotId != null && lineShotId in projectShotIds)
+                    } else {
+                        false
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (belongs) {
+                    matched.add(trimmed)
+                }
+            }
+            matched
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun restoreImportedSidecar(
+        newProjectId: String,
+        sidecar: SidecarRestorePayload
+    ) {
+        // 1. Glossary JSON + intro/outro local video paths
+        val rawGlossary = sidecar.glossaryJson?.trim()?.takeIf { it.isNotEmpty() }
+        val restoredIntroPath = sidecar.introVideoFile
+            ?.takeIf { it.exists() && it.isFile }
+            ?.absolutePath
+        val restoredOutroPath = sidecar.outroVideoFile
+            ?.takeIf { it.exists() && it.isFile }
+            ?.absolutePath
+        if (rawGlossary != null || restoredIntroPath != null || restoredOutroPath != null) {
+            val decoded = if (rawGlossary != null) {
+                try {
+                    repoJson.decodeFromString<ProjectGlossaryConfig>(rawGlossary)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                ProjectGlossaryConfig()
+            }
+            if (decoded != null) {
+                val resolvedIntro = decoded.introVideoPath.trim().let { current ->
+                    if (current.isNotEmpty() && File(current).isFile) current else restoredIntroPath.orEmpty()
+                }
+                val resolvedOutro = decoded.outroVideoPath.trim().let { current ->
+                    if (current.isNotEmpty() && File(current).isFile) current else restoredOutroPath.orEmpty()
+                }
+                saveProjectGlossary(
+                    projectId = newProjectId,
+                    config = decoded.copy(
+                        introVideoPath = resolvedIntro,
+                        outroVideoPath = resolvedOutro
+                    )
+                )
+            } else if (rawGlossary != null) {
+                glossaryMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        atomicWriteText(glossaryFile(newProjectId), rawGlossary)
+                    }
+                }
+            }
+        }
+
+        // 2. Merge locked shot IDs into locked_shots.json
+        if (sidecar.lockedShotIds.isNotEmpty()) {
+            lockedShotsMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    val merged = getLockedShotIds().toMutableSet()
+                    sidecar.lockedShotIds
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { merged.add(it) }
+                    atomicWriteText(lockedShotsFile, repoJson.encodeToString(merged.sorted()))
+                }
+            }
+        }
+
+        // 3. Copy episode BGM files into standard episode_bgm/ directory and write .path pointer
+        if (sidecar.episodeBgmFiles.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                if (!episodeBgmDir.exists()) episodeBgmDir.mkdirs()
+                val baseTs = System.currentTimeMillis()
+                var idx = 0
+                for ((newEpisodeId, sourceBgmFile) in sidecar.episodeBgmFiles) {
+                    val cleanEpId = newEpisodeId.trim()
+                    if (cleanEpId.isEmpty() || !sourceBgmFile.exists() || !sourceBgmFile.isFile || sourceBgmFile.length() <= 0L) {
+                        continue
+                    }
+                    val safeId = sanitizeEpisodeBgmId(cleanEpId)
+                    val ext = sourceBgmFile.extension
+                        .trim()
+                        .lowercase(Locale.US)
+                        .replace(Regex("[^a-z0-9]"), "")
+                        .ifBlank { "wav" }
+                    val targetBgmFile = File(episodeBgmDir, "bgm_${safeId}_${baseTs + idx}.$ext")
+                    idx++
+                    atomicCopyFile(sourceBgmFile, targetBgmFile)
+                    atomicWriteText(File(episodeBgmDir, "$safeId.path"), targetBgmFile.absolutePath)
+                }
+            }
+        }
+
+        // 4. Copy shot take files into standard shot_takes/<shotId>/ directory
+        if (sidecar.shotTakeFiles.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                val baseTs = System.currentTimeMillis()
+                for ((newShotId, takeFiles) in sidecar.shotTakeFiles) {
+                    val cleanShotId = newShotId.trim()
+                    if (cleanShotId.isEmpty() || takeFiles.isEmpty()) continue
+                    val targetDir = shotTakesDir(cleanShotId)
+                    if (!targetDir.exists()) targetDir.mkdirs()
+                    for ((index, sourceTakeFile) in takeFiles.withIndex()) {
+                        if (!sourceTakeFile.exists() || !sourceTakeFile.isFile || sourceTakeFile.length() <= 0L) {
+                            continue
+                        }
+                        val ext = sourceTakeFile.extension
+                            .trim()
+                            .lowercase(Locale.US)
+                            .replace(Regex("[^a-z0-9]"), "")
+                            .ifBlank { "mp4" }
+                        val targetFile = File(
+                            targetDir,
+                            "take_${baseTs + index}_${UUID.randomUUID().toString().take(4)}.$ext"
+                        )
+                        atomicCopyFile(sourceTakeFile, targetFile)
+                    }
+                }
+            }
+        }
+
+        // 5. Safely append cost ledger JSONL lines into actual_cost_ledger.jsonl
+        val validLedgerLines = sidecar.costLedgerLines
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (validLedgerLines.isNotEmpty()) {
+            costLedgerMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    costLedgerFile.parentFile?.let { parent ->
+                        if (!parent.exists()) parent.mkdirs()
+                    }
+                    val existingText = if (costLedgerFile.exists() && costLedgerFile.isFile) {
+                        costLedgerFile.readText(Charsets.UTF_8)
+                    } else {
+                        ""
+                    }
+                    val builder = StringBuilder(existingText)
+                    if (builder.isNotEmpty() && !builder.endsWith("\n")) {
+                        builder.append('\n')
+                    }
+                    validLedgerLines.forEach { line ->
+                        builder.append(line).append('\n')
+                    }
+                    atomicWriteText(costLedgerFile, builder.toString())
+                }
+            }
+        }
+
+        // 6. Restore last active episode ID for the imported project
+        sidecar.lastActiveEpisodeId
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { activeEpisodeId ->
+                saveLastActiveEpisodeId(newProjectId, activeEpisodeId)
+            }
+
+        // 7. Merge imported shot review notes
+        sidecar.reviewNotesJson
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { notesJson ->
+                shotReviewNoteStore.mergeImportedNotesJson(notesJson)
+            }
+
+        // 8. Copy imported character turnaround sheets into character_turnarounds/
+        if (sidecar.characterTurnaroundFiles.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                if (!characterTurnaroundsDir.exists()) characterTurnaroundsDir.mkdirs()
+                for ((newCharId, sourceFile) in sidecar.characterTurnaroundFiles) {
+                    val cleanCharId = newCharId.trim()
+                    if (cleanCharId.isEmpty() || !sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
+                        continue
+                    }
+                    atomicCopyFile(sourceFile, turnaroundFileFor(cleanCharId))
+                }
+            }
+        }
+    }
+
+    suspend fun importAudioFirstChapter(
+        projectId: String,
+        title: String,
+        audioFile: File?,
+        subtitleText: String? = null,
+        subtitleFormat: String? = null,
+        targetShotMs: Long = AudioFirstChapterSplitter.DEFAULT_TARGET_SHOT_MS,
+        enrichPromptsWithLlm: Boolean = false
+    ): Result<Episode> = runSuspendCatching {
+        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
+        val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+        val existingEpisodes = dao.getProjectEpisodes(projectId).map { it.toDomain() }
+        val nextEpisodeNumber = (existingEpisodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
+        val episodeId = "ep_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val resolvedTitle = title.trim().ifBlank { "第${nextEpisodeNumber}章 · 有声书切镜" }
+        val trimmedSubtitle = subtitleText?.trim().orEmpty()
+
+        val chapterAudioDir = withContext(Dispatchers.IO) {
+            if (!audioDir.exists()) audioDir.mkdirs()
+            File(audioDir, "audio_first_${sanitizeToken(episodeId, "ep")}").apply {
+                if (!exists()) mkdirs()
+            }
+        }
+
+        val splitResult = withContext(Dispatchers.IO) {
+            AudioFirstChapterSplitter.splitChapterAudio(
+                projectId = project.id,
+                episodeId = episodeId,
+                sourceAudioFile = audioFile,
+                outputDir = chapterAudioDir,
+                subtitleContent = subtitleText,
+                subtitleFormat = subtitleFormat,
+                targetShotMs = targetShotMs,
+                defaultProviderId = project.defaultProviderId.ifBlank { VideoProviderType.LOCAL_DEMO.id }
+            )
+        }
+
+        if (splitResult.shots.isEmpty()) {
+            throw IllegalArgumentException(
+                "未能从音频或字幕中切分出有效分镜，请确认音频为合法 16-bit PCM WAV 或提供有效 SRT/LRC 字幕"
+            )
+        }
+
+        val finalShots = if (enrichPromptsWithLlm) {
+            tryEnrichAudioFirstShotPrompts(
+                project = project,
+                episodeNumber = nextEpisodeNumber,
+                episodeTitle = resolvedTitle,
+                shots = splitResult.shots
+            )
+        } else {
+            splitResult.shots
+        }
+
+        val now = System.currentTimeMillis()
+        val episode = Episode(
+            id = episodeId,
+            projectId = project.id,
+            episodeNumber = nextEpisodeNumber,
+            title = resolvedTitle,
+            synopsis = "Audio-First 自动切镜（${splitResult.mode}，共 ${finalShots.size} 镜）",
+            hookEnding = "",
+            exportedVideoPath = "",
+            exportedAt = 0L,
+            sourceNovelText = trimmedSubtitle
+        )
+
+        dao.saveGeneratedScriptAtomic(
+            episodes = listOf(episode.toEntity()),
+            shots = finalShots.map { it.toEntity() },
+            project = project.copy(updatedAt = now).toEntity()
+        )
+        episode
+    }
+
+    private suspend fun tryEnrichAudioFirstShotPrompts(
+        project: DramaProject,
+        episodeNumber: Int,
+        episodeTitle: String,
+        shots: List<StoryboardShot>
+    ): List<StoryboardShot> {
+        return try {
+            val llmConfig = configStore.llmConfigFlow.first()
+            if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
+                return shots
+            }
+            val scriptText = shots.mapNotNull { shot ->
+                val text = shot.narration.ifBlank { shot.dialogue }.trim()
+                text.takeIf { it.isNotEmpty() }
+            }.joinToString("\n")
+            if (scriptText.isBlank()) {
+                return shots
+            }
+            val characters = dao.getCharacters(project.id).map { it.toDomain() }
+            val scenes = dao.getScenes(project.id).map { it.toDomain() }
+            val bundle = scriptGenerator.adaptNovelChapterFaithfully(
+                config = llmConfig,
+                project = project,
+                chapterNumber = episodeNumber,
+                chapterTitle = episodeTitle,
+                chapterText = scriptText,
+                existingCharacters = characters,
+                existingScenes = scenes,
+                targetShotCount = shots.size.coerceIn(1, 20)
+            )
+            val generatedPrompts = bundle.shots.map { it.visualPrompt.trim() }
+            if (generatedPrompts.isEmpty()) {
+                return shots
+            }
+            val now = System.currentTimeMillis()
+            shots.mapIndexed { idx, shot ->
+                val enrichedPrompt = generatedPrompts.getOrNull(idx)?.takeIf { it.isNotEmpty() }
+                if (enrichedPrompt != null) {
+                    shot.copy(visualPrompt = enrichedPrompt, updatedAt = now)
+                } else {
+                    shot
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            shots
         }
     }
 
@@ -2814,6 +3337,7 @@ class DramaRepository(
         includeChapterTitleCard: Boolean = false,
         watermarkText: String = "",
         qualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
+        reuseCachedIfUnchanged: Boolean = false,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = runSuspendCatching {
         require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
@@ -2863,7 +3387,8 @@ class DramaRepository(
                             audioOffsetMs = shot.audioOffsetMs,
                             speakerName = leadChar?.name.orEmpty(),
                             speakerColorHex = leadChar?.accentColor ?: 0L,
-                            narration = shot.narration
+                            narration = shot.narration,
+                            audioDurationMs = shot.audioDurationMs
                         )
                     }
                 }
@@ -2903,6 +3428,7 @@ class DramaRepository(
                     qualityPreset = qualityPreset,
                     introVideoFile = introVideoFile,
                     outroVideoFile = outroVideoFile,
+                    reuseCachedIfUnchanged = reuseCachedIfUnchanged,
                     onProgress = onProgress
                 )
             } else {
@@ -4087,6 +4613,7 @@ class DramaRepository(
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
         val charactersById = dao.getCharacters(project.id).map { it.toDomain() }.associateBy { it.id }
         val scenesById = dao.getScenes(project.id).map { it.toDomain() }.associateBy { it.id }
+        val reviewNotesByShotId = shotReviewNoteStore.getNotesForEpisode(episodeId).groupBy { it.shotId }
         val totalDurationSec = shots.sumOf { it.durationSeconds.coerceAtLeast(1) }
 
         val html = withContext(Dispatchers.IO) {
@@ -4168,6 +4695,14 @@ class DramaRepository(
                         }
                         if (shot.sfxCue.isNotBlank()) {
                             appendLine("<div class=\"field\"><span class=\"label\">音效提示：</span>${escapeHtml(shot.sfxCue)}</div>")
+                        }
+                        val shotNotes = reviewNotesByShotId[shot.id].orEmpty()
+                        if (shotNotes.isNotEmpty()) {
+                            val notesSummary = shotNotes.joinToString("；") { note ->
+                                val statusText = if (note.resolved) "已解决" else "待返修"
+                                "[${note.tag.label}/$statusText] ${note.comment}"
+                            }
+                            appendLine("<div class=\"field\"><span class=\"label\">导演审片批注：</span>${escapeHtml(notesSummary)}</div>")
                         }
                         appendLine("</div>")
                         appendLine("</div>")
@@ -4662,13 +5197,17 @@ class DramaRepository(
             ?: VideoProviderType.entries.firstOrNull { it.id == project.defaultProviderId }
             ?: VideoProviderType.SEEDANCE
 
+        val turnaroundCharacterIds = getTurnaroundCharacterIds(projectId)
+        val styleControls = getProjectStyleControls(projectId)
+        val effectiveProject = applyStyleControlsToProject(project, styleControls)
         val compiled = PromptCompiler.compileShotPrompt(
             providerType = providerType,
-            project = project,
+            project = effectiveProject,
             shot = shot,
             characters = characters,
             scene = scene,
-            customNegativePrompt = glossary.customNegativePrompt
+            customNegativePrompt = glossary.customNegativePrompt,
+            turnaroundCharacterIds = turnaroundCharacterIds
         )
         val estimatedTokens = estimatePromptTokens(compiled.prompt, compiled.negativePrompt)
         CompiledPromptPreview(
@@ -5518,6 +6057,590 @@ class DramaRepository(
             file.name.endsWith(".tmp", ignoreCase = true) ||
                 file.name.startsWith(".tmp_", ignoreCase = true)
             )
+
+
+    // ==================== Wave-2 方案三：导演审片批注与返修清单 ====================
+
+    suspend fun getShotReviewNotesForEpisode(episodeId: String): List<ShotReviewNote> =
+        if (episodeId.isBlank()) emptyList() else shotReviewNoteStore.getNotesForEpisode(episodeId)
+
+    suspend fun getShotReviewNotesForProject(projectId: String): List<ShotReviewNote> =
+        if (projectId.isBlank()) emptyList() else shotReviewNoteStore.getNotesForProject(projectId)
+
+    suspend fun getUnresolvedReviewShotIds(episodeId: String): Set<String> =
+        if (episodeId.isBlank()) emptySet() else shotReviewNoteStore.getUnresolvedShotIds(episodeId)
+
+    suspend fun addShotReviewNote(
+        projectId: String,
+        episodeId: String,
+        shotId: String,
+        tag: ReviewIssueTag,
+        comment: String
+    ): ShotReviewNote = shotReviewNoteStore.addNote(
+        projectId = projectId,
+        episodeId = episodeId,
+        shotId = shotId,
+        tag = tag,
+        comment = comment
+    )
+
+    suspend fun toggleShotReviewNoteResolved(noteId: String, resolved: Boolean): ShotReviewNote? =
+        if (noteId.isBlank()) null else shotReviewNoteStore.toggleResolved(noteId, resolved)
+
+    suspend fun deleteShotReviewNote(noteId: String): Boolean =
+        if (noteId.isBlank()) false else shotReviewNoteStore.deleteNote(noteId)
+
+    // ==================== Wave-2 方案四：角色三视图 / 多角度设定表 ====================
+
+    suspend fun generateCharacterTurnaroundSheet(
+        projectId: String,
+        characterId: String
+    ): Result<File> = runSuspendCatching {
+        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
+        require(characterId.isNotBlank()) { "角色 ID 不能为空" }
+        val svc = imageService ?: error("文生图服务未初始化")
+        val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
+        val character = dao.getCharacters(projectId)
+            .firstOrNull { it.id == characterId }
+            ?.toDomain()
+            ?: dao.getCharacter(characterId)?.toDomain()
+            ?: error("未找到角色")
+        val imgCfg = configStore.getImageConfig()
+        val glossary = getProjectGlossary(projectId)
+        val styleControls = getProjectStyleControls(projectId)
+        val effectiveStyle = buildEffectiveVisualStyle(project.visualStyle, styleControls)
+        val targetFile = withContext(Dispatchers.IO) {
+            if (!characterTurnaroundsDir.exists()) characterTurnaroundsDir.mkdirs()
+            turnaroundFileFor(character.id)
+        }
+        svc.generateCharacterTurnaroundSheet(
+            config = imgCfg,
+            character = character,
+            projectStyle = effectiveStyle,
+            outputFile = targetFile,
+            storyBibleNotes = project.storyBibleNotes,
+            customNegativePrompt = glossary.customNegativePrompt
+        ).getOrThrow()
+    }
+
+    fun getCharacterTurnaroundFile(characterId: String): File? {
+        if (characterId.isBlank()) return null
+        val file = turnaroundFileFor(characterId)
+        return file.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    }
+
+    suspend fun getTurnaroundCharacterIds(projectId: String): Set<String> {
+        if (projectId.isBlank()) return emptySet()
+        val characters = dao.getCharacters(projectId)
+        return withContext(Dispatchers.IO) {
+            characters.mapNotNull { char ->
+                val file = turnaroundFileFor(char.id)
+                char.id.takeIf { file.exists() && file.isFile && file.length() > 0L }
+            }.toSet()
+        }
+    }
+
+    private fun turnaroundFileFor(characterId: String): File {
+        val safeCharId = characterId.trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .ifBlank { "character" }
+        return File(characterTurnaroundsDir, "$safeCharId.png")
+    }
+
+    private suspend fun deleteCharacterTurnaroundFileQuietly(characterId: String) {
+        if (characterId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            try {
+                val file = turnaroundFileFor(characterId)
+                if (file.exists() && file.isFile) {
+                    file.delete()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ==================== Wave-2 方案六：章节分镜版本快照与一键回滚 ====================
+
+    suspend fun saveEpisodeSnapshot(
+        projectId: String,
+        episodeId: String,
+        label: String
+    ): Result<EpisodeSnapshot> = runSuspendCatching {
+        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
+        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+        val shots = dao.getEpisodeShots(episodeId)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        episodeSnapshotStore.saveSnapshot(
+            projectId = projectId,
+            episodeId = episodeId,
+            label = label,
+            shots = shots
+        )
+    }
+
+    suspend fun listEpisodeSnapshots(episodeId: String): List<EpisodeSnapshot> =
+        if (episodeId.isBlank()) emptyList() else episodeSnapshotStore.listSnapshots(episodeId)
+
+    suspend fun restoreEpisodeSnapshot(
+        episodeId: String,
+        snapshotId: String
+    ): Result<List<StoryboardShot>> = runSuspendCatching {
+        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+        require(snapshotId.isNotBlank()) { "快照 ID 不能为空" }
+        val restoredShots = episodeSnapshotStore.restoreShots(episodeId, snapshotId)
+            ?: error("未找到指定的分镜快照")
+        val currentShots = dao.getEpisodeShots(episodeId)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        if (currentShots.isNotEmpty()) {
+            val resolvedProjectId = currentShots.first().projectId
+                .ifBlank { dao.getEpisode(episodeId)?.projectId.orEmpty() }
+            try {
+                episodeSnapshotStore.saveSnapshot(
+                    projectId = resolvedProjectId,
+                    episodeId = episodeId,
+                    label = "回滚前自动备份",
+                    shots = currentShots
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        val now = System.currentTimeMillis()
+        val normalized = restoredShots
+            .sortedBy { it.shotIndex }
+            .mapIndexed { idx, shot ->
+                shot.copy(
+                    episodeId = episodeId,
+                    shotIndex = idx + 1,
+                    updatedAt = now
+                )
+            }
+        dao.deleteShotsByEpisode(episodeId)
+        if (normalized.isNotEmpty()) {
+            dao.upsertShots(normalized.map { it.toEntity() })
+        }
+        normalized
+    }
+
+    suspend fun deleteEpisodeSnapshot(episodeId: String, snapshotId: String): Boolean =
+        if (episodeId.isBlank() || snapshotId.isBlank()) false
+        else episodeSnapshotStore.deleteSnapshot(episodeId, snapshotId)
+
+    // ==================== Wave-2 方案七：跨集 / 全书分镜提示词批量查找替换 ====================
+
+    suspend fun previewBatchReplaceShots(
+        projectId: String,
+        episodeId: String?,
+        findText: String,
+        replaceText: String,
+        scope: BatchReplaceFieldScope = BatchReplaceFieldScope.ALL,
+        ignoreCase: Boolean = false
+    ): BatchReplacePreview {
+        if (projectId.isBlank() || findText.isEmpty()) {
+            return BatchReplacePreview(
+                matchedShotCount = 0,
+                skippedLockedShotCount = 0,
+                totalOccurrences = 0,
+                samplePreviews = emptyList()
+            )
+        }
+        val targetShots = loadShotsForBatchReplace(projectId, episodeId)
+        val lockedShotIds = getLockedShotIds()
+        return evaluateBatchReplace(
+            shots = targetShots,
+            lockedShotIds = lockedShotIds,
+            findText = findText,
+            replaceText = replaceText,
+            scope = scope,
+            ignoreCase = ignoreCase
+        ).first
+    }
+
+    suspend fun applyBatchReplaceShots(
+        projectId: String,
+        episodeId: String?,
+        findText: String,
+        replaceText: String,
+        scope: BatchReplaceFieldScope = BatchReplaceFieldScope.ALL,
+        ignoreCase: Boolean = false
+    ): Result<BatchReplacePreview> = runSuspendCatching {
+        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
+        require(findText.isNotEmpty()) { "查找内容不能为空" }
+        val targetShots = loadShotsForBatchReplace(projectId, episodeId)
+        val lockedShotIds = getLockedShotIds()
+        val (preview, modifiedShots) = evaluateBatchReplace(
+            shots = targetShots,
+            lockedShotIds = lockedShotIds,
+            findText = findText,
+            replaceText = replaceText,
+            scope = scope,
+            ignoreCase = ignoreCase
+        )
+        if (modifiedShots.isNotEmpty()) {
+            val affectedEpisodeIds = modifiedShots.map { it.episodeId }.distinct()
+            for (epId in affectedEpisodeIds) {
+                val epShots = dao.getEpisodeShots(epId)
+                    .map { it.toDomain() }
+                    .sortedBy { it.shotIndex }
+                if (epShots.isNotEmpty()) {
+                    try {
+                        episodeSnapshotStore.saveSnapshot(
+                            projectId = projectId,
+                            episodeId = epId,
+                            label = "批量替换前自动备份: $findText",
+                            shots = epShots
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            dao.upsertShots(modifiedShots.map { it.toEntity() })
+        }
+        preview
+    }
+
+    private suspend fun loadShotsForBatchReplace(
+        projectId: String,
+        episodeId: String?
+    ): List<StoryboardShot> {
+        val cleanEpId = episodeId?.trim().orEmpty()
+        return if (cleanEpId.isNotEmpty()) {
+            dao.getEpisodeShots(cleanEpId)
+                .map { it.toDomain() }
+                .sortedBy { it.shotIndex }
+        } else {
+            dao.getProjectShots(projectId)
+                .map { it.toDomain() }
+                .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
+        }
+    }
+
+    private fun evaluateBatchReplace(
+        shots: List<StoryboardShot>,
+        lockedShotIds: Set<String>,
+        findText: String,
+        replaceText: String,
+        scope: BatchReplaceFieldScope,
+        ignoreCase: Boolean
+    ): Pair<BatchReplacePreview, List<StoryboardShot>> {
+        var matchedShotCount = 0
+        var skippedLockedShotCount = 0
+        var totalOccurrences = 0
+        val samplePreviews = mutableListOf<String>()
+        val modifiedShots = mutableListOf<StoryboardShot>()
+        val now = System.currentTimeMillis()
+
+        val replaceVisual = scope == BatchReplaceFieldScope.VISUAL_PROMPT || scope == BatchReplaceFieldScope.ALL
+        val replaceDialogue = scope == BatchReplaceFieldScope.DIALOGUE || scope == BatchReplaceFieldScope.ALL
+        val replaceNarration = scope == BatchReplaceFieldScope.NARRATION || scope == BatchReplaceFieldScope.ALL
+
+        for (shot in shots) {
+            val visualHits = if (replaceVisual) countLiteralOccurrences(shot.visualPrompt, findText, ignoreCase) else 0
+            val dialogueHits = if (replaceDialogue) countLiteralOccurrences(shot.dialogue, findText, ignoreCase) else 0
+            val narrationHits = if (replaceNarration) countLiteralOccurrences(shot.narration, findText, ignoreCase) else 0
+            val shotHits = visualHits + dialogueHits + narrationHits
+            if (shotHits <= 0) continue
+
+            if (shot.id in lockedShotIds) {
+                skippedLockedShotCount++
+                continue
+            }
+
+            matchedShotCount++
+            totalOccurrences += shotHits
+
+            val nextVisual = if (visualHits > 0) shot.visualPrompt.replace(findText, replaceText, ignoreCase = ignoreCase) else shot.visualPrompt
+            val nextDialogue = if (dialogueHits > 0) shot.dialogue.replace(findText, replaceText, ignoreCase = ignoreCase) else shot.dialogue
+            val nextNarration = if (narrationHits > 0) shot.narration.replace(findText, replaceText, ignoreCase = ignoreCase) else shot.narration
+
+            if (samplePreviews.size < 5) {
+                val sampleText = when {
+                    visualHits > 0 -> "镜#${shot.shotIndex}[画面]: ${nextVisual.take(40)}"
+                    dialogueHits > 0 -> "镜#${shot.shotIndex}[对白]: ${nextDialogue.take(40)}"
+                    else -> "镜#${shot.shotIndex}[旁白]: ${nextNarration.take(40)}"
+                }
+                samplePreviews.add(sampleText)
+            }
+
+            modifiedShots.add(
+                shot.copy(
+                    visualPrompt = nextVisual,
+                    dialogue = nextDialogue,
+                    narration = nextNarration,
+                    updatedAt = now
+                )
+            )
+        }
+
+        val preview = BatchReplacePreview(
+            matchedShotCount = matchedShotCount,
+            skippedLockedShotCount = skippedLockedShotCount,
+            totalOccurrences = totalOccurrences,
+            samplePreviews = samplePreviews
+        )
+        return preview to modifiedShots
+    }
+
+    private fun countLiteralOccurrences(
+        source: String,
+        target: String,
+        ignoreCase: Boolean
+    ): Int {
+        if (source.isEmpty() || target.isEmpty()) return 0
+        var count = 0
+        var startIndex = 0
+        while (startIndex <= source.length - target.length) {
+            val found = source.indexOf(target, startIndex = startIndex, ignoreCase = ignoreCase)
+            if (found < 0) break
+            count++
+            startIndex = found + target.length
+        }
+        return count
+    }
+
+    // ==================== Wave-2 方案八：全书风格情绪板与全局随机种子 ====================
+
+    suspend fun getProjectStyleControls(projectId: String): ProjectStyleControls {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) return ProjectStyleControls()
+        return projectStyleControlsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                readProjectStyleControlsMapLocked()[cleanId] ?: ProjectStyleControls()
+            }
+        }
+    }
+
+    suspend fun updateProjectStyleControls(
+        projectId: String,
+        moodboardLocalPath: String = "",
+        moodboardUrl: String = "",
+        globalSeed: Long? = null
+    ): ProjectStyleControls {
+        val cleanId = projectId.trim()
+        val updated = ProjectStyleControls(
+            moodboardLocalPath = moodboardLocalPath.trim(),
+            moodboardUrl = moodboardUrl.trim(),
+            globalSeed = globalSeed
+        )
+        if (cleanId.isEmpty()) return updated
+        return projectStyleControlsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val map = readProjectStyleControlsMapLocked().toMutableMap()
+                map[cleanId] = updated
+                atomicWriteText(projectStyleControlsFile, repoJson.encodeToString(map))
+                updated
+            }
+        }
+    }
+
+    private suspend fun deleteProjectStyleControls(projectId: String) {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) return
+        projectStyleControlsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val map = readProjectStyleControlsMapLocked().toMutableMap()
+                if (map.remove(cleanId) != null) {
+                    try {
+                        atomicWriteText(projectStyleControlsFile, repoJson.encodeToString(map))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readProjectStyleControlsMapLocked(): Map<String, ProjectStyleControls> {
+        if (!projectStyleControlsFile.exists() || !projectStyleControlsFile.isFile) return emptyMap()
+        return try {
+            val raw = projectStyleControlsFile.readText(Charsets.UTF_8).trim()
+            if (raw.isEmpty()) emptyMap()
+            else repoJson.decodeFromString<Map<String, ProjectStyleControls>>(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun buildEffectiveVisualStyle(
+        baseVisualStyle: String,
+        controls: ProjectStyleControls
+    ): String {
+        val extras = mutableListOf<String>()
+        if (controls.moodboardUrl.isNotBlank() || controls.moodboardLocalPath.isNotBlank()) {
+            extras.add("全书风格情绪板视觉锁定（统一色彩影调与材质基调）")
+        }
+        if (controls.globalSeed != null) {
+            extras.add("[Style Anchor Seed: ${controls.globalSeed}]")
+        }
+        if (extras.isEmpty()) return baseVisualStyle
+        val suffix = extras.joinToString("，")
+        val trimmedBase = baseVisualStyle.trim()
+        return if (trimmedBase.isEmpty()) suffix else "$trimmedBase；$suffix"
+    }
+
+    private fun applyStyleControlsToProject(
+        project: DramaProject,
+        controls: ProjectStyleControls
+    ): DramaProject {
+        val effectiveStyle = buildEffectiveVisualStyle(project.visualStyle, controls)
+        return if (effectiveStyle == project.visualStyle) project else project.copy(visualStyle = effectiveStyle)
+    }
+
+    // ==================== Wave-2 方案九：视频 API 熔断器与实时健康度路由 ====================
+
+    fun getVideoProviderHealthStatuses(): List<ProviderHealthStatus> {
+        val providerIds = VideoProviderType.entries
+            .filter { it != VideoProviderType.LOCAL_DEMO }
+            .map { it.id }
+        return ProviderCircuitBreaker.shared.snapshotAllStatuses(providerIds)
+    }
+
+    fun resetVideoProviderCircuit(providerId: String? = null) {
+        if (providerId.isNullOrBlank()) {
+            ProviderCircuitBreaker.shared.resetAll()
+        } else {
+            ProviderCircuitBreaker.shared.reset(providerId)
+        }
+    }
+
+    // ==================== Wave-2 方案十：角色独立语速控制 & 任意时间戳精准抽帧 ====================
+
+    suspend fun getCharacterVoiceSpeedMap(): Map<String, Float> =
+        characterVoiceSpeedsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                readCharacterVoiceSpeedsMapLocked()
+            }
+        }
+
+    suspend fun getCharacterVoiceSpeed(characterId: String): Float {
+        val cleanId = characterId.trim()
+        if (cleanId.isEmpty()) return 1.0f
+        return characterVoiceSpeedsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                (readCharacterVoiceSpeedsMapLocked()[cleanId] ?: 1.0f).coerceIn(0.75f, 1.35f)
+            }
+        }
+    }
+
+    suspend fun updateCharacterVoiceSpeed(characterId: String, speed: Float): Float {
+        val clamped = speed.coerceIn(0.75f, 1.35f)
+        val cleanId = characterId.trim()
+        if (cleanId.isEmpty()) return clamped
+        return characterVoiceSpeedsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val map = readCharacterVoiceSpeedsMapLocked().toMutableMap()
+                map[cleanId] = clamped
+                atomicWriteText(characterVoiceSpeedsFile, repoJson.encodeToString(map))
+                clamped
+            }
+        }
+    }
+
+    private suspend fun deleteCharacterVoiceSpeed(characterId: String) {
+        val cleanId = characterId.trim()
+        if (cleanId.isEmpty()) return
+        characterVoiceSpeedsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val map = readCharacterVoiceSpeedsMapLocked().toMutableMap()
+                if (map.remove(cleanId) != null) {
+                    try {
+                        atomicWriteText(characterVoiceSpeedsFile, repoJson.encodeToString(map))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readCharacterVoiceSpeedsMapLocked(): Map<String, Float> {
+        if (!characterVoiceSpeedsFile.exists() || !characterVoiceSpeedsFile.isFile) return emptyMap()
+        return try {
+            val raw = characterVoiceSpeedsFile.readText(Charsets.UTF_8).trim()
+            if (raw.isEmpty()) emptyMap()
+            else repoJson.decodeFromString<Map<String, Float>>(raw)
+                .mapValues { (_, v) -> v.coerceIn(0.75f, 1.35f) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    suspend fun extractShotFrameAtMs(
+        shotId: String,
+        timestampMs: Long,
+        setAsNextShotFirstFrame: Boolean = true
+    ): Result<File> = runSuspendCatching {
+        require(shotId.isNotBlank()) { "分镜 ID 不能为空" }
+        val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+        val videoPath = shot.localVideoPath.trim()
+        require(videoPath.isNotBlank()) { "当前分镜尚未生成本地视频，无法精准抽帧" }
+        val videoFile = File(videoPath)
+        val videoValid = withContext(Dispatchers.IO) {
+            videoFile.exists() && videoFile.isFile && videoFile.length() > 0L
+        }
+        require(videoValid) { "分镜视频文件不存在或为空：${videoFile.absolutePath}" }
+
+        val safeTimestampMs = timestampMs.coerceAtLeast(0L)
+        val frameFile = withContext(Dispatchers.IO) {
+            if (!keyframesDir.exists()) keyframesDir.mkdirs()
+            val outFile = File(
+                keyframesDir,
+                "frame_${sanitizeToken(shot.id, "shot")}_${safeTimestampMs}_${System.currentTimeMillis()}.png"
+            )
+            FrameExtractorHelper.extractFrameAtMs(
+                videoFile = videoFile,
+                timestampMs = safeTimestampMs,
+                outputFile = outFile
+            )
+        }.getOrThrow()
+
+        var publicUrl = ""
+        val hostCfg = configStore.getImageHostConfig()
+        val uploader = imageHostUploader
+        if (isImageHostReady(hostCfg) && uploader != null) {
+            publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, frameFile) }.getOrDefault("")
+        }
+        val resolvedFrameRef = publicUrl.ifBlank { frameFile.absolutePath }
+        val now = System.currentTimeMillis()
+        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+        dao.upsertShot(
+            latestShot.copy(
+                lastFrameUrl = resolvedFrameRef,
+                updatedAt = now
+            ).toEntity()
+        )
+
+        if (setAsNextShotFirstFrame) {
+            val episodeShots = dao.getEpisodeShots(latestShot.episodeId)
+                .map { it.toDomain() }
+                .sortedBy { it.shotIndex }
+            val nextShot = episodeShots.firstOrNull { it.shotIndex > latestShot.shotIndex }
+            if (nextShot != null) {
+                dao.upsertShot(
+                    nextShot.copy(
+                        firstFrameUrl = resolvedFrameRef,
+                        keyframeLocalPath = frameFile.absolutePath,
+                        updatedAt = now
+                    ).toEntity()
+                )
+            }
+        }
+        frameFile
+    }
 
     companion object {
         const val LIVE_ACTION_VISUAL_STYLE =

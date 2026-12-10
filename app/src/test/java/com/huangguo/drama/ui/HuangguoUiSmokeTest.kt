@@ -21,7 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.buildPlayerRoute
+import com.huangguo.drama.data.BatchReplaceFieldScope
+import com.huangguo.drama.data.BatchReplacePreview
+import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ProjectBackupSummary
+import com.huangguo.drama.data.remote.CircuitState
+import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -1539,5 +1544,333 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("前往剧场预览").assertDoesNotExist()
         composeRule.onNodeWithText("本地剧场预览（次要）").assertDoesNotExist()
+    }
+
+    @Test
+    fun projectStudioAudioFirstSplitAndRenderCacheToggleWork() {
+        val tempClip = File.createTempFile("smoke_cache_clip_", ".mp4").apply {
+            writeBytes(ByteArray(32) { 5 })
+        }
+        try {
+            val project = DramaProject(
+                id = "p_audio_first",
+                title = "有声书切镜与缓存测试项目",
+                genre = DramaGenre.ANCIENT_MYSTERY,
+                logline = "雨夜密案"
+            )
+            val ep = Episode(
+                id = "ep_af_1",
+                projectId = project.id,
+                episodeNumber = 1,
+                title = "第1集 序幕",
+                synopsis = "序幕"
+            )
+            val shot = StoryboardShot(
+                id = "shot_af_1",
+                episodeId = ep.id,
+                projectId = project.id,
+                shotIndex = 1,
+                visualPrompt = "雨夜青石板巷全景",
+                dialogue = "风起于青萍之末。",
+                status = ShotStatus.COMPLETED,
+                localVideoPath = tempClip.absolutePath
+            )
+            var capturedTitle: String? = null
+            var capturedSubtitleText: String? = null
+            var capturedReuseCache: Boolean? = null
+
+            composeRule.setContent {
+                HuangguoTheme {
+                    ProjectStudioScreen(
+                        project = project,
+                        characters = emptyList(),
+                        episodes = listOf(ep),
+                        allShots = listOf(shot),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        onBack = {},
+                        onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                        onSaveCharacter = {},
+                        onDeleteCharacter = {},
+                        onSaveShot = {},
+                        onDeleteShot = {},
+                        onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                        onBatchGenerateEpisode = { 0 to 0 },
+                        onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                        onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onImportAudioFirstChapter = { title, _, subtitleText, _ ->
+                            capturedTitle = title
+                            capturedSubtitleText = subtitleText
+                            Result.success(
+                                Episode(
+                                    id = "ep_af_new",
+                                    projectId = project.id,
+                                    episodeNumber = 2,
+                                    title = title.ifBlank { "第2集 有声书切镜章" },
+                                    synopsis = "有声书自动切镜生成"
+                                )
+                            )
+                        },
+                        onAssembleEpisodeWithCache = { _, _, _, _, _, _, _, _, _, reuseCachedIfUnchanged, _ ->
+                            capturedReuseCache = reuseCachedIfUnchanged
+                            Result.success("/tmp/cached_out.mp4")
+                        }
+                    )
+                }
+            }
+
+            val sampleSrt = "1\n00:00:00,000 --> 00:00:04,000\n深夜雨声敲打窗棂。"
+
+            // 1. 剧本拆解 Tab：展开「有声书自动切镜 (Audio-First)」，输入 SRT 字幕并触发建章
+            composeRule.onNodeWithText("剧本拆解").performClick()
+            composeRule.waitForIdle()
+            scrollLazyListToText("有声书自动切镜 (Audio-First)")
+            composeRule.onNodeWithText("有声书自动切镜 (Audio-First)").performClick()
+            composeRule.waitForIdle()
+
+            scrollLazyListToText("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）")
+            composeRule.onNodeWithText("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）")
+                .performTextInput(sampleSrt)
+            composeRule.waitForIdle()
+
+            scrollLazyListToText("开始切镜建章")
+            composeRule.onNodeWithText("开始切镜建章").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals("", capturedTitle)
+            assertEquals(sampleSrt, capturedSubtitleText)
+
+            // 2. 合成发布 Tab：验证「复用未变更渲染缓存」默认开启、可切换，并透传到合成回调
+            composeRule.onNodeWithText("合成发布").performClick()
+            composeRule.waitForIdle()
+            scrollLazyListToText("复用未变更渲染缓存")
+            composeRule.onNodeWithText("复用未变更渲染缓存").assertIsDisplayed()
+            composeRule.onNodeWithText("输入未变时秒级复用上次成片").assertIsDisplayed()
+            composeRule.onNodeWithText("已开启").assertIsDisplayed()
+
+            composeRule.onNodeWithText("复用未变更渲染缓存").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("已关闭").assertIsDisplayed()
+
+            scrollLazyListToText("合成导出 MP4")
+            composeRule.onNodeWithText("合成导出 MP4").performClick()
+            composeRule.waitForIdle()
+            assertEquals(false, capturedReuseCache)
+        } finally {
+            tempClip.delete()
+        }
+    }
+
+    @Test
+    fun projectStudioWave2DirectorToolsWork() {
+        val project = DramaProject(
+            id = "p_wave2",
+            title = "Wave2 导演工具测试",
+            genre = DramaGenre.ANCIENT_MYSTERY,
+            logline = "双强悬疑"
+        )
+        val ep = Episode(
+            id = "ep_w2_1",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1集 暗潮",
+            synopsis = "开篇"
+        )
+        val shot = StoryboardShot(
+            id = "shot_w2_1",
+            episodeId = ep.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "陆沉舟在雨夜街头回眸",
+            dialogue = "陆沉舟，你逃不掉。"
+        )
+        val lead = CharacterAsset(
+            id = "char_w2_1",
+            projectId = project.id,
+            name = "陆沉舟",
+            roleTag = "男主",
+            appearancePrompt = "剑眉星目",
+            wardrobePrompt = "黑风衣"
+        )
+
+        var savedSnapshotEpId: String? = null
+        var previewFindText: String? = null
+        var appliedReplaceScope: BatchReplaceFieldScope? = null
+        var turnaroundCharId: String? = null
+        var updatedVoiceSpeed: Pair<String, Float>? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = listOf(lead),
+                    episodes = listOf(ep),
+                    allShots = listOf(shot),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> throw UnsupportedOperationException() },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onSaveEpisodeSnapshot = { _, epId, label ->
+                        savedSnapshotEpId = epId
+                        Result.success(
+                            EpisodeSnapshot(
+                                id = "snap_1",
+                                projectId = project.id,
+                                episodeId = epId,
+                                label = label,
+                                shotCount = 1,
+                                totalDurationSeconds = 5
+                            )
+                        )
+                    },
+                    onPreviewBatchReplace = { _, _, findText, _, _, _ ->
+                        previewFindText = findText
+                        BatchReplacePreview(
+                            matchedShotCount = 2,
+                            skippedLockedShotCount = 1,
+                            totalOccurrences = 3,
+                            samplePreviews = listOf("镜#1: 陆沉舟 -> 沈砚舟")
+                        )
+                    },
+                    onApplyBatchReplace = { _, _, _, _, scope, _ ->
+                        appliedReplaceScope = scope
+                        Result.success(
+                            BatchReplacePreview(
+                                matchedShotCount = 2,
+                                skippedLockedShotCount = 1,
+                                totalOccurrences = 3
+                            )
+                        )
+                    },
+                    onGenerateCharacterTurnaround = { _, charId ->
+                        turnaroundCharId = charId
+                        Result.success(File("turnaround_char_w2_1.png"))
+                    },
+                    onUpdateCharacterVoiceSpeed = { charId, speed ->
+                        updatedVoiceSpeed = charId to speed
+                        speed
+                    }
+                )
+            }
+        }
+
+        // 1. 分镜 Tab：展开「历史快照」并保存当前快照
+        composeRule.onNodeWithText("历史快照").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("保存当前快照")
+        composeRule.onNodeWithText("保存当前快照").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ep.id, savedSnapshotEpId)
+        scrollLazyListToText("一键回滚")
+        composeRule.onNodeWithText("一键回滚").assertIsDisplayed()
+
+        // 2. 分镜 Tab：展开「批量替换」并触发预览与执行替换
+        scrollLazyListToText("批量替换")
+        composeRule.onNodeWithText("批量替换").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("查找词")
+        composeRule.onNodeWithText("查找词").performTextInput("陆沉舟")
+        scrollLazyListToText("替换为")
+        composeRule.onNodeWithText("替换为").performTextInput("沈砚舟")
+        scrollLazyListToText("预览命中")
+        composeRule.onNodeWithText("预览命中").performClick()
+        composeRule.waitForIdle()
+        assertEquals("陆沉舟", previewFindText)
+        scrollLazyListToText("命中 2 镜", substring = true)
+        composeRule.onNodeWithText("命中 2 镜（共 3 处）· 跳过已锁定 1 镜").assertIsDisplayed()
+
+        scrollLazyListToText("执行替换")
+        composeRule.onNodeWithText("执行替换").performClick()
+        composeRule.waitForIdle()
+        assertEquals(BatchReplaceFieldScope.ALL, appliedReplaceScope)
+
+        // 3. 角色场景 Tab：生成三视图设定表与切换角色语速
+        composeRule.onNodeWithText("角色场景").performClick()
+        composeRule.waitForIdle()
+        scrollLazyListToText("生成三视图设定表")
+        composeRule.onNodeWithText("生成三视图设定表").performClick()
+        composeRule.waitForIdle()
+        assertEquals(lead.id, turnaroundCharId)
+        scrollLazyListToText("已生成三视图")
+        composeRule.onNodeWithText("已生成三视图").assertIsDisplayed()
+
+        scrollLazyListToText("1.15x")
+        composeRule.onNodeWithText("1.15x").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(lead.id, updatedVoiceSpeed?.first)
+        assertEquals(1.15f, updatedVoiceSpeed?.second ?: 0f, 0.001f)
+    }
+
+    @Test
+    fun modelHubCircuitBreakerHealthPanelWork() {
+        val configs = listOf(
+            VideoModelConfig(providerType = VideoProviderType.SEEDANCE),
+            VideoModelConfig(providerType = VideoProviderType.KLING)
+        )
+        val healthStatuses = listOf(
+            ProviderHealthStatus(
+                providerId = VideoProviderType.SEEDANCE.id,
+                state = CircuitState.OPEN,
+                consecutiveFailures = 3,
+                remainingCooldownMs = 45_000L,
+                lastError = "HTTP 429 Too Many Requests"
+            ),
+            ProviderHealthStatus(
+                providerId = VideoProviderType.KLING.id,
+                state = CircuitState.CLOSED,
+                consecutiveFailures = 0,
+                remainingCooldownMs = 0L,
+                lastError = ""
+            )
+        )
+        var resetCalled = false
+        var resetProviderId: String? = "NOT_CALLED"
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ModelHubAndProfileScreen(
+                    videoConfigs = configs,
+                    activeDefaultProviderId = VideoProviderType.SEEDANCE.id,
+                    llmConfig = LlmModelConfig(),
+                    taskLogs = emptyList(),
+                    followedDramas = emptyList(),
+                    allDramas = emptyList(),
+                    watchHistory = emptyList(),
+                    onSaveVideoConfig = {},
+                    onSetDefaultProvider = {},
+                    onTestProvider = { throw UnsupportedOperationException() },
+                    onSaveLlmConfig = {},
+                    onClearLogs = {},
+                    onPlayDrama = {},
+                    providerHealthStatuses = healthStatuses,
+                    onResetProviderCircuit = { providerId ->
+                        resetCalled = true
+                        resetProviderId = providerId
+                    }
+                )
+            }
+        }
+
+        scrollLazyListToText("视频引擎健康与熔断状态")
+        composeRule.onNodeWithText("视频引擎健康与熔断状态").assertIsDisplayed()
+        scrollLazyListToText("冷却熔断")
+        composeRule.onNodeWithText("冷却熔断").assertIsDisplayed()
+        scrollLazyListToText("全部重置")
+        composeRule.onNodeWithText("全部重置").performClick()
+        composeRule.waitForIdle()
+        assertTrue(resetCalled)
+        assertEquals(null, resetProviderId)
     }
 }

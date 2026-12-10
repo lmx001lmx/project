@@ -49,14 +49,16 @@ object PromptCompiler {
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null,
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        turnaroundCharacterIds: Set<String> = emptySet()
     ): CompiledShotPrompt {
         val prompt = compileVideoPrompt(
             providerType = providerType,
             project = project,
             shot = shot,
             characters = characters,
-            scene = scene
+            scene = scene,
+            turnaroundCharacterIds = turnaroundCharacterIds
         )
         val negativePrompt = compileNegativePrompt(
             project = project,
@@ -87,17 +89,54 @@ object PromptCompiler {
         return merged.joinToString(", ")
     }
 
+    fun buildTurnaroundConsistencyHint(
+        characters: List<CharacterAsset>,
+        turnaroundCharacterIds: Set<String>
+    ): String {
+        if (characters.isEmpty() || turnaroundCharacterIds.isEmpty()) return ""
+        val normalizedIds = turnaroundCharacterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (normalizedIds.isEmpty()) return ""
+
+        val matched = characters.filter { it.id.trim() in normalizedIds }.distinctBy { it.id.trim() }
+        if (matched.isEmpty()) return ""
+
+        val cnTargets = matched.joinToString("、") { char ->
+            val displayName = char.name.trim().ifBlank { char.id.trim().ifBlank { "未命名角色" } }
+            val outfit = char.outfitState.trim()
+            if (outfit.isNotEmpty()) "$displayName（着装：$outfit）" else displayName
+        }
+        val enTargets = matched.joinToString(", ") { char ->
+            char.name.trim().ifBlank { char.id.trim().ifBlank { "Character" } }
+        }
+        return "多角度三视图一致性锚定（$cnTargets）：严格锁定正面、3/4侧、侧面及背影的面部特征、发型轮廓与服装细节，避免跨机位换脸或服装突变 " +
+            "(Multi-angle turnaround consistency lock for $enTargets: strictly preserve facial features, hairstyle, and wardrobe details across front, three-quarter, side profile, and back camera angles; no face swapping or outfit drift)"
+    }
+
     fun compileVideoPrompt(
         providerType: VideoProviderType,
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
-        scene: SceneAsset? = null
+        scene: SceneAsset? = null,
+        turnaroundCharacterIds: Set<String> = emptySet()
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         return when (providerType) {
-            VideoProviderType.RUNWAY -> compileRunwayPrompt(project, shot, activeCharacters, scene)
-            else -> compileChineseDirectorPrompt(providerType, project, shot, activeCharacters, scene)
+            VideoProviderType.RUNWAY -> compileRunwayPrompt(
+                project = project,
+                shot = shot,
+                characters = activeCharacters,
+                scene = scene,
+                turnaroundCharacterIds = turnaroundCharacterIds
+            )
+            else -> compileChineseDirectorPrompt(
+                providerType = providerType,
+                project = project,
+                shot = shot,
+                characters = activeCharacters,
+                scene = scene,
+                turnaroundCharacterIds = turnaroundCharacterIds
+            )
         }
     }
 
@@ -105,7 +144,8 @@ object PromptCompiler {
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
-        scene: SceneAsset? = null
+        scene: SceneAsset? = null,
+        turnaroundCharacterIds: Set<String> = emptySet()
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val isLiveAction = isLiveActionProject(project)
@@ -151,6 +191,11 @@ object PromptCompiler {
 
         if (isShotReverseShot(shot, activeCharacters)) {
             parts += buildShotReverseShotChineseHint()
+        }
+
+        val turnaroundHint = buildTurnaroundConsistencyHint(activeCharacters, turnaroundCharacterIds)
+        if (turnaroundHint.isNotEmpty()) {
+            parts += turnaroundHint
         }
 
         if (scene != null) {
@@ -220,7 +265,8 @@ object PromptCompiler {
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
-        scene: SceneAsset?
+        scene: SceneAsset?,
+        turnaroundCharacterIds: Set<String> = emptySet()
     ): String {
         val segments = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -288,6 +334,11 @@ object PromptCompiler {
             segments += buildShotReverseShotEnglishHint()
         }
 
+        val turnaroundHint = buildTurnaroundConsistencyHint(characters, turnaroundCharacterIds)
+        if (turnaroundHint.isNotEmpty()) {
+            segments += "Turnaround Consistency: $turnaroundHint"
+        }
+
         val lightingSegment = if (scene != null) {
             val sceneParts = buildList {
                 if (scene.name.isNotBlank()) add(scene.name.trim())
@@ -333,7 +384,8 @@ object PromptCompiler {
         project: DramaProject,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
-        scene: SceneAsset?
+        scene: SceneAsset?,
+        turnaroundCharacterIds: Set<String> = emptySet()
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -371,6 +423,11 @@ object PromptCompiler {
 
         if (isShotReverseShot(shot, characters)) {
             sections += "【正反打机位轴线】${buildShotReverseShotChineseHint()}"
+        }
+
+        val turnaroundHint = buildTurnaroundConsistencyHint(characters, turnaroundCharacterIds)
+        if (turnaroundHint.isNotEmpty()) {
+            sections += "【角色三视图多角度锚定】$turnaroundHint"
         }
 
         val sceneContent = if (scene != null) {

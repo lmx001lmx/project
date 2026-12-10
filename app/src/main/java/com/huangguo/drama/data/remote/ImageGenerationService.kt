@@ -1,6 +1,8 @@
 package com.huangguo.drama.data.remote
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -81,6 +83,115 @@ class ImageGenerationService(
             referenceImageUrls = refUrls,
             aspectRatio = project.aspectRatio
         )
+    }
+
+    suspend fun generateCharacterTurnaroundSheet(
+        config: ImageModelConfig,
+        character: CharacterAsset,
+        projectStyle: String,
+        outputFile: File,
+        storyBibleNotes: String = "",
+        customNegativePrompt: String = ""
+    ): Result<File> = try {
+        val prompt = buildCharacterTurnaroundPrompt(
+            character = character,
+            projectStyle = projectStyle,
+            storyBibleNotes = storyBibleNotes,
+            customNegativePrompt = customNegativePrompt
+        )
+        val useRemote = config.providerType != ImageProviderType.LOCAL_KEYFRAME &&
+            config.apiKey.isNotBlank() &&
+            config.baseUrl.isNotBlank()
+
+        if (!useRemote) {
+            renderLocalTurnaroundSheet(
+                outputFile = outputFile,
+                character = character,
+                projectStyle = projectStyle,
+                storyBibleNotes = storyBibleNotes
+            )
+            Result.success(outputFile)
+        } else {
+            val refUrls = listOfNotNull(
+                character.referenceImageUrl.trim().takeIf {
+                    it.startsWith("http://", ignoreCase = true) ||
+                        it.startsWith("https://", ignoreCase = true)
+                }
+            )
+            val effectiveSize = resolveEffectiveSize(config, VideoAspectRatio.LANDSCAPE_16_9.ratio)
+            val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
+            when (effectiveConfig.providerType) {
+                ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
+                    config = effectiveConfig,
+                    prompt = prompt,
+                    outputFile = outputFile,
+                    referenceImageUrls = refUrls
+                )
+                ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
+                    config = effectiveConfig,
+                    prompt = prompt,
+                    outputFile = outputFile,
+                    referenceImageUrls = refUrls
+                )
+                ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
+                    outputFile = outputFile,
+                    character = character,
+                    projectStyle = projectStyle,
+                    storyBibleNotes = storyBibleNotes
+                )
+            }
+            Result.success(outputFile)
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+
+    internal fun buildCharacterTurnaroundPrompt(
+        character: CharacterAsset,
+        projectStyle: String,
+        storyBibleNotes: String = "",
+        customNegativePrompt: String = ""
+    ): String {
+        val namePart = character.name.trim().ifBlank { "核心角色" }
+        val rolePart = character.roleTag.trim().ifBlank { "主演" }
+        val appearancePart = character.appearancePrompt.trim()
+            .ifBlank { "五官立体清晰、气质鲜明的电影主演" }
+        val wardrobePart = character.wardrobePrompt.trim()
+            .ifBlank { "角色标志性定妆服饰" }
+        val outfitStatePart = character.outfitState.trim()
+        val stylePart = projectStyle.trim()
+            .ifBlank { "电影级真人写实定妆质感，自然柔和棚拍光影" }
+        val storyBibleSummary = storyBibleNotes
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(MAX_TURNAROUND_STORY_BIBLE_CHARS)
+        val negativePart = customNegativePrompt.trim()
+
+        return buildString {
+            append("Cinematic character turnaround reference sheet (16:9 widescreen 4-panel studio layout: ")
+            append("front view, three-quarter view, side profile view, back view), ")
+            append("专业电影级角色四视图设定表（正面 / 3/4侧 / 侧面 / 背面四联棚拍定妆照），")
+            append("角色：").append(namePart).append("（").append(rolePart).append("），")
+            append("严格锁定角色脸型、五官骨相、发型轮廓与外貌特征：").append(appearancePart).append("，")
+            append("严格锁定服装材质与造型细节：").append(wardrobePart).append("，")
+            if (outfitStatePart.isNotEmpty()) {
+                append("当前着装与连续性状态锁定：").append(outfitStatePart).append("，")
+            }
+            append("neutral studio gray backdrop, 中性棚拍灰底，真人写实定妆质感，")
+            append("photorealistic live-action costume test photography, even softbox studio lighting, ")
+            append("strict facial identity and wardrobe consistency across all 4 angles, ")
+            append("项目画风：").append(stylePart)
+            if (storyBibleSummary.isNotEmpty()) {
+                append("，全书美术与时代设定摘要（Story Bible）：").append(storyBibleSummary)
+            }
+            append("，无水印、无文字、无字幕、无Logo、无多余肢体畸变")
+            if (negativePart.isNotEmpty()) {
+                append("，避免元素：").append(negativePart)
+            }
+            append("。")
+        }
     }
 
     suspend fun generateSceneConceptArt(
@@ -673,6 +784,273 @@ class ImageGenerationService(
         }
     }
 
+    private suspend fun renderLocalTurnaroundSheet(
+        outputFile: File,
+        character: CharacterAsset,
+        projectStyle: String,
+        storyBibleNotes: String
+    ) = withContext(Dispatchers.Default) {
+        val width = TURNAROUND_WIDTH
+        val height = TURNAROUND_HEIGHT
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val portraitThumb = decodeLocalPortraitThumbnail(character)
+        try {
+            val canvas = Canvas(bitmap)
+            val accentInt = character.accentColor.toInt()
+
+            // Neutral professional studio gray backdrop
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, height.toFloat(),
+                    intArrayOf(
+                        Color.rgb(54, 57, 63),
+                        Color.rgb(44, 47, 52),
+                        Color.rgb(34, 37, 42)
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+            // Top studio header bar
+            val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(28, 30, 35)
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), 84f, headerPaint)
+            val headerAccentLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(accentInt, 210)
+            }
+            canvas.drawRect(0f, 81f, width.toFloat(), 84f, headerAccentLine)
+
+            val badgeRect = RectF(28f, 20f, 292f, 64f)
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(accentInt, 230)
+            }
+            canvas.drawRoundRect(badgeRect, 10f, 10f, badgePaint)
+            val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(18, 20, 24)
+                textSize = 16f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("TURNAROUND · 4-VIEW", 46f, 48f, badgeTextPaint)
+
+            val displayName = character.name.trim().ifBlank { "未命名角色" }
+            val roleSuffix = character.roleTag.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+            val headerTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 26f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("$displayName$roleSuffix", 314f, 52f, headerTitlePaint)
+
+            val outfitStateText = character.outfitState.trim().ifBlank { "标准定妆状态" }
+            val outfitPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(212, 218, 228)
+                textSize = 17f
+            }
+            val outfitLabel = "着装状态：${outfitStateText.take(28)}"
+            val outfitWidth = outfitPaint.measureText(outfitLabel)
+            canvas.drawText(outfitLabel, (width - 28f - outfitWidth).coerceAtLeast(660f), 50f, outfitPaint)
+
+            // 4 equal studio view cards: Front / 3/4 / Side / Back
+            val panelLabels = listOf(
+                "正面" to "FRONT VIEW",
+                "3/4侧" to "THREE-QUARTER VIEW",
+                "侧面" to "SIDE PROFILE VIEW",
+                "背面" to "BACK VIEW"
+            )
+            val marginX = 28f
+            val gap = 16f
+            val cardWidth = (width - marginX * 2f - gap * 3f) / 4f
+            val cardTop = 102f
+            val cardBottom = 556f
+
+            val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(66, 70, 77)
+            }
+            val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(104, 110, 120)
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            val cardHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(42, 45, 51)
+            }
+            val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(46, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.2f
+            }
+            val silhouettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(86, 91, 99)
+            }
+            val cnLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 20f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val enLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(accentInt, 235)
+                textSize = 13f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+
+            panelLabels.forEachIndexed { index, (cnTitle, enTitle) ->
+                val left = marginX + index * (cardWidth + gap)
+                val right = left + cardWidth
+                val cardRect = RectF(left, cardTop, right, cardBottom)
+                canvas.drawRoundRect(cardRect, 14f, 14f, cardBgPaint)
+
+                // Top view label strip inside card
+                val labelStripRect = RectF(left, cardTop, right, cardTop + 56f)
+                canvas.drawRoundRect(labelStripRect, 14f, 14f, cardHeaderPaint)
+                canvas.drawText(cnTitle, left + 16f, cardTop + 26f, cnLabelPaint)
+                canvas.drawText(enTitle, left + 16f, cardTop + 46f, enLabelPaint)
+
+                // Studio portrait stage inside card
+                val stageRect = RectF(left + 14f, cardTop + 68f, right - 14f, cardBottom - 16f)
+                canvas.drawRect(stageRect, guidePaint)
+
+                if (index == 0 && portraitThumb != null) {
+                    val srcRect = computeCenterCropRect(
+                        portraitThumb.width,
+                        portraitThumb.height,
+                        stageRect.width(),
+                        stageRect.height()
+                    )
+                    canvas.drawBitmap(portraitThumb, srcRect, stageRect, null)
+                } else {
+                    // Subtle studio framing crosshair & silhouette guide
+                    val cx = stageRect.centerX()
+                    val headCy = stageRect.top + stageRect.height() * 0.28f
+                    val headRadius = stageRect.width() * 0.19f
+                    canvas.drawLine(cx, stageRect.top + 12f, cx, stageRect.bottom - 12f, guidePaint)
+                    canvas.drawCircle(cx, headCy, headRadius, silhouettePaint)
+                    val torsoRect = RectF(
+                        cx - stageRect.width() * 0.30f,
+                        headCy + headRadius + 14f,
+                        cx + stageRect.width() * 0.30f,
+                        stageRect.bottom - 22f
+                    )
+                    canvas.drawRoundRect(torsoRect, 28f, 28f, silhouettePaint)
+                }
+
+                canvas.drawRoundRect(cardRect, 14f, 14f, cardBorderPaint)
+            }
+
+            // Bottom appearance / wardrobe / Story Bible summary strip
+            val footerRect = RectF(28f, 572f, width - 28f, height - 22f)
+            val footerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(30, 33, 38)
+            }
+            canvas.drawRoundRect(footerRect, 14f, 14f, footerBgPaint)
+            canvas.drawRoundRect(footerRect, 14f, 14f, cardBorderPaint)
+
+            val summaryText = buildString {
+                append("外貌锁定：")
+                append(character.appearancePrompt.trim().ifBlank { "标准真人写实五官与发型锚点" }.take(90))
+                append("  |  服饰与着装：")
+                append(character.wardrobePrompt.trim().ifBlank { "角色标准定妆服饰" }.take(60))
+                if (character.outfitState.isNotBlank()) {
+                    append("（").append(character.outfitState.trim().take(36)).append("）")
+                }
+                if (projectStyle.isNotBlank()) {
+                    append("  |  画风：").append(projectStyle.trim().take(48))
+                }
+                val bible = storyBibleNotes.replace(Regex("\\s+"), " ").trim()
+                if (bible.isNotEmpty()) {
+                    append("  |  设定：").append(bible.take(64))
+                }
+            }
+            val footerTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(224, 229, 238)
+                textSize = 18f
+            }
+            val footerLayout = StaticLayout.Builder
+                .obtain(summaryText, 0, summaryText.length, footerTextPaint, (footerRect.width() - 36f).toInt())
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(4f, 1.1f)
+                .setMaxLines(4)
+                .build()
+            canvas.save()
+            canvas.translate(footerRect.left + 18f, footerRect.top + 18f)
+            footerLayout.draw(canvas)
+            canvas.restore()
+
+            outputFile.parentFile?.mkdirs()
+            val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                    fos.flush()
+                }
+                replaceFileAtomically(tmpFile, outputFile)
+            } catch (ce: CancellationException) {
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                throw t
+            }
+        } finally {
+            portraitThumb?.recycle()
+            bitmap.recycle()
+        }
+    }
+
+    private fun decodeLocalPortraitThumbnail(character: CharacterAsset): Bitmap? {
+        val candidates = buildList {
+            val rawRef = character.referenceImageUrl.trim()
+            if (rawRef.isNotEmpty() &&
+                !rawRef.startsWith("http://", ignoreCase = true) &&
+                !rawRef.startsWith("https://", ignoreCase = true)
+            ) {
+                add(File(rawRef))
+            }
+            if (character.id.isNotBlank()) {
+                add(File(keyframesDir, "char_${character.id.trim()}.png"))
+            }
+        }
+        val existingFile = candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0L } ?: return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(existingFile.absolutePath, bounds)
+            val sampleSize = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                var s = 1
+                while (bounds.outWidth / s > 640 || bounds.outHeight / s > 640) {
+                    s *= 2
+                }
+                s
+            } else {
+                1
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeFile(existingFile.absolutePath, opts)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun computeCenterCropRect(srcW: Int, srcH: Int, dstW: Float, dstH: Float): Rect {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0f || dstH <= 0f) {
+            return Rect(0, 0, srcW.coerceAtLeast(1), srcH.coerceAtLeast(1))
+        }
+        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val dstAspect = dstW / dstH
+        return if (srcAspect > dstAspect) {
+            val cropW = (srcH * dstAspect).toInt().coerceIn(1, srcW)
+            val left = (srcW - cropW) / 2
+            Rect(left, 0, left + cropW, srcH)
+        } else {
+            val cropH = (srcW / dstAspect).toInt().coerceIn(1, srcH)
+            val top = (srcH - cropH) / 2
+            Rect(0, top, srcW, top + cropH)
+        }
+    }
+
     private fun withAlpha(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
@@ -690,6 +1068,9 @@ class ImageGenerationService(
         private const val LOCAL_HEIGHT = 960
         private const val LOCAL_LANDSCAPE_WIDTH = 960
         private const val LOCAL_LANDSCAPE_HEIGHT = 544
+        private const val TURNAROUND_WIDTH = 1280
+        private const val TURNAROUND_HEIGHT = 720
+        private const val MAX_TURNAROUND_STORY_BIBLE_CHARS = 180
         private const val DASH_POLL_INTERVAL_MS = 1500L
         private const val MAX_DASH_POLL_ATTEMPTS = 45
     }

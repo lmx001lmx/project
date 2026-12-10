@@ -67,6 +67,7 @@ import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.data.remote.PreflightCheckItem
+import com.huangguo.drama.data.remote.ProviderHealthStatus
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -423,6 +424,7 @@ fun HuangguoRootApp(
     val scope = rememberCoroutineScope()
 
     val projects by repository.projectsFlow.collectAsState(initial = emptyList())
+    val projectShotProgress by repository.observeAllProjectShotProgress().collectAsState(initial = emptyMap())
     val dramas by repository.theaterDramasFlow.collectAsState(initial = emptyList())
     val allEpisodes by repository.allTheaterEpisodesFlow.collectAsState(initial = emptyList())
     val followedDramas by repository.followedDramasFlow.collectAsState(initial = emptyList())
@@ -637,7 +639,8 @@ fun HuangguoRootApp(
                             narratorVoiceId = narratorVoiceId,
                             providerId = activeProviderId
                         )
-                    }
+                    },
+                    projectShotProgress = projectShotProgress
                 )
             }
 
@@ -738,6 +741,9 @@ fun HuangguoRootApp(
 
                 val activeProj = project
                 if (activeProj != null) {
+                    val episodeProgressById by repository
+                        .observeProjectEpisodeProgress(activeProj.id)
+                        .collectAsState(initial = emptyMap())
                     ProjectStudioScreen(
                         project = activeProj,
                         characters = chars,
@@ -1138,7 +1144,84 @@ fun HuangguoRootApp(
                                 onProgress = onProgress
                             )
                         },
-                        onRenderingActiveChanged = onRenderingActiveChanged
+                        onRenderingActiveChanged = onRenderingActiveChanged,
+                        episodeProgressById = episodeProgressById,
+                        onImportAudioFirstChapter = { title, audioFile, subtitleText, subtitleFormat ->
+                            repository.importAudioFirstChapter(
+                                projectId = activeProj.id,
+                                title = title,
+                                audioFile = audioFile,
+                                subtitleText = subtitleText,
+                                subtitleFormat = subtitleFormat
+                            )
+                        },
+                        onAssembleEpisodeWithCache = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged, onProgress ->
+                            repository.assembleEpisodeVideo(
+                                episodeId = epId,
+                                exportToGallery = true,
+                                burnSubtitles = burnSubtitles,
+                                bgmFile = bgmFile,
+                                bgmVolume = bgmVolume,
+                                includeCliffhangerEndCard = includeCliffhangerEndCard,
+                                filmColorGrade = filmColorGrade,
+                                includeChapterTitleCard = includeChapterTitleCard,
+                                watermarkText = watermarkText,
+                                qualityPreset = qualityPreset,
+                                onProgress = onProgress,
+                                reuseCachedIfUnchanged = reuseCachedIfUnchanged
+                            )
+                        },
+                        onLoadEpisodeReviewNotes = { epId ->
+                            repository.getShotReviewNotesForEpisode(epId)
+                        },
+                        onAddShotReviewNote = { projId, epId, shotId, tag, comment ->
+                            repository.addShotReviewNote(projId, epId, shotId, tag, comment)
+                        },
+                        onToggleShotReviewNoteResolved = { noteId, resolved ->
+                            repository.toggleShotReviewNoteResolved(noteId, resolved)
+                        },
+                        onDeleteShotReviewNote = { noteId ->
+                            repository.deleteShotReviewNote(noteId)
+                        },
+                        onGenerateCharacterTurnaround = { projId, charId ->
+                            repository.generateCharacterTurnaroundSheet(projId, charId)
+                        },
+                        onLoadTurnaroundCharacterIds = { projId ->
+                            repository.getTurnaroundCharacterIds(projId)
+                        },
+                        onLoadEpisodeSnapshots = { epId ->
+                            repository.listEpisodeSnapshots(epId)
+                        },
+                        onSaveEpisodeSnapshot = { projId, epId, label ->
+                            repository.saveEpisodeSnapshot(projId, epId, label)
+                        },
+                        onRestoreEpisodeSnapshot = { epId, snapshotId ->
+                            repository.restoreEpisodeSnapshot(epId, snapshotId)
+                        },
+                        onDeleteEpisodeSnapshot = { epId, snapshotId ->
+                            repository.deleteEpisodeSnapshot(epId, snapshotId)
+                        },
+                        onPreviewBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
+                            repository.previewBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
+                        },
+                        onApplyBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
+                            repository.applyBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
+                        },
+                        onLoadStyleControls = { projId ->
+                            repository.getProjectStyleControls(projId)
+                        },
+                        onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
+                            repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
+                        },
+                        onLoadCharacterVoiceSpeeds = {
+                            repository.getCharacterVoiceSpeedMap()
+                        },
+                        onUpdateCharacterVoiceSpeed = { charId, speed ->
+                            repository.updateCharacterVoiceSpeed(charId, speed)
+                        },
+                        onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
+                            repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
+                        }
                     )
                 } else {
                     Box(
@@ -1169,9 +1252,15 @@ fun HuangguoRootApp(
                 var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
                 var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
                 var maxVideoConcurrency by remember { mutableIntStateOf(2) }
+                var providerHealthStatuses by remember {
+                    mutableStateOf<List<ProviderHealthStatus>>(
+                        runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+                    )
+                }
                 LaunchedEffect(taskLogs.size) {
                     modelCallStats = runCatching { repository.summarizeModelCallLogs() }.getOrNull()
                     ledgerSummary = runCatching { repository.summarizeActualCostLedger() }.getOrNull()
+                    providerHealthStatuses = runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
                 }
                 LaunchedEffect(Unit) {
                     maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(2)
@@ -1237,7 +1326,12 @@ fun HuangguoRootApp(
                     ledgerSummary = ledgerSummary,
                     onRefreshLedger = { repository.summarizeActualCostLedger() },
                     onExportLedgerCsv = { repository.exportActualCostLedgerCsv() },
-                    onClearLedger = { repository.clearActualCostLedger() }
+                    onClearLedger = { repository.clearActualCostLedger() },
+                    providerHealthStatuses = providerHealthStatuses,
+                    onResetProviderCircuit = { providerId ->
+                        runCatching { repository.resetVideoProviderCircuit(providerId) }
+                        providerHealthStatuses = runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+                    }
                 )
             }
         }

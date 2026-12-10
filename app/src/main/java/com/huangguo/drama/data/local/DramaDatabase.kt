@@ -206,6 +206,20 @@ data class WatchHistoryEntity(
     val watchedAt: Long
 )
 
+data class EpisodeShotProgressRow(
+    val episodeId: String,
+    val totalShots: Int,
+    val completedShots: Int,
+    val failedShots: Int
+)
+
+data class ProjectShotProgressRow(
+    val projectId: String,
+    val totalShots: Int,
+    val completedShots: Int,
+    val failedShots: Int
+)
+
 @Dao
 interface DramaDao {
     // Projects
@@ -327,6 +341,38 @@ interface DramaDao {
 
     @Query("SELECT * FROM storyboard_shots WHERE episodeId = :episodeId ORDER BY shotIndex ASC")
     fun observeEpisodeShots(episodeId: String): Flow<List<StoryboardShotEntity>>
+
+    @Query(
+        "SELECT episodeId AS episodeId, " +
+            "COUNT(*) AS totalShots, " +
+            "COALESCE(SUM(CASE WHEN statusName = 'COMPLETED' AND TRIM(localVideoPath) != '' THEN 1 ELSE 0 END), 0) AS completedShots, " +
+            "COALESCE(SUM(CASE WHEN statusName = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedShots " +
+            "FROM storyboard_shots " +
+            "WHERE projectId = :projectId " +
+            "GROUP BY episodeId"
+    )
+    fun observeProjectEpisodeProgress(projectId: String): Flow<List<EpisodeShotProgressRow>>
+
+    @Query(
+        "SELECT episodeId AS episodeId, " +
+            "COUNT(*) AS totalShots, " +
+            "COALESCE(SUM(CASE WHEN statusName = 'COMPLETED' AND TRIM(localVideoPath) != '' THEN 1 ELSE 0 END), 0) AS completedShots, " +
+            "COALESCE(SUM(CASE WHEN statusName = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedShots " +
+            "FROM storyboard_shots " +
+            "WHERE projectId = :projectId " +
+            "GROUP BY episodeId"
+    )
+    suspend fun getProjectEpisodeProgress(projectId: String): List<EpisodeShotProgressRow>
+
+    @Query(
+        "SELECT projectId AS projectId, " +
+            "COUNT(*) AS totalShots, " +
+            "COALESCE(SUM(CASE WHEN statusName = 'COMPLETED' AND TRIM(localVideoPath) != '' THEN 1 ELSE 0 END), 0) AS completedShots, " +
+            "COALESCE(SUM(CASE WHEN statusName = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedShots " +
+            "FROM storyboard_shots " +
+            "GROUP BY projectId"
+    )
+    fun observeAllProjectShotProgress(): Flow<List<ProjectShotProgressRow>>
 
     @Query("SELECT * FROM storyboard_shots WHERE episodeId = :episodeId ORDER BY shotIndex ASC")
     suspend fun getEpisodeShots(episodeId: String): List<StoryboardShotEntity>

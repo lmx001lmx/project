@@ -35,8 +35,14 @@ class GainAndFadeAudioProcessor(
     val fadeOutMs: Long = 1000L,
     val totalDurationMs: Long = 0L,
     val duckingIntervalsMs: List<LongRange> = emptyList(),
-    val duckReleaseMs: Long = DEFAULT_DUCK_RELEASE_MS
+    val duckReleaseMs: Long = DEFAULT_DUCK_RELEASE_MS,
+    val duckIntervalsMs: List<DuckingInterval> = emptyList(),
+    val duckedGainRatio: Float = BgmDucking.DUCKED_GAIN_RATIO,
+    val duckAttackMs: Long = BgmDucking.DEFAULT_ATTACK_MS
 ) : BaseAudioProcessor() {
+
+    private val mergedDuckIntervals: List<DuckingInterval> =
+        BgmDucking.mergeDuckingIntervals(duckIntervalsMs)
 
     private var processedFrames: Long = 0L
 
@@ -119,6 +125,17 @@ class GainAndFadeAudioProcessor(
         val pos = positionMs.coerceAtLeast(0L)
         val rawGain = resolveRawGainAtMs(pos)
         val targetGain = if (rawGain.isNaN()) 0f else rawGain.coerceIn(0f, 2f)
+        val envelopeGain = if (mergedDuckIntervals.isNotEmpty()) {
+            BgmDucking.computeEnvelopeGain(
+                positionMs = pos,
+                intervals = mergedDuckIntervals,
+                duckedGainRatio = duckedGainRatio,
+                attackMs = duckAttackMs,
+                releaseMs = duckReleaseMs
+            )
+        } else {
+            1.0f
+        }
 
         var fadeFactor = 1f
         if (fadeInMs > 0L && pos < fadeInMs) {
@@ -132,7 +149,7 @@ class GainAndFadeAudioProcessor(
             }
         }
 
-        val combined = targetGain * fadeFactor
+        val combined = targetGain * envelopeGain * fadeFactor
         return if (!combined.isFinite()) 0f else combined.coerceIn(0f, 2f)
     }
 
@@ -147,7 +164,7 @@ class GainAndFadeAudioProcessor(
     companion object {
 
         /** 人声结束后 BGM 回升到基础增益的默认时长。 */
-        const val DEFAULT_DUCK_RELEASE_MS = 240L
+        const val DEFAULT_DUCK_RELEASE_MS = BgmDucking.DEFAULT_RELEASE_MS
 
         private const val PCM_FORMAT_TAG = 1
         private const val EXTENSIBLE_FORMAT_TAG = 0xFFFE

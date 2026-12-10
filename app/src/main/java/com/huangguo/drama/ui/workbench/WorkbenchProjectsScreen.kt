@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.VideoAspectRatio
@@ -152,6 +153,7 @@ fun WorkbenchProjectsScreen(
     onImportNovelDocx: (suspend (inputStream: InputStream, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
     onImportNovelMarkdown: (suspend (rawText: String, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
     onImportNovelFileAsProject: (suspend (file: File, defaultTitle: String, genre: DramaGenre, aspectRatio: String, narratorVoiceId: String) -> Result<DramaProject>)? = null,
+    projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -176,7 +178,7 @@ fun WorkbenchProjectsScreen(
     var editAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9.ratio) }
     var isSavingMetadata by remember { mutableStateOf(false) }
     val trimmedSearchQuery = searchQuery.trim()
-    val filteredProjects = remember(projects, trimmedSearchQuery, sortMode, projectProgressMap) {
+    val filteredProjects = remember(projects, trimmedSearchQuery, sortMode, projectProgressMap, projectShotProgress) {
         val base = if (trimmedSearchQuery.isEmpty()) {
             projects
         } else {
@@ -189,8 +191,13 @@ fun WorkbenchProjectsScreen(
             BookshelfSortMode.RECENT -> base.sortedByDescending { it.updatedAt }
             BookshelfSortMode.TITLE -> base.sortedBy { it.title.lowercase() }
             BookshelfSortMode.PROGRESS -> base.sortedByDescending { proj ->
+                val shotRow = projectShotProgress[proj.id]
                 val (done, total) = projectProgressMap[proj.id] ?: (0 to 0)
-                if (total > 0) done.toDouble() / total.toDouble() else -1.0
+                when {
+                    shotRow != null && shotRow.totalShots > 0 -> shotRow.completedShots.toDouble() / shotRow.totalShots.toDouble()
+                    total > 0 -> done.toDouble() / total.toDouble()
+                    else -> -1.0
+                }
             }
         }
     }
@@ -933,10 +940,14 @@ fun WorkbenchProjectsScreen(
             val progressPair = projectProgressMap[proj.id]
             val doneChapters = progressPair?.first ?: 0
             val totalChapters = progressPair?.second ?: 0
-            val progressRatio = if (totalChapters > 0) {
-                (doneChapters.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
+            val shotProgressRow = projectShotProgress[proj.id]
+            val totalShotCount = shotProgressRow?.totalShots ?: 0
+            val completedShotCount = shotProgressRow?.completedShots ?: 0
+            val failedShotCount = shotProgressRow?.failedShots ?: 0
+            val progressRatio = when {
+                totalChapters > 0 -> (doneChapters.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
+                totalShotCount > 0 -> (completedShotCount.toFloat() / totalShotCount.toFloat()).coerceIn(0f, 1f)
+                else -> 0f
             }
             val isEditingThis = editingProjectId == proj.id
             Column(
@@ -1060,17 +1071,26 @@ fun WorkbenchProjectsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val shotSuffix = if (totalShotCount > 0) {
+                            val failPart = if (failedShotCount > 0) " · 失败 $failedShotCount" else ""
+                            " · 分镜 $completedShotCount/$totalShotCount$failPart"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "已成片 $doneChapters / $totalChapters 章",
-                            color = if (totalChapters > 0 && doneChapters >= totalChapters) {
+                            text = "已成片 $doneChapters / $totalChapters 章$shotSuffix",
+                            color = if ((totalChapters > 0 && doneChapters >= totalChapters) || (totalChapters == 0 && totalShotCount > 0 && completedShotCount >= totalShotCount)) {
                                 HuangguoColors.EmeraldDone
                             } else {
                                 HuangguoColors.TextSecondary
                             },
                             fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        if (totalChapters > 0) {
+                        if (totalChapters > 0 || totalShotCount > 0) {
                             Text(
                                 text = "${(progressRatio * 100).toInt()}%",
                                 color = HuangguoColors.MangoGold,
