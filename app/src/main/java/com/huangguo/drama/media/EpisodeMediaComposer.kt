@@ -699,7 +699,7 @@ class EpisodeMediaComposer(private val context: Context) {
                         hasVoiceover = segmentHasVoiceover
                     )
                     val resolvedBaseGain = bgmVolume.coerceIn(0.05f, 1.0f)
-                    val resolvedDuckedGain = (bgmVolume * 0.45f).coerceIn(0.03f, 0.5f)
+                    val resolvedDuckedGain = resolveVoiceDuckedBgmGain(bgmVolume)
 
                     var clipOffsetMs = 0L
                     val bgmEditedItems = bgmClips.mapIndexed { index, clipMs ->

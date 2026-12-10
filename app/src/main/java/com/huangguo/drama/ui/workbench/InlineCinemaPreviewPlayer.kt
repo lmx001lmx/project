@@ -71,6 +71,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.ui.PlayerView
 import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.media.resolveVoiceDuckedBgmGain
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.delay
@@ -577,7 +578,7 @@ internal fun resolvePreviewBgmGain(baseVolume: Float, hasVoice: Boolean): Float 
     val base = baseVolume.coerceIn(0f, 1f)
     if (base <= 0f) return 0f
     return if (hasVoice) {
-        (base * 0.45f).coerceIn(0.03f, 0.5f)
+        resolveVoiceDuckedBgmGain(base)
     } else {
         base
     }

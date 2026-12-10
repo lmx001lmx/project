@@ -34,7 +34,8 @@ class GainAndFadeAudioProcessor(
     val fadeInMs: Long = 800L,
     val fadeOutMs: Long = 1000L,
     val totalDurationMs: Long = 0L,
-    val duckingIntervalsMs: List<LongRange> = emptyList()
+    val duckingIntervalsMs: List<LongRange> = emptyList(),
+    val duckReleaseMs: Long = DEFAULT_DUCK_RELEASE_MS
 ) : BaseAudioProcessor() {
 
     private var processedFrames: Long = 0L
@@ -93,10 +94,30 @@ class GainAndFadeAudioProcessor(
         outputBuffer.flip()
     }
 
+    /**
+     * 解析「原始」增益：人声区间内使用 [duckedGain]，人声结束后按 [duckReleaseMs] 线性回升到 [baseGain]。
+     */
+    private fun resolveRawGainAtMs(pos: Long): Float {
+        if (duckingIntervalsMs.any { pos in it }) return duckedGain
+        if (duckReleaseMs <= 0L) return baseGain
+
+        var releaseGain: Float? = null
+        for (range in duckingIntervalsMs) {
+            val end = range.last
+            if (pos <= end) continue
+            val elapsed = pos - end
+            if (elapsed > duckReleaseMs) continue
+            val progress = (elapsed.toFloat() / duckReleaseMs.toFloat()).coerceIn(0f, 1f)
+            val interpolated = duckedGain + (baseGain - duckedGain) * progress
+            val current = releaseGain
+            releaseGain = if (current == null) interpolated else minOf(current, interpolated)
+        }
+        return releaseGain ?: baseGain
+    }
+
     internal fun computeGainAtMs(positionMs: Long): Float {
         val pos = positionMs.coerceAtLeast(0L)
-        val isDucked = duckingIntervalsMs.any { pos in it }
-        val rawGain = if (isDucked) duckedGain else baseGain
+        val rawGain = resolveRawGainAtMs(pos)
         val targetGain = if (rawGain.isNaN()) 0f else rawGain.coerceIn(0f, 2f)
 
         var fadeFactor = 1f
@@ -124,6 +145,9 @@ class GainAndFadeAudioProcessor(
     }
 
     companion object {
+
+        /** 人声结束后 BGM 回升到基础增益的默认时长。 */
+        const val DEFAULT_DUCK_RELEASE_MS = 240L
 
         private const val PCM_FORMAT_TAG = 1
         private const val EXTENSIBLE_FORMAT_TAG = 0xFFFE

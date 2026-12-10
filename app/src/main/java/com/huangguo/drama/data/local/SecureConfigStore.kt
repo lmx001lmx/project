@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -16,6 +17,8 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.work.BackgroundNetworkPolicy
+import com.huangguo.drama.work.BackgroundWorkPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -71,6 +74,10 @@ class SecureConfigStore(
     private val lipSyncConfigKey = stringPreferencesKey("lipsync_model_config_encrypted")
     private val imageHostConfigKey = stringPreferencesKey("image_host_config_encrypted")
     private val maxVideoConcurrencyKey = intPreferencesKey("max_video_concurrency")
+    private val backgroundNetworkPolicyKey = stringPreferencesKey("background_network_policy")
+    private val backgroundRequireChargingKey = booleanPreferencesKey("background_require_charging")
+    private val backgroundRequireBatteryNotLowKey = booleanPreferencesKey("background_require_battery_not_low")
+    private val backgroundMinBatteryPercentKey = intPreferencesKey("background_min_battery_percent")
 
     private val safeDataFlow: Flow<Preferences> = appContext.modelConfigDataStore.data.catch { err ->
         if (err is IOException) {
@@ -116,6 +123,16 @@ class SecureConfigStore(
         } else {
             VideoProviderType.LOCAL_DEMO.id
         }
+    }
+
+    val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = safeDataFlow.map { prefs ->
+        BackgroundWorkPolicy(
+            network = BackgroundNetworkPolicy.fromId(prefs[backgroundNetworkPolicyKey]),
+            requireCharging = prefs[backgroundRequireChargingKey] ?: true,
+            requireBatteryNotLow = prefs[backgroundRequireBatteryNotLowKey] ?: true,
+            minBatteryPercent = prefs[backgroundMinBatteryPercentKey]
+                ?: BackgroundWorkPolicy.DEFAULT_MIN_BATTERY_PERCENT
+        ).sanitized()
     }
 
     suspend fun getVideoConfigs(): List<VideoModelConfig> = videoConfigsFlow.first()
@@ -203,6 +220,18 @@ class SecureConfigStore(
     }
 
     suspend fun getMaxVideoConcurrency(): Int = maxVideoConcurrencyFlow.first()
+
+    suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy = backgroundWorkPolicyFlow.first()
+
+    suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) {
+        val safe = policy.sanitized()
+        appContext.modelConfigDataStore.edit { prefs ->
+            prefs[backgroundNetworkPolicyKey] = safe.network.id
+            prefs[backgroundRequireChargingKey] = safe.requireCharging
+            prefs[backgroundRequireBatteryNotLowKey] = safe.requireBatteryNotLow
+            prefs[backgroundMinBatteryPercentKey] = safe.minBatteryPercent
+        }
+    }
 
     suspend fun exportSanitizedConfigJson(includeSecrets: Boolean = false): String {
         val videoConfigs = getVideoConfigs().map { cfg ->

@@ -61,6 +61,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.huangguo.drama.data.ActualCostLedgerSummary
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.ProjectGlossaryConfig
@@ -84,10 +85,15 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
+import com.huangguo.drama.work.BackgroundDeviceProbe
+import com.huangguo.drama.work.BackgroundDeviceState
+import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.BatchGenerationWorker
+import com.huangguo.drama.work.QueueWaitingReasonResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -321,7 +327,9 @@ internal fun buildStudioRoute(projectId: String): String =
 
 private fun WorkInfo.toQueueTaskItem(
     episodeTitleById: Map<String, String> = emptyMap(),
-    projectTitleById: Map<String, String> = emptyMap()
+    projectTitleById: Map<String, String> = emptyMap(),
+    policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+    deviceState: BackgroundDeviceState = BackgroundDeviceState.UNKNOWN
 ): QueueTaskItem {
     val rawMode = progress.getString(BatchGenerationWorker.KEY_MODE)
         ?: outputData.getString(BatchGenerationWorker.KEY_MODE)
@@ -360,6 +368,15 @@ private fun WorkInfo.toQueueTaskItem(
     val isRunning = state == WorkInfo.State.RUNNING ||
         state == WorkInfo.State.ENQUEUED ||
         state == WorkInfo.State.BLOCKED
+    val ignoresPowerLimits = tags.contains(BatchGenerationScheduler.TAG_IGNORE_POWER_LIMITS)
+    val waitingReason = if (state == WorkInfo.State.ENQUEUED) {
+        QueueWaitingReasonResolver.resolvePrimaryReason(policy, deviceState, ignoresPowerLimits)
+    } else {
+        ""
+    }
+    val canRunNow = state == WorkInfo.State.ENQUEUED &&
+        !ignoresPowerLimits &&
+        QueueWaitingReasonResolver.canRunNowByIgnoringPowerLimits(policy, deviceState)
     val stateLabel = when (state) {
         WorkInfo.State.ENQUEUED -> "排队等待中"
         WorkInfo.State.RUNNING -> if (stage.isNotBlank()) "执行中 · $stage" else "执行中"
@@ -388,7 +405,9 @@ private fun WorkInfo.toQueueTaskItem(
         stateLabel = stateLabel,
         progressPercent = percent,
         isRunning = isRunning,
-        workMode = resolvedMode
+        workMode = resolvedMode,
+        waitingReason = waitingReason,
+        canRunNow = canRunNow
     )
 }
 
@@ -418,6 +437,17 @@ fun HuangguoRootApp(
     val activeProviderId by repository.activeProviderIdFlow.collectAsState(initial = VideoProviderType.LOCAL_DEMO.id)
     val taskLogs by repository.taskLogsFlow.collectAsState(initial = emptyList())
     val readyVideoUris by repository.readyVideoUris.collectAsState()
+    val backgroundPolicy by repository.backgroundWorkPolicyFlow
+        .collectAsState(initial = BackgroundWorkPolicy.SAFE_DEFAULT)
+    var backgroundDeviceState by remember { mutableStateOf(BackgroundDeviceState.UNKNOWN) }
+
+    LaunchedEffect(context) {
+        while (true) {
+            backgroundDeviceState = runCatching { BackgroundDeviceProbe.read(context) }
+                .getOrDefault(BackgroundDeviceState.UNKNOWN)
+            delay(5_000L)
+        }
+    }
 
     val batchWorkInfos by remember(context) {
         runCatching {
@@ -432,10 +462,17 @@ fun HuangguoRootApp(
     val projectTitleById = remember(projects) {
         projects.associate { it.id to it.title }
     }
-    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById) {
+    val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById, backgroundPolicy, backgroundDeviceState) {
         batchWorkInfos
             .sortedByDescending { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
-            .map { it.toQueueTaskItem(episodeTitleById, projectTitleById) }
+            .map {
+                it.toQueueTaskItem(
+                    episodeTitleById = episodeTitleById,
+                    projectTitleById = projectTitleById,
+                    policy = backgroundPolicy,
+                    deviceState = backgroundDeviceState
+                )
+            }
     }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -443,6 +480,7 @@ fun HuangguoRootApp(
     val showBottomBar = currentRoute in TOP_TAB_ROUTES
     var isCreatingProject by remember { mutableStateOf(false) }
     var externalImportBanner by remember { mutableStateOf<String?>(null) }
+    var backgroundNotice by remember { mutableStateOf<String?>(null) }
     var projectProgressMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
 
     LaunchedEffect(projects) {
@@ -619,7 +657,24 @@ fun HuangguoRootApp(
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
                     onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
                     onPruneCompletedWork = { repository.pruneCompletedGenerationWork() },
-                    onCancelAllWork = { repository.cancelAllGenerationWork() }
+                    onCancelAllWork = { repository.cancelAllGenerationWork() },
+                    onRunNowTask = { taskId ->
+                        val workInfo = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
+                        if (workInfo == null) {
+                            backgroundNotice = "未找到该后台任务，可能已被系统回收"
+                        } else {
+                            val workName = BatchGenerationScheduler.runNowIgnoringPowerLimits(
+                                context = context,
+                                tags = workInfo.tags,
+                                policy = backgroundPolicy
+                            )
+                            backgroundNotice = if (workName == null) {
+                                "无法还原该任务参数，请重新发起后台出片"
+                            } else {
+                                "已忽略充电与电量限制重新排队（网络策略仍然生效）"
+                            }
+                        }
+                    }
                 )
             }
 
@@ -635,6 +690,7 @@ fun HuangguoRootApp(
                 val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
                 val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
                 var bookRemainingCost by remember(projectId) { mutableStateOf<ProductionCostEstimate?>(null) }
+                var projectActualCostCny by remember(projectId) { mutableStateOf<Double?>(null) }
                 var longFormReadinessItems by remember(projectId) { mutableStateOf<List<PreflightCheckItem>>(emptyList()) }
                 var lockedShotIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
                 var availableDiskSpaceBytes by remember(projectId) { mutableLongStateOf(-1L) }
@@ -655,6 +711,9 @@ fun HuangguoRootApp(
                     if (projectId.isNotBlank()) {
                         bookRemainingCost = runCatching {
                             repository.estimateBookRemainingCost(projectId)
+                        }.getOrNull()
+                        projectActualCostCny = runCatching {
+                            repository.getProjectActualCostCny(projectId)
                         }.getOrNull()
                         longFormReadinessItems = runCatching {
                             repository.checkProjectLongFormReadiness(projectId)
@@ -723,7 +782,9 @@ fun HuangguoRootApp(
                             repository.produceEpisodeAuto(episodeId = epId, onProgress = onProg)
                         },
                         onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
-                        onEnqueueBackgroundBatch = { epId -> BatchGenerationScheduler.enqueueEpisode(context, epId) },
+                        onEnqueueBackgroundBatch = { epId ->
+                            BatchGenerationScheduler.enqueueEpisode(context, epId, policy = backgroundPolicy)
+                        },
                         onExportJianyingDraft = { epId -> repository.exportJianyingDraft(epId) },
                         onGenerateCharacterPortrait = { charId -> repository.generateCharacterPortrait(charId) },
                         onGenerateSceneConceptArt = { sceneId -> repository.generateSceneConceptArt(sceneId) },
@@ -817,7 +878,11 @@ fun HuangguoRootApp(
                             repository.updateShotLastFrame(shotId, lastFrameUrl)
                         },
                         onEnqueueBackgroundProduction = { epId ->
-                            BatchGenerationScheduler.enqueueAutoProduceEpisode(context, epId)
+                            BatchGenerationScheduler.enqueueAutoProduceEpisode(
+                                context = context,
+                                episodeId = epId,
+                                policy = backgroundPolicy
+                            )
                         },
                         onEstimateEpisodeCost = { epId ->
                             repository.estimateEpisodeProductionCost(epId)
@@ -922,7 +987,8 @@ fun HuangguoRootApp(
                         onEnqueueAutoProduceProject = { projId, episodeIds ->
                             repository.enqueueAutoProduceProjectWork(
                                 projectId = projId,
-                                episodeIds = episodeIds
+                                episodeIds = episodeIds,
+                                policy = backgroundPolicy
                             )
                         },
                         onPreviewNarratorVoice = { sampleText, _ ->
@@ -942,6 +1008,7 @@ fun HuangguoRootApp(
                             )
                         },
                         bookRemainingCost = bookRemainingCost,
+                        projectActualCostCny = projectActualCostCny,
                         longFormReadinessItems = longFormReadinessItems,
                         lockedShotIds = lockedShotIds,
                         onToggleShotLocked = { shotId ->
@@ -969,7 +1036,8 @@ fun HuangguoRootApp(
                             repository.enqueueAutoProduceProjectWork(
                                 projectId = projId,
                                 episodeIds = episodeIds,
-                                maxBudgetCny = maxBudgetCny
+                                maxBudgetCny = maxBudgetCny,
+                                policy = backgroundPolicy
                             )
                         },
                         onExportPortableZip = { projId ->
@@ -1099,9 +1167,11 @@ fun HuangguoRootApp(
                     mutableStateOf(runCatching { HuangguoApp.readLastCrashLog(context) }.getOrDefault(""))
                 }
                 var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
+                var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
                 var maxVideoConcurrency by remember { mutableIntStateOf(2) }
                 LaunchedEffect(taskLogs.size) {
                     modelCallStats = runCatching { repository.summarizeModelCallLogs() }.getOrNull()
+                    ledgerSummary = runCatching { repository.summarizeActualCostLedger() }.getOrNull()
                 }
                 LaunchedEffect(Unit) {
                     maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(2)
@@ -1159,7 +1229,15 @@ fun HuangguoRootApp(
                     },
                     onImportConfigJson = { jsonText ->
                         repository.importEngineConfigJson(jsonText)
-                    }
+                    },
+                    backgroundWorkPolicy = backgroundPolicy,
+                    onSaveBackgroundWorkPolicy = { policy ->
+                        repository.saveBackgroundWorkPolicy(policy)
+                    },
+                    ledgerSummary = ledgerSummary,
+                    onRefreshLedger = { repository.summarizeActualCostLedger() },
+                    onExportLedgerCsv = { repository.exportActualCostLedgerCsv() },
+                    onClearLedger = { repository.clearActualCostLedger() }
                 )
             }
         }
@@ -1193,6 +1271,39 @@ fun HuangguoRootApp(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clickable { externalImportBanner = null }
+                    .padding(start = 10.dp)
+            )
+        }
+    }
+
+    if (!backgroundNotice.isNullOrBlank()) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = backgroundNotice.orEmpty(),
+                color = HuangguoColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "关闭",
+                color = HuangguoColors.SkyProcessing,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clickable { backgroundNotice = null }
                     .padding(start = 10.dp)
             )
         }

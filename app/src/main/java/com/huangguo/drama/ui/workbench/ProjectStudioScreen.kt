@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -214,6 +215,7 @@ fun ProjectStudioScreen(
     onPreviewNarratorVoice: ((sampleText: String, voiceId: String) -> Unit)? = null,
     onAssembleEpisodeFull: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     bookRemainingCost: ProductionCostEstimate? = null,
+    projectActualCostCny: Double? = null,
     longFormReadinessItems: List<PreflightCheckItem> = emptyList(),
     lockedShotIds: Set<String> = emptySet(),
     onToggleShotLocked: (suspend (shotId: String) -> Boolean)? = null,
@@ -682,6 +684,7 @@ fun ProjectStudioScreen(
                     }
                 },
                 bookRemainingCost = bookRemainingCost,
+                projectActualCostCny = projectActualCostCny,
                 longFormReadinessItems = longFormReadinessItems,
                 isSplittingEpisode = isSplittingEpisode,
                 isMergingEpisodeWithNext = isMergingEpisodeWithNext,
@@ -2628,6 +2631,7 @@ private fun ScriptAndAiSplitTab(
     onGenerate: (String, Int, Int) -> Unit,
     onImportNovelSplit: (novelText: String, episodeCount: Int) -> Unit,
     bookRemainingCost: ProductionCostEstimate? = null,
+    projectActualCostCny: Double? = null,
     longFormReadinessItems: List<PreflightCheckItem> = emptyList(),
     isUpdatingNovelSource: Boolean = false,
     onUpdateEpisodeNovelSource: (episodeId: String, title: String, sourceNovelText: String) -> Unit = { _, _, _ -> },
@@ -2787,7 +2791,7 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
-        if (bookRemainingCost != null || longFormReadinessItems.isNotEmpty()) {
+        if (bookRemainingCost != null || projectActualCostCny != null || longFormReadinessItems.isNotEmpty()) {
             item(key = "book_budget_and_readiness") {
                 Column(
                     modifier = Modifier
@@ -2798,6 +2802,29 @@ private fun ScriptAndAiSplitTab(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (projectActualCostCny != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "本项目实际已花费（账本）",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatProductionCostCny(projectActualCostCny),
+                                color = HuangguoColors.EmeraldDone,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     if (bookRemainingCost != null) {
                         val formattedCost = formatProductionCostCny(bookRemainingCost.estimatedCostCny)
                         val formattedDuration = formatEstimatedDuration(bookRemainingCost.estimatedDurationSeconds)
@@ -5924,7 +5951,7 @@ private fun AssembleAndPublishTab(
     }
     var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     var isGeneratingBgm by remember(currentEp?.id) { mutableStateOf(false) }
-    val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !isCopyingBgm) {
             scope.launch {
                 isCopyingBgm = true
@@ -5932,10 +5959,19 @@ private fun AssembleAndPublishTab(
                     val copied = withContext(Dispatchers.IO) {
                         val bgmDir = File(context.filesDir, "episode_bgm")
                         if (!bgmDir.exists()) bgmDir.mkdirs()
-                        val extension = context.contentResolver.getType(uri)
-                            ?.substringAfter('/')
-                            ?.takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) }
-                            ?: "audio"
+                        val displayName = runCatching {
+                            context.contentResolver.query(
+                                uri,
+                                arrayOf(OpenableColumns.DISPLAY_NAME),
+                                null,
+                                null,
+                                null
+                            )?.use { cursor ->
+                                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+                            }
+                        }.getOrNull()
+                        val extension = resolveBgmExtension(displayName, context.contentResolver.getType(uri))
                         val dest = File(bgmDir, "bgm_${currentEp?.id}_${System.currentTimeMillis()}.$extension")
                         val ok = runCatching {
                             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -5954,8 +5990,15 @@ private fun AssembleAndPublishTab(
                         selectedBgmPreset = null
                         val episodeId = currentEp?.id
                         if (!episodeId.isNullOrBlank()) {
-                            onUpdateEpisodeBgmPath(episodeId, copied.absolutePath)
+                            try {
+                                onUpdateEpisodeBgmPath(episodeId, copied.absolutePath)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                onStatusMessage("本地配乐已导入，但保存章节选择失败：${e.message}")
+                            }
                         }
+                        onStatusMessage("已导入本地配乐：${copied.name}（支持人声闪避）")
                     } else {
                         onStatusMessage("读取本地 BGM 失败")
                     }
@@ -6269,7 +6312,7 @@ private fun AssembleAndPublishTab(
                             },
                             selected = selectedBgmFile != null,
                             enabled = !isCopyingBgm
-                        ) { bgmPicker.launch("audio/*") }
+                        ) { bgmPicker.launch(arrayOf("audio/*")) }
                         ChipButton(
                             label = if (isExportingSrt) "导出SRT中..." else "导出 SRT 字幕",
                             selected = false,
@@ -7209,6 +7252,29 @@ private fun studioFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = HuangguoColors.TextPrimary,
     cursorColor = HuangguoColors.MangoGold
 )
+
+private val SUPPORTED_BGM_EXTENSIONS = setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
+
+/**
+ * 解析本地配乐的目标扩展名：优先使用文件显示名，其次回退到 MIME 子类型。
+ */
+internal fun resolveBgmExtension(displayName: String?, mimeType: String?): String {
+    val fromName = displayName
+        ?.substringAfterLast('.', "")
+        ?.trim()
+        ?.lowercase(Locale.US)
+        ?.takeIf { it in SUPPORTED_BGM_EXTENSIONS }
+    if (fromName != null) return fromName
+
+    return when (mimeType?.substringAfter('/', "")?.trim()?.lowercase(Locale.US).orEmpty()) {
+        "mpeg", "mp3" -> "mp3"
+        "wav", "wave", "x-wav" -> "wav"
+        "mp4", "m4a", "x-m4a", "aac" -> "m4a"
+        "ogg", "vorbis" -> "ogg"
+        "flac", "x-flac" -> "flac"
+        else -> "audio"
+    }
+}
 
 private fun resolveImageModel(raw: String): Any? {
     val trimmed = raw.trim()

@@ -10,13 +10,11 @@ import android.os.BatteryManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.NetworkType
 import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
@@ -86,9 +84,7 @@ class BatchGenerationWorker(
     }
 
     override suspend fun doWork(): Result {
-        if (!hasSafeBatteryForGeneration(applicationContext)) {
-            return Result.retry()
-        }
+        val ignorePowerLimits = inputData.getBoolean(KEY_IGNORE_POWER_LIMITS, false)
 
         val mode = resolveWorkMode(inputData.getString(KEY_MODE))
             ?: return Result.failure(
@@ -107,6 +103,12 @@ class BatchGenerationWorker(
                     KEY_ERROR_MESSAGE to "app_not_initialized"
                 )
             )
+
+        val policy = runCatching { repository.getBackgroundWorkPolicy() }
+            .getOrDefault(BackgroundWorkPolicy.SAFE_DEFAULT)
+        if (!ignorePowerLimits && !hasSafeBatteryForGeneration(applicationContext, policy)) {
+            return Result.retry()
+        }
 
         if (mode == MODE_AUTO_PRODUCE_PROJECT) {
             val cleanProjectId = inputData.getString(KEY_PROJECT_ID)?.trim()?.takeIf { it.isNotEmpty() }
@@ -303,6 +305,7 @@ class BatchGenerationWorker(
         const val KEY_BURN_SUBTITLES = "burn_subtitles"
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
         const val KEY_MAX_BUDGET_CNY = "max_budget_cny"
+        const val KEY_IGNORE_POWER_LIMITS = "ignore_power_limits"
         const val NOTIFICATION_CHANNEL_ID = "novel_ai_production_channel"
         const val KEY_PROGRESS_PERCENT = "progress_percent"
         const val KEY_EXPORTED_PATH = "exported_path"
@@ -316,7 +319,10 @@ class BatchGenerationWorker(
         internal const val NOTIFICATION_ID = 41001
         private const val DEFAULT_ESTIMATED_SHOT_COST_CNY = 1.50
 
-        internal fun hasSafeBatteryForGeneration(context: Context): Boolean {
+        internal fun hasSafeBatteryForGeneration(
+            context: Context,
+            policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
+        ): Boolean {
             val intent = runCatching {
                 context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             }.getOrNull() ?: return true
@@ -327,12 +333,17 @@ class BatchGenerationWorker(
             val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL ||
                 intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-            return isBatteryLevelSafe(level, scale, charging)
+            return isBatteryLevelSafe(level, scale, charging, policy)
         }
 
-        internal fun isBatteryLevelSafe(level: Int, scale: Int, charging: Boolean): Boolean {
+        internal fun isBatteryLevelSafe(
+            level: Int,
+            scale: Int,
+            charging: Boolean,
+            policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
+        ): Boolean {
             if (level < 0 || scale <= 0) return true
-            return charging || level.toFloat() / scale.toFloat() >= 0.20f
+            return policy.sanitized().isBatteryLevelSafe(level, scale, charging)
         }
 
         internal fun resolveWorkMode(rawMode: String?): String? {
@@ -677,75 +688,148 @@ class BatchGenerationWorker(
     }
 }
 
+/**
+ * 后台制片任务的完整入队参数。
+ *
+ * 参数同时以 tag 形式写入 WorkRequest，使得「忽略充电限制立即运行」可以在进程重启后
+ * 仍然无损地重建同一个任务（WorkInfo 不暴露 inputData）。
+ */
+data class BackgroundJobSpec(
+    val mode: String,
+    val episodeId: String = "",
+    val projectId: String = "",
+    val episodeIds: List<String> = emptyList(),
+    val burnSubtitles: Boolean = true,
+    val enableAutoLipSync: Boolean = false,
+    val maxBudgetCny: Double = 0.0
+) {
+
+    val workName: String
+        get() = when (mode) {
+            BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> "auto_produce_project_$projectId"
+            BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "auto_produce_$episodeId"
+            else -> "batch_ep_$episodeId"
+        }
+
+    fun toTags(): Set<String> = buildSet {
+        add(workName)
+        add(BatchGenerationWorker::class.java.name)
+        add("$TAG_PREFIX_MODE$mode")
+        if (episodeId.isNotEmpty()) add("$TAG_PREFIX_EPISODE$episodeId")
+        if (projectId.isNotEmpty()) add("$TAG_PREFIX_PROJECT$projectId")
+        if (episodeIds.isNotEmpty()) add("$TAG_PREFIX_EPISODES${episodeIds.joinToString(",")}")
+        add("$TAG_PREFIX_BURN${if (burnSubtitles) 1 else 0}")
+        add("$TAG_PREFIX_LIP_SYNC${if (enableAutoLipSync) 1 else 0}")
+        if (maxBudgetCny > 0.0) add("$TAG_PREFIX_BUDGET$maxBudgetCny")
+    }
+
+    companion object {
+        const val TAG_PREFIX_MODE = "hg_mode="
+        const val TAG_PREFIX_EPISODE = "hg_episode="
+        const val TAG_PREFIX_PROJECT = "hg_project="
+        const val TAG_PREFIX_EPISODES = "hg_episodes="
+        const val TAG_PREFIX_BURN = "hg_burn="
+        const val TAG_PREFIX_LIP_SYNC = "hg_lipsync="
+        const val TAG_PREFIX_BUDGET = "hg_budget="
+
+        /** 从 WorkInfo.tags 还原入队参数；无法识别时返回 null。 */
+        fun fromTags(tags: Collection<String>): BackgroundJobSpec? {
+            fun value(prefix: String): String? =
+                tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)?.trim()?.takeIf { it.isNotEmpty() }
+
+            val explicitMode = value(TAG_PREFIX_MODE)
+            val episodeId = value(TAG_PREFIX_EPISODE).orEmpty()
+            val projectId = value(TAG_PREFIX_PROJECT).orEmpty()
+            val resolvedMode = when {
+                explicitMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
+                explicitMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE
+                explicitMode == BatchGenerationWorker.MODE_SHOTS_ONLY -> BatchGenerationWorker.MODE_SHOTS_ONLY
+                tags.any { it.startsWith("auto_produce_project_") || it.startsWith("auto_project_") } ->
+                    BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
+                tags.any { it.startsWith("auto_produce_") } -> BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE
+                tags.any { it.startsWith("batch_ep_") } -> BatchGenerationWorker.MODE_SHOTS_ONLY
+                else -> return null
+            }
+
+            val fallbackTargetId = when (resolvedMode) {
+                BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> tags.firstOrNull {
+                    it.startsWith("auto_produce_project_") || it.startsWith("auto_project_")
+                }?.removePrefix("auto_produce_project_")?.removePrefix("auto_project_").orEmpty()
+                BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE ->
+                    tags.firstOrNull { it.startsWith("auto_produce_") }?.removePrefix("auto_produce_").orEmpty()
+                else -> tags.firstOrNull { it.startsWith("batch_ep_") }?.removePrefix("batch_ep_").orEmpty()
+            }
+
+            val resolvedEpisodeId = episodeId.ifEmpty {
+                if (resolvedMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT) "" else fallbackTargetId
+            }
+            val resolvedProjectId = projectId.ifEmpty {
+                if (resolvedMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT) fallbackTargetId else ""
+            }
+            if (resolvedEpisodeId.isEmpty() && resolvedProjectId.isEmpty()) return null
+
+            return BackgroundJobSpec(
+                mode = resolvedMode,
+                episodeId = resolvedEpisodeId,
+                projectId = resolvedProjectId,
+                episodeIds = value(TAG_PREFIX_EPISODES)
+                    ?.split(',')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinct()
+                    .orEmpty(),
+                burnSubtitles = value(TAG_PREFIX_BURN) != "0",
+                enableAutoLipSync = value(TAG_PREFIX_LIP_SYNC) == "1",
+                maxBudgetCny = value(TAG_PREFIX_BUDGET)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            )
+        }
+    }
+}
+
 object BatchGenerationScheduler {
 
-    private val generationConstraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.UNMETERED)
-        .setRequiresCharging(true)
-        .setRequiresBatteryNotLow(true)
-        .build()
-
-    fun enqueueEpisode(context: Context, episodeId: String): String {
+    fun enqueueEpisode(
+        context: Context,
+        episodeId: String,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false
+    ): String {
         val cleanEpisodeId = episodeId.trim()
         require(cleanEpisodeId.isNotEmpty()) { "episodeId 不能为空" }
 
-        val workName = "batch_ep_$cleanEpisodeId"
-        val req = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
-            .setInputData(
-                workDataOf(
-                    BatchGenerationWorker.KEY_EPISODE_ID to cleanEpisodeId,
-                    BatchGenerationWorker.KEY_MODE to BatchGenerationWorker.MODE_SHOTS_ONLY
-                )
-            )
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                WorkRequest.MIN_BACKOFF_MILLIS,
-                TimeUnit.MILLISECONDS
-            )
-            .setConstraints(generationConstraints)
-            .addTag(workName)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            workName,
-            ExistingWorkPolicy.KEEP,
-            req
+        return enqueue(
+            context = context,
+            spec = BackgroundJobSpec(
+                mode = BatchGenerationWorker.MODE_SHOTS_ONLY,
+                episodeId = cleanEpisodeId
+            ),
+            policy = policy,
+            ignorePowerLimits = ignorePowerLimits
         )
-        return workName
     }
 
     fun enqueueAutoProduceEpisode(
         context: Context,
         episodeId: String,
         burnSubtitles: Boolean = true,
-        enableAutoLipSync: Boolean = false
+        enableAutoLipSync: Boolean = false,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false
     ): String {
         val cleanEpisodeId = episodeId.trim()
         require(cleanEpisodeId.isNotEmpty()) { "episodeId 不能为空" }
 
-        val workName = "auto_produce_$cleanEpisodeId"
-        val req = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
-            .setInputData(
-                workDataOf(
-                    BatchGenerationWorker.KEY_EPISODE_ID to cleanEpisodeId,
-                    BatchGenerationWorker.KEY_MODE to BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE,
-                    BatchGenerationWorker.KEY_BURN_SUBTITLES to burnSubtitles,
-                    BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to enableAutoLipSync
-                )
-            )
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                WorkRequest.MIN_BACKOFF_MILLIS,
-                TimeUnit.MILLISECONDS
-            )
-            .setConstraints(generationConstraints)
-            .addTag(workName)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            workName,
-            ExistingWorkPolicy.KEEP,
-            req
+        return enqueue(
+            context = context,
+            spec = BackgroundJobSpec(
+                mode = BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE,
+                episodeId = cleanEpisodeId,
+                burnSubtitles = burnSubtitles,
+                enableAutoLipSync = enableAutoLipSync
+            ),
+            policy = policy,
+            ignorePowerLimits = ignorePowerLimits
         )
-        return workName
     }
 
     fun enqueueAutoProduceProject(
@@ -754,7 +838,9 @@ object BatchGenerationScheduler {
         episodeIds: List<String> = emptyList(),
         burnSubtitles: Boolean = true,
         enableAutoLipSync: Boolean = false,
-        maxBudgetCny: Double = 0.0
+        maxBudgetCny: Double = 0.0,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false
     ): String {
         val cleanProjectId = projectId.trim()
         require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
@@ -763,16 +849,47 @@ object BatchGenerationScheduler {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-        val workName = "auto_produce_project_$cleanProjectId"
-        val req = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
+
+        return enqueue(
+            context = context,
+            spec = BackgroundJobSpec(
+                mode = BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+                projectId = cleanProjectId,
+                episodeIds = cleanedEpisodeIds,
+                burnSubtitles = burnSubtitles,
+                enableAutoLipSync = enableAutoLipSync,
+                maxBudgetCny = maxBudgetCny.coerceAtLeast(0.0)
+            ),
+            policy = policy,
+            ignorePowerLimits = ignorePowerLimits
+        )
+    }
+
+    /**
+     * 以统一约束策略入队后台任务；[ignorePowerLimits] 为 true 时仅放开充电与电量约束，
+     * 网络策略仍然生效。
+     */
+    fun enqueue(
+        context: Context,
+        spec: BackgroundJobSpec,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false,
+        existingWorkPolicy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP
+    ): String {
+        val workName = spec.workName
+        require(workName.isNotBlank()) { "后台任务名称不能为空" }
+
+        val builder = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
             .setInputData(
                 workDataOf(
-                    BatchGenerationWorker.KEY_PROJECT_ID to cleanProjectId,
-                    BatchGenerationWorker.KEY_EPISODE_IDS to cleanedEpisodeIds.joinToString(","),
-                    BatchGenerationWorker.KEY_MODE to BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
-                    BatchGenerationWorker.KEY_BURN_SUBTITLES to burnSubtitles,
-                    BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to enableAutoLipSync,
-                    BatchGenerationWorker.KEY_MAX_BUDGET_CNY to maxBudgetCny.coerceAtLeast(0.0)
+                    BatchGenerationWorker.KEY_MODE to spec.mode,
+                    BatchGenerationWorker.KEY_EPISODE_ID to spec.episodeId,
+                    BatchGenerationWorker.KEY_PROJECT_ID to spec.projectId,
+                    BatchGenerationWorker.KEY_EPISODE_IDS to spec.episodeIds.joinToString(","),
+                    BatchGenerationWorker.KEY_BURN_SUBTITLES to spec.burnSubtitles,
+                    BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
+                    BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
+                    BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits
                 )
             )
             .setBackoffCriteria(
@@ -780,15 +897,39 @@ object BatchGenerationScheduler {
                 WorkRequest.MIN_BACKOFF_MILLIS,
                 TimeUnit.MILLISECONDS
             )
-            .setConstraints(generationConstraints)
-            .addTag(workName)
-            .build()
+            .setConstraints(policy.sanitized().toConstraints(ignorePowerLimits))
+
+        spec.toTags().forEach { builder.addTag(it) }
+        if (ignorePowerLimits) {
+            builder.addTag(TAG_IGNORE_POWER_LIMITS)
+        }
+
         WorkManager.getInstance(context).enqueueUniqueWork(
             workName,
-            ExistingWorkPolicy.KEEP,
-            req
+            existingWorkPolicy,
+            builder.build()
         )
         return workName
+    }
+
+    /**
+     * 「忽略充电限制立即运行」：按原任务参数重建请求并替换排队中的旧任务。
+     *
+     * @return 新的 workName；无法从 tags 还原参数时返回 null。
+     */
+    fun runNowIgnoringPowerLimits(
+        context: Context,
+        tags: Collection<String>,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
+    ): String? {
+        val spec = BackgroundJobSpec.fromTags(tags) ?: return null
+        return enqueue(
+            context = context,
+            spec = spec,
+            policy = policy,
+            ignorePowerLimits = true,
+            existingWorkPolicy = ExistingWorkPolicy.REPLACE
+        )
     }
 
     fun pruneCompletedWork(context: Context) {
@@ -802,4 +943,6 @@ object BatchGenerationScheduler {
             WorkManager.getInstance(context).cancelAllWork()
         }
     }
+
+    const val TAG_IGNORE_POWER_LIMITS = "hg_ignore_power_limits"
 }

@@ -12,16 +12,9 @@ import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.data.remote.CloudTtsService
 import android.content.Context
-import androidx.work.BackoffPolicy
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.WorkRequest
-import androidx.work.workDataOf
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.HttpAdapterSupport
-import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LipSyncService
@@ -39,6 +32,7 @@ import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -112,6 +106,7 @@ import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.media.ExportQualityPreset
+import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.serialization.Serializable
 import java.io.InputStream
@@ -260,6 +255,7 @@ class DramaRepository(
     val lipSyncConfigFlow: Flow<LipSyncModelConfig> = configStore.lipSyncConfigFlow
     val imageHostConfigFlow: Flow<ImageHostConfig> = configStore.imageHostConfigFlow
     val activeProviderIdFlow: Flow<String> = configStore.activeProviderIdFlow
+    val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = configStore.backgroundWorkPolicyFlow
 
     val taskLogsFlow: Flow<List<TaskLogEntry>> =
         dao.observeTaskLogs().map { list -> list.map { it.toDomain() } }
@@ -439,6 +435,7 @@ class DramaRepository(
         }
 
         dao.deleteProjectCascadeAll(projectId, linkedDramaIds)
+        cleanupEpisodeBgmAssets(projectEpisodes.map { it.id })
 
         val deletedPaths = withContext(Dispatchers.IO) {
             val removed = mutableSetOf<String>()
@@ -486,6 +483,7 @@ class DramaRepository(
         }
 
         dao.deleteEpisodeCascade(episodeId, publishedTheaterEpId)
+        cleanupEpisodeBgmAssets(listOf(episodeId))
 
         if (pathsToDelete.isNotEmpty()) {
             withContext(Dispatchers.IO) {
@@ -744,7 +742,7 @@ class DramaRepository(
         val episode = dao.getEpisode(episodeId)?.toDomain() ?: return null
         withContext(Dispatchers.IO) {
             if (!episodeBgmDir.exists()) episodeBgmDir.mkdirs()
-            val safeId = episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val safeId = sanitizeEpisodeBgmId(episodeId)
             File(episodeBgmDir, "$safeId.path").writeText(bgmPath.trim())
         }
         return episode
@@ -753,7 +751,7 @@ class DramaRepository(
     suspend fun getEpisodeBgmPath(episodeId: String): String = withContext(Dispatchers.IO) {
         if (episodeId.isBlank()) return@withContext ""
         try {
-            val safeId = episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val safeId = sanitizeEpisodeBgmId(episodeId)
             val path = File(episodeBgmDir, "$safeId.path").takeIf { it.isFile }?.readText()?.trim().orEmpty()
             path.takeIf { candidate ->
                 val file = File(candidate)
@@ -765,6 +763,61 @@ class DramaRepository(
             ""
         }
     }
+
+    /**
+     * 级联清理章节级 BGM 资产：删除 `episode_bgm` sidecar、本地导入的 `bgm_<episodeId>_*`
+     * 以及 `exports/bgm_<episodeId>_*` 内置情绪 BGM，避免删除章节后残留孤儿音频。
+     */
+    private suspend fun cleanupEpisodeBgmAssets(episodeIds: Collection<String>) {
+        if (episodeIds.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val candidateDirs = listOf(episodeBgmDir, exportsDir)
+            episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { episodeId ->
+                val safeId = sanitizeEpisodeBgmId(episodeId)
+                val sidecar = File(episodeBgmDir, "$safeId.path")
+                runCatching {
+                    if (sidecar.isFile) {
+                        val referenced = sidecar.readText().trim()
+                        if (referenced.isNotBlank()) {
+                            val file = File(referenced)
+                            val parentName = file.parentFile?.name
+                            val insideManagedDir = parentName == episodeBgmDir.name || parentName == exportsDir.name
+                            if (insideManagedDir && file.isFile && isEpisodeOwnedBgmFile(file.name, episodeId, safeId)) {
+                                file.delete()
+                            }
+                        }
+                    }
+                }
+                runCatching { if (sidecar.exists()) sidecar.delete() }
+
+                candidateDirs.forEach { dir ->
+                    runCatching {
+                        dir.listFiles()?.forEach { file ->
+                            if (file.isFile && isEpisodeOwnedBgmFile(file.name, episodeId, safeId)) {
+                                file.delete()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isEpisodeOwnedBgmFile(fileName: String, episodeId: String, safeId: String): Boolean {
+        if (!fileName.startsWith("bgm_")) return false
+        val prefixes = listOf("bgm_${episodeId}_", "bgm_${safeId}_").distinct()
+        return prefixes.any { prefix ->
+            if (!fileName.startsWith(prefix)) return@any false
+            val remainder = fileName.removePrefix(prefix)
+            val stem = remainder.substringBeforeLast('.', remainder)
+            // 仅删除归属明确的文件：章节 ID 后的后缀（时间戳 / 情绪预设 ID）不得再含下划线，
+            // 避免 "ep_1" 误删 "ep_1_2" 的资产。
+            stem.isNotEmpty() && !stem.contains('_')
+        }
+    }
+
+    internal fun sanitizeEpisodeBgmId(episodeId: String): String =
+        episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
     suspend fun updateEpisodeNovelSource(
         episodeId: String,
@@ -3245,45 +3298,38 @@ class DramaRepository(
         episodeAssembler.saveToPublicMovies(videoFile, safeTitle)
     }
 
+    /**
+     * 派发「全书后台多章连制」任务。
+     *
+     * 统一走 [BatchGenerationScheduler]，以便与单章后台任务共用同一套后台约束策略
+     * （网络 / 充电 / 电量）以及「忽略充电限制立即运行」能力。
+     *
+     * @return WorkManager 唯一任务名。
+     */
     fun enqueueAutoProduceProjectWork(
         projectId: String,
         episodeIds: List<String> = emptyList(),
         burnSubtitles: Boolean = true,
         enableLipSync: Boolean = false,
-        maxBudgetCny: Double = 0.0
-    ): UUID {
+        maxBudgetCny: Double = 0.0,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false
+    ): String {
         val cleanProjectId = projectId.trim()
         require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
         val resolvedContext = appContext
             ?: runCatching { HuangguoApp.instance.applicationContext }.getOrNull()
             ?: error("Application Context 未初始化，无法派发后台整书自动生产任务")
-        val cleanEpisodeIds = episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val workName = "auto_produce_project_$cleanProjectId"
-        val request = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
-            .setInputData(
-                workDataOf(
-                    BatchGenerationWorker.KEY_MODE to BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
-                    BatchGenerationWorker.KEY_PROJECT_ID to cleanProjectId,
-                    BatchGenerationWorker.KEY_EPISODE_IDS to cleanEpisodeIds.joinToString(","),
-                    BatchGenerationWorker.KEY_BURN_SUBTITLES to burnSubtitles,
-                    BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to enableLipSync,
-                    BatchGenerationWorker.KEY_MAX_BUDGET_CNY to maxBudgetCny.coerceAtLeast(0.0)
-                )
-            )
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                WorkRequest.MIN_BACKOFF_MILLIS,
-                TimeUnit.MILLISECONDS
-            )
-            .addTag(workName)
-            .addTag(BatchGenerationWorker::class.java.name)
-            .build()
-        WorkManager.getInstance(resolvedContext).enqueueUniqueWork(
-            workName,
-            ExistingWorkPolicy.KEEP,
-            request
+        return BatchGenerationScheduler.enqueueAutoProduceProject(
+            context = resolvedContext,
+            projectId = cleanProjectId,
+            episodeIds = episodeIds,
+            burnSubtitles = burnSubtitles,
+            enableAutoLipSync = enableLipSync,
+            maxBudgetCny = maxBudgetCny,
+            policy = policy,
+            ignorePowerLimits = ignorePowerLimits
         )
-        return request.id
     }
 
     suspend fun cleanupCompletedEpisodeTempCache(projectId: String): Result<Long> = runSuspendCatching {
@@ -4807,6 +4853,112 @@ class DramaRepository(
             byCategory = byCategory
         )
     }
+
+    // region 后台约束策略
+
+    suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy =
+        runCatching { configStore.getBackgroundWorkPolicy() }
+            .getOrDefault(BackgroundWorkPolicy.SAFE_DEFAULT)
+
+    suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) {
+        configStore.saveBackgroundWorkPolicy(policy)
+    }
+
+    // endregion
+
+    // region 实际花费账本
+
+    private val costLedgerFile: File = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
+
+    /** 读取账本原始条目；文件缺失或损坏行安全跳过。 */
+    suspend fun readActualCostLedgerEntries(): List<ActualCostLedgerEntry> = withContext(Dispatchers.IO) {
+        try {
+            if (!costLedgerFile.exists() || !costLedgerFile.isFile) return@withContext emptyList()
+            ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun buildLedgerShotContext(): Map<String, LedgerShotContext> {
+        val projects = runCatching { dao.observeProjects().first() }.getOrElse { emptyList() }
+        val context = HashMap<String, LedgerShotContext>()
+        for (project in projects) {
+            val projectLabel = project.title.ifBlank { "未命名项目" }
+            val episodes = runCatching { dao.getProjectEpisodes(project.id) }.getOrElse { emptyList() }
+            val episodeLabels = episodes.associate { ep ->
+                ep.id to "第${ep.episodeNumber}集 ${ep.title}".trim()
+            }
+            val shots = runCatching { dao.getProjectShots(project.id) }.getOrElse { emptyList() }
+            for (shot in shots) {
+                context[shot.id] = LedgerShotContext(
+                    episodeId = shot.episodeId,
+                    episodeLabel = episodeLabels[shot.episodeId].orEmpty(),
+                    projectId = project.id,
+                    projectLabel = projectLabel
+                )
+            }
+        }
+        return context
+    }
+
+    /** 聚合账本：总量 + 项目 / 章节 / 引擎维度 + 最近条目。 */
+    suspend fun summarizeActualCostLedger(recentLimit: Int = 20): ActualCostLedgerSummary {
+        val entries = readActualCostLedgerEntries()
+        if (entries.isEmpty()) return ActualCostLedgerSummary.EMPTY
+        val context = buildLedgerShotContext()
+        return ActualCostLedgerAnalyzer.summarize(entries, context, recentLimit)
+    }
+
+    /** 指定项目的实际累计花费（CNY），用于项目预算展示。 */
+    suspend fun getProjectActualCostCny(projectId: String): Double {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) return 0.0
+        val entries = readActualCostLedgerEntries()
+        if (entries.isEmpty()) return 0.0
+        val context = buildLedgerShotContext()
+        return entries.sumOf { entry ->
+            val belongs = context[entry.shotId]?.projectId == cleanId
+            if (belongs && entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+        }
+    }
+
+    /** 导出账本 CSV 到 exports 目录。 */
+    suspend fun exportActualCostLedgerCsv(): Result<File> = runSuspendCatching {
+        val entries = readActualCostLedgerEntries()
+        require(entries.isNotEmpty()) { "账本暂无记录，无需导出" }
+        val context = buildLedgerShotContext()
+        val csv = ActualCostLedgerAnalyzer.toCsv(entries, context)
+        withContext(Dispatchers.IO) {
+            if (!exportsDir.exists()) exportsDir.mkdirs()
+            val outFile = File(exportsDir, "actual_cost_ledger_${System.currentTimeMillis()}.csv")
+            val tmp = File(exportsDir, ".${outFile.name}.tmp")
+            tmp.writeText(csv, Charsets.UTF_8)
+            if (!tmp.renameTo(outFile)) {
+                tmp.copyTo(outFile, overwrite = true)
+                runCatching { tmp.delete() }
+            }
+            outFile
+        }
+    }
+
+    /** 清空账本，返回被清除的条目数。 */
+    suspend fun clearActualCostLedger(): Int = withContext(Dispatchers.IO) {
+        val entries = runCatching {
+            if (costLedgerFile.exists() && costLedgerFile.isFile) {
+                ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
+            } else {
+                emptyList()
+            }
+        }.getOrDefault(emptyList())
+        val removed = entries.size
+        runCatching { if (costLedgerFile.exists()) costLedgerFile.delete() }
+        removed
+    }
+
+    // endregion
 
     suspend fun applyProductionProfilePreset(preset: ProductionProfilePreset): Result<String> =
         runSuspendCatching {

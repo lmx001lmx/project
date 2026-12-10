@@ -54,7 +54,9 @@ data class QueueTaskItem(
     val stateLabel: String,
     val progressPercent: Int,
     val isRunning: Boolean,
-    val workMode: String = ""
+    val workMode: String = "",
+    val waitingReason: String = "",
+    val canRunNow: Boolean = false
 )
 
 internal fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
@@ -85,6 +87,7 @@ fun GenerationQueueScreen(
     onGoToWorkbench: () -> Unit,
     onPruneCompletedWork: (() -> Unit)? = null,
     onCancelAllWork: (() -> Unit)? = null,
+    onRunNowTask: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
@@ -445,23 +448,49 @@ fun GenerationQueueScreen(
                                     color = if (task.isRunning) HuangguoColors.SkyProcessing else HuangguoColors.TextSecondary,
                                     fontSize = 11.sp
                                 )
+                                if (task.waitingReason.isNotBlank()) {
+                                    Text(
+                                        text = "阻塞原因：${task.waitingReason}",
+                                        color = HuangguoColors.FlameOrange,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
                         if (task.isRunning) {
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "取消",
-                                color = HuangguoColors.CrimsonHot,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(HuangguoColors.ErrorSoftBg)
-                                    .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                    .clickable { onCancelTask(task.id) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                if (task.canRunNow && onRunNowTask != null) {
+                                    Text(
+                                        text = "忽略充电限制立即运行",
+                                        color = HuangguoColors.MangoGold,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(HuangguoColors.AccentSoftBg)
+                                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                            .clickable { onRunNowTask(task.id) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                                Text(
+                                    text = "取消",
+                                    color = HuangguoColors.CrimsonHot,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(HuangguoColors.ErrorSoftBg)
+                                        .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                        .clickable { onCancelTask(task.id) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
 

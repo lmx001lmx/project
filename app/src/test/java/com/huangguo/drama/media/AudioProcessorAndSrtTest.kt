@@ -75,8 +75,11 @@ class AudioProcessorAndSrtTest {
         assertEquals(0.16f, processor.computeGainAtMs(3_500L), 0.0001f)
         assertEquals(0.16f, processor.computeGainAtMs(5_000L), 0.0001f)
 
-        // 恢复基础增益
-        assertEquals(0.40f, processor.computeGainAtMs(5_001L), 0.0001f)
+        // 人声结束后按 duckReleaseMs 平滑回升到基础增益
+        val releaseMs = GainAndFadeAudioProcessor.DEFAULT_DUCK_RELEASE_MS
+        assertEquals(0.16f + 0.24f * (1f / releaseMs), processor.computeGainAtMs(5_001L), 0.0001f)
+        assertEquals(0.16f + 0.24f * (releaseMs / 2f) / releaseMs, processor.computeGainAtMs(5_000L + releaseMs / 2L), 0.0001f)
+        assertEquals(0.40f, processor.computeGainAtMs(5_000L + releaseMs), 0.0001f)
         assertEquals(0.40f, processor.computeGainAtMs(9_000L), 0.0001f)
 
         // 淡出阶段（9000..10000ms）
@@ -109,7 +112,8 @@ class AudioProcessorAndSrtTest {
             fadeInMs = 0L,
             fadeOutMs = 0L,
             totalDurationMs = 10L,
-            duckingIntervalsMs = listOf(2L..3L)
+            duckingIntervalsMs = listOf(2L..3L),
+            duckReleaseMs = 0L
         )
         processor.configure(AudioProcessor.AudioFormat(sampleRate, channels, C.ENCODING_PCM_16BIT))
         processor.flush()
