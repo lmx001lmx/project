@@ -3,15 +3,20 @@ package com.huangguo.drama.work
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.NetworkType
 import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
@@ -81,6 +86,10 @@ class BatchGenerationWorker(
     }
 
     override suspend fun doWork(): Result {
+        if (!hasSafeBatteryForGeneration(applicationContext)) {
+            return Result.retry()
+        }
+
         val mode = resolveWorkMode(inputData.getString(KEY_MODE))
             ?: return Result.failure(
                 workDataOf(
@@ -306,6 +315,25 @@ class BatchGenerationWorker(
         internal const val MAX_RETRY_ATTEMPTS = 2
         internal const val NOTIFICATION_ID = 41001
         private const val DEFAULT_ESTIMATED_SHOT_COST_CNY = 1.50
+
+        internal fun hasSafeBatteryForGeneration(context: Context): Boolean {
+            val intent = runCatching {
+                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull() ?: return true
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) return true
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL ||
+                intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            return isBatteryLevelSafe(level, scale, charging)
+        }
+
+        internal fun isBatteryLevelSafe(level: Int, scale: Int, charging: Boolean): Boolean {
+            if (level < 0 || scale <= 0) return true
+            return charging || level.toFloat() / scale.toFloat() >= 0.20f
+        }
 
         internal fun resolveWorkMode(rawMode: String?): String? {
             val normalized = rawMode?.trim().orEmpty()
@@ -651,6 +679,12 @@ class BatchGenerationWorker(
 
 object BatchGenerationScheduler {
 
+    private val generationConstraints = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.UNMETERED)
+        .setRequiresCharging(true)
+        .setRequiresBatteryNotLow(true)
+        .build()
+
     fun enqueueEpisode(context: Context, episodeId: String): String {
         val cleanEpisodeId = episodeId.trim()
         require(cleanEpisodeId.isNotEmpty()) { "episodeId 不能为空" }
@@ -668,6 +702,7 @@ object BatchGenerationScheduler {
                 WorkRequest.MIN_BACKOFF_MILLIS,
                 TimeUnit.MILLISECONDS
             )
+            .setConstraints(generationConstraints)
             .addTag(workName)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
@@ -702,6 +737,7 @@ object BatchGenerationScheduler {
                 WorkRequest.MIN_BACKOFF_MILLIS,
                 TimeUnit.MILLISECONDS
             )
+            .setConstraints(generationConstraints)
             .addTag(workName)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
@@ -744,6 +780,7 @@ object BatchGenerationScheduler {
                 WorkRequest.MIN_BACKOFF_MILLIS,
                 TimeUnit.MILLISECONDS
             )
+            .setConstraints(generationConstraints)
             .addTag(workName)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(

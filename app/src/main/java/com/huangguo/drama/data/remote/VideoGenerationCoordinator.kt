@@ -4,6 +4,7 @@ import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -18,6 +19,7 @@ import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,8 +28,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -46,6 +52,10 @@ class VideoGenerationCoordinator(
     private val shotsDir: File,
     private val imageHostUploader: ImageHostUploader? = ImageHostUploader(httpClient)
 ) {
+
+    private class VideoQualityException(
+        val reportReason: String
+    ) : IOException("下载视频质检失败：$reportReason")
     @Volatile
     private var maxConcurrencyLimit: Int = DEFAULT_MAX_CONCURRENCY
 
@@ -57,6 +67,10 @@ class VideoGenerationCoordinator(
             .readTimeout(180, TimeUnit.SECONDS)
             .build()
     }
+
+    private val costLedgerFile = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
+    private val costLedgerMutex = Mutex()
+    private val costLedgerJson = Json { encodeDefaults = true }
 
     fun setMaxConcurrency(limit: Int) {
         val clamped = limit.coerceIn(MIN_MAX_CONCURRENCY, MAX_MAX_CONCURRENCY)
@@ -122,84 +136,128 @@ class VideoGenerationCoordinator(
         return gate.withPermit {
             try {
                 val done = executeWithConfig(
-                project = project,
-                shot = shot,
-                shotForPrompt = shotForPrompt,
-                characters = characters,
-                scene = scene,
-                firstFrame = firstFrame,
-                referenceImageUrls = referenceImageUrls,
-                config = primaryConfig,
-                forceNewSubmit = forceNewSubmit
-            )
-            Result.success(done)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (primaryError: Exception) {
-            val httpCode = (primaryError as? AdapterException)?.httpCode ?: 0
-            val raw = (primaryError as? AdapterException)?.rawBody.orEmpty()
-            val msg = primaryError.message ?: "视频生成异常"
-            logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
-
-            val shouldFailover = primaryError is IOException ||
-                (primaryError is AdapterException && (primaryError.httpCode == 429 || primaryError.httpCode == 408 || primaryError.httpCode >= 500))
-            val fallbackConfig = if (enableFailover && shouldFailover && primaryConfig.providerType != VideoProviderType.LOCAL_DEMO) {
-                selectFallbackConfig(primaryConfig)
-            } else {
-                null
-            }
-
-            if (fallbackConfig != null) {
-                logEvent(
-                    providerName = fallbackConfig.providerType.displayName,
-                    shotId = shotId,
-                    action = "FAILOVER",
-                    httpCode = 0,
-                    success = true,
-                    message = "主引擎 ${primaryConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
+                    project = project,
+                    shot = shot,
+                    shotForPrompt = shotForPrompt,
+                    characters = characters,
+                    scene = scene,
+                    firstFrame = firstFrame,
+                    referenceImageUrls = referenceImageUrls,
+                    config = primaryConfig,
+                    forceNewSubmit = forceNewSubmit
                 )
-                return@withPermit try {
-                    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-                    val fallbackDone = executeWithConfig(
-                        project = project,
-                        shot = latestShot,
-                        shotForPrompt = shotForPrompt,
-                        characters = characters,
-                        scene = scene,
-                        firstFrame = firstFrame,
-                        referenceImageUrls = referenceImageUrls,
-                        config = fallbackConfig,
-                        forceNewSubmit = true
-                    )
-                    Result.success(fallbackDone)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (fallbackError: Exception) {
-                    val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
-                    val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
-                    val fbMsg = fallbackError.message ?: "备用引擎视频生成异常"
-                    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-                    val failed = latestShot.copy(
-                        status = ShotStatus.FAILED,
-                        progressPercent = 0,
-                        errorMessage = fbMsg,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                    dao.upsertShot(failed.toEntity())
-                    logEvent(fallbackConfig.providerType.displayName, shotId, "ERROR", fbHttpCode, false, fbMsg, fbRaw)
-                    Result.failure(fallbackError)
-                }
-            }
+                Result.success(done)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (primaryError: Exception) {
+                val httpCode = (primaryError as? AdapterException)?.httpCode ?: 0
+                val raw = (primaryError as? AdapterException)?.rawBody.orEmpty()
+                val msg = primaryError.message ?: "视频生成异常"
+                logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
 
-            val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-            val failed = latestShot.copy(
-                status = ShotStatus.FAILED,
-                progressPercent = 0,
-                errorMessage = msg,
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.upsertShot(failed.toEntity())
-            Result.failure(primaryError)
+                val shouldFailover = primaryError is IOException ||
+                    (primaryError is AdapterException && (primaryError.httpCode == 429 || primaryError.httpCode == 408 || primaryError.httpCode >= 500))
+                val fallbackConfig = if (enableFailover && shouldFailover && primaryConfig.providerType != VideoProviderType.LOCAL_DEMO) {
+                    selectFallbackConfig(primaryConfig)
+                } else {
+                    null
+                }
+
+                if (fallbackConfig != null) {
+                    logEvent(
+                        providerName = fallbackConfig.providerType.displayName,
+                        shotId = shotId,
+                        action = "FAILOVER",
+                        httpCode = 0,
+                        success = true,
+                        message = "主引擎 ${primaryConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
+                    )
+                    return@withPermit try {
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val fallbackDone = executeWithConfig(
+                            project = project,
+                            shot = latestShot,
+                            shotForPrompt = shotForPrompt,
+                            characters = characters,
+                            scene = scene,
+                            firstFrame = firstFrame,
+                            referenceImageUrls = referenceImageUrls,
+                            config = fallbackConfig,
+                            forceNewSubmit = true,
+                            submissionAction = "FAILOVER_SUBMIT"
+                        )
+                        Result.success(fallbackDone)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (fallbackError: Exception) {
+                        val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
+                        val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
+                        val fbMsg = fallbackError.message ?: "备用引擎视频生成异常"
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val failed = latestShot.copy(
+                            status = ShotStatus.FAILED,
+                            progressPercent = 0,
+                            errorMessage = fbMsg,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        dao.upsertShot(failed.toEntity())
+                        logEvent(fallbackConfig.providerType.displayName, shotId, "ERROR", fbHttpCode, false, fbMsg, fbRaw)
+                        Result.failure(fallbackError)
+                    }
+                }
+
+                if (primaryError is VideoQualityException) {
+                    logEvent(
+                        providerName = primaryConfig.providerType.displayName,
+                        shotId = shotId,
+                        action = "QUALITY_RETRY",
+                        httpCode = 0,
+                        success = true,
+                        message = "无可用备用引擎，同引擎重新生成一次：${primaryError.reportReason}"
+                    )
+                    return@withPermit try {
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val retryDone = executeWithConfig(
+                            project = project,
+                            shot = latestShot,
+                            shotForPrompt = shotForPrompt,
+                            characters = characters,
+                            scene = scene,
+                            firstFrame = firstFrame,
+                            referenceImageUrls = referenceImageUrls,
+                            config = primaryConfig,
+                            forceNewSubmit = true,
+                            submissionAction = "QUALITY_RETRY_SUBMIT"
+                        )
+                        Result.success(retryDone)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (retryError: Exception) {
+                        val retryHttpCode = (retryError as? AdapterException)?.httpCode ?: 0
+                        val retryRaw = (retryError as? AdapterException)?.rawBody.orEmpty()
+                        val retryMsg = retryError.message ?: "同引擎质检重试失败"
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                        val failed = latestShot.copy(
+                            status = ShotStatus.FAILED,
+                            progressPercent = 0,
+                            errorMessage = retryMsg,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        dao.upsertShot(failed.toEntity())
+                        logEvent(primaryConfig.providerType.displayName, shotId, "ERROR", retryHttpCode, false, retryMsg, retryRaw)
+                        Result.failure(retryError)
+                    }
+                }
+
+                val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+                val failed = latestShot.copy(
+                    status = ShotStatus.FAILED,
+                    progressPercent = 0,
+                    errorMessage = msg,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertShot(failed.toEntity())
+                Result.failure(primaryError)
             }
         }
     }
@@ -299,7 +357,8 @@ class VideoGenerationCoordinator(
         firstFrame: String,
         referenceImageUrls: List<String>,
         config: VideoModelConfig,
-        forceNewSubmit: Boolean
+        forceNewSubmit: Boolean,
+        submissionAction: String = "SUBMIT"
     ): StoryboardShot {
         val shotId = shot.id
         val adapter = adapterRegistry.get(config.providerType)
@@ -364,7 +423,30 @@ class VideoGenerationCoordinator(
                 val sub = executeWithRateLimitRetry(
                     providerName = config.providerType.displayName,
                     shotId = shotId,
-                    action = "SUBMIT"
+                    action = "SUBMIT",
+                    onAttemptSuccess = { attempt, acceptedSubmission ->
+                        recordActualCost(
+                            shot = shot,
+                            config = config,
+                            action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
+                            attempt = attempt,
+                            outcome = "SUCCEEDED",
+                            httpCode = 200,
+                            taskId = acceptedSubmission.taskId
+                        )
+                    },
+                    onAttemptFailure = { attempt, error ->
+                        val rateLimited = isRateLimitOrTransientOverload(error)
+                        recordActualCost(
+                            shot = shot,
+                            config = config,
+                            action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
+                            attempt = attempt,
+                            outcome = if (rateLimited) "RATE_LIMITED" else "FAILED",
+                            httpCode = (error as? AdapterException)?.httpCode ?: 0,
+                            errorMessage = error.message.orEmpty()
+                        )
+                    }
                 ) {
                     adapter.submitTask(config, request)
                 }
@@ -462,6 +544,25 @@ class VideoGenerationCoordinator(
                 downloadMp4ToLocal(finalVideoUrl, shot.id)
             }
 
+            val qualityReport = withContext(Dispatchers.IO) {
+                VideoQualityInspector.inspect(
+                    videoFile = localFile,
+                    minBytes = if (config.providerType == VideoProviderType.LOCAL_DEMO) 1L else 16L
+                )
+            }
+            logEvent(
+                providerName = config.providerType.displayName,
+                shotId = shotId,
+                action = "QUALITY_CHECK",
+                httpCode = 200,
+                success = qualityReport.passed,
+                message = qualityReport.reason
+            )
+            if (!qualityReport.passed) {
+                runCatching { if (localFile.exists()) localFile.delete() }
+                throw VideoQualityException(qualityReport.reason)
+            }
+
             val done = current.copy(
                 status = ShotStatus.COMPLETED,
                 progressPercent = 100,
@@ -495,7 +596,7 @@ class VideoGenerationCoordinator(
                 action = "COMPLETE",
                 httpCode = 200,
                 success = true,
-                message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB)"
+                message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB) · 实际计费估算 ¥${formatShotCostCny(config.providerType, shot.durationSeconds)}"
             )
             return done
         } catch (e: CancellationException) {
@@ -605,6 +706,69 @@ class VideoGenerationCoordinator(
         )
     }
 
+    private fun formatShotCostCny(provider: VideoProviderType, durationSeconds: Int): String {
+        return String.format(
+            java.util.Locale.US,
+            "%.2f",
+            shotCostCny(provider, durationSeconds)
+        )
+    }
+
+    private fun shotCostCny(provider: VideoProviderType, durationSeconds: Int): Double {
+        val pricePerSecond = when (provider) {
+            VideoProviderType.LOCAL_DEMO -> 0.0
+            VideoProviderType.WANX -> 0.24
+            VideoProviderType.CUSTOM_REST -> 0.30
+            VideoProviderType.SEEDANCE -> 0.36
+            VideoProviderType.HAILUO -> 0.40
+            VideoProviderType.KLING -> 0.48
+            VideoProviderType.RUNWAY -> 0.56
+        }
+        return pricePerSecond * durationSeconds.coerceAtLeast(1)
+    }
+
+    private suspend fun recordActualCost(
+        shot: StoryboardShot,
+        config: VideoModelConfig,
+        action: String,
+        attempt: Int,
+        outcome: String,
+        httpCode: Int = 0,
+        taskId: String = "",
+        errorMessage: String = ""
+    ) {
+        val succeeded = outcome == "SUCCEEDED"
+        val entry = ActualCostLedgerEntry(
+            id = UUID.randomUUID().toString(),
+            timestamp = System.currentTimeMillis(),
+            shotId = shot.id,
+            providerId = config.providerType.id,
+            providerName = config.providerType.displayName,
+            modelName = config.modelName,
+            action = action,
+            durationSeconds = shot.durationSeconds.coerceAtLeast(1),
+            amountCny = if (succeeded) shotCostCny(config.providerType, shot.durationSeconds) else 0.0,
+            attempt = attempt,
+            outcome = outcome,
+            httpCode = httpCode,
+            taskId = taskId,
+            errorMessage = errorMessage.take(240),
+            costBasis = if (succeeded) "provider_rate_estimate" else "rejected_before_task_acceptance"
+        )
+        try {
+            costLedgerMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    costLedgerFile.parentFile?.mkdirs()
+                    costLedgerFile.appendText(costLedgerJson.encodeToString(entry) + "\n")
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // 账本写入失败不阻断已接受的云端任务；COMPLETE 日志仍保留费率估算。
+        }
+    }
+
     internal fun isRateLimitOrTransientOverload(error: Throwable): Boolean {
         if (error is AdapterException && (error.httpCode == 429 || error.httpCode == 503)) {
             return true
@@ -622,27 +786,33 @@ class VideoGenerationCoordinator(
         action: String,
         maxRetries: Int = RATE_LIMIT_MAX_RETRIES,
         initialDelayMs: Long = RATE_LIMIT_INITIAL_DELAY_MS,
+        onAttemptSuccess: suspend (attempt: Int, value: T) -> Unit = { _, _ -> },
+        onAttemptFailure: suspend (attempt: Int, error: Exception) -> Unit = { _, _ -> },
         block: suspend () -> T
     ): T {
-        var attempt = 0
+        var retryCount = 0
         var backoffMs = initialDelayMs
         while (true) {
+            val attempt = retryCount + 1
             try {
-                return block()
+                val value = block()
+                onAttemptSuccess(attempt, value)
+                return value
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
-                if (attempt >= maxRetries || !isRateLimitOrTransientOverload(err)) {
+                onAttemptFailure(attempt, err)
+                if (retryCount >= maxRetries || !isRateLimitOrTransientOverload(err)) {
                     throw err
                 }
-                attempt++
+                retryCount++
                 logEvent(
                     providerName = providerName,
                     shotId = shotId,
                     action = "RETRY_$action",
                     httpCode = (err as? AdapterException)?.httpCode ?: 429,
                     success = false,
-                    message = "触发限流/过载退避重试(第${attempt}/${maxRetries}次，等待${backoffMs}ms): ${err.message?.take(120).orEmpty()}"
+                    message = "触发限流/过载退避重试(第${retryCount}/${maxRetries}次，等待${backoffMs}ms): ${err.message?.take(120).orEmpty()}"
                 )
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(RATE_LIMIT_MAX_DELAY_MS)

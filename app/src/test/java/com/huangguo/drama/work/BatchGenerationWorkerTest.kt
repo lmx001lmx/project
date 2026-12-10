@@ -40,6 +40,7 @@ import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -271,6 +272,16 @@ class BatchGenerationWorkerTest {
         } catch (_: CancellationException) {
             // expected
         }
+    }
+
+    @Test
+    fun `battery policy retries below twenty percent unless charging and tolerates unknown telemetry`() {
+        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(level = 19, scale = 100, charging = false))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 20, scale = 100, charging = false))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 5, scale = 100, charging = true))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = -1, scale = 100, charging = false))
+        assertTrue(BatchGenerationWorker.isBatteryLevelSafe(level = 50, scale = 0, charging = false))
+        assertFalse(BatchGenerationWorker.isBatteryLevelSafe(level = 1, scale = 10, charging = false))
     }
 
     @Test

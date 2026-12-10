@@ -1,3 +1,5 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.huangguo.drama.ui.workbench
 
 import android.net.Uri
@@ -31,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,11 +55,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.ui.PlayerView
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.ui.components.HuangguoIcons
@@ -180,6 +192,493 @@ fun InlineCinemaPreviewPlayer(
     }
 }
 
+/**
+ * 直接串联已出片分镜的无渲染整集预演。
+ * 每段视频按时间轴裁剪，并在存在配音时合并对应 WAV/MP4 音频源。
+ */
+@Composable
+fun InlineCinemaPreviewPlaylist(
+    clips: List<PreviewClip>,
+    aspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+    title: String = "未渲染整集预演",
+    bgmPath: String = "",
+    bgmVolume: Float = 0f,
+    modifier: Modifier = Modifier
+) {
+    val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
+    if (validClips.isEmpty()) {
+        InlineCinemaPreviewPlayer(
+            videoPath = "",
+            aspectRatio = aspectRatio,
+            title = title,
+            modifier = modifier
+        )
+        return
+    }
+
+    val resolvedRatio = remember(aspectRatio) { VideoAspectRatio.fromRatio(aspectRatio) }
+    val previewAspectRatio = remember(resolvedRatio) {
+        resolvedRatio.width.toFloat() / resolvedRatio.height.toFloat().coerceAtLeast(1f)
+    }
+    val viewportModifier = if (resolvedRatio.isLandscape) {
+        Modifier.fillMaxWidth().aspectRatio(previewAspectRatio)
+    } else {
+        Modifier.heightIn(max = PORTRAIT_PREVIEW_MAX_HEIGHT).aspectRatio(previewAspectRatio)
+    }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isPlaying by remember(validClips) { mutableStateOf(false) }
+    var playerFallback by remember(validClips) { mutableStateOf(false) }
+    var currentPositionMs by remember(validClips) { mutableLongStateOf(0L) }
+    var durationMs by remember(validClips) { mutableLongStateOf(0L) }
+    var currentClipIndex by remember(validClips) { mutableIntStateOf(0) }
+    var playbackSpeed by remember(validClips) { mutableFloatStateOf(1.0f) }
+
+    val player = remember(validClips) {
+        runCatching {
+            val factory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+            val sources = validClips.map { clip ->
+                val videoSource = factory.createMediaSource(buildPreviewVideoItem(clip))
+                val audioSource = buildPreviewAudioSource(factory, clip)
+                if (audioSource != null) {
+                    MergingMediaSource(true, videoSource, audioSource)
+                } else {
+                    videoSource
+                }
+            }
+            ExoPlayer.Builder(context).build().apply {
+                setMediaSources(sources)
+                repeatMode = Player.REPEAT_MODE_ALL
+                prepare()
+                playWhenReady = false
+            }
+        }.getOrNull()
+    }
+
+    val trimmedBgmPath = bgmPath.trim()
+    val bgmFile = remember(trimmedBgmPath) {
+        trimmedBgmPath.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    }
+    val bgmPlayer = remember(validClips, trimmedBgmPath) {
+        val file = bgmFile ?: return@remember null
+        runCatching {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = resolvePreviewBgmGain(bgmVolume, hasVoice = false)
+                prepare()
+                playWhenReady = false
+            }
+        }.getOrNull()
+    }
+
+    DisposableEffect(validClips, player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                currentClipIndex = runCatching {
+                    player?.currentMediaItemIndex?.coerceIn(0, validClips.lastIndex) ?: 0
+                }.getOrDefault(0)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    durationMs = runCatching {
+                        player?.duration?.coerceAtLeast(0L) ?: 0L
+                    }.getOrDefault(0L)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playerFallback = true
+            }
+        }
+        runCatching { player?.addListener(listener) }
+        onDispose {
+            runCatching {
+                player?.removeListener(listener)
+                player?.stop()
+                player?.clearMediaItems()
+                player?.release()
+            }
+        }
+    }
+
+    DisposableEffect(bgmPlayer) {
+        onDispose {
+            runCatching {
+                bgmPlayer?.stop()
+                bgmPlayer?.clearMediaItems()
+                bgmPlayer?.release()
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, player, bgmPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching {
+                    player?.pause()
+                    bgmPlayer?.pause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(player, bgmPlayer, isPlaying, playerFallback) {
+        if (isPlaying && player != null && !playerFallback) {
+            runCatching { bgmPlayer?.play() }
+        } else {
+            runCatching { bgmPlayer?.pause() }
+        }
+    }
+
+    LaunchedEffect(validClips, player, playerFallback) {
+        if (player == null || playerFallback) return@LaunchedEffect
+        while (true) {
+            runCatching {
+                currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+                durationMs = player.duration.coerceAtLeast(0L)
+                currentClipIndex = player.currentMediaItemIndex.coerceIn(0, validClips.lastIndex)
+            }
+            delay(250L)
+        }
+    }
+
+    val currentClip = validClips[currentClipIndex]
+    val currentVoiceTiming = remember(validClips, currentClipIndex) {
+        resolvePreviewAudioTiming(currentClip)
+    }
+    LaunchedEffect(bgmPlayer, bgmVolume, currentVoiceTiming, playerFallback) {
+        val targetGain = resolvePreviewBgmGain(bgmVolume, currentVoiceTiming.hasVoiceAudio)
+        runCatching {
+            if (bgmPlayer != null && abs(bgmPlayer.volume - targetGain) > 0.001f) {
+                bgmPlayer.volume = targetGain
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                color = HuangguoColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "镜头 ${currentClipIndex + 1}/${validClips.size}",
+                color = HuangguoColors.MangoGold,
+                fontSize = 11.sp
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = viewportModifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (playerFallback) HuangguoColors.InsetSurface else Color(0xFF0F172A)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (player == null || playerFallback) {
+                    Text(
+                        text = "播放器暂不可用，仍可继续合成导出",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            runCatching {
+                                PlayerView(ctx).apply {
+                                    this.player = player
+                                    useController = false
+                                }
+                            }.getOrElse {
+                                playerFallback = true
+                                View(ctx)
+                            }
+                        },
+                        update = { view ->
+                            if (view is PlayerView && view.player !== player) view.player = player
+                        },
+                        onRelease = { view ->
+                            if (view is PlayerView) view.player = null
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    PreviewSubtitleOverlay(clip = validClips[currentClipIndex])
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = buildPreviewMetaLabel(currentClip),
+            color = HuangguoColors.TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (bgmFile != null && bgmPlayer != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "BGM ${formatPreviewBgmPercent(bgmVolume)} · ${if (currentVoiceTiming.hasVoiceAudio) "人声闪避中" else "常规循环"}",
+                color = HuangguoColors.TextMuted,
+                fontSize = 10.5.sp,
+                maxLines = 1
+            )
+        }
+        Slider(
+            value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+            onValueChange = { fraction ->
+                val target = (durationMs * fraction).roundToLong()
+                runCatching { player?.seekTo(target) }
+                seekLoopingPlayer(bgmPlayer, target)
+            },
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = HuangguoColors.MangoGold,
+                activeTrackColor = HuangguoColors.MangoGold,
+                inactiveTrackColor = HuangguoColors.BorderSubtle
+            ),
+            modifier = Modifier.fillMaxWidth().height(26.dp)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MinimalControlChip(
+                label = if (isPlaying) "暂停" else "播放",
+                icon = if (isPlaying) HuangguoIcons.Pause else HuangguoIcons.PlayCircle,
+                isActive = isPlaying,
+                onClick = {
+                    if (isPlaying) player?.pause() else player?.play()
+                }
+            )
+            MinimalControlChip(
+                label = "重播",
+                icon = null,
+                isActive = false,
+                onClick = {
+                    runCatching { player?.seekTo(0L) }
+                    seekLoopingPlayer(bgmPlayer, 0L)
+                    player?.play()
+                }
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            PLAYBACK_SPEED_OPTIONS.forEach { (speed, label) ->
+                MinimalControlChip(
+                    label = label,
+                    icon = null,
+                    isActive = abs(playbackSpeed - speed) < 0.01f,
+                    onClick = {
+                        playbackSpeed = speed
+                        runCatching {
+                            player?.setPlaybackParameters(PlaybackParameters(speed))
+                            bgmPlayer?.setPlaybackParameters(PlaybackParameters(speed))
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+internal data class PreviewAudioTiming(
+    val hasVoiceAudio: Boolean,
+    val leadingSilenceMs: Long,
+    val trailingSilenceMs: Long,
+    val audioStartMs: Long,
+    val audioEndMs: Long
+)
+
+internal fun resolvePreviewClipDurationMs(clip: PreviewClip): Long {
+    return when {
+        clip.trimEndMs > clip.trimStartMs -> clip.trimEndMs - clip.trimStartMs
+        clip.durationMs > clip.trimStartMs -> clip.durationMs - clip.trimStartMs
+        clip.audioDurationMs > 0L -> clip.audioDurationMs
+        else -> 0L
+    }.coerceAtLeast(0L)
+}
+
+internal fun resolvePreviewAudioTiming(clip: PreviewClip): PreviewAudioTiming {
+    val clipDurationMs = resolvePreviewClipDurationMs(clip)
+    val offsetMs = clip.audioOffsetMs
+    val leadingSilenceMs = offsetMs.coerceAtLeast(0L).let { offset ->
+        if (clipDurationMs > 0L) offset.coerceAtMost(clipDurationMs) else offset
+    }
+    val audioStartMs = (-offsetMs).coerceAtLeast(0L)
+    val availableVoiceMs = if (clip.audioDurationMs > 0L) {
+        (clip.audioDurationMs - audioStartMs).coerceAtLeast(0L)
+    } else {
+        Long.MAX_VALUE
+    }
+    val desiredVoiceMs = if (clipDurationMs > 0L) {
+        (clipDurationMs - leadingSilenceMs).coerceAtLeast(0L)
+    } else {
+        if (availableVoiceMs == Long.MAX_VALUE) 0L else availableVoiceMs
+    }
+    val hasVoiceAudio = clip.hasPlayableAudio() &&
+        availableVoiceMs > 0L &&
+        (clipDurationMs <= 0L || desiredVoiceMs > 0L)
+    val audioEndMs = if (hasVoiceAudio) {
+        val naturalEndMs = audioStartMs + desiredVoiceMs
+        if (clip.audioDurationMs > 0L) {
+            naturalEndMs.coerceAtMost(clip.audioDurationMs)
+        } else {
+            naturalEndMs
+        }
+    } else {
+        0L
+    }
+    val trailingSilenceMs = if (clipDurationMs > 0L) {
+        val voiceMs = if (hasVoiceAudio) audioEndMs - audioStartMs else 0L
+        (clipDurationMs - leadingSilenceMs - voiceMs).coerceAtLeast(0L)
+    } else {
+        0L
+    }
+    return PreviewAudioTiming(
+        hasVoiceAudio = hasVoiceAudio,
+        leadingSilenceMs = leadingSilenceMs,
+        trailingSilenceMs = trailingSilenceMs,
+        audioStartMs = audioStartMs,
+        audioEndMs = audioEndMs
+    )
+}
+
+internal fun resolvePreviewBgmGain(baseVolume: Float, hasVoice: Boolean): Float {
+    val base = baseVolume.coerceIn(0f, 1f)
+    if (base <= 0f) return 0f
+    return if (hasVoice) {
+        (base * 0.45f).coerceIn(0.03f, 0.5f)
+    } else {
+        base
+    }
+}
+
+internal fun formatPreviewBgmPercent(volume: Float): String {
+    return String.format(Locale.US, "%.0f%%", volume.coerceIn(0f, 1f) * 100f)
+}
+
+private fun buildPreviewVideoItem(clip: PreviewClip): MediaItem {
+    val builder = MediaItem.Builder().setUri(Uri.fromFile(clip.videoFile!!))
+    if (clip.trimStartMs > 0L || clip.trimEndMs > 0L) {
+        builder.setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(clip.trimStartMs.coerceAtLeast(0L))
+                .apply {
+                    if (clip.trimEndMs > clip.trimStartMs) setEndPositionMs(clip.trimEndMs)
+                }
+                .build()
+        )
+    }
+    return builder.build()
+}
+
+private fun buildPreviewAudioItem(clip: PreviewClip, timing: PreviewAudioTiming): MediaItem {
+    val builder = MediaItem.Builder().setUri(Uri.fromFile(clip.audioFile!!))
+    if (timing.audioStartMs > 0L || timing.audioEndMs > timing.audioStartMs) {
+        builder.setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(timing.audioStartMs)
+                .apply { if (timing.audioEndMs > timing.audioStartMs) setEndPositionMs(timing.audioEndMs) }
+                .build()
+        )
+    }
+    return builder.build()
+}
+
+private fun buildPreviewAudioSource(
+    factory: ProgressiveMediaSource.Factory,
+    clip: PreviewClip
+): MediaSource? {
+    val timing = resolvePreviewAudioTiming(clip)
+    val audioSource = if (timing.hasVoiceAudio) {
+        factory.createMediaSource(buildPreviewAudioItem(clip, timing))
+    } else {
+        null
+    }
+    if (timing.leadingSilenceMs <= 0L && timing.trailingSilenceMs <= 0L) {
+        return audioSource
+    }
+
+    val sequence = mutableListOf<MediaSource>()
+    if (timing.leadingSilenceMs > 0L) {
+        sequence += SilenceMediaSource(timing.leadingSilenceMs * 1000L)
+    }
+    audioSource?.let(sequence::add)
+    if (timing.trailingSilenceMs > 0L) {
+        sequence += SilenceMediaSource(timing.trailingSilenceMs * 1000L)
+    }
+    return when (sequence.size) {
+        0 -> null
+        1 -> sequence.single()
+        else -> ConcatenatingMediaSource(*sequence.toTypedArray())
+    }
+}
+
+private fun seekLoopingPlayer(player: Player?, playlistPositionMs: Long) {
+    val durationMs = runCatching { player?.duration ?: 0L }.getOrDefault(0L)
+    val targetMs = if (durationMs > 0L) playlistPositionMs.mod(durationMs) else playlistPositionMs
+    runCatching { player?.seekTo(targetMs.coerceAtLeast(0L)) }
+}
+
+@Composable
+private fun PreviewSubtitleOverlay(clip: PreviewClip) {
+    val subtitle = listOf(clip.speakerName.trim(), clip.dialogue.trim(), clip.narration.trim())
+        .filter { it.isNotBlank() }
+        .joinToString("：")
+    if (subtitle.isBlank()) return
+    Box(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 16.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Text(
+            text = subtitle,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0x99000000))
+                .padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+    }
+}
+
+private fun buildPreviewMetaLabel(clip: PreviewClip): String {
+    val cue = clip.transitionLabel.trim().ifBlank { "切" }
+    return "镜${clip.shotNumber} · $cue · ${formatPlayerTimeMmSs(clip.trimStartMs)} 起 · 时间轴改动即时生效"
+}
+
 @Composable
 private fun PlaceholderPreviewStage(
     resolvedRatio: VideoAspectRatio,
@@ -249,6 +748,7 @@ private fun ActiveCinemaPreviewStage(
     viewportModifier: Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isPlaying by remember(videoPath) { mutableStateOf(false) }
     var isMuted by remember(videoPath) { mutableStateOf(false) }
     var playerFallback by remember(videoPath) { mutableStateOf(false) }
@@ -298,6 +798,18 @@ private fun ActiveCinemaPreviewStage(
                 exoPlayer?.clearMediaItems()
                 exoPlayer?.release()
             }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching { exoPlayer?.pause() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

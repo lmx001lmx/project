@@ -212,6 +212,7 @@ class DramaRepository(
     private val glossaryMutex = Mutex()
     private val lastActiveEpisodesFile: File = File(exportsDir.parentFile ?: exportsDir, "last_active_episodes.json")
     private val lastActiveEpisodesLock = Any()
+    private val episodeBgmDir: File = File(exportsDir.parentFile ?: exportsDir, "episode_bgm")
     private val repoJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -736,6 +737,33 @@ class DramaRepository(
         val updated = ep.copy(subtitleStyleId = preset.id)
         dao.upsertEpisode(updated.toEntity())
         return updated
+    }
+
+    suspend fun updateEpisodeBgmPath(episodeId: String, bgmPath: String): Episode? {
+        if (episodeId.isBlank()) return null
+        val episode = dao.getEpisode(episodeId)?.toDomain() ?: return null
+        withContext(Dispatchers.IO) {
+            if (!episodeBgmDir.exists()) episodeBgmDir.mkdirs()
+            val safeId = episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            File(episodeBgmDir, "$safeId.path").writeText(bgmPath.trim())
+        }
+        return episode
+    }
+
+    suspend fun getEpisodeBgmPath(episodeId: String): String = withContext(Dispatchers.IO) {
+        if (episodeId.isBlank()) return@withContext ""
+        try {
+            val safeId = episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val path = File(episodeBgmDir, "$safeId.path").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+            path.takeIf { candidate ->
+                val file = File(candidate)
+                file.isFile && file.length() > 0L
+            }.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     suspend fun updateEpisodeNovelSource(

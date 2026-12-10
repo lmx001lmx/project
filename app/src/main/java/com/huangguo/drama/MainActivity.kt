@@ -783,6 +783,10 @@ fun HuangguoRootApp(
                         onUpdateEpisodeSubtitleStyle = { epId, styleId ->
                             repository.updateEpisodeSubtitleStyle(epId, styleId)
                         },
+                        onUpdateEpisodeBgmPath = { epId, bgmPath ->
+                            repository.updateEpisodeBgmPath(epId, bgmPath)
+                        },
+                        onLoadEpisodeBgmPath = { epId -> repository.getEpisodeBgmPath(epId) },
                         onGenerateNextEpisode = { projId ->
                             repository.generateNextEpisode(projId)
                         },

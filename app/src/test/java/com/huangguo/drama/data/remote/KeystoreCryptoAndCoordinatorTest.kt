@@ -7,6 +7,7 @@ import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
@@ -15,13 +16,17 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoTaskStatusResult
+import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -192,6 +197,108 @@ class KeystoreCryptoAndCoordinatorTest {
         val persisted = dao.getShot("sh_empty")!!
         assertEquals(ShotStatus.FAILED.name, persisted.statusName)
         assertTrue(persisted.errorMessage.contains("未返回视频下载地址"))
+    }
+
+    @Test
+    fun `coordinator records rate limited attempts and retries rejected quality once on same engine`() = runTest {
+        val dao = db.dramaDao()
+        val configStore = SecureConfigStore(context)
+        val rootDir = File(context.cacheDir, "quality_retry_${System.nanoTime()}").apply { mkdirs() }
+        val shotsDir = File(rootDir, "shots").apply { mkdirs() }
+        val rejectedVideo = File(rootDir, "rejected.mp4").apply { writeBytes(byteArrayOf(0x01)) }
+        val acceptedVideo = File(rootDir, "accepted.mp4").apply { writeBytes(ByteArray(32) { 0x2A }) }
+        configStore.saveProviderConfig(
+            VideoModelConfig(
+                providerType = VideoProviderType.SEEDANCE,
+                apiKey = "test_api_key",
+                pollIntervalMs = 10L,
+                maxPollAttempts = 1
+            )
+        )
+
+        var submitCount = 0
+        val adapter = object : VideoModelAdapter {
+            override val providerType: VideoProviderType = VideoProviderType.SEEDANCE
+
+            override suspend fun submitTask(
+                config: VideoModelConfig,
+                request: VideoGenerationRequest
+            ): VideoTaskSubmission {
+                submitCount++
+                return when (submitCount) {
+                    1 -> throw AdapterException(429, "rate limited")
+                    2 -> VideoTaskSubmission(
+                        taskId = "quality_bad",
+                        immediateVideoUrl = rejectedVideo.absolutePath
+                    )
+                    else -> VideoTaskSubmission(
+                        taskId = "quality_good",
+                        immediateVideoUrl = acceptedVideo.absolutePath
+                    )
+                }
+            }
+
+            override suspend fun pollStatus(
+                config: VideoModelConfig,
+                submission: VideoTaskSubmission
+            ): VideoTaskStatusResult = error("Immediate video URLs must not be polled")
+
+            override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
+                ConnectionTestResult(true, 200, "OK", 1L)
+        }
+        val coordinator = VideoGenerationCoordinator(
+            dao = dao,
+            configStore = configStore,
+            adapterRegistry = VideoModelAdapterRegistry(listOf(adapter)),
+            httpClient = OkHttpClient(),
+            shotsDir = shotsDir
+        )
+        val project = DramaProject(
+            id = "p_quality_retry",
+            title = "质检重试",
+            genre = DramaGenre.AI_COMIC,
+            logline = "自动恢复坏片",
+            defaultProviderId = VideoProviderType.SEEDANCE.id
+        )
+        val episode = Episode("e_quality_retry", project.id, 1, "第1集", "质检")
+        val shot = StoryboardShot(
+            id = "sh_quality_retry",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "霓虹雨夜",
+            durationSeconds = 5,
+            providerId = VideoProviderType.SEEDANCE.id
+        )
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(episode.toEntity())
+        dao.upsertShot(shot.toEntity())
+
+        val result = coordinator.generateShot(shot.id)
+
+        assertTrue("Expected quality retry to succeed: ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(ShotStatus.COMPLETED, result.getOrThrow().status)
+        assertEquals(acceptedVideo.absolutePath, result.getOrThrow().localVideoPath)
+        assertEquals(3, submitCount)
+        assertTrue("Rejected download must be deleted", !rejectedVideo.exists())
+
+        val ledgerFile = File(rootDir, "actual_cost_ledger.jsonl")
+        assertTrue(ledgerFile.isFile)
+        val entries = ledgerFile.readLines()
+            .filter { it.isNotBlank() }
+            .map { Json.decodeFromString<ActualCostLedgerEntry>(it) }
+        assertEquals(3, entries.size)
+        assertEquals(
+            listOf("SUBMIT", "SUBMIT_RETRY", "QUALITY_RETRY_SUBMIT"),
+            entries.map { it.action }
+        )
+        assertEquals(listOf(1, 2, 1), entries.map { it.attempt })
+        assertEquals("RATE_LIMITED", entries[0].outcome)
+        assertEquals(429, entries[0].httpCode)
+        assertEquals(0.0, entries[0].amountCny, 0.0001)
+        assertTrue(entries.drop(1).all { it.outcome == "SUCCEEDED" })
+        assertTrue(entries.drop(1).all { it.amountCny > 0.0 })
+        rootDir.deleteRecursively()
     }
 
     @Test

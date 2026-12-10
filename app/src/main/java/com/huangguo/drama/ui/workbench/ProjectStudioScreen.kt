@@ -91,16 +91,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ProjectBackupSummary
@@ -188,6 +180,8 @@ fun ProjectStudioScreen(
     onExportJianyingZip: suspend (episodeId: String, bgmFile: File?) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置剪映草稿打包")) },
     onUpdateShotTimeline: suspend (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
     onUpdateEpisodeSubtitleStyle: suspend (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
+    onUpdateEpisodeBgmPath: suspend (episodeId: String, bgmPath: String) -> Unit = { _, _ -> },
+    onLoadEpisodeBgmPath: suspend (episodeId: String) -> String = { "" },
     onGenerateNextEpisode: suspend (projectId: String) -> Result<Episode> = { Result.failure(UnsupportedOperationException("未配置连续剧续写")) },
     onInspectExportedEpisode: suspend (episodeId: String) -> Result<EpisodeQaReport> = { Result.failure(UnsupportedOperationException("未配置成片质检")) },
     onApplyLiveActionPreset: suspend (projectId: String) -> Unit = {},
@@ -281,7 +275,9 @@ fun ProjectStudioScreen(
         }
     }
 
-    var previewClipFiles by remember { mutableStateOf<List<String>?>(null) }
+    var previewClips by remember { mutableStateOf<List<PreviewClip>?>(null) }
+    var previewBgmPath by remember { mutableStateOf("") }
+    var previewBgmVolume by remember { mutableFloatStateOf(0f) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isGeneratingScript by remember { mutableStateOf(false) }
     var isImportingNovel by remember { mutableStateOf(false) }
@@ -1826,13 +1822,24 @@ fun ProjectStudioScreen(
                     }
                 },
                 onStatusMessage = { msg -> statusBanner = msg },
-                onPreviewShot = { path -> previewClipFiles = listOf(path) },
+                onPreviewShot = { path ->
+                    previewClips = listOf(
+                        PreviewClip(
+                            shotId = "single_preview",
+                            shotNumber = 1,
+                            videoPath = path
+                        )
+                    )
+                    previewBgmPath = ""
+                    previewBgmVolume = 0f
+                },
                 onSpeakDialogue = onSpeakDialogue
             )
 
             3 -> AssembleAndPublishTab(
                 projectTitle = project.title,
                 projectAspectRatio = project.aspectRatio,
+                characters = characters,
                 episodes = episodes,
                 selectedEpisodeId = selectedEpisodeId,
                 isMergingLongFilm = isMergingLongFilm,
@@ -1996,7 +2003,11 @@ fun ProjectStudioScreen(
                 isExportingZip = isExportingZip,
                 isPublishing = isPublishing,
                 mergeProgress = mergeProgress,
-                onPreviewSequence = { paths -> previewClipFiles = paths },
+                onPreviewSequence = { clips, bgmPath, bgmVolume ->
+                    previewClips = clips
+                    previewBgmPath = bgmPath
+                    previewBgmVolume = bgmVolume
+                },
                 onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset ->
                     if (!isAssembling) {
                         scope.launch {
@@ -2177,6 +2188,8 @@ fun ProjectStudioScreen(
                         }
                     }
                 },
+                onUpdateEpisodeBgmPath = onUpdateEpisodeBgmPath,
+                onLoadEpisodeBgmPath = onLoadEpisodeBgmPath,
                 onExportJianyingZip = { epId, bgmFile ->
                     if (!isExportingZip) {
                         scope.launch {
@@ -2578,10 +2591,17 @@ fun ProjectStudioScreen(
         }
     }
 
-    previewClipFiles?.let { files ->
+    previewClips?.let { clips ->
         VideoSequencePreviewDialog(
-            videoPaths = files,
-            onDismiss = { previewClipFiles = null }
+            clips = clips,
+            aspectRatio = project.aspectRatio,
+            bgmPath = previewBgmPath,
+            bgmVolume = previewBgmVolume,
+            onDismiss = {
+                previewClips = null
+                previewBgmPath = ""
+                previewBgmVolume = 0f
+            }
         )
     }
 }
@@ -5775,6 +5795,7 @@ Row(
 private fun AssembleAndPublishTab(
     projectTitle: String = "",
     projectAspectRatio: String = VideoAspectRatio.LANDSCAPE_16_9.ratio,
+    characters: List<CharacterAsset> = emptyList(),
     episodes: List<Episode>,
     selectedEpisodeId: String,
     isMergingLongFilm: Boolean = false,
@@ -5799,7 +5820,7 @@ private fun AssembleAndPublishTab(
     isExportingZip: Boolean,
     isPublishing: Boolean,
     mergeProgress: Int,
-    onPreviewSequence: (List<String>) -> Unit,
+    onPreviewSequence: (clips: List<PreviewClip>, bgmPath: String, bgmVolume: Float) -> Unit,
     lastExportedSrtFile: File?,
     lastCoverPosterFile: File?,
     lastJianyingZipFile: File?,
@@ -5821,6 +5842,8 @@ private fun AssembleAndPublishTab(
     onPublish: (episodeId: String) -> Unit,
     onGenerateCoverPoster: (episodeId: String) -> Unit,
     onUpdateSubtitleStyle: (episodeId: String, subtitleStyleId: String) -> Unit = { _, _ -> },
+    onUpdateEpisodeBgmPath: suspend (episodeId: String, bgmPath: String) -> Unit = { _, _ -> },
+    onLoadEpisodeBgmPath: suspend (episodeId: String) -> String = { "" },
     onExportJianyingZip: (episodeId: String, bgmFile: File?) -> Unit,
     onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
     onReorderShots: (episodeId: String, fromIndex: Int, toIndex: Int) -> Unit = { _, _, _ -> },
@@ -5880,6 +5903,25 @@ private fun AssembleAndPublishTab(
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    LaunchedEffect(currentEp?.id) {
+        val episodeId = currentEp?.id
+        val path = if (episodeId.isNullOrBlank()) {
+            ""
+        } else {
+            try {
+                onLoadEpisodeBgmPath(episodeId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
+        }
+        selectedBgmFile = runCatching {
+            path.takeIf { it.isNotBlank() }
+                ?.let(::File)
+                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
     var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     var isGeneratingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -5888,7 +5930,13 @@ private fun AssembleAndPublishTab(
                 isCopyingBgm = true
                 try {
                     val copied = withContext(Dispatchers.IO) {
-                        val dest = File(context.cacheDir, "bgm_${System.currentTimeMillis()}.mp3")
+                        val bgmDir = File(context.filesDir, "episode_bgm")
+                        if (!bgmDir.exists()) bgmDir.mkdirs()
+                        val extension = context.contentResolver.getType(uri)
+                            ?.substringAfter('/')
+                            ?.takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) }
+                            ?: "audio"
+                        val dest = File(bgmDir, "bgm_${currentEp?.id}_${System.currentTimeMillis()}.$extension")
                         val ok = runCatching {
                             context.contentResolver.openInputStream(uri)?.use { input ->
                                 dest.outputStream().use { out -> input.copyTo(out) }
@@ -5904,6 +5952,10 @@ private fun AssembleAndPublishTab(
                     if (copied != null) {
                         selectedBgmFile = copied
                         selectedBgmPreset = null
+                        val episodeId = currentEp?.id
+                        if (!episodeId.isNullOrBlank()) {
+                            onUpdateEpisodeBgmPath(episodeId, copied.absolutePath)
+                        }
                     } else {
                         onStatusMessage("读取本地 BGM 失败")
                     }
@@ -6251,7 +6303,17 @@ private fun AssembleAndPublishTab(
                                 label = "预览成片 MP4",
                                 selected = true
                             ) {
-                                onPreviewSequence(listOf(exportedMp4File.absolutePath))
+                                onPreviewSequence(
+                                    listOf(
+                                        PreviewClip(
+                                            shotId = "exported_episode",
+                                            shotNumber = 0,
+                                            videoPath = exportedMp4File.absolutePath
+                                        )
+                                    ),
+                                    "",
+                                    0f
+                                )
                             }
                         }
                         ChipButton(
@@ -6575,6 +6637,15 @@ private fun AssembleAndPublishTab(
                                                     onSuccess = { file ->
                                                         selectedBgmFile = file
                                                         selectedBgmPreset = preset
+                                                        scope.launch {
+                                                            try {
+                                                                onUpdateEpisodeBgmPath(currentEp.id, file.absolutePath)
+                                                            } catch (e: CancellationException) {
+                                                                throw e
+                                                            } catch (e: Exception) {
+                                                                onStatusMessage("BGM 已选用，但保存章节选择失败：${e.message}")
+                                                            }
+                                                        }
                                                         onStatusMessage("已选用内置情绪 BGM：${preset.uiLabel()}（支持人声闪避）")
                                                     },
                                                     onFailure = { err ->
@@ -6669,7 +6740,27 @@ private fun AssembleAndPublishTab(
                             .clip(RoundedCornerShape(12.dp))
                             .background(HuangguoColors.SurfaceElevated)
                             .clickable(enabled = readyClips.isNotEmpty()) {
-                                onPreviewSequence(readyClips.map { it.localVideoPath })
+                                onPreviewSequence(
+                                    readyClips.map { shot ->
+                                        PreviewClip(
+                                            shotId = shot.id,
+                                            shotNumber = shot.shotIndex,
+                                            videoPath = shot.localVideoPath,
+                                            audioPath = shot.localAudioPath,
+                                            dialogue = shot.dialogue,
+                                            narration = shot.narration,
+                                            trimStartMs = shot.trimStartMs,
+                                            trimEndMs = shot.trimEndMs,
+                                            durationMs = shot.durationSeconds * 1000L,
+                                            audioDurationMs = shot.audioDurationMs,
+                                            audioOffsetMs = shot.audioOffsetMs,
+                                            transitionLabel = shot.transitionType.ifBlank { "切" },
+                                            speakerName = characters.firstOrNull { it.id in shot.characterIds }?.name.orEmpty()
+                                        )
+                                    },
+                                    selectedBgmFile?.absolutePath.orEmpty(),
+                                    bgmVolume
+                                )
                             }
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
@@ -6972,14 +7063,13 @@ private fun EditShotDialog(
 
 @Composable
 private fun VideoSequencePreviewDialog(
-    videoPaths: List<String>,
+    clips: List<PreviewClip>,
+    aspectRatio: String,
+    bgmPath: String,
+    bgmVolume: Float,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val validFiles = remember(videoPaths) {
-        videoPaths.map { File(it) }.filter { it.exists() && it.length() > 0L }
-    }
+    val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -6991,13 +7081,13 @@ private fun VideoSequencePreviewDialog(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "分镜预演 (${validFiles.size} 段连播)",
+                text = "分镜预演 (${validClips.size} 段连播)",
                 color = HuangguoColors.MangoGold,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(10.dp))
-            if (validFiles.isEmpty()) {
+            if (validClips.isEmpty()) {
                 Text(
                     text = "没有可播放的本地分镜视频文件",
                     color = HuangguoColors.TextSecondary,
@@ -7005,45 +7095,13 @@ private fun VideoSequencePreviewDialog(
                     modifier = Modifier.padding(vertical = 32.dp)
                 )
             } else {
-                val player = remember(validFiles) {
-                    ExoPlayer.Builder(context).build().apply {
-                        setMediaItems(validFiles.map { MediaItem.fromUri(Uri.fromFile(it)) })
-                        repeatMode = Player.REPEAT_MODE_ALL
-                        prepare()
-                        playWhenReady = true
-                    }
-                }
-                DisposableEffect(lifecycleOwner, player) {
-                    val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                            player.pause()
-                        }
-                    }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose {
-                        lifecycleOwner.lifecycle.removeObserver(observer)
-                        player.stop()
-                        player.clearMediaItems()
-                        player.release()
-                    }
-                }
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                        }
-                    },
-                    update = { view ->
-                        if (view.player !== player) view.player = player
-                    },
-                    onRelease = { view ->
-                        view.player = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(9f / 16f)
-                        .clip(RoundedCornerShape(12.dp))
+                InlineCinemaPreviewPlaylist(
+                    clips = validClips,
+                    aspectRatio = aspectRatio,
+                    title = "未渲染整集预演",
+                    bgmPath = bgmPath,
+                    bgmVolume = bgmVolume,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))

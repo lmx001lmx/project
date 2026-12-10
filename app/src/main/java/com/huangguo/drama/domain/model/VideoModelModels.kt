@@ -345,3 +345,22 @@ data class TaskLogEntry(
     val message: String,
     val rawSnippet: String = ""
 )
+
+@Serializable
+data class ActualCostLedgerEntry(
+    val id: String,
+    val timestamp: Long,
+    val shotId: String,
+    val providerId: String,
+    val providerName: String,
+    val modelName: String,
+    val action: String,
+    val durationSeconds: Int,
+    val amountCny: Double,
+    val attempt: Int = 1,
+    val outcome: String = "SUCCEEDED",
+    val httpCode: Int = 0,
+    val taskId: String = "",
+    val errorMessage: String = "",
+    val costBasis: String = "provider_rate_estimate"
+)

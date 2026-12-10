@@ -16,8 +16,11 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.InlineCinemaPreviewPlayer
+import com.huangguo.drama.ui.workbench.PreviewClip
 import com.huangguo.drama.ui.workbench.VisualTimelineCard
 import com.huangguo.drama.ui.workbench.formatPlayerTimeMmSs
+import com.huangguo.drama.ui.workbench.resolvePreviewAudioTiming
+import com.huangguo.drama.ui.workbench.resolvePreviewBgmGain
 import com.huangguo.drama.ui.workbench.formatTimelineDurationMmSs
 import com.huangguo.drama.ui.workbench.shotBlockWidth
 import kotlinx.coroutines.Dispatchers
@@ -359,6 +362,50 @@ class MultiChapterJianyingWatermarkAndPlayerTest {
         composeRule.onNodeWithText("1.5x").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("2.0x").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("1.0x").assertIsDisplayed().performClick()
+    }
+
+    @Test
+    fun previewAudioTimingHonorsTrimOffsetAndPadsShortVoiceWithSilence() {
+        val voice = tempFolder.newFile("preview_voice.wav").apply {
+            writeBytes(ByteArray(128) { 0x01 })
+        }
+        val baseClip = PreviewClip(
+            shotId = "shot_preview_timing",
+            shotNumber = 1,
+            videoPath = "video.mp4",
+            audioPath = voice.absolutePath,
+            trimStartMs = 1_000L,
+            trimEndMs = 6_000L,
+            durationMs = 8_000L,
+            audioDurationMs = 7_000L
+        )
+
+        val delayed = resolvePreviewAudioTiming(baseClip.copy(audioOffsetMs = 500L))
+        assertTrue(delayed.hasVoiceAudio)
+        assertEquals(500L, delayed.leadingSilenceMs)
+        assertEquals(0L, delayed.audioStartMs)
+        assertEquals(4_500L, delayed.audioEndMs)
+        assertEquals(0L, delayed.trailingSilenceMs)
+
+        val advanced = resolvePreviewAudioTiming(baseClip.copy(audioOffsetMs = -500L))
+        assertEquals(0L, advanced.leadingSilenceMs)
+        assertEquals(500L, advanced.audioStartMs)
+        assertEquals(5_500L, advanced.audioEndMs)
+
+        val shortVoice = resolvePreviewAudioTiming(
+            baseClip.copy(audioOffsetMs = 0L, audioDurationMs = 2_000L)
+        )
+        assertEquals(2_000L, shortVoice.audioEndMs)
+        assertEquals(3_000L, shortVoice.trailingSilenceMs)
+
+        val noVoiceAfterOffset = resolvePreviewAudioTiming(baseClip.copy(audioOffsetMs = 6_000L))
+        assertTrue(!noVoiceAfterOffset.hasVoiceAudio)
+        assertEquals(5_000L, noVoiceAfterOffset.leadingSilenceMs)
+        assertEquals(0L, noVoiceAfterOffset.trailingSilenceMs)
+
+        assertEquals(0.30f, resolvePreviewBgmGain(0.30f, hasVoice = false), 0.0001f)
+        assertEquals(0.135f, resolvePreviewBgmGain(0.30f, hasVoice = true), 0.0001f)
+        assertEquals(0f, resolvePreviewBgmGain(0f, hasVoice = true), 0.0001f)
     }
 
     @Test
