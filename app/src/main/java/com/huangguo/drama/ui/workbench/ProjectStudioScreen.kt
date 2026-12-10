@@ -4005,125 +4005,6 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
-        item(key = "audio_first_chapter_split_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(
-                        1.dp,
-                        if (showAudioFirstPanel) HuangguoColors.MangoGold.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle,
-                        RoundedCornerShape(16.dp)
-                    )
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showAudioFirstPanel = !showAudioFirstPanel },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "有声书自动切镜 (Audio-First)",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "选取音频或粘贴 SRT/LRC 字幕，自动按停顿与节奏切镜建章",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = if (showAudioFirstPanel) "收起" else "展开",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                if (showAudioFirstPanel) {
-                    OutlinedTextField(
-                        value = audioFirstTitle,
-                        onValueChange = { audioFirstTitle = it },
-                        label = { Text("章节标题（可选）") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ChipButton(
-                            label = if (isCopyingAudioFirst) "读取音频中..." else "选取本地音频",
-                            selected = audioFirstFile != null,
-                            enabled = !isCopyingAudioFirst && !isImportingAudioFirst
-                        ) {
-                            audioFirstPicker.launch("audio/*")
-                        }
-                        Text(
-                            text = if (audioFirstFileName.isNotBlank()) "已选：$audioFirstFileName" else "未选择音频（可仅粘贴字幕）",
-                            color = if (audioFirstFileName.isNotBlank()) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (audioFirstFile != null) {
-                            Text(
-                                text = "清除",
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.clickable {
-                                    audioFirstFile = null
-                                    audioFirstFileName = ""
-                                }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = audioFirstSubtitleText,
-                        onValueChange = { audioFirstSubtitleText = it },
-                        label = { Text("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）") },
-                        minLines = 3,
-                        maxLines = 6,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    MangoGradientButton(
-                        text = if (isImportingAudioFirst) "切镜建章中..." else "开始切镜建章",
-                        enabled = !isImportingAudioFirst && !isCopyingAudioFirst && (audioFirstFile != null || audioFirstSubtitleText.isNotBlank()),
-                        onClick = {
-                            scope.launch {
-                                val res = onImportAudioFirstChapter(
-                                    audioFirstTitle.trim(),
-                                    audioFirstFile,
-                                    audioFirstSubtitleText.ifBlank { null },
-                                    null
-                                )
-                                if (res.isSuccess) {
-                                    showAudioFirstPanel = false
-                                    audioFirstTitle = ""
-                                    audioFirstSubtitleText = ""
-                                    audioFirstFile = null
-                                    audioFirstFileName = ""
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
         if (currentEp != null) {
             item(key = "chapter_novel_source_card_${currentEp.id}") {
                 Column(
@@ -4478,114 +4359,6 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
-        item(key = "project_style_controls_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showStyleControlsCard = !showStyleControlsCard },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "风格情绪板 & 全局种子",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val seedLabel = styleControls.globalSeed?.toString() ?: "随机"
-                        val moodLabel = if (styleControls.moodboardUrl.isNotBlank() || styleControls.moodboardLocalPath.isNotBlank()) "已配置情绪板" else "未配置情绪板"
-                        Text(
-                            text = "$moodLabel · 全局 Seed：$seedLabel",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    ChipButton(
-                        label = if (showStyleControlsCard) "收起" else "展开",
-                        selected = showStyleControlsCard
-                    ) {
-                        showStyleControlsCard = !showStyleControlsCard
-                    }
-                }
-                if (showStyleControlsCard) {
-                    OutlinedTextField(
-                        value = moodboardUrlDraft,
-                        onValueChange = { moodboardUrlDraft = it },
-                        label = { Text("风格情绪板图片 URL (选填)") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = moodboardLocalPathDraft,
-                        onValueChange = { moodboardLocalPathDraft = it },
-                        label = { Text("风格情绪板本地路径 (选填)") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = globalSeedDraft,
-                        onValueChange = { globalSeedDraft = it },
-                        label = { Text("全局数字 Seed（留空表示随机）") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            enabled = !isSavingStyleControls,
-                            onClick = {
-                                moodboardUrlDraft = ""
-                                moodboardLocalPathDraft = ""
-                                globalSeedDraft = ""
-                            }
-                        ) {
-                            Text("清空", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        ChipButton(
-                            label = if (isSavingStyleControls) "保存中..." else "保存风格锚定",
-                            selected = true,
-                            enabled = !isSavingStyleControls
-                        ) {
-                            val trimmedSeed = globalSeedDraft.trim()
-                            val parsedSeed = if (trimmedSeed.isEmpty()) {
-                                null
-                            } else {
-                                trimmedSeed.toLongOrNull()
-                            }
-                            if (trimmedSeed.isNotEmpty() && parsedSeed == null) {
-                                onStatusMessage("全局 Seed 必须为纯数字，或留空表示随机")
-                            } else {
-                                onSaveStyleControls(
-                                    moodboardLocalPathDraft.trim(),
-                                    moodboardUrlDraft.trim(),
-                                    parsedSeed
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         item {
             Column(
                 modifier = Modifier
@@ -4749,6 +4522,233 @@ private fun ScriptAndAiSplitTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        item(key = "audio_first_chapter_split_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(
+                        1.dp,
+                        if (showAudioFirstPanel) HuangguoColors.MangoGold.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAudioFirstPanel = !showAudioFirstPanel },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "有声书自动切镜 (Audio-First)",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "选取音频或粘贴 SRT/LRC 字幕，自动按停顿与节奏切镜建章",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (showAudioFirstPanel) "收起" else "展开",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (showAudioFirstPanel) {
+                    OutlinedTextField(
+                        value = audioFirstTitle,
+                        onValueChange = { audioFirstTitle = it },
+                        label = { Text("章节标题（可选）") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChipButton(
+                            label = if (isCopyingAudioFirst) "读取音频中..." else "选取本地音频",
+                            selected = audioFirstFile != null,
+                            enabled = !isCopyingAudioFirst && !isImportingAudioFirst
+                        ) {
+                            audioFirstPicker.launch("audio/*")
+                        }
+                        Text(
+                            text = if (audioFirstFileName.isNotBlank()) "已选：$audioFirstFileName" else "未选择音频（可仅粘贴字幕）",
+                            color = if (audioFirstFileName.isNotBlank()) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (audioFirstFile != null) {
+                            Text(
+                                text = "清除",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.clickable {
+                                    audioFirstFile = null
+                                    audioFirstFileName = ""
+                                }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = audioFirstSubtitleText,
+                        onValueChange = { audioFirstSubtitleText = it },
+                        label = { Text("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）") },
+                        minLines = 3,
+                        maxLines = 6,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    MangoGradientButton(
+                        text = if (isImportingAudioFirst) "切镜建章中..." else "开始切镜建章",
+                        enabled = !isImportingAudioFirst && !isCopyingAudioFirst && (audioFirstFile != null || audioFirstSubtitleText.isNotBlank()),
+                        onClick = {
+                            scope.launch {
+                                val res = onImportAudioFirstChapter(
+                                    audioFirstTitle.trim(),
+                                    audioFirstFile,
+                                    audioFirstSubtitleText.ifBlank { null },
+                                    null
+                                )
+                                if (res.isSuccess) {
+                                    showAudioFirstPanel = false
+                                    audioFirstTitle = ""
+                                    audioFirstSubtitleText = ""
+                                    audioFirstFile = null
+                                    audioFirstFileName = ""
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        item(key = "project_style_controls_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showStyleControlsCard = !showStyleControlsCard },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "风格情绪板 & 全局种子",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val seedLabel = styleControls.globalSeed?.toString() ?: "随机"
+                        val moodLabel = if (styleControls.moodboardUrl.isNotBlank() || styleControls.moodboardLocalPath.isNotBlank()) "已配置情绪板" else "未配置情绪板"
+                        Text(
+                            text = "$moodLabel · 全局 Seed：$seedLabel",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ChipButton(
+                        label = if (showStyleControlsCard) "收起" else "展开",
+                        selected = showStyleControlsCard
+                    ) {
+                        showStyleControlsCard = !showStyleControlsCard
+                    }
+                }
+                if (showStyleControlsCard) {
+                    OutlinedTextField(
+                        value = moodboardUrlDraft,
+                        onValueChange = { moodboardUrlDraft = it },
+                        label = { Text("风格情绪板图片 URL (选填)") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = moodboardLocalPathDraft,
+                        onValueChange = { moodboardLocalPathDraft = it },
+                        label = { Text("风格情绪板本地路径 (选填)") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = globalSeedDraft,
+                        onValueChange = { globalSeedDraft = it },
+                        label = { Text("全局数字 Seed（留空表示随机）") },
+                        singleLine = true,
+                        colors = studioFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !isSavingStyleControls,
+                            onClick = {
+                                moodboardUrlDraft = ""
+                                moodboardLocalPathDraft = ""
+                                globalSeedDraft = ""
+                            }
+                        ) {
+                            Text("清空", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        ChipButton(
+                            label = if (isSavingStyleControls) "保存中..." else "保存风格锚定",
+                            selected = true,
+                            enabled = !isSavingStyleControls
+                        ) {
+                            val trimmedSeed = globalSeedDraft.trim()
+                            val parsedSeed = if (trimmedSeed.isEmpty()) {
+                                null
+                            } else {
+                                trimmedSeed.toLongOrNull()
+                            }
+                            if (trimmedSeed.isNotEmpty() && parsedSeed == null) {
+                                onStatusMessage("全局 Seed 必须为纯数字，或留空表示随机")
+                            } else {
+                                onSaveStyleControls(
+                                    moodboardLocalPathDraft.trim(),
+                                    moodboardUrlDraft.trim(),
+                                    parsedSeed
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

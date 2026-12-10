@@ -340,7 +340,7 @@ class AudioFirstAndArchiveV2IntegrationTest {
         assertEquals(listOf(1, 2, 3), srtShots.map { it.shotIndex })
         assertTrue(srtShots[0].narration.contains("深夜的城市霓虹"))
         assertTrue(srtShots[1].dialogue.contains("我等了你整整三年"))
-        assertTrue(srtShots.all { it.audioDurationMs >= 3000L })
+        assertTrue(srtShots.all { it.durationSeconds >= 3 })
 
         // 2. Import via real 16-bit PCM WAV silence detection
         val wavFile = File(testRootDir, "chapter2_audiobook.wav")

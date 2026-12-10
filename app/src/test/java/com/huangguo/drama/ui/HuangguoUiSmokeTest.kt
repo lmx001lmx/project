@@ -1606,7 +1606,7 @@ class HuangguoUiSmokeTest {
                             capturedSubtitleText = subtitleText
                             Result.success(
                                 Episode(
-                                    id = "ep_af_new",
+                                    id = ep.id,
                                     projectId = project.id,
                                     episodeNumber = 2,
                                     title = title.ifBlank { "第2集 有声书切镜章" },
