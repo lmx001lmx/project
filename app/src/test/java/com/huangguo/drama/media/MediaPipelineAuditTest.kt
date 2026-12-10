@@ -411,7 +411,7 @@ class MediaPipelineAuditTest {
         // Dialogue with quotes, backslashes, newlines, tabs must round-trip intact via JSON
         val textMaterials = contentJson["materials"]!!.jsonObject["texts"]!!.jsonArray
         assertEquals(3, textMaterials.size)
-        assertEquals(dialogueWithSpecialChars, textMaterials[0].jsonObject["content"]!!.jsonPrimitive.content)
+        assertEquals(dialogueWithSpecialChars, Json.parseToJsonElement(textMaterials[0].jsonObject["content"]!!.jsonPrimitive.content).jsonObject["text"]!!.jsonPrimitive.content)
 
         // All 3 video materials must have unique IDs even with pre-existing dup_id_3 + colliding dup/id
         val videoMaterials = contentJson["materials"]!!.jsonObject["videos"]!!.jsonArray

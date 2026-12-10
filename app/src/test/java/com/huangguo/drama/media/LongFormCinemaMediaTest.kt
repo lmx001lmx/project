@@ -248,7 +248,7 @@ class LongFormCinemaMediaTest {
         assertEquals(3, texts.size)
         assertTrue(texts[0].jsonObject["content"]!!.jsonPrimitive.content.contains("【旁白】北凉的雪"))
         assertEquals("narration", texts[0].jsonObject["subtitle_role"]!!.jsonPrimitive.content)
-        assertEquals("世子，前方就是清凉山了。", texts[1].jsonObject["content"]!!.jsonPrimitive.content)
+        assertEquals("世子，前方就是清凉山了。", Json.parseToJsonElement(texts[1].jsonObject["content"]!!.jsonPrimitive.content).jsonObject["text"]!!.jsonPrimitive.content)
         assertEquals("dialogue", texts[1].jsonObject["subtitle_role"]!!.jsonPrimitive.content)
         assertTrue(texts[2].jsonObject["content"]!!.jsonPrimitive.content.contains("【旁白】这一去，便是江湖十年。"))
 

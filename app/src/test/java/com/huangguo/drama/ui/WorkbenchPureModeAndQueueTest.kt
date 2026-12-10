@@ -378,7 +378,7 @@ class WorkbenchPureModeAndQueueTest {
         // 2. 剧本拆解页：验证整本小说导入入口与全书画幅切换
         composeRule.onNodeWithText("剧本拆解").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("整本小说导入 (.txt / .epub)").assertIsDisplayed()
+        composeRule.onNodeWithText("整本小说导入 (.txt / .md / .docx / .epub)").assertIsDisplayed()
         composeRule.onNodeWithText("导入小说文件").assertIsDisplayed()
         composeRule.onNodeWithText("16:9 电影宽屏").assertIsDisplayed()
 
@@ -814,6 +814,8 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("画面提示词 (Visual Prompt)").performTextInput("风雪长镜头推近城楼")
         composeRule.onNodeWithText("旁白 (选填)").performTextInput("寒夜将尽。")
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("确认新增分镜"))
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("确认新增分镜").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple(ep.id, "寒夜将尽。", "风雪长镜头推近城楼"), insertedShotCall)

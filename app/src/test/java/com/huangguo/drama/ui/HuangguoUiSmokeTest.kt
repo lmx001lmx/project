@@ -307,7 +307,9 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("一键生成本集 (2镜)").assertIsDisplayed()
 
         // Edit dialog opens shot 1 cleanly without stale data
-        composeRule.onAllNodesWithText("编辑").onFirst().performScrollTo().performClick()
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("编辑"))
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("编辑").onFirst().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("编辑镜 #1").assertIsDisplayed()
         composeRule.onNodeWithText("取消").performClick()
@@ -565,6 +567,8 @@ class HuangguoUiSmokeTest {
 
             // Storyboard tab displays pre-production cost estimate bar and triggers reorder callback
             composeRule.onNodeWithText("预算预估：", substring = true).assertIsDisplayed()
+            composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("下移"))
+            composeRule.waitForIdle()
             composeRule.onAllNodesWithText("下移").onFirst().performClick()
             composeRule.waitForIdle()
             assertEquals(Triple(ep.id, shot1.id, false), reorderedCall)
@@ -1229,7 +1233,7 @@ class HuangguoUiSmokeTest {
         assertEquals(ep1.id, bgProdEpId)
         composeRule.onNodeWithText("已加入后台制片队列", substring = true).assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("镜 #2"))
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("衔接上一镜尾帧"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("衔接上一镜尾帧").performScrollTo().performClick()
         composeRule.waitForIdle()

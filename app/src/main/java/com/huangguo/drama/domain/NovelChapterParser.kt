@@ -1297,95 +1297,82 @@ object NovelChapterParser {
             throw IllegalArgumentException("不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明")
         }
 
-        val factory = XmlPullParserFactory.newInstance().apply {
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
-            runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
-            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
         }
-        val parser = factory.newPullParser()
-        parser.setInput(ByteArrayInputStream(xmlBytes), "UTF-8")
+        val doc = dbf.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
 
         val paragraphs = mutableListOf<String>()
         val currentParagraph = StringBuilder()
         var paragraphDepth = 0
-        var inText = false
-        var skipDepth = 0
 
-        var eventType = parser.eventType
-        while (eventType != XmlPullParser.END_DOCUMENT) {
-            when (eventType) {
-                XmlPullParser.START_TAG -> {
-                    val rawName = parser.name.orEmpty()
-                    val localName = rawName.substringAfter(':')
-                    val shouldSkipSubtree = localName.equals("Fallback", ignoreCase = true) ||
-                        rawName.equals("mc:Fallback", ignoreCase = true) ||
-                        localName.equals("rt", ignoreCase = true) ||
-                        localName.equals("rp", ignoreCase = true)
-                    if (skipDepth > 0) {
-                        skipDepth++
-                    } else if (shouldSkipSubtree) {
-                        skipDepth = 1
-                    } else {
-                        when (localName) {
-                            "p" -> {
-                                if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
-                                    currentParagraph.append('\n')
-                                }
-                                paragraphDepth++
-                            }
-                            "t" -> {
-                                if (paragraphDepth > 0) {
-                                    inText = true
-                                }
-                            }
-                            "br", "cr" -> {
-                                if (paragraphDepth > 0) {
-                                    currentParagraph.append('\n')
-                                }
-                            }
-                            "tab" -> {
-                                if (paragraphDepth > 0) {
-                                    currentParagraph.append('	')
-                                }
-                            }
+        fun walk(node: org.w3c.dom.Node) {
+            if (node.nodeType == org.w3c.dom.Node.ELEMENT_NODE) {
+                val rawName = node.nodeName.orEmpty()
+                val localName = (node.localName ?: rawName.substringAfter(':')).orEmpty()
+                val shouldSkipSubtree = localName.equals("Fallback", ignoreCase = true) ||
+                    rawName.equals("mc:Fallback", ignoreCase = true) ||
+                    localName.equals("rt", ignoreCase = true) ||
+                    localName.equals("rp", ignoreCase = true)
+                if (shouldSkipSubtree) return
+
+                when (localName) {
+                    "p" -> {
+                        if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
+                            currentParagraph.append('\n')
                         }
-                    }
-                }
-                XmlPullParser.TEXT -> {
-                    if (skipDepth == 0 && paragraphDepth > 0 && inText) {
-                        currentParagraph.append(parser.text.orEmpty())
-                    }
-                }
-                XmlPullParser.END_TAG -> {
-                    if (skipDepth > 0) {
-                        skipDepth--
-                    } else {
-                        val localName = parser.name?.substringAfter(':').orEmpty()
-                        when (localName) {
-                            "t" -> inText = false
-                            "p" -> {
-                                if (paragraphDepth > 0) {
-                                    paragraphDepth--
-                                    if (paragraphDepth == 0) {
-                                        paragraphs.add(currentParagraph.toString())
-                                        currentParagraph.setLength(0)
-                                        inText = false
-                                    }
-                                }
-                            }
+                        paragraphDepth++
+                        val children = node.childNodes
+                        for (i in 0 until children.length) {
+                            walk(children.item(i))
                         }
+                        paragraphDepth = (paragraphDepth - 1).coerceAtLeast(0)
+                        if (paragraphDepth == 0) {
+                            val line = currentParagraph.toString().trim()
+                            if (line.isNotEmpty()) {
+                                paragraphs.add(line)
+                            }
+                            currentParagraph.setLength(0)
+                        }
+                        return
+                    }
+                    "t" -> {
+                        if (paragraphDepth > 0) {
+                            currentParagraph.append(node.textContent.orEmpty())
+                        }
+                        return
+                    }
+                    "br", "cr" -> {
+                        if (paragraphDepth > 0) {
+                            currentParagraph.append('\n')
+                        }
+                        return
+                    }
+                    "tab" -> {
+                        if (paragraphDepth > 0) {
+                            currentParagraph.append('\t')
+                        }
+                        return
                     }
                 }
             }
-            eventType = parser.next()
+            val children = node.childNodes
+            for (i in 0 until children.length) {
+                walk(children.item(i))
+            }
         }
 
-        if (currentParagraph.isNotEmpty()) {
-            paragraphs.add(currentParagraph.toString())
+        doc.documentElement?.let { walk(it) }
+        if (currentParagraph.isNotBlank()) {
+            paragraphs.add(currentParagraph.toString().trim())
         }
-        return paragraphs.joinToString("\n")
+        return paragraphs.joinToString("\n\n")
     }
 
     private fun cleanMarkdownLines(lines: List<String>): String {

@@ -350,15 +350,15 @@ class MultiCharacterReferenceTest {
             apiKey = "volc_key"
         )
 
+        // P0-B1: When lastFrameUrl is absent, reference_image items are appended deduplicated up to 4
         val req = VideoGenerationRequest(
             shotId = "s_seed_mc",
             prompt = "多角色对峙",
             firstFrameUrl = "https://cdn.example.com/chars/lu.jpg",
-            lastFrameUrl = "https://cdn.example.com/chars/end.jpg",
+            lastFrameUrl = "",
             referenceImageUrls = listOf(
                 "https://cdn.example.com/chars/lu.jpg",   // already first_frame -> skip
                 "https://cdn.example.com/chars/su.jpg",   // ref 1
-                "https://cdn.example.com/chars/end.jpg",  // already last_frame -> skip
                 "https://cdn.example.com/chars/shen.jpg", // ref 2
                 "https://cdn.example.com/chars/su.jpg",   // duplicate -> skip
                 "https://cdn.example.com/scenes/s1.jpg",  // ref 3
@@ -373,13 +373,12 @@ class MultiCharacterReferenceTest {
         val contentArr = json.parseToJsonElement(recorded.body.readUtf8())
             .jsonObject["content"]!!.jsonArray
 
-        // 1 text + 1 first_frame + 1 last_frame + 4 reference_image = 7
-        assertEquals(7, contentArr.size)
+        // 1 text + 1 first_frame + 4 reference_image = 6
+        assertEquals(6, contentArr.size)
         assertEquals("text", contentArr[0].jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals("first_frame", contentArr[1].jsonObject["role"]!!.jsonPrimitive.content)
-        assertEquals("last_frame", contentArr[2].jsonObject["role"]!!.jsonPrimitive.content)
 
-        val refItems = contentArr.drop(3).map { item ->
+        val refItems = contentArr.drop(2).map { item ->
             val obj = item.jsonObject
             assertEquals("image_url", obj["type"]!!.jsonPrimitive.content)
             assertEquals("reference_image", obj["role"]!!.jsonPrimitive.content)
@@ -592,15 +591,11 @@ class MultiCharacterReferenceTest {
         val contentArr = json.parseToJsonElement(seedReq.body.readUtf8())
             .jsonObject["content"]!!.jsonArray
 
-        // first_frame = uploaded char1 url, reference_image = scene url (char2 upload failed silently)
-        val firstFrameUrl = contentArr.first {
-            it.jsonObject["role"]?.jsonPrimitive?.content == "first_frame"
-        }.jsonObject["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content
-        assertEquals("https://litter.catbox.moe/char1.png", firstFrameUrl)
-
-        val refUrls = contentArr
-            .filter { it.jsonObject["role"]?.jsonPrimitive?.content == "reference_image" }
+        // P0-B1: Coordinator no longer hijacks character portrait as first_frame; both uploaded char1 and scene go to reference_image
+        val allImageUrls = contentArr
+            .filter { it.jsonObject["type"]?.jsonPrimitive?.content == "image_url" }
             .map { it.jsonObject["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content }
-        assertEquals(listOf("https://cdn.example.com/scenes/plaza.jpg"), refUrls)
+        assertTrue(allImageUrls.contains("https://litter.catbox.moe/char1.png"))
+        assertTrue(allImageUrls.contains("https://cdn.example.com/scenes/plaza.jpg"))
     }
 }

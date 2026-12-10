@@ -126,7 +126,7 @@ object DiagnosticBundleExporter {
         pattern = """(?i)([?&](?:api_key|apikey|token|access_token|secret|key|password|sig|signature)=)([^&\s"']+)"""
     )
     private val KV_SECRET_REGEX = Regex(
-        pattern = """(?i)\b(api[_-]?key|secondary[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|password|passphrase|x-api-key)\s*[:=]\s*([^\s"',;\}\]]+)"""
+        pattern = """(?i)\b(api[_-]?key|secondary[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|password|passphrase|x-api-key|token|secret)\s*[:=]\s*([^\s"',;\}\]]+)"""
     )
 
     /**

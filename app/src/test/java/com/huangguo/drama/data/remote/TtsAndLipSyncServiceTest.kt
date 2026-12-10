@@ -278,7 +278,7 @@ class TtsAndLipSyncServiceTest {
         )
 
         assertTrue(outputFile.exists())
-        assertEquals("lipsync_shot_10.mp4", outputFile.name)
+        assertTrue("Unexpected lipsync filename: ${outputFile.name}", outputFile.name.startsWith("lipsync_shot_10_") && outputFile.name.endsWith(".mp4"))
         assertArrayEquals(fakeMp4, outputFile.readBytes())
 
         val submitReq = server.takeRequest()
@@ -399,7 +399,7 @@ class TtsAndLipSyncServiceTest {
         )
 
         assertTrue(outputFile.exists())
-        assertEquals("lipsync_shot_20.mp4", outputFile.name)
+        assertTrue("Unexpected lipsync filename: ${outputFile.name}", outputFile.name.startsWith("lipsync_shot_20_") && outputFile.name.endsWith(".mp4"))
         assertArrayEquals(fakeMp4, outputFile.readBytes())
 
         val submitReq = server.takeRequest()

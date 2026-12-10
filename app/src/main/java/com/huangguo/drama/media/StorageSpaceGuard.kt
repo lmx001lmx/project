@@ -31,11 +31,11 @@ object StorageSpaceGuard {
         availableBytesProvider?.let { provider ->
             return provider(probeDir).coerceAtLeast(0L)
         }
-        return try {
+        val statBytes = runCatching {
             StatFs(probeDir.absolutePath).availableBytes.coerceAtLeast(0L)
-        } catch (_: Throwable) {
-            runCatching { probeDir.usableSpace.coerceAtLeast(0L) }.getOrDefault(0L)
-        }
+        }.getOrDefault(0L)
+        if (statBytes > 0L) return statBytes
+        return runCatching { probeDir.usableSpace.coerceAtLeast(0L) }.getOrDefault(0L)
     }
 
     /**

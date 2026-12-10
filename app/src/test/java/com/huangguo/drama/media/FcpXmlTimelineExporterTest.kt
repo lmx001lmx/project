@@ -154,7 +154,11 @@ class FcpXmlTimelineExporterTest {
         var missingPlaceholderCount = 0
         for (i in 0 until assets.length) {
             val el = assets.item(i) as Element
-            if (el.getAttribute("src") == video1Uri) {
+            val mediaReps = el.getElementsByTagName("media-rep")
+            val assetSrc = el.getAttribute("src").ifBlank {
+                if (mediaReps.length > 0) (mediaReps.item(0) as Element).getAttribute("src") else ""
+            }
+            if (assetSrc == video1Uri) {
                 video1AssetCount++
                 assertEquals("1", el.getAttribute("hasVideo"))
                 assertEquals("1", el.getAttribute("hasAudio"))

@@ -369,7 +369,7 @@ class VoiceCloneAndUploadTest {
 
         val expectedInjection = "当前着装/连续性状态：黑色高定西装·左臂缠绷带"
         assertTrue(seedancePrompt.contains(expectedInjection))
-        assertTrue(runwayPrompt.contains(expectedInjection))
+        assertTrue(runwayPrompt.contains("current outfit state: 黑色高定西装·左臂缠绷带"))
         assertTrue(keyframePrompt.contains(expectedInjection))
 
         val heroineShot = shot.copy(characterIds = listOf("char_heroine"))

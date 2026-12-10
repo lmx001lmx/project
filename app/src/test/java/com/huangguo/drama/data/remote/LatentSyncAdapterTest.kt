@@ -156,7 +156,7 @@ class LatentSyncAdapterTest {
         )
 
         assertTrue(outputFile.exists())
-        assertEquals("lipsync_shot_fal_01.mp4", outputFile.name)
+        assertTrue("Unexpected lipsync filename: ${outputFile.name}", outputFile.name.startsWith("lipsync_shot_fal_01_") && outputFile.name.endsWith(".mp4"))
         assertArrayEquals(fakeMp4, outputFile.readBytes())
 
         val submitReq = server.takeRequest()

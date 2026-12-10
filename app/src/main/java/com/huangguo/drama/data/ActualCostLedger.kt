@@ -115,9 +115,9 @@ object ActualCostLedgerAnalyzer {
      * 解析条目所属阶段（优先读取条目的 `stage` 字段，缺省则按 `action` / `costBasis` 推断）。
      */
     fun resolveStage(entry: ActualCostLedgerEntry): String {
-        val explicitStage = readOptionalString(entry, entryStageGetter)
-        if (explicitStage.isNotEmpty()) {
-            return explicitStage.lowercase(Locale.ROOT)
+        val explicitStage = readOptionalString(entry, entryStageGetter).lowercase(Locale.ROOT)
+        if (explicitStage.isNotEmpty() && explicitStage != DEFAULT_STAGE) {
+            return explicitStage
         }
         val signal = "${entry.action} ${entry.costBasis}".uppercase(Locale.ROOT)
         return when {

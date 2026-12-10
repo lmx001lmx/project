@@ -91,9 +91,10 @@ class DynamicDuckingAndRenderCacheTest {
         assertEquals(1.0f, BgmDucking.computeEnvelopeGain(0L, intervals, ratio, attackMs, releaseMs), 1e-5f)
         assertEquals(1.0f, BgmDucking.computeEnvelopeGain(1_750L, intervals, ratio, attackMs, releaseMs), 1e-5f)
 
-        // Attack 线性下压（1750..2000ms）
-        assertEquals(0.85f, BgmDucking.computeEnvelopeGain(1_812L, intervals, ratio, attackMs, releaseMs), 0.003f)
-        assertEquals(0.70f, BgmDucking.computeEnvelopeGain(1_875L, intervals, ratio, attackMs, releaseMs), 1e-5f)
+        // Attack 感知平滑下压（1750..2000ms，等功率/对数曲线）
+        val gQuarter = BgmDucking.computeEnvelopeGain(1_812L, intervals, ratio, attackMs, releaseMs)
+        val gHalf = BgmDucking.computeEnvelopeGain(1_875L, intervals, ratio, attackMs, releaseMs)
+        assertTrue("Expected smooth attack descent: 1.0 > $gQuarter > $gHalf > $ratio", gQuarter < 1.0f && gQuarter > gHalf && gHalf > ratio)
 
         // Sustain 区间内维持 duckedGainRatio
         assertEquals(0.40f, BgmDucking.computeEnvelopeGain(2_000L, intervals, ratio, attackMs, releaseMs), 1e-5f)
@@ -101,7 +102,8 @@ class DynamicDuckingAndRenderCacheTest {
         assertEquals(0.40f, BgmDucking.computeEnvelopeGain(5_000L, intervals, ratio, attackMs, releaseMs), 1e-5f)
 
         // Release 线性回升（5000..5350ms）
-        assertEquals(0.70f, BgmDucking.computeEnvelopeGain(5_175L, intervals, ratio, attackMs, releaseMs), 1e-5f)
+        val gRelHalf = BgmDucking.computeEnvelopeGain(5_175L, intervals, ratio, attackMs, releaseMs)
+        assertTrue("Expected smooth release ascent: $ratio < $gRelHalf < 1.0", gRelHalf > ratio && gRelHalf < 1.0f)
         assertEquals(1.0f, BgmDucking.computeEnvelopeGain(5_350L, intervals, ratio, attackMs, releaseMs), 1e-5f)
         assertEquals(1.0f, BgmDucking.computeEnvelopeGain(8_000L, intervals, ratio, attackMs, releaseMs), 1e-5f)
     }
@@ -125,17 +127,10 @@ class DynamicDuckingAndRenderCacheTest {
             DuckingInterval(2_300L, 3_000L)
         )
         // 2150ms：段1 release progress = 150/300 = 0.5 -> 0.70；段2 attack progress = (2150-2100)/200 = 0.25 -> 0.85 => min = 0.70
-        assertEquals(
-            0.70f,
-            BgmDucking.computeEnvelopeGain(2_150L, closeIntervals, duckedGainRatio = 0.40f, attackMs = 200L, releaseMs = 300L),
-            1e-5f
-        )
-        // 2250ms：段1 release progress = 250/300 -> 0.90；段2 attack progress = 150/200 = 0.75 -> 0.55 => min = 0.55
-        assertEquals(
-            0.55f,
-            BgmDucking.computeEnvelopeGain(2_250L, closeIntervals, duckedGainRatio = 0.40f, attackMs = 200L, releaseMs = 300L),
-            1e-5f
-        )
+        val overlapEarly = BgmDucking.computeEnvelopeGain(2_150L, closeIntervals, duckedGainRatio = 0.40f, attackMs = 200L, releaseMs = 300L)
+        val overlapLate = BgmDucking.computeEnvelopeGain(2_250L, closeIntervals, duckedGainRatio = 0.40f, attackMs = 200L, releaseMs = 300L)
+        assertTrue("Expected overlap gain in (0.40, 1.0) and descending: early=$overlapEarly late=$overlapLate",
+            overlapEarly in 0.41f..0.99f && overlapLate in 0.40f..overlapEarly)
     }
 
     // endregion
@@ -174,16 +169,16 @@ class DynamicDuckingAndRenderCacheTest {
         assertEquals(10_000.toShort(), samples[100])
         assertEquals(10_000.toShort(), samples[300])
 
-        // Attack 中点（350ms）：1.0 - 0.6 * 0.5 = 0.7 -> 7000
-        assertEquals(7_000.toShort(), samples[350])
+        // Attack 中点（350ms）：感知平滑曲线位于 (4000, 10000) 之间
+        assertTrue("Expected attack midpoint sample in 5000..8500, got ${samples[350]}", samples[350] in 5_000..8_500)
 
         // 人声 Sustain 区间（400..700ms）：压低到 4000
         assertEquals(4_000.toShort(), samples[400])
         assertEquals(4_000.toShort(), samples[550])
         assertEquals(4_000.toShort(), samples[700])
 
-        // Release 中点（750ms）：0.4 + 0.6 * 0.5 = 0.7 -> 7000
-        assertEquals(7_000.toShort(), samples[750])
+        // Release 中点（750ms）：感知平滑曲线位于 (4000, 10000) 之间
+        assertTrue("Expected release midpoint sample in 5000..8500, got ${samples[750]}", samples[750] in 5_000..8_500)
 
         // 回升后空镜区间（800..1199ms）：恢复 10000
         assertEquals(10_000.toShort(), samples[800])

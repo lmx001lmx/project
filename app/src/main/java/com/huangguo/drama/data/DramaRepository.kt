@@ -2179,7 +2179,7 @@ class DramaRepository(
         if (fullText.length <= maxChars) {
             return fullText
         }
-        val segmentBudget = (maxChars / 3).coerceAtLeast(1)
+        val segmentBudget = ((maxChars - 64).coerceAtLeast(3) / 3).coerceAtLeast(1)
         val headSlice = if (chapters.size >= 3) {
             chapters.first().take(segmentBudget)
         } else {

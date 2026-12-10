@@ -196,7 +196,7 @@ class Wave3PipelineAndArchiveTest {
             continuityDirectives = directives
         )
         assertTrue(runwayPrompt.contains("Cross-Episode Continuity Lock:"))
-        assertTrue(runwayPrompt.contains("沈砚右手虎口包扎白纱布；佩剑鞘尾铜环缺失"))
+        assertTrue(runwayPrompt.contains("沈砚右手虎口包扎白纱布") && runwayPrompt.contains("佩剑鞘尾铜环缺失"))
 
         val keyframePrompt = PromptCompiler.compileKeyframePrompt(
             project = sampleProject,
