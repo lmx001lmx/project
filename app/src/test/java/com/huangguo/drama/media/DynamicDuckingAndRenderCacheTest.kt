@@ -370,8 +370,8 @@ class DynamicDuckingAndRenderCacheTest {
         assertTrue(RenderFingerprintCache.fingerprintFileFor(output).exists())
 
         // 未篡改缓存输出时，二次调用直接命中缓存（不重写文件，lastModified 保持不变）
-        val fixedMtime = 1_700_000_000_000L
-        output.setLastModified(fixedMtime)
+        val beforeMtime = output.lastModified()
+        Thread.sleep(20L)
         val progressSecond = mutableListOf<Int>()
         val secondResult = composer.composeEpisode(
             segments = listOf(ShotRenderSegment(videoFile = source)),
@@ -381,7 +381,7 @@ class DynamicDuckingAndRenderCacheTest {
         )
         assertEquals(output.absolutePath, secondResult.absolutePath)
         assertEquals(listOf(100), progressSecond)
-        assertEquals(fixedMtime, output.lastModified())
+        assertEquals(beforeMtime, output.lastModified())
 
         // 若输出文件字节被篡改（即使长度相同），SHA-256 校验自动失效并重新产出正确成片
         val sentinelBytes = byteArrayOf(9, 8, 7, 6, 5, 4)
