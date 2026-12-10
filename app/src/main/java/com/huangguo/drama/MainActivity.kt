@@ -85,6 +85,7 @@ import com.huangguo.drama.ui.queue.QueueTaskItem
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
+import com.huangguo.drama.ui.workbench.ProjectStudioWave2Actions
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import com.huangguo.drama.work.BackgroundDeviceProbe
 import com.huangguo.drama.work.BackgroundDeviceState
@@ -1171,57 +1172,59 @@ fun HuangguoRootApp(
                                 reuseCachedIfUnchanged = reuseCachedIfUnchanged
                             )
                         },
-                        onLoadEpisodeReviewNotes = { epId ->
-                            repository.getShotReviewNotesForEpisode(epId)
-                        },
-                        onAddShotReviewNote = { projId, epId, shotId, tag, comment ->
-                            repository.addShotReviewNote(projId, epId, shotId, tag, comment)
-                        },
-                        onToggleShotReviewNoteResolved = { noteId, resolved ->
-                            repository.toggleShotReviewNoteResolved(noteId, resolved)
-                        },
-                        onDeleteShotReviewNote = { noteId ->
-                            repository.deleteShotReviewNote(noteId)
-                        },
-                        onGenerateCharacterTurnaround = { projId, charId ->
-                            repository.generateCharacterTurnaroundSheet(projId, charId)
-                        },
-                        onLoadTurnaroundCharacterIds = { projId ->
-                            repository.getTurnaroundCharacterIds(projId)
-                        },
-                        onLoadEpisodeSnapshots = { epId ->
-                            repository.listEpisodeSnapshots(epId)
-                        },
-                        onSaveEpisodeSnapshot = { projId, epId, label ->
-                            repository.saveEpisodeSnapshot(projId, epId, label)
-                        },
-                        onRestoreEpisodeSnapshot = { epId, snapshotId ->
-                            repository.restoreEpisodeSnapshot(epId, snapshotId)
-                        },
-                        onDeleteEpisodeSnapshot = { epId, snapshotId ->
-                            repository.deleteEpisodeSnapshot(epId, snapshotId)
-                        },
-                        onPreviewBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
-                            repository.previewBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
-                        },
-                        onApplyBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
-                            repository.applyBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
-                        },
-                        onLoadStyleControls = { projId ->
-                            repository.getProjectStyleControls(projId)
-                        },
-                        onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
-                            repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
-                        },
-                        onLoadCharacterVoiceSpeeds = {
-                            repository.getCharacterVoiceSpeedMap()
-                        },
-                        onUpdateCharacterVoiceSpeed = { charId, speed ->
-                            repository.updateCharacterVoiceSpeed(charId, speed)
-                        },
-                        onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
-                            repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
-                        }
+                        wave2Actions = ProjectStudioWave2Actions(
+                            onLoadEpisodeReviewNotes = { epId ->
+                                repository.getShotReviewNotesForEpisode(epId)
+                            },
+                            onAddShotReviewNote = { projId, epId, shotId, tag, comment ->
+                                repository.addShotReviewNote(projId, epId, shotId, tag, comment)
+                            },
+                            onToggleShotReviewNoteResolved = { noteId, resolved ->
+                                repository.toggleShotReviewNoteResolved(noteId, resolved)
+                            },
+                            onDeleteShotReviewNote = { noteId ->
+                                repository.deleteShotReviewNote(noteId)
+                            },
+                            onGenerateCharacterTurnaround = { projId, charId ->
+                                repository.generateCharacterTurnaroundSheet(projId, charId)
+                            },
+                            onLoadTurnaroundCharacterIds = { projId ->
+                                repository.getTurnaroundCharacterIds(projId)
+                            },
+                            onLoadEpisodeSnapshots = { epId ->
+                                repository.listEpisodeSnapshots(epId)
+                            },
+                            onSaveEpisodeSnapshot = { projId, epId, label ->
+                                repository.saveEpisodeSnapshot(projId, epId, label)
+                            },
+                            onRestoreEpisodeSnapshot = { epId, snapshotId ->
+                                repository.restoreEpisodeSnapshot(epId, snapshotId)
+                            },
+                            onDeleteEpisodeSnapshot = { epId, snapshotId ->
+                                repository.deleteEpisodeSnapshot(epId, snapshotId)
+                            },
+                            onPreviewBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
+                                repository.previewBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
+                            },
+                            onApplyBatchReplace = { projId, epId, findText, replaceText, fieldScope, ignoreCase ->
+                                repository.applyBatchReplaceShots(projId, epId, findText, replaceText, fieldScope, ignoreCase)
+                            },
+                            onLoadStyleControls = { projId ->
+                                repository.getProjectStyleControls(projId)
+                            },
+                            onUpdateStyleControls = { projId, moodboardLocalPath, moodboardUrl, globalSeed ->
+                                repository.updateProjectStyleControls(projId, moodboardLocalPath, moodboardUrl, globalSeed)
+                            },
+                            onLoadCharacterVoiceSpeeds = {
+                                repository.getCharacterVoiceSpeedMap()
+                            },
+                            onUpdateCharacterVoiceSpeed = { charId, speed ->
+                                repository.updateCharacterVoiceSpeed(charId, speed)
+                            },
+                            onExtractShotFrameAtMs = { shotId, timestampMs, setAsNextShotFirstFrame ->
+                                repository.extractShotFrameAtMs(shotId, timestampMs, setAsNextShotFirstFrame)
+                            }
+                        )
                     )
                 } else {
                     Box(

@@ -48,6 +48,7 @@ import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
 import com.huangguo.drama.ui.models.isValidHttpUrl
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
+import com.huangguo.drama.ui.workbench.ProjectStudioWave2Actions
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1722,46 +1723,48 @@ class HuangguoUiSmokeTest {
                     onSpeakDialogue = {},
                     onGoToModelHub = {},
                     onOpenTheater = {},
-                    onSaveEpisodeSnapshot = { _, epId, label ->
-                        savedSnapshotEpId = epId
-                        Result.success(
-                            EpisodeSnapshot(
-                                id = "snap_1",
-                                projectId = project.id,
-                                episodeId = epId,
-                                label = label,
-                                shotCount = 1,
-                                totalDurationSeconds = 5
+                    wave2Actions = ProjectStudioWave2Actions(
+                        onSaveEpisodeSnapshot = { _, epId, label ->
+                            savedSnapshotEpId = epId
+                            Result.success(
+                                EpisodeSnapshot(
+                                    id = "snap_1",
+                                    projectId = project.id,
+                                    episodeId = epId,
+                                    label = label,
+                                    shotCount = 1,
+                                    totalDurationSeconds = 5
+                                )
                             )
-                        )
-                    },
-                    onPreviewBatchReplace = { _, _, findText, _, _, _ ->
-                        previewFindText = findText
-                        BatchReplacePreview(
-                            matchedShotCount = 2,
-                            skippedLockedShotCount = 1,
-                            totalOccurrences = 3,
-                            samplePreviews = listOf("镜#1: 陆沉舟 -> 沈砚舟")
-                        )
-                    },
-                    onApplyBatchReplace = { _, _, _, _, scope, _ ->
-                        appliedReplaceScope = scope
-                        Result.success(
+                        },
+                        onPreviewBatchReplace = { _, _, findText, _, _, _ ->
+                            previewFindText = findText
                             BatchReplacePreview(
                                 matchedShotCount = 2,
                                 skippedLockedShotCount = 1,
-                                totalOccurrences = 3
+                                totalOccurrences = 3,
+                                samplePreviews = listOf("镜#1: 陆沉舟 -> 沈砚舟")
                             )
-                        )
-                    },
-                    onGenerateCharacterTurnaround = { _, charId ->
-                        turnaroundCharId = charId
-                        Result.success(File("turnaround_char_w2_1.png"))
-                    },
-                    onUpdateCharacterVoiceSpeed = { charId, speed ->
-                        updatedVoiceSpeed = charId to speed
-                        speed
-                    }
+                        },
+                        onApplyBatchReplace = { _, _, _, _, scope, _ ->
+                            appliedReplaceScope = scope
+                            Result.success(
+                                BatchReplacePreview(
+                                    matchedShotCount = 2,
+                                    skippedLockedShotCount = 1,
+                                    totalOccurrences = 3
+                                )
+                            )
+                        },
+                        onGenerateCharacterTurnaround = { _, charId ->
+                            turnaroundCharId = charId
+                            Result.success(File("turnaround_char_w2_1.png"))
+                        },
+                        onUpdateCharacterVoiceSpeed = { charId, speed ->
+                            updatedVoiceSpeed = charId to speed
+                            speed
+                        }
+                    )
                 )
             }
         }
