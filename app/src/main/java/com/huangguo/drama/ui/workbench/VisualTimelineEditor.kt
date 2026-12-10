@@ -459,8 +459,6 @@ fun VisualTimelineCard(
             totalDurationMs = totalDurationMs,
             zoomScale = zoomScale,
             hasBgm = hasBgm,
-            bgmLabel = bgmLabel,
-            bgmVolume = bgmVolume,
             lockedShotIds = lockedShotIds,
             currentPositionMs = currentPositionMs,
             onSelectShot = onSelectShot,
@@ -487,8 +485,6 @@ private fun VisualTimelineTracksSection(
     totalDurationMs: Long,
     zoomScale: Float,
     hasBgm: Boolean,
-    bgmLabel: String,
-    bgmVolume: Float,
     lockedShotIds: Set<String>,
     currentPositionMs: Long,
     onSelectShot: (String) -> Unit,
@@ -1034,6 +1030,7 @@ private fun VisualTimelineTracksSection(
 
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VisualTimelineActiveShotPanel(
     activeShot: StoryboardShot,
