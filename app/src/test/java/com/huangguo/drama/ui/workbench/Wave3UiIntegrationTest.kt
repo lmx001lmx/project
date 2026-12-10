@@ -89,8 +89,8 @@ class Wave3UiIntegrationTest {
 
         // 初始展开：内容、预警徽标与两条激活状态均可见
         composeRule.onNodeWithTag(Wave3TestTags.CONTINUITY_CONTENT).assertIsDisplayed()
-        composeRule.onNodeWithTag(Wave3TestTags.CONTINUITY_WARNING_BADGE).assertIsDisplayed()
-        composeRule.onNodeWithText("预警 1").assertIsDisplayed()
+        composeRule.onNodeWithTag(Wave3TestTags.CONTINUITY_WARNING_BADGE, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("预警 1", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("林渊").assertIsDisplayed()
         composeRule.onNodeWithText("废寺外景").assertIsDisplayed()
 

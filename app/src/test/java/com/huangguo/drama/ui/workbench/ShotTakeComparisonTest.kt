@@ -302,7 +302,8 @@ class ShotTakeComparisonTest {
 
         // Final take button is disabled; alternative take button triggers callback
         composeRule.onNodeWithTag("set_final_take_final").assertIsNotEnabled()
-        composeRule.onNodeWithTag("set_final_take_alt").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("set_final_take_alt").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
         assertEquals("take_alt", selectedFinalId)
 
         // Toggle layout from side-by-side to stacked

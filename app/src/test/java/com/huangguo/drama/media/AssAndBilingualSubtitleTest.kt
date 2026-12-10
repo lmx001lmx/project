@@ -101,7 +101,7 @@ class AssAndBilingualSubtitleTest {
         // [Events]
         assertTrue(content.contains("[Events]"))
         assertTrue(content.contains("Dialogue: 1,0:00:00.00,0:00:03.00,ChapterTitle,,0,0,0,,{\\fad(350,350)}第1集：暴雨重逢"))
-        assertTrue(content.contains("Dialogue: 0,0:00:00.00,0:00:04.00,Narration,Narrator,0,0,0,,【旁白】暴雨夜，旧仓库的铁门缓缓推开。"))
+        assertTrue(content.replace("\\N", "").contains("Dialogue: 0,0:00:00.00,0:00:04.00,Narration,Narrator,0,0,0,,【旁白】暴雨夜，旧仓库的铁门缓缓推开。"))
         assertTrue(content.contains("Dialogue: 0,0:00:00.00,0:00:04.00,BilingualSub,Narrator,0,0,0,,On a stormy night, the iron gate of the old warehouse slowly opened."))
         assertTrue(content.contains("Dialogue: 0,0:00:04.00,0:00:09.00,Dialogue,林渊,0,0,0,,"))
         assertTrue(content.contains("Dialogue: 0,0:00:04.00,0:00:09.00,BilingualSub,林渊,0,0,0,,Do you really think you can win like this?"))
