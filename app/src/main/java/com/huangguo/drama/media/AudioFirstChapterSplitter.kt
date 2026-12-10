@@ -843,7 +843,8 @@ object AudioFirstChapterSplitter {
             trimmed.contains('「') ||
             trimmed.contains('」') ||
             trimmed.contains('"') ||
-            (trimmed.startsWith("【") && trimmed.indexOf('】') in 2..12)
+            (trimmed.startsWith("【") && trimmed.indexOf('】') in 2..12) ||
+            (trimmed.indexOfFirst { it == '：' || it == ':' } in 1..10)
 
         return if (looksLikeDialogue) {
             "" to trimmed
