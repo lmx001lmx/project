@@ -201,8 +201,8 @@ object VoiceAutoCastingEngine {
             ELDER_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.ELDER
             VILLAIN_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.VILLAIN
             TEEN_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.TEEN
-            FEMALE_SWEET_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.FEMALE_SWEET
             FEMALE_COLD_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.FEMALE_COLD
+            FEMALE_SWEET_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.FEMALE_SWEET
             MALE_BOSS_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.MALE_BOSS
             MALE_YOUTH_KEYWORDS.any { combined.contains(it) } -> VoiceArchetype.MALE_YOUTH
             else -> VoiceArchetype.MALE_YOUTH

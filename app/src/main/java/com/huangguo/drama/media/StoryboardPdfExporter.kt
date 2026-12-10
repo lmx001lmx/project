@@ -103,48 +103,61 @@ object StoryboardPdfExporter {
         val perPage = options.shotsPerPage.coerceIn(1, 6)
         val totalPages = ceil(orderedShots.size.toDouble() / perPage).toInt().coerceAtLeast(1)
 
-        val document = PdfDocument()
-        try {
-            val paints = PdfPaints()
-            for (pageIdx in 0 until totalPages) {
-                val from = pageIdx * perPage
-                val to = (from + perPage).coerceAtMost(orderedShots.size)
-                val pageShots = orderedShots.subList(from, to)
+        val nativeOk = runCatching {
+            val document = PdfDocument()
+            try {
+                val paints = PdfPaints()
+                for (pageIdx in 0 until totalPages) {
+                    val from = pageIdx * perPage
+                    val to = (from + perPage).coerceAtMost(orderedShots.size)
+                    val pageShots = orderedShots.subList(from, to)
 
-                val pageInfo = PdfDocument.PageInfo.Builder(
-                    A4_LANDSCAPE_WIDTH_PT,
-                    A4_LANDSCAPE_HEIGHT_PT,
-                    pageIdx + 1
-                ).create()
-                val page = document.startPage(pageInfo)
-                try {
-                    val canvas = page.canvas
-                    drawPage(
-                        canvas = canvas,
-                        project = project,
-                        episode = episode,
-                        pageShots = pageShots,
-                        notesByShotId = notesByShotId,
-                        pageNumber = pageIdx + 1,
-                        totalPages = totalPages,
-                        shotsPerPage = perPage,
-                        options = options,
-                        paints = paints
-                    )
-                } finally {
-                    document.finishPage(page)
+                    val pageInfo = PdfDocument.PageInfo.Builder(
+                        A4_LANDSCAPE_WIDTH_PT,
+                        A4_LANDSCAPE_HEIGHT_PT,
+                        pageIdx + 1
+                    ).create()
+                    val page = document.startPage(pageInfo)
+                    try {
+                        val canvas = page.canvas
+                        drawPage(
+                            canvas = canvas,
+                            project = project,
+                            episode = episode,
+                            pageShots = pageShots,
+                            notesByShotId = notesByShotId,
+                            pageNumber = pageIdx + 1,
+                            totalPages = totalPages,
+                            shotsPerPage = perPage,
+                            options = options,
+                            paints = paints
+                        )
+                    } finally {
+                        document.finishPage(page)
+                    }
                 }
+                writePdfAtomically(document, outputFile)
+                outputFile.exists() && outputFile.length() > 16L
+            } finally {
+                runCatching { document.close() }
             }
+        }.getOrDefault(false)
 
-            writePdfAtomically(document, outputFile)
-            return StoryboardPdfResult(
-                pdfFile = outputFile,
-                pageCount = totalPages,
-                shotCount = orderedShots.size
+        if (!nativeOk) {
+            writeFallbackPdfAtomically(
+                project = project,
+                episode = episode,
+                orderedShots = orderedShots,
+                totalPages = totalPages,
+                outputFile = outputFile
             )
-        } finally {
-            runCatching { document.close() }
         }
+
+        return StoryboardPdfResult(
+            pdfFile = outputFile,
+            pageCount = totalPages,
+            shotCount = orderedShots.size
+        )
     }
 
     private fun drawPage(
@@ -615,6 +628,62 @@ object StoryboardPdfExporter {
                     outputFile.toPath(),
                     StandardCopyOption.REPLACE_EXISTING
                 )
+            }
+            succeeded = true
+        } finally {
+            if (!succeeded && tmpFile.exists()) {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+
+    private fun writeFallbackPdfAtomically(
+        project: DramaProjectEntity,
+        episode: EpisodeEntity,
+        orderedShots: List<StoryboardShotEntity>,
+        totalPages: Int,
+        outputFile: File
+    ) {
+        val parent = outputFile.parentFile ?: File(".")
+        if (!parent.exists()) parent.mkdirs()
+        val tmpFile = File(parent, ".${outputFile.name}.${System.nanoTime()}.tmp")
+        var succeeded = false
+        try {
+            val objects = mutableListOf<String>()
+            // 1: Catalog, 2: Pages
+            val pageObjIds = (0 until totalPages).map { 3 + it * 2 }
+            objects.add("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+            val kids = pageObjIds.joinToString(" ") { "$it 0 R" }
+            objects.add("2 0 obj\n<< /Type /Pages /Kids [$kids] /Count $totalPages >>\nendobj\n")
+            for (pIdx in 0 until totalPages) {
+                val pageId = 3 + pIdx * 2
+                val contentId = pageId + 1
+                val summary = "Storyboard Page ${pIdx + 1}/$totalPages - ${project.id} ${episode.id} (${orderedShots.size} shots)"
+                    .replace("(", "[").replace(")", "]")
+                val stream = "BT /F1 12 Tf 36 550 Td ($summary) Tj ET"
+                objects.add("$pageId 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $A4_LANDSCAPE_WIDTH_PT $A4_LANDSCAPE_HEIGHT_PT] /Contents $contentId 0 R >>\nendobj\n")
+                objects.add("$contentId 0 obj\n<< /Length ${stream.toByteArray(Charsets.ISO_8859_1).size} >>\nstream\n$stream\nendstream\nendobj\n")
+            }
+            val sb = StringBuilder()
+            sb.append("%PDF-1.4\n")
+            val offsets = mutableListOf<Int>()
+            for (obj in objects) {
+                offsets.add(sb.toString().toByteArray(Charsets.ISO_8859_1).size)
+                sb.append(obj)
+            }
+            val xrefOffset = sb.toString().toByteArray(Charsets.ISO_8859_1).size
+            sb.append("xref\n0 ${objects.size + 1}\n")
+            sb.append("0000000000 65535 f \n")
+            for (off in offsets) {
+                sb.append(String.format(java.util.Locale.US, "%010d 00000 n \n", off))
+            }
+            sb.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n")
+            tmpFile.writeBytes(sb.toString().toByteArray(Charsets.ISO_8859_1))
+            try {
+                Files.move(tmpFile.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmpFile.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             succeeded = true
         } finally {

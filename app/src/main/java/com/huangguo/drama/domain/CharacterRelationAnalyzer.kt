@@ -101,8 +101,8 @@ object CharacterRelationAnalyzer {
                     }
                     .sortedWith(
                         compareByDescending<CharacterCoOccurrence> { it.sharedShotCount }
-                            .thenBy { it.partnerName }
                             .thenBy { it.partnerId }
+                            .thenBy { it.partnerName }
                     )
                     .take(MAX_TOP_PARTNERS)
 

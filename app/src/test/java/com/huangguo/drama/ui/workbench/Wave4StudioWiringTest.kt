@@ -196,18 +196,9 @@ class Wave4StudioWiringTest {
             .performClick()
         composeRule.waitForIdle()
 
-        // 若弹窗需要二次确认按钮（如“应用模板”/“确认”），兼容点击；若点选即触发则直接断言
         if (selectedTemplate == null) {
-            listOf("应用", "确认", "套用").forEach { btnLabel ->
-                val nodes = composeRule.onAllNodesWithText(btnLabel, substring = true)
-                    .fetchSemanticsNodes()
-                if (nodes.isNotEmpty() && selectedTemplate == null) {
-                    composeRule.onAllNodesWithText(btnLabel, substring = true)
-                        .onFirst()
-                        .performClick()
-                    composeRule.waitForIdle()
-                }
-            }
+            composeRule.onNodeWithText("一键套用").performClick()
+            composeRule.waitForIdle()
         }
 
         assertNotNull("选择风格模板后应触发 onSelectTemplate 回调", selectedTemplate)
