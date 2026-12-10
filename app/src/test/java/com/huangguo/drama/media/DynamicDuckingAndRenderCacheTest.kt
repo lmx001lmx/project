@@ -369,9 +369,9 @@ class DynamicDuckingAndRenderCacheTest {
         assertEquals(listOf(100), progressFirst)
         assertTrue(RenderFingerprintCache.fingerprintFileFor(output).exists())
 
-        // 用同等长度的标记字节替换已缓存输出，验证二次调用直接命中缓存而不重新拷贝覆盖
-        val sentinelBytes = byteArrayOf(9, 8, 7, 6, 5, 4)
-        output.writeBytes(sentinelBytes)
+        // 未篡改缓存输出时，二次调用直接命中缓存（不重写文件，lastModified 保持不变）
+        val fixedMtime = 1_700_000_000_000L
+        output.setLastModified(fixedMtime)
         val progressSecond = mutableListOf<Int>()
         val secondResult = composer.composeEpisode(
             segments = listOf(ShotRenderSegment(videoFile = source)),
@@ -381,7 +381,17 @@ class DynamicDuckingAndRenderCacheTest {
         )
         assertEquals(output.absolutePath, secondResult.absolutePath)
         assertEquals(listOf(100), progressSecond)
-        assertTrue(output.readBytes().contentEquals(sentinelBytes))
+        assertEquals(fixedMtime, output.lastModified())
+
+        // 若输出文件字节被篡改（即使长度相同），SHA-256 校验自动失效并重新产出正确成片
+        val sentinelBytes = byteArrayOf(9, 8, 7, 6, 5, 4)
+        output.writeBytes(sentinelBytes)
+        composer.composeEpisode(
+            segments = listOf(ShotRenderSegment(videoFile = source)),
+            outputFile = output,
+            reuseCachedIfUnchanged = true
+        )
+        assertTrue(output.readBytes().contentEquals(source.readBytes()))
 
         // 关闭 reuseCachedIfUnchanged（默认 false）时会重新覆盖输出
         composer.composeEpisode(

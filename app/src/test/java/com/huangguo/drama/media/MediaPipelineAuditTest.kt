@@ -83,13 +83,15 @@ class MediaPipelineAuditTest {
         // 3) Directory passed as video input
         assertNull(FrameExtractorHelper.extractLastFrame(workDir, outImage))
 
-        // 4) Corrupted / forged bytes video file must return null and remove stale output
+        // 4) Corrupted / forged bytes video file must return null and preserve existing output atomically without leaving .tmp
         outImage.writeBytes(byteArrayOf(1, 2, 3))
         val corruptedVideo = File(workDir, "corrupt.mp4").apply {
             writeBytes(byteArrayOf(0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77))
         }
         assertNull(FrameExtractorHelper.extractLastFrame(corruptedVideo, outImage))
-        assertFalse("Corrupted video extraction must not leave stale output file", outImage.exists())
+        assertTrue("Existing output file should remain intact atomically on failed extraction", outImage.exists())
+        assertTrue(outImage.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+        assertFalse("No stale .tmp file should remain", File(workDir, "${outImage.name}.tmp").exists())
 
         // 5) Existing directory passed as outputImageFile must return null without deleting directory
         val dirAsOutput = File(workDir, "output_is_dir").apply { mkdirs() }

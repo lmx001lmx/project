@@ -109,9 +109,6 @@ object FrameExtractorHelper {
                         if (tmpFile.exists()) {
                             tmpFile.delete()
                         }
-                        if (outputImageFile.exists() && outputImageFile.isFile) {
-                            outputImageFile.delete()
-                        }
                     }
                 }
                 runCatching { retriever.release() }
