@@ -163,7 +163,7 @@ class AudioFirstAndArchiveV2IntegrationTest {
             genre = DramaGenre.AI_COMIC,
             logline = "验证 v2 工程包全量 Sidecar 往返还原",
             visualStyle = "赛博国风",
-            defaultProviderId = VideoProviderType.LOCAL_DEMO.id
+            providerId = VideoProviderType.LOCAL_DEMO.id
         )
 
         val ep1 = Episode(
@@ -298,10 +298,10 @@ class AudioFirstAndArchiveV2IntegrationTest {
         val dao = db.dramaDao()
         val project = repo.createProject(
             title = "有声书漫剧工程",
-            genre = DramaGenre.URBAN_ROMANCE,
+            genre = DramaGenre.DOMINEERING_CEO,
             logline = "验证 SRT 字幕与 16-bit PCM WAV 静音切镜",
             visualStyle = "唯美二次元",
-            defaultProviderId = VideoProviderType.LOCAL_DEMO.id
+            providerId = VideoProviderType.LOCAL_DEMO.id
         )
 
         // 1. Import via SRT subtitle text (with blank title to test default naming)
@@ -395,7 +395,7 @@ class AudioFirstAndArchiveV2IntegrationTest {
 
         val projA = repo.createProject("项目A", DramaGenre.AI_COMIC, "A", "电影", "local_demo")
         val projB = repo.createProject("项目B", DramaGenre.GOD_OF_WAR, "B", "写实", "local_demo")
-        val projEmpty = repo.createProject("空项目C", DramaGenre.ANCIENT_REVENGE, "C", "古风", "local_demo")
+        val projEmpty = repo.createProject("空项目C", DramaGenre.ANCIENT_MYSTERY, "C", "古风", "local_demo")
 
         val epA1 = Episode(id = "ep_a_1", projectId = projA.id, episodeNumber = 1, title = "A-1", synopsis = "", hookEnding = "")
         val epA2 = Episode(id = "ep_a_2", projectId = projA.id, episodeNumber = 2, title = "A-2", synopsis = "", hookEnding = "")
