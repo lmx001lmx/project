@@ -267,6 +267,7 @@ class KeystoreCryptoAndCoordinatorTest {
             projectId = project.id,
             shotIndex = 1,
             visualPrompt = "霓虹雨夜",
+            dialogue = "",
             durationSeconds = 5,
             providerId = VideoProviderType.SEEDANCE.id
         )
