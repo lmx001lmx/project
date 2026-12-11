@@ -567,7 +567,7 @@ fun ProjectStudioScreen(
     onConsumedStudioTarget: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
-    var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(0) } // Default to Script/Novel tab for long-form fidelity
+    var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
     val tabs = listOf("剧本拆解", "角色场景", "分镜出片", "合成发布")
 
     var selectedEpisodeId by rememberSaveable(project.id, initialEpisodeId) {

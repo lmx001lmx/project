@@ -501,7 +501,7 @@ class AiCreationAndPreflightAuditTest {
             assertFalse(res.usedRemoteLlm)
             assertEquals(idx + 1, res.episode.episodeNumber)
             assertTrue(res.shots.isNotEmpty())
-            assertTrue(res.episode.hookEnding.isNotBlank())
+            assertTrue(res.episode.synopsis.isNotBlank())
             assertTrue(res.storyMemorySummary.isNotBlank())
         }
     }

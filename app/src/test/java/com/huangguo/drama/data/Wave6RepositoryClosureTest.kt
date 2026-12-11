@@ -400,8 +400,9 @@ class Wave6RepositoryClosureTest {
                 startEpisodeIndex = 1
             )
         )
-        val targetContFile = File(fixture.deviceRoot, "continuity_$targetProjectId.json")
-        val keepContFile = File(fixture.deviceRoot, "continuity_$keepProjectId.json")
+        val contDir = File(fixture.deviceRoot, ContinuityStateStore.DEFAULT_SUBDIR)
+        val targetContFile = File(contDir, "continuity_$targetProjectId.json")
+        val keepContFile = File(contDir, "continuity_$keepProjectId.json")
         assertTrue(targetContFile.exists())
         assertTrue(keepContFile.exists())
 

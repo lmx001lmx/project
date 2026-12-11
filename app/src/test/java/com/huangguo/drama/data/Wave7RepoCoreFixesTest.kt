@@ -528,19 +528,19 @@ class Wave7RepoCoreFixesTest {
             burnSubtitles = true,
             bgmFile = null,
             bgmVolume = 0.22f,
-            episodeBadgeText = "${project.title} · 第${ep.episodeNumber}集",
+            episodeBadgeText = "",
             normalizeResolution = true,
             hookBannerText = "",
             subtitleStyle = SubtitleStylePreset.fromId(ep.subtitleStyleId),
-            respectVerticalSafeArea = true,
-            coldOpenTitleText = project.title,
+            respectVerticalSafeArea = false,
+            coldOpenTitleText = "",
             includeCliffhangerEndCard = false,
             filmColorGrade = FilmColorGrade.NATURAL,
             aspectRatio = project.aspectRatio,
             watermarkText = "",
             qualityPreset = ExportQualityPreset.CINEMA_1080P,
             watermarkSignature = EpisodeMediaComposer.buildWatermarkSignature(watermarkText = ""),
-            chapterCardSignature = EpisodeMediaComposer.buildChapterCardSignature(titleText = project.title)
+            chapterCardSignature = EpisodeMediaComposer.buildChapterCardSignature(titleText = "")
         )
         val cachedMp4 = File(fx.exportsDir, "episode_${ep.id}_cached_prev.mp4").apply {
             writeBytes(ByteArray(256) { 11 })

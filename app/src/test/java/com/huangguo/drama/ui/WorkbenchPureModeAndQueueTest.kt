@@ -7,6 +7,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.onFirst
@@ -160,20 +162,20 @@ class WorkbenchPureModeAndQueueTest {
         assertTrue(workbenchClicked)
 
         // Verify quick project shortcut
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("逆袭天尊"))
         composeRule.onNodeWithText("逆袭天尊").performScrollTo().performClick()
         assertEquals("proj_q1", openedProjectId)
 
         // Filter logs to 失败 only
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("失败"))
         composeRule.onNodeWithText("失败").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("触发限流，请稍后重试"))
         composeRule.onNodeWithText("触发限流，请稍后重试").assertIsDisplayed()
@@ -368,7 +370,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("深夜的大兴安岭雷达峰上", substring = true).assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("那一夜，人类文明第一次向浩瀚宇宙发出了微弱的回响。"))
         composeRule.waitForIdle()
@@ -814,7 +816,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("画面提示词 (Visual Prompt)").performTextInput("风雪长镜头推近城楼")
         composeRule.onNodeWithText("旁白 (选填)").performTextInput("寒夜将尽。")
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("确认新增分镜"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("确认新增分镜"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("确认新增分镜").performClick()
         composeRule.waitForIdle()
@@ -832,14 +834,14 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         assertEquals(project.id to emptyList<String>(), enqueuedAutoProjectCall)
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("本章原著对照"))
         composeRule.onNodeWithText("编辑原著").performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("本章原著正文"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("本章原著正文"))
         composeRule.onNodeWithText("本章原著正文").performTextInput("铁甲映雪。")
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("保存原著"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("保存原著"))
         composeRule.onNodeWithText("保存原著").performClick()
         composeRule.waitForIdle()
         assertEquals(ep.id, updatedNovelCall?.first)
@@ -849,7 +851,7 @@ class WorkbenchPureModeAndQueueTest {
         // 3. 角色场景 Tab：验证「一键补齐全部角色与场景图」
         composeRule.onNodeWithText("角色场景").performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("一键补齐全部角色与场景图"))
         composeRule.onNodeWithText("一键补齐全部角色与场景图").performClick()
@@ -866,7 +868,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         assertEquals("/tmp/snow_city_full.mp4" to "雪夜孤城", exportedGalleryCall)
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("导出分镜脚本 (.md)"))
         composeRule.onNodeWithText("导出分镜脚本 (.md)").performClick()
@@ -874,14 +876,14 @@ class WorkbenchPureModeAndQueueTest {
         assertEquals(project.id to ep.id, exportedMarkdownCall)
         composeRule.onNodeWithText("分镜脚本已导出：ep1_storyboard.md").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("章节片头卡：开"))
         composeRule.onNodeWithText("章节片头卡：开").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("章节片头卡：关").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("静音 0%"))
         composeRule.onNodeWithText("静音 0%").assertIsDisplayed()
@@ -1053,13 +1055,13 @@ class WorkbenchPureModeAndQueueTest {
         }
 
         // 1. 分镜出片 Tab：验证「锁定定稿」切换为「已定稿锁定」
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("锁定定稿"))
         composeRule.onNodeWithText("锁定定稿").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(shot.id, toggledLockShotId)
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("已定稿锁定"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("已定稿锁定"))
         composeRule.onNodeWithText("已定稿锁定").assertIsDisplayed()
 
         // 2. 剧本拆解 Tab：验证全书剩余预估、长篇就绪徽章、预算熔断芯片 + 后台多章连制、对半拆章 / 与下章合并
@@ -1076,7 +1078,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         assertEquals(Triple(project.id, emptyList<String>(), 50.0), budgetQueueCall)
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("对半拆章"))
         composeRule.onNodeWithText("对半拆章").assertIsDisplayed().performClick()
@@ -1092,7 +1094,7 @@ class WorkbenchPureModeAndQueueTest {
         // 3. 角色场景 Tab：验证「一键智能分配角色音色」与「合并重复角色」
         composeRule.onNodeWithText("角色场景").performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("一键智能分配角色音色"))
         composeRule.onNodeWithText("一键智能分配角色音色").assertIsDisplayed().performClick()
@@ -1100,12 +1102,12 @@ class WorkbenchPureModeAndQueueTest {
         assertEquals(project.id, autoAssignVoicesProjectId)
         composeRule.onNodeWithText("已为 2 个角色智能分配音色！").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("合并重复角色"))
         composeRule.onAllNodes(hasText("合并重复角色")).onFirst().performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("并入 沈捕头"))
         composeRule.waitForIdle()
@@ -1117,7 +1119,7 @@ class WorkbenchPureModeAndQueueTest {
         // 4. 合成发布 Tab：验证「导出跨设备工程包 (.zip)」与 onAssembleEpisodeFull 透传 includeChapterTitleCard = true
         composeRule.onNodeWithText("合成发布").performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("导出跨设备工程包 (.zip)"))
         composeRule.onNodeWithText("导出跨设备工程包 (.zip)").assertIsDisplayed().performClick()
@@ -1125,7 +1127,7 @@ class WorkbenchPureModeAndQueueTest {
         assertEquals(project.id, portableZipProjectId)
         composeRule.onNodeWithText("跨设备工程包已导出：changan_portable.zip").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("合成导出 MP4"))
         composeRule.onNodeWithText("合成导出 MP4").assertIsDisplayed().performClick()

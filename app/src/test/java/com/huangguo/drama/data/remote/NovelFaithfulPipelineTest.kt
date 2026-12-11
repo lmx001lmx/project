@@ -379,8 +379,8 @@ class NovelFaithfulPipelineTest {
     @Test
     fun `wave15 lifts shot cap above 20, detects truncated JSON, and resolves dialogue speakers`() = runTest {
         val generator = LlmScriptGenerator(support)
-        val longParagraphs = (1..30).joinToString("\n") { idx ->
-            "第${idx}段：林渊沿着青石长街缓缓前行，风灯摇曳间他低声自语：「第${idx}条线索就在前方茶馆。」"
+        val longParagraphs = (1..45).joinToString("\n") { idx ->
+            "第${idx}段：深秋暮色笼罩青石长街，林渊提着油纸灯笼缓缓穿过石桥，檐角雨滴落在青砖上泛起细碎涟漪，他停步望向远处的灯火低声说道：「第${idx}条线索就在前方茶馆二楼靠窗的雅间里，务必仔细核对账册。」"
         }
 
         val bundle = generator.adaptNovelChapterFaithfully(

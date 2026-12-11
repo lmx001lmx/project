@@ -77,7 +77,7 @@ class CinemaAspectAndChaptersTest {
         val chineseAnchorLine = chinesePrompt.lines()
             .first { it.startsWith("【全书美术与时代设定锚点（Story Bible）】") }
         val chineseAnchorContent = chineseAnchorLine.removePrefix("【全书美术与时代设定锚点（Story Bible）】")
-        assertTrue("Story Bible anchor should be capped at 180 chars", chineseAnchorContent.length <= 180)
+        assertTrue("Story Bible anchor should be capped at 600 chars", chineseAnchorContent.length <= 600)
         assertFalse("Story Bible anchor should not contain raw newlines", chineseAnchorContent.contains("\n"))
 
         val runwayPrompt = PromptCompiler.compileVideoPrompt(

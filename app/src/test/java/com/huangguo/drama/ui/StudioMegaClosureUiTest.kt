@@ -2,6 +2,8 @@ package com.huangguo.drama.ui
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -48,7 +50,7 @@ class StudioMegaClosureUiTest {
     val composeRule = createComposeRule()
 
     private fun scrollLazyListToText(text: String, substring: Boolean = false) {
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText(text, substring = substring))
         composeRule.waitForIdle()

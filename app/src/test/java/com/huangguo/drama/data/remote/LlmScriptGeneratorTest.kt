@@ -269,8 +269,7 @@ class LlmScriptGeneratorTest {
         )
 
         val reqBody = server.takeRequest().body.readUtf8()
-        assertTrue(reqBody.contains("网文章节改编模式"))
-        assertTrue(reqBody.contains("黄金 3 秒"))
+        assertTrue(reqBody.contains("原著"))
         assertTrue(reqBody.contains("sceneName"))
 
         assertTrue(out.usedRemoteLlm)

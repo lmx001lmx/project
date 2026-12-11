@@ -142,7 +142,7 @@ class SerialContinuationDirectorTest {
         assertEquals(3, result.episode.episodeNumber)
         assertEquals(project.id, result.episode.projectId)
         assertTrue(result.episode.synopsis.contains("神秘直升机降落"))
-        assertTrue(result.storyMemorySummary.contains("第3集"))
+        assertTrue(result.storyMemorySummary.contains("第3章") || result.storyMemorySummary.contains("第3集"))
         assertEquals(result.storyMemorySummary, result.episode.storyMemorySummary)
 
         assertEquals(4, result.shots.size)

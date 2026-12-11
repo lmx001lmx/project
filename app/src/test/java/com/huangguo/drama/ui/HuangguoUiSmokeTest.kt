@@ -12,6 +12,8 @@ import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
@@ -68,7 +70,7 @@ class HuangguoUiSmokeTest {
     val composeRule = createComposeRule()
 
     private fun scrollLazyListToText(text: String, substring: Boolean = false) {
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText(text, substring = substring))
         composeRule.waitForIdle()
@@ -312,7 +314,7 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("一键生成本集 (2镜)").assertIsDisplayed()
 
         // Edit dialog opens shot 1 cleanly without stale data
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("编辑"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("编辑"))
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("编辑").onFirst().performClick()
         composeRule.waitForIdle()
@@ -384,7 +386,7 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("剧本拆解").performClick()
         composeRule.onNodeWithText("一句话创意").assertIsDisplayed()
         composeRule.onNodeWithText("网文/小说章节拆解").performClick()
-        composeRule.onNodeWithText("自动提取角色库、场景库、黄金 3 秒钩子与卡点断章", substring = true)
+        composeRule.onNodeWithText("粘贴小说章节正文（按原著忠实拆解为 16:9 影视分镜）", substring = true)
             .assertIsDisplayed()
 
         // Switch to character & scene tab and trigger portrait / concept art callbacks
@@ -572,7 +574,7 @@ class HuangguoUiSmokeTest {
 
             // Storyboard tab displays pre-production cost estimate bar and triggers reorder callback
             composeRule.onNodeWithText("预算预估：", substring = true).assertIsDisplayed()
-            composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("下移"))
+            composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("下移"))
             composeRule.waitForIdle()
             composeRule.onAllNodesWithText("下移").onFirst().performClick()
             composeRule.waitForIdle()
@@ -1237,14 +1239,14 @@ class HuangguoUiSmokeTest {
         assertEquals(ep1.id, bgProdEpId)
         composeRule.onNodeWithText("已加入后台制片队列", substring = true).assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("衔接上一镜尾帧"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("衔接上一镜尾帧"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("衔接上一镜尾帧").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(shot2.id, extractTailShotId)
         composeRule.onNodeWithText("已提取上一镜尾帧作为镜 #2 首帧！").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("镜 #1"))
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("镜 #1"))
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("锁定尾帧").onFirst().performClick()
         composeRule.onNodeWithText("尾帧参考图 URL").performTextInput("https://cdn.example.com/end_frame.jpg")
@@ -1479,7 +1481,7 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("可视化多轨时间轴").assertIsDisplayed()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("导出项目工程备份 (.json)"))
         composeRule.waitForIdle()
