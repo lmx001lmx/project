@@ -1287,7 +1287,7 @@ internal fun ProjectStudioAssembleTabHost(
                         try {
                             generator(epId, preset).fold(
                                 onSuccess = { file ->
-                                    session.lastCoverPosterFile = file
+                                    episodeState.lastCoverPosterFile = file
                                     session.statusBanner = "${preset.ratio} 封面海报已生成：${file.name}"
                                 },
                                 onFailure = { err ->

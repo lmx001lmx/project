@@ -714,11 +714,11 @@ private fun ScriptAndAiSplitTab(
     var shotsPerEp by remember { mutableIntStateOf(4) }
     var isCopyingNovelFile by remember(project.id) { mutableStateOf(false) }
     var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
-    var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
     var maxBudgetCny by remember(project.id) { mutableStateOf(0.0) }
     val activeAspectRatio = VideoAspectRatio.fromRatio(project.aspectRatio)
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId } ?: episodes.firstOrNull()
+    var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
     var isEditingNovelSource by remember(currentEp?.id) { mutableStateOf(false) }
     var editChapterTitle by remember(currentEp?.id, currentEp?.title) { mutableStateOf(currentEp?.title.orEmpty()) }
     var editChapterNovelText by remember(currentEp?.id, currentEp?.sourceNovelText) {

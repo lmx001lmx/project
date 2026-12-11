@@ -799,7 +799,7 @@ private fun ProjectStudioTopChrome(
             modifier = Modifier
                 .padding(end = 6.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(HuangguoColors.SurfaceLight)
+                .background(HuangguoColors.SurfaceElevated)
                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
                 .clickable { onOpenGlobalSearch() }
                 .padding(horizontal = 8.dp, vertical = 6.dp)

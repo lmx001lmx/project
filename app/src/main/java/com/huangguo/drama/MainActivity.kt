@@ -2125,7 +2125,7 @@ private fun StudioRouteContent(
             characters = chars,
             scenes = scenes,
             llmConfig = studioLlmConfig,
-            globalDefaultVideoProviderId = videoConfigs.firstOrNull { it.isEnabled }?.providerType?.id.orEmpty(),
+            globalDefaultVideoProviderId = videoConfigs.firstOrNull { it.enabled }?.providerType?.id.orEmpty(),
             globalDefaultImageModel = studioImageConfig.modelName,
             showGlobalSearch = showWave8GlobalSearch,
             onDismissGlobalSearch = { showWave8GlobalSearch = false },
