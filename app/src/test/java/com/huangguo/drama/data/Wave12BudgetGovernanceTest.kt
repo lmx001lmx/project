@@ -202,7 +202,7 @@ class Wave12BudgetGovernanceTest {
         val project = DramaProject(
             id = "proj_toctou",
             title = "并发预算熔断测试",
-            genre = DramaGenre.URBAN_REVENGE,
+            genre = DramaGenre.GOD_OF_WAR,
             logline = "验证并发分镜无法绕过硬熔断",
             defaultProviderId = VideoProviderType.SEEDANCE.id
         )
@@ -400,7 +400,7 @@ class Wave12BudgetGovernanceTest {
                 generator.generateEpisodesAndShots(
                     projectId = "proj_llm_1",
                     title = "预算门控测试",
-                    genre = DramaGenre.URBAN_REVENGE,
+                    genre = DramaGenre.GOD_OF_WAR,
                     premise = "豪门反转短剧测试",
                     characters = emptyList(),
                     episodeCount = 1,
@@ -544,7 +544,7 @@ class Wave12BudgetGovernanceTest {
 
         val persisted = dao.getShot(shot.id)
         assertNotNull(persisted)
-        assertEquals(ShotStatus.FAILED.name, persisted!!.status)
+        assertEquals(ShotStatus.FAILED.name, persisted!!.statusName)
         assertFalse("Persisted errorMessage leaked Bearer", persisted.errorMessage.contains("sk-room-leak-12345"))
         assertFalse("Persisted errorMessage leaked Key", persisted.errorMessage.contains("fal_room_leak_67890"))
         assertFalse("Persisted errorMessage leaked api_key", persisted.errorMessage.contains("room_secret_abc"))

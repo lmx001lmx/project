@@ -236,31 +236,33 @@ class Wave12SidecarAndAtomicRepoTest {
         )
         val survivor = fx.repository.createProject(
             title = "保留项目",
-            genre = DramaGenre.URBAN_ROMANCE,
+            genre = DramaGenre.DOMINEERING_CEO,
             logline = "测试保留",
             visualStyle = "电影写实",
             providerId = VideoProviderType.LOCAL_DEMO.id
         )
 
-        val targetEp = Episode(id = "ep_del_w12", projectId = target.id, episodeNumber = 1, title = "第1集")
+        val targetEp = Episode(id = "ep_del_w12", projectId = target.id, episodeNumber = 1, title = "第1集", synopsis = "测试")
         val targetShot = StoryboardShot(
             id = "shot_del_w12",
             episodeId = targetEp.id,
             projectId = target.id,
             shotIndex = 1,
             visualPrompt = "夜景镜头",
+            dialogue = "",
             status = ShotStatus.COMPLETED
         )
         db.dramaDao().upsertEpisode(targetEp.toEntity())
         db.dramaDao().upsertShot(targetShot.toEntity())
 
-        val survivorEp = Episode(id = "ep_keep_w12", projectId = survivor.id, episodeNumber = 1, title = "第1集")
+        val survivorEp = Episode(id = "ep_keep_w12", projectId = survivor.id, episodeNumber = 1, title = "第1集", synopsis = "测试")
         val survivorShot = StoryboardShot(
             id = "shot_keep_w12",
             episodeId = survivorEp.id,
             projectId = survivor.id,
             shotIndex = 1,
             visualPrompt = "晨景镜头",
+            dialogue = "",
             status = ShotStatus.COMPLETED
         )
         db.dramaDao().upsertEpisode(survivorEp.toEntity())
