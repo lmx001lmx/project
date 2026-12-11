@@ -3,42 +3,26 @@ package com.huangguo.drama.ui.workbench
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import com.huangguo.drama.data.remote.PreflightCheckItem
-import com.huangguo.drama.data.remote.PreflightStatus
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
-import com.huangguo.drama.ui.components.HuangguoIcons
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,9 +39,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.ProjectGlossaryConfig
+import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
+import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -65,6 +50,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
@@ -640,7 +626,6 @@ internal fun ProjectStudioScriptTabHost(
         onImportStoryboardMarkdown = onImportStoryboardMarkdown,
         onMoveEpisode = onMoveEpisode
     )
-
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -730,6 +715,7 @@ private fun ScriptAndAiSplitTab(
     }
     var showBatchManageEpisodes by remember(project.id) { mutableStateOf(false) }
     var selectedDeleteEpIds by remember(project.id, episodes) { mutableStateOf<Set<String>>(emptySet()) }
+    var showAdvancedScriptTools by remember(project.id) { mutableStateOf(true) }
     var showGlossaryCard by remember(project.id) { mutableStateOf(false) }
     var showStyleControlsCard by remember(project.id) { mutableStateOf(false) }
     var showStyleTemplateDialog by remember(project.id) { mutableStateOf(false) }
@@ -908,826 +894,68 @@ private fun ScriptAndAiSplitTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "book_production_progress") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "全书进度：共 ${episodes.size} 章 · 已成片 $exportedEpisodeCount 章",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "${(bookProgress * 100).toInt()}%",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { bookProgress },
-                    color = HuangguoColors.MangoGold,
-                    trackColor = HuangguoColors.SurfaceElevated,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                )
-                if (episodeProgressById.isNotEmpty()) {
-                    val aggTotalShots = episodeProgressById.values.sumOf { it.totalShots }
-                    val aggCompletedShots = episodeProgressById.values.sumOf { it.completedShots }
-                    val aggFailedShots = episodeProgressById.values.sumOf { it.failedShots }
-                    if (aggTotalShots > 0) {
-                        val failPart = if (aggFailedShots > 0) " · 失败 $aggFailedShots" else ""
-                        Text(
-                            text = "全书分镜聚合：已完成 $aggCompletedShots / $aggTotalShots 镜$failPart",
-                            color = HuangguoColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
+            BookProductionProgressCard(
+                episodes = episodes,
+                exportedEpisodeCount = exportedEpisodeCount,
+                bookProgress = bookProgress,
+                episodeProgressById = episodeProgressById
+            )
         }
 
         if (bookRemainingCost != null || projectActualCostCny != null || longFormReadinessItems.isNotEmpty()) {
             item(key = "book_budget_and_readiness") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (projectActualCostCny != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "本项目实际已花费（账本）",
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = formatProductionCostCny(projectActualCostCny),
-                                color = HuangguoColors.EmeraldDone,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    if (bookRemainingCost != null) {
-                        val formattedCost = formatProductionCostCny(bookRemainingCost.estimatedCostCny)
-                        val formattedDuration = formatEstimatedDuration(bookRemainingCost.estimatedDurationSeconds)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "全书剩余预估：剩 ${bookRemainingCost.episodeCount} 章 · ${bookRemainingCost.pendingVideoShots} 镜",
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "预计 $formattedCost · 耗时 $formattedDuration",
-                                color = HuangguoColors.MangoGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    if (longFormReadinessItems.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            longFormReadinessItems.forEach { checkItem ->
-                                val (dotColor, bgColor, textColor) = when (checkItem.status) {
-                                    PreflightStatus.READY -> Triple(
-                                        HuangguoColors.EmeraldDone,
-                                        HuangguoColors.SuccessSoftBg,
-                                        HuangguoColors.EmeraldDone
-                                    )
-                                    PreflightStatus.LOCAL_FALLBACK,
-                                    PreflightStatus.WARN -> Triple(
-                                        HuangguoColors.FlameOrange,
-                                        HuangguoColors.WarningSoftBg,
-                                        HuangguoColors.WarningInk
-                                    )
-                                    PreflightStatus.ERROR -> Triple(
-                                        HuangguoColors.CrimsonHot,
-                                        HuangguoColors.ErrorSoftBg,
-                                        HuangguoColors.ErrorInk
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(bgColor)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor)
-                                    )
-                                    Text(
-                                        text = checkItem.stage,
-                                        color = textColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                BookBudgetAndReadinessCard(
+                    bookRemainingCost = bookRemainingCost,
+                    projectActualCostCny = projectActualCostCny,
+                    longFormReadinessItems = longFormReadinessItems
+                )
             }
         }
 
         item(key = "novel_import_and_settings") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "整本小说导入 (.txt / .md / .docx / .epub)",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+            NovelImportAndSettingsCard(
+                project = project,
+                episodes = episodes,
+                currentEp = currentEp,
+                activeAspectRatio = activeAspectRatio,
+                isGenerating = isGenerating,
+                isImportingNovel = isImportingNovel,
+                isImportingNovelFile = isImportingNovelFile,
+                isCopyingNovelFile = isCopyingNovelFile,
+                isReadingMarkdownFile = isReadingMarkdownFile,
+                isAdaptingFaithfully = isAdaptingFaithfully,
+                isBatchAdaptingFaithfully = isBatchAdaptingFaithfully,
+                faithfulTargetShots = faithfulTargetShots,
+                onFaithfulTargetShotsChange = { faithfulTargetShots = it },
+                maxBudgetCny = maxBudgetCny,
+                onMaxBudgetCnyChange = { maxBudgetCny = it },
+                onLaunchNovelFilePicker = {
+                    novelFileLauncher.launch(
+                        arrayOf(
+                            "text/plain",
+                            "text/markdown",
+                            "text/x-markdown",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/epub+zip",
+                            "*/*"
                         )
-                        Text(
-                            text = "自动识别章节结构，保留原著文本用于对照出片",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    ChipButton(
-                        label = if (isImportingNovelFile || isCopyingNovelFile) "导入中..." else "导入小说文件",
-                        selected = true,
-                        enabled = !isImportingNovelFile && !isCopyingNovelFile && !isImportingNovel
-                    ) {
-                        novelFileLauncher.launch(
-                            arrayOf(
-                                "text/plain",
-                                "text/markdown",
-                                "text/x-markdown",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "application/epub+zip",
-                                "*/*"
-                            )
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "全书画幅",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
                     )
-                    VideoAspectRatio.entries.forEach { ratio ->
-                        ChipButton(
-                            label = ratio.displayName,
-                            selected = activeAspectRatio == ratio
-                        ) {
-                            onUpdateProjectSettings(ratio.ratio, project.narratorVoiceId, project.storyBibleNotes)
-                            onStatusMessage("已切换全书画幅：${ratio.displayName}")
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "旁白音色",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    NARRATOR_VOICE_PRESETS.forEach { (voiceId, label) ->
-                        ChipButton(
-                            label = label,
-                            selected = project.narratorVoiceId == voiceId
-                        ) {
-                            onUpdateProjectSettings(project.aspectRatio, voiceId, project.storyBibleNotes)
-                            onStatusMessage("已切换旁白讲述人音色：$label")
-                        }
-                    }
-                    ChipButton(
-                        label = "试听旁白",
-                        selected = false
-                    ) {
-                        val rawSample = currentEp?.sourceNovelText
-                            ?.trim()
-                            ?.split('。', '！', '？', '\n')
-                            ?.firstOrNull { it.isNotBlank() }
-                            ?.trim()
-                            ?.take(60)
-                            .orEmpty()
-                            .ifBlank {
-                                currentEp?.synopsis?.trim().orEmpty()
-                                    .ifBlank { project.logline.trim() }
-                                    .ifBlank { "夜幕低垂，属于这段故事的序章就此拉开。" }
-                            }
-                        onPreviewNarratorVoice(rawSample, project.narratorVoiceId)
-                    }
-                }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "原著忠实拆镜",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    listOf(8, 12, 20).forEach { targetCount ->
-                        ChipButton(
-                            label = "${targetCount}镜",
-                            selected = faithfulTargetShots == targetCount,
-                            enabled = !isAdaptingFaithfully && !isBatchAdaptingFaithfully
-                        ) {
-                            faithfulTargetShots = targetCount
-                        }
-                    }
-                    ChipButton(
-                        label = if (isAdaptingFaithfully) "忠实拆解中..." else "按原著忠实拆解本章",
-                        selected = true,
-                        enabled = currentEp != null && !isAdaptingFaithfully && !isBatchAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile
-                    ) {
-                        currentEp?.let { ep ->
-                            onAdaptChapterFaithfully(ep.id, faithfulTargetShots)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { onBatchAdaptChaptersFaithfully(faithfulTargetShots) },
-                        enabled = episodes.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (episodes.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully) {
-                                HuangguoColors.MangoGold
-                            } else {
-                                HuangguoColors.BorderSubtle
-                            }
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Color.White,
-                            contentColor = HuangguoColors.MangoGold,
-                            disabledContainerColor = HuangguoColors.SurfaceElevated,
-                            disabledContentColor = HuangguoColors.TextMuted
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Text(
-                            text = if (isBatchAdaptingFaithfully) "批量拆解中..." else "批量拆解未拆章节",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (onEnqueueBackgroundBatchAdapt != null) {
-                        ChipButton(
-                            label = "后台队列批量拆解",
-                            selected = false,
-                            enabled = episodes.isNotEmpty() && !isGenerating && !isImportingNovel && !isImportingNovelFile
-                        ) {
-                            onEnqueueBackgroundBatchAdapt(emptyList(), faithfulTargetShots)
-                        }
-                    }
-                    if (onImportStoryboardMarkdown != null) {
-                        ChipButton(
-                            label = if (isReadingMarkdownFile) "读取脚本中..." else "回导分镜脚本 (.md)",
-                            selected = false,
-                            enabled = !isReadingMarkdownFile
-                        ) {
-                            markdownFileLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*"))
-                        }
-                    }
-                    ChipButton(
-                        label = "后台多章连制",
-                        selected = false,
-                        enabled = episodes.isNotEmpty()
-                    ) {
-                        onEnqueueAutoProduceProject(maxBudgetCny)
-                    }
-                    Text(
-                        text = "预算熔断",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    listOf(
-                        "不限" to 0.0,
-                        "¥20" to 20.0,
-                        "¥50" to 50.0,
-                        "¥100" to 100.0
-                    ).forEach { (budgetLabel, budgetValue) ->
-                        ChipButton(
-                            label = budgetLabel,
-                            selected = maxBudgetCny == budgetValue
-                        ) {
-                            maxBudgetCny = budgetValue
-                        }
-                    }
-                }
-            }
+                },
+                onLaunchMarkdownFilePicker = {
+                    markdownFileLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*"))
+                },
+                onUpdateProjectSettings = onUpdateProjectSettings,
+                onStatusMessage = onStatusMessage,
+                onPreviewNarratorVoice = onPreviewNarratorVoice,
+                onAdaptChapterFaithfully = onAdaptChapterFaithfully,
+                onBatchAdaptChaptersFaithfully = onBatchAdaptChaptersFaithfully,
+                onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,
+                onImportStoryboardMarkdown = onImportStoryboardMarkdown,
+                onEnqueueAutoProduceProject = onEnqueueAutoProduceProject
+            )
         }
 
-        if (currentEp != null) {
-            item(key = "chapter_novel_source_card_${currentEp.id}") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "本章原著对照",
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${currentEp.title} · ${currentEp.sourceNovelText.length}字",
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        ChipButton(
-                            label = if (isEditingNovelSource) "收起编辑" else "编辑原著",
-                            selected = isEditingNovelSource,
-                            enabled = !isUpdatingNovelSource
-                        ) {
-                            if (isEditingNovelSource) {
-                                isEditingNovelSource = false
-                            } else {
-                                editChapterTitle = currentEp.title
-                                editChapterNovelText = currentEp.sourceNovelText
-                                isEditingNovelSource = true
-                            }
-                        }
-                    }
-                    if (isEditingNovelSource) {
-                        OutlinedTextField(
-                            value = editChapterTitle,
-                            onValueChange = { editChapterTitle = it },
-                            label = { Text("章节标题") },
-                            singleLine = true,
-                            colors = studioFieldColors(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = editChapterNovelText,
-                            onValueChange = { editChapterNovelText = it },
-                            label = { Text("本章原著正文") },
-                            minLines = 3,
-                            maxLines = 6,
-                            colors = studioFieldColors(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                enabled = !isUpdatingNovelSource,
-                                onClick = {
-                                    editChapterTitle = currentEp.title
-                                    editChapterNovelText = currentEp.sourceNovelText
-                                    isEditingNovelSource = false
-                                }
-                            ) {
-                                Text("取消", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            ChipButton(
-                                label = if (isUpdatingNovelSource) "保存中..." else "保存原著",
-                                selected = true,
-                                enabled = !isUpdatingNovelSource && editChapterTitle.isNotBlank()
-                            ) {
-                                val nextTitle = editChapterTitle.trim()
-                                val nextNovelText = editChapterNovelText
-                                isEditingNovelSource = false
-                                onUpdateEpisodeNovelSource(currentEp.id, nextTitle, nextNovelText)
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = currentEp.sourceNovelText.ifBlank { "暂未录入本章原著正文，点击「编辑原著」补充或校对" },
-                            color = if (currentEp.sourceNovelText.isNotBlank()) HuangguoColors.TextSecondary else HuangguoColors.TextMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(HuangguoColors.InsetSurface)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
-                                .padding(10.dp)
-                        )
-                    }
-                    val currentEpIndex = episodes.indexOfFirst { it.id == currentEp.id }
-                    val hasNextEpisode = currentEpIndex >= 0 && currentEpIndex < episodes.lastIndex
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ChipButton(
-                            label = if (isSplittingEpisode) "拆章中..." else "对半拆章",
-                            selected = false,
-                            enabled = !isSplittingEpisode && !isMergingEpisodeWithNext && !isUpdatingNovelSource
-                        ) {
-                            onSplitEpisodeInHalf(currentEp.id)
-                        }
-                        ChipButton(
-                            label = if (isMergingEpisodeWithNext) "合并中..." else "与下章合并",
-                            selected = false,
-                            enabled = hasNextEpisode && !isMergingEpisodeWithNext && !isSplittingEpisode && !isUpdatingNovelSource
-                        ) {
-                            onMergeEpisodeWithNext(currentEp.id)
-                        }
-                        ChipButton(
-                            label = if (isAnalyzingFidelity) "核对中..." else "原著忠实度核对",
-                            selected = fidelityReport != null,
-                            enabled = !isAnalyzingFidelity
-                        ) {
-                            onAnalyzeNovelFidelity(currentEp.id)
-                        }
-                        ChipButton(
-                            label = if (showStoryMemoryEditor) "收起跨章记忆" else "跨章连贯记忆",
-                            selected = showStoryMemoryEditor || currentEp.storyMemorySummary.isNotBlank()
-                        ) {
-                            if (!showStoryMemoryEditor) {
-                                storyMemoryDraft = currentEp.storyMemorySummary
-                            }
-                            showStoryMemoryEditor = !showStoryMemoryEditor
-                        }
-                    }
-                    if (fidelityReport != null) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(HuangguoColors.InsetSurface)
-                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "原著忠实度：对白覆盖率 ${fidelityReport.dialogueCoveragePercent}%",
-                                    color = HuangguoColors.MangoGold,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "总时长 ${fidelityReport.estimatedTotalDurationSec}s · ${fidelityReport.shotCount}镜",
-                                    color = HuangguoColors.TextSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (fidelityReport.missingCharacterNames.isNotEmpty()) {
-                                Text(
-                                    text = "漏绑角色：${fidelityReport.missingCharacterNames.joinToString("、")}",
-                                    color = HuangguoColors.WarningInk,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            } else {
-                                Text(
-                                    text = "角色绑定完整，无漏绑人物",
-                                    color = HuangguoColors.EmeraldDone,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (fidelityReport.summary.isNotBlank()) {
-                                Text(
-                                    text = fidelityReport.summary,
-                                    color = HuangguoColors.TextPrimary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            fidelityReport.suggestions.forEach { tip ->
-                                Text(
-                                    text = "• $tip",
-                                    color = HuangguoColors.TextSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (fidelityReport.missingDialogues.isNotEmpty()) {
-                                val missingCount = fidelityReport.missingDialogues.size
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(HuangguoColors.SurfaceCard)
-                                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { showMissingDialoguesPreview = !showMissingDialoguesPreview },
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "遗漏对白预览（共 $missingCount 条）",
-                                            color = HuangguoColors.WarningInk,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = if (showMissingDialoguesPreview) "收起 ▲" else "展开 ▼",
-                                            color = HuangguoColors.SkyProcessing,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    if (showMissingDialoguesPreview) {
-                                        fidelityReport.missingDialogues.take(5).forEachIndexed { idx, line ->
-                                            Text(
-                                                text = "${idx + 1}. $line",
-                                                color = HuangguoColors.TextSecondary,
-                                                fontSize = 11.sp,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (missingCount > 5) {
-                                            Text(
-                                                text = "… 另有 ${missingCount - 5} 条遗漏对白",
-                                                color = HuangguoColors.TextMuted,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (onAutoBindMissingCharacters != null || onRepairMissingDialogues != null) {
-                                FlowRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (onAutoBindMissingCharacters != null) {
-                                        ChipButton(
-                                            label = "一键补绑角色（免费）",
-                                            selected = fidelityReport.missingCharacterNames.isNotEmpty() || fidelityReport.missingCharacterIds.isNotEmpty(),
-                                            enabled = true
-                                        ) {
-                                            onAutoBindMissingCharacters()
-                                        }
-                                    }
-                                    if (onRepairMissingDialogues != null) {
-                                        ChipButton(
-                                            label = "AI 补齐遗漏对白",
-                                            selected = fidelityReport.missingDialogues.isNotEmpty(),
-                                            enabled = true
-                                        ) {
-                                            onRepairMissingDialogues()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (showStoryMemoryEditor) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(HuangguoColors.InsetSurface)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "跨章连贯记忆摘要（用于下一章续写与人物状态承接）",
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            OutlinedTextField(
-                                value = storyMemoryDraft,
-                                onValueChange = { storyMemoryDraft = it },
-                                label = { Text("本章核心剧情与人物状态记忆") },
-                                minLines = 2,
-                                maxLines = 5,
-                                colors = studioFieldColors(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                ChipButton(
-                                    label = if (isUpdatingStoryMemory) "保存记忆中..." else "保存跨章记忆",
-                                    selected = true,
-                                    enabled = !isUpdatingStoryMemory
-                                ) {
-                                    onUpdateEpisodeStoryMemory(currentEp.id, storyMemoryDraft.trim())
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "project_glossary_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showGlossaryCard = !showGlossaryCard },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "读音词典 & 全局负向词",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val ruleCount = projectGlossary?.pronunciationMap?.size ?: 0
-                        Text(
-                            text = "多音字纠偏（已配 $ruleCount 条）· 全局负向词 · 统一片头片尾",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    ChipButton(
-                        label = if (showGlossaryCard) "收起配置" else "展开配置",
-                        selected = showGlossaryCard
-                    ) {
-                        showGlossaryCard = !showGlossaryCard
-                    }
-                }
-                if (showGlossaryCard) {
-                    OutlinedTextField(
-                        value = pronunciationDraft,
-                        onValueChange = { pronunciationDraft = it },
-                        label = { Text("读音词典（每行 词=读音，如 重楼=崇楼）") },
-                        minLines = 2,
-                        maxLines = 5,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = negativePromptDraft,
-                        onValueChange = { negativePromptDraft = it },
-                        label = { Text("全局负向词 (Negative Prompt)") },
-                        minLines = 2,
-                        maxLines = 4,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = introVideoPathDraft,
-                        onValueChange = { introVideoPathDraft = it },
-                        label = { Text("统一片头视频路径 (选填)") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = outroVideoPathDraft,
-                        onValueChange = { outroVideoPathDraft = it },
-                        label = { Text("统一片尾视频路径 (选填)") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        ChipButton(
-                            label = if (isSavingGlossary) "保存中..." else "保存词典与负向词",
-                            selected = true,
-                            enabled = !isSavingGlossary
-                        ) {
-                            val parsedMap = linkedMapOf<String, String>()
-                            pronunciationDraft.lineSequence().forEach { rawLine ->
-                                val line = rawLine.trim()
-                                val sepIdx = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf('＝')
-                                if (sepIdx > 0 && sepIdx < line.lastIndex) {
-                                    val key = line.substring(0, sepIdx).trim()
-                                    val value = line.substring(sepIdx + 1).trim()
-                                    if (key.isNotEmpty() && value.isNotEmpty()) {
-                                        parsedMap[key] = value
-                                    }
-                                }
-                            }
-                            onSaveProjectGlossary(
-                                ProjectGlossaryConfig(
-                                    pronunciationMap = parsedMap,
-                                    customNegativePrompt = negativePromptDraft.trim(),
-                                    introVideoPath = introVideoPathDraft.trim(),
-                                    outroVideoPath = outroVideoPathDraft.trim()
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
+        item(key = "ai_script_split_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1786,46 +1014,14 @@ private fun ScriptAndAiSplitTab(
                     ) { showNovelSplitPanel = !showNovelSplitPanel }
                 }
                 if (showNovelSplitPanel) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(HuangguoColors.SurfaceDark)
-                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = longNovelText,
-                            onValueChange = { longNovelText = it },
-                            label = { Text("粘贴小说或长剧本正文") },
-                            minLines = 4,
-                            colors = studioFieldColors(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("拆分集数：${splitEpisodeCount}集", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(2, 3, 5).forEach { count ->
-                                    ChipButton(
-                                        label = "${count}集",
-                                        selected = splitEpisodeCount == count,
-                                        enabled = !isImportingNovel
-                                    ) { splitEpisodeCount = count }
-                                }
-                            }
-                        }
-                        MangoGradientButton(
-                            text = if (isImportingNovel) "正在拆分为多集..." else "一键拆分为多集",
-                            enabled = !isImportingNovel && longNovelText.isNotBlank(),
-                            onClick = { onImportNovelSplit(longNovelText, splitEpisodeCount) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    LongNovelSplitSubPanel(
+                        longNovelText = longNovelText,
+                        onLongNovelTextChange = { longNovelText = it },
+                        splitEpisodeCount = splitEpisodeCount,
+                        onSplitEpisodeCountChange = { splitEpisodeCount = it },
+                        isImportingNovel = isImportingNovel,
+                        onImportNovelSplit = onImportNovelSplit
+                    )
                 }
                 if (isNovelMode) {
                     Text(
@@ -1893,278 +1089,163 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
-        item(key = "audio_first_chapter_split_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(
-                        1.dp,
-                        if (showAudioFirstPanel) HuangguoColors.MangoGold.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle,
-                        RoundedCornerShape(16.dp)
-                    )
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showAudioFirstPanel = !showAudioFirstPanel },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "有声书自动切镜 (Audio-First)",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "选取音频或粘贴 SRT/LRC 字幕，自动按停顿与节奏切镜建章",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = if (showAudioFirstPanel) "收起" else "展开",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                if (showAudioFirstPanel) {
-                    OutlinedTextField(
-                        value = audioFirstTitle,
-                        onValueChange = { audioFirstTitle = it },
-                        label = { Text("章节标题（可选）") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ChipButton(
-                            label = if (isCopyingAudioFirst) "读取音频中..." else "选取本地音频",
-                            selected = audioFirstFile != null,
-                            enabled = !isCopyingAudioFirst && !isImportingAudioFirst
-                        ) {
-                            audioFirstPicker.launch("audio/*")
-                        }
-                        Text(
-                            text = if (audioFirstFileName.isNotBlank()) "已选：$audioFirstFileName" else "未选择音频（可仅粘贴字幕）",
-                            color = if (audioFirstFileName.isNotBlank()) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (audioFirstFile != null) {
-                            Text(
-                                text = "清除",
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.clickable {
-                                    audioFirstFile = null
-                                    audioFirstFileName = ""
-                                }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = audioFirstSubtitleText,
-                        onValueChange = { audioFirstSubtitleText = it },
-                        label = { Text("SRT/LRC 字幕粘贴（可选，留空按 WAV 静音能量自动切镜）") },
-                        minLines = 3,
-                        maxLines = 6,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    MangoGradientButton(
-                        text = if (isImportingAudioFirst) "切镜建章中..." else "开始切镜建章",
-                        enabled = !isImportingAudioFirst && !isCopyingAudioFirst && (audioFirstFile != null || audioFirstSubtitleText.isNotBlank()),
-                        onClick = {
-                            scope.launch {
-                                val res = onImportAudioFirstChapter(
-                                    audioFirstTitle.trim(),
-                                    audioFirstFile,
-                                    audioFirstSubtitleText.ifBlank { null },
-                                    null
-                                )
-                                if (res.isSuccess) {
-                                    showAudioFirstPanel = false
-                                    audioFirstTitle = ""
-                                    audioFirstSubtitleText = ""
-                                    audioFirstFile = null
-                                    audioFirstFileName = ""
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        item(key = "project_style_controls_card") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showStyleControlsCard = !showStyleControlsCard },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "风格情绪板 & 全局种子",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val seedLabel = styleControls.globalSeed?.toString() ?: "随机"
-                        val moodLabel = if (styleControls.moodboardUrl.isNotBlank() || styleControls.moodboardLocalPath.isNotBlank()) "已配置情绪板" else "未配置情绪板"
-                        Text(
-                            text = "$moodLabel · 全局 Seed：$seedLabel",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    ChipButton(
-                        label = if (showStyleControlsCard) "收起" else "展开",
-                        selected = showStyleControlsCard
-                    ) {
-                        showStyleControlsCard = !showStyleControlsCard
-                    }
-                }
-                if (showStyleControlsCard) {
-                    OutlinedTextField(
-                        value = moodboardUrlDraft,
-                        onValueChange = { moodboardUrlDraft = it },
-                        label = { Text("风格情绪板图片 URL (选填)") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = moodboardLocalPathDraft,
-                        onValueChange = { moodboardLocalPathDraft = it },
-                        label = { Text("风格情绪板本地路径 (选填)") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = globalSeedDraft,
-                        onValueChange = { globalSeedDraft = it },
-                        label = { Text("全局数字 Seed（留空表示随机）") },
-                        singleLine = true,
-                        colors = studioFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            enabled = !isSavingStyleControls,
-                            onClick = {
-                                moodboardUrlDraft = ""
-                                moodboardLocalPathDraft = ""
-                                globalSeedDraft = ""
-                            }
-                        ) {
-                            Text("清空", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        ChipButton(
-                            label = if (isSavingStyleControls) "保存中..." else "保存风格锚定",
-                            selected = true,
-                            enabled = !isSavingStyleControls
-                        ) {
-                            val trimmedSeed = globalSeedDraft.trim()
-                            val parsedSeed = if (trimmedSeed.isEmpty()) {
-                                null
-                            } else {
-                                trimmedSeed.toLongOrNull()
-                            }
-                            if (trimmedSeed.isNotEmpty() && parsedSeed == null) {
-                                onStatusMessage("全局 Seed 必须为纯数字，或留空表示随机")
-                            } else {
-                                onSaveStyleControls(
-                                    moodboardLocalPathDraft.trim(),
-                                    moodboardUrlDraft.trim(),
-                                    parsedSeed
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "project_style_template_library_entry") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = "项目风格模板库",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (availableTemplates.isNotEmpty()) {
-                            "共 ${availableTemplates.size} 套内置/自定义模板，可一键套用或导出当前项目配置"
+        if (currentEp != null) {
+            item(key = "chapter_novel_source_card_${currentEp.id}") {
+                ChapterNovelSourceAndFidelityCard(
+                    currentEp = currentEp,
+                    episodes = episodes,
+                    isEditingNovelSource = isEditingNovelSource,
+                    onToggleEditNovelSource = {
+                        if (isEditingNovelSource) {
+                            isEditingNovelSource = false
                         } else {
-                            "一键套用风格模板或将当前项目配置导出为复用模板"
-                        },
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                ChipButton(
-                    label = when {
-                        isApplyingStyleTemplate -> "套用中..."
-                        isExportingStyleTemplate -> "导出中..."
-                        else -> "项目风格模板库"
+                            editChapterTitle = currentEp.title
+                            editChapterNovelText = currentEp.sourceNovelText
+                            isEditingNovelSource = true
+                        }
                     },
-                    selected = true,
-                    enabled = !isApplyingStyleTemplate && !isExportingStyleTemplate
-                ) {
-                    showStyleTemplateDialog = true
-                }
+                    editChapterTitle = editChapterTitle,
+                    onEditChapterTitleChange = { editChapterTitle = it },
+                    editChapterNovelText = editChapterNovelText,
+                    onEditChapterNovelTextChange = { editChapterNovelText = it },
+                    isUpdatingNovelSource = isUpdatingNovelSource,
+                    onCancelEditNovelSource = {
+                        editChapterTitle = currentEp.title
+                        editChapterNovelText = currentEp.sourceNovelText
+                        isEditingNovelSource = false
+                    },
+                    onSaveNovelSource = {
+                        val nextTitle = editChapterTitle.trim()
+                        val nextNovelText = editChapterNovelText
+                        isEditingNovelSource = false
+                        onUpdateEpisodeNovelSource(currentEp.id, nextTitle, nextNovelText)
+                    },
+                    isSplittingEpisode = isSplittingEpisode,
+                    isMergingEpisodeWithNext = isMergingEpisodeWithNext,
+                    onSplitEpisodeInHalf = onSplitEpisodeInHalf,
+                    onMergeEpisodeWithNext = onMergeEpisodeWithNext,
+                    isAnalyzingFidelity = isAnalyzingFidelity,
+                    fidelityReport = fidelityReport,
+                    onAnalyzeNovelFidelity = onAnalyzeNovelFidelity,
+                    showMissingDialoguesPreview = showMissingDialoguesPreview,
+                    onToggleMissingDialoguesPreview = { showMissingDialoguesPreview = !showMissingDialoguesPreview },
+                    onAutoBindMissingCharacters = onAutoBindMissingCharacters,
+                    onRepairMissingDialogues = onRepairMissingDialogues,
+                    showStoryMemoryEditor = showStoryMemoryEditor,
+                    onToggleStoryMemoryEditor = {
+                        if (!showStoryMemoryEditor) {
+                            storyMemoryDraft = currentEp.storyMemorySummary
+                        }
+                        showStoryMemoryEditor = !showStoryMemoryEditor
+                    },
+                    storyMemoryDraft = storyMemoryDraft,
+                    onStoryMemoryDraftChange = { storyMemoryDraft = it },
+                    isUpdatingStoryMemory = isUpdatingStoryMemory,
+                    onSaveStoryMemory = {
+                        onUpdateEpisodeStoryMemory(currentEp.id, storyMemoryDraft.trim())
+                    }
+                )
             }
         }
 
-        item {
+        item(key = "advanced_script_tools_disclosure") {
+            AdvancedScriptToolsDisclosureHeader(
+                expanded = showAdvancedScriptTools,
+                glossaryRuleCount = projectGlossary?.pronunciationMap?.size ?: 0,
+                templateCount = availableTemplates.size,
+                onToggle = { showAdvancedScriptTools = !showAdvancedScriptTools }
+            )
+        }
+
+        if (showAdvancedScriptTools) {
+            item(key = "project_glossary_card") {
+                ProjectGlossaryConfigCard(
+                    projectGlossary = projectGlossary,
+                    showGlossaryCard = showGlossaryCard,
+                    onToggleGlossaryCard = { showGlossaryCard = !showGlossaryCard },
+                    pronunciationDraft = pronunciationDraft,
+                    onPronunciationDraftChange = { pronunciationDraft = it },
+                    negativePromptDraft = negativePromptDraft,
+                    onNegativePromptDraftChange = { negativePromptDraft = it },
+                    introVideoPathDraft = introVideoPathDraft,
+                    onIntroVideoPathDraftChange = { introVideoPathDraft = it },
+                    outroVideoPathDraft = outroVideoPathDraft,
+                    onOutroVideoPathDraftChange = { outroVideoPathDraft = it },
+                    isSavingGlossary = isSavingGlossary,
+                    onSaveProjectGlossary = onSaveProjectGlossary
+                )
+            }
+
+            item(key = "audio_first_chapter_split_card") {
+                AudioFirstChapterSplitCard(
+                    showAudioFirstPanel = showAudioFirstPanel,
+                    onToggleAudioFirstPanel = { showAudioFirstPanel = !showAudioFirstPanel },
+                    audioFirstTitle = audioFirstTitle,
+                    onAudioFirstTitleChange = { audioFirstTitle = it },
+                    audioFirstFile = audioFirstFile,
+                    audioFirstFileName = audioFirstFileName,
+                    onPickAudioFirstFile = { audioFirstPicker.launch("audio/*") },
+                    onClearAudioFirstFile = {
+                        audioFirstFile = null
+                        audioFirstFileName = ""
+                    },
+                    audioFirstSubtitleText = audioFirstSubtitleText,
+                    onAudioFirstSubtitleTextChange = { audioFirstSubtitleText = it },
+                    isCopyingAudioFirst = isCopyingAudioFirst,
+                    isImportingAudioFirst = isImportingAudioFirst,
+                    onSubmitAudioFirst = {
+                        scope.launch {
+                            val res = onImportAudioFirstChapter(
+                                audioFirstTitle.trim(),
+                                audioFirstFile,
+                                audioFirstSubtitleText.ifBlank { null },
+                                null
+                            )
+                            if (res.isSuccess) {
+                                showAudioFirstPanel = false
+                                audioFirstTitle = ""
+                                audioFirstSubtitleText = ""
+                                audioFirstFile = null
+                                audioFirstFileName = ""
+                            }
+                        }
+                    }
+                )
+            }
+
+            item(key = "project_style_controls_card") {
+                ProjectStyleControlsCard(
+                    styleControls = styleControls,
+                    showStyleControlsCard = showStyleControlsCard,
+                    onToggleStyleControlsCard = { showStyleControlsCard = !showStyleControlsCard },
+                    moodboardUrlDraft = moodboardUrlDraft,
+                    onMoodboardUrlDraftChange = { moodboardUrlDraft = it },
+                    moodboardLocalPathDraft = moodboardLocalPathDraft,
+                    onMoodboardLocalPathDraftChange = { moodboardLocalPathDraft = it },
+                    globalSeedDraft = globalSeedDraft,
+                    onGlobalSeedDraftChange = { globalSeedDraft = it },
+                    isSavingStyleControls = isSavingStyleControls,
+                    onClearDrafts = {
+                        moodboardUrlDraft = ""
+                        moodboardLocalPathDraft = ""
+                        globalSeedDraft = ""
+                    },
+                    onSaveStyleControls = onSaveStyleControls,
+                    onStatusMessage = onStatusMessage
+                )
+            }
+
+            item(key = "project_style_template_library_entry") {
+                ProjectStyleTemplateEntryCard(
+                    availableTemplates = availableTemplates,
+                    isApplyingStyleTemplate = isApplyingStyleTemplate,
+                    isExportingStyleTemplate = isExportingStyleTemplate,
+                    onOpenTemplateDialog = { showStyleTemplateDialog = true }
+                )
+            }
+        }
+
+        item(key = "episodes_section_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2196,132 +1277,33 @@ private fun ScriptAndAiSplitTab(
             }
             if (showBatchManageEpisodes && episodes.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "勾选需要删除的章节（已选 ${selectedDeleteEpIds.size}/${episodes.size} 章）",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        episodes.forEach { ep ->
-                            val checked = ep.id in selectedDeleteEpIds
-                            ChipButton(
-                                label = if (checked) "✓ 第${ep.episodeNumber}章 ${ep.title}" else "第${ep.episodeNumber}章 ${ep.title}",
-                                selected = checked,
-                                enabled = !isBatchDeletingEpisodes
-                            ) {
-                                selectedDeleteEpIds = if (checked) {
-                                    selectedDeleteEpIds - ep.id
-                                } else {
-                                    selectedDeleteEpIds + ep.id
-                                }
-                            }
+                EpisodeBatchManagePanel(
+                    episodes = episodes,
+                    selectedDeleteEpIds = selectedDeleteEpIds,
+                    onToggleSelectEpisode = { epId ->
+                        selectedDeleteEpIds = if (epId in selectedDeleteEpIds) {
+                            selectedDeleteEpIds - epId
+                        } else {
+                            selectedDeleteEpIds + epId
                         }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (onEnqueueBackgroundBatchAdapt != null) {
-                            ChipButton(
-                                label = "后台队列批量拆解",
-                                selected = selectedDeleteEpIds.isNotEmpty(),
-                                enabled = selectedDeleteEpIds.isNotEmpty() && !isBatchDeletingEpisodes
-                            ) {
-                                val ids = selectedDeleteEpIds.toList()
-                                selectedDeleteEpIds = emptySet()
-                                onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
-                            }
-                        }
-                        ChipButton(
-                            label = if (isBatchDeletingEpisodes) "删除中..." else "批量删除所选章节",
-                            selected = selectedDeleteEpIds.isNotEmpty(),
-                            enabled = selectedDeleteEpIds.isNotEmpty() && !isBatchDeletingEpisodes
-                        ) {
-                            val ids = selectedDeleteEpIds.toList()
-                            selectedDeleteEpIds = emptySet()
-                            onBatchDeleteEpisodes(ids)
-                        }
-                    }
-                }
+                    },
+                    isBatchDeletingEpisodes = isBatchDeletingEpisodes,
+                    faithfulTargetShots = faithfulTargetShots,
+                    onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt,
+                    onBatchDeleteEpisodes = onBatchDeleteEpisodes,
+                    onClearSelection = { selectedDeleteEpIds = emptySet() }
+                )
             }
         }
 
         itemsIndexed(episodes, key = { _, ep -> ep.id }) { epIndex, ep ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                    .clickable { onJumpToStoryboard(ep.id) }
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = ep.title,
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (onMoveEpisode != null && episodes.size > 1) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(end = 8.dp)
-                        ) {
-                            ChipButton(
-                                label = "↑",
-                                selected = false,
-                                enabled = epIndex > 0
-                            ) {
-                                onMoveEpisode(epIndex, epIndex - 1)
-                            }
-                            ChipButton(
-                                label = "↓",
-                                selected = false,
-                                enabled = epIndex < episodes.lastIndex
-                            ) {
-                                onMoveEpisode(epIndex, epIndex + 1)
-                            }
-                        }
-                    }
-                    Text(
-                        text = "去生成分镜 >",
-                        color = HuangguoColors.SkyProcessing,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Text(text = ep.synopsis, color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                if (ep.hookEnding.isNotBlank()) {
-                    Text(
-                        text = "卡点悬念：${ep.hookEnding}",
-                        color = HuangguoColors.WarningInk,
-                        fontSize = 11.sp
-                    )
-                }
-            }
+            EpisodeListItemCard(
+                epIndex = epIndex,
+                ep = ep,
+                totalEpisodes = episodes.size,
+                onJumpToStoryboard = onJumpToStoryboard,
+                onMoveEpisode = onMoveEpisode
+            )
         }
     }
 
@@ -2343,10 +1325,3 @@ private fun ScriptAndAiSplitTab(
         )
     }
 }
-
-private val NARRATOR_VOICE_PRESETS = listOf(
-    "zh_male_calm" to "沉稳男声",
-    "zh_female_warm" to "温润女声",
-    "zh_male_magnetic" to "磁性解说",
-    "zh_female_dramatic" to "悬疑女声"
-)

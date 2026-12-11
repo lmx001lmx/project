@@ -1,5 +1,6 @@
 package com.huangguo.drama.media
 
+import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
@@ -233,7 +234,11 @@ object AudioFirstChapterSplitter {
         } else {
             null
         }
-        val canSlice = parsedWav != null && outputDir != null && ensureOutputDir(outputDir)
+        val sliceContext = if (parsedWav != null && outputDir != null && ensureOutputDir(outputDir)) {
+            parsedWav to outputDir
+        } else {
+            null
+        }
 
         val segments = ArrayList<AudioFirstSegment>(mergedEntries.size)
         for (i in mergedEntries.indices) {
@@ -248,12 +253,13 @@ object AudioFirstChapterSplitter {
             }
             val durationMs = (clampedEndMs - startMs).coerceAtLeast(0L)
 
-            val clippedFile = if (canSlice && parsedWav != null && outputDir != null && durationMs > 0L) {
+            val clippedFile = if (sliceContext != null && durationMs > 0L) {
+                val (wavHeader, targetDir) = sliceContext
                 val targetFile = File(
-                    outputDir,
+                    targetDir,
                     String.format(Locale.US, "shot_%03d_%d_%d.wav", segIndex, startMs, clampedEndMs)
                 )
-                val sliced = sliceParsedWav(parsedWav, startMs, clampedEndMs, targetFile)
+                val sliced = sliceParsedWav(wavHeader, startMs, clampedEndMs, targetFile)
                 if (sliced) targetFile else null
             } else {
                 null
