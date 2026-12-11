@@ -175,7 +175,7 @@ private data class FidelityDialoguePatchEnvelope(
     val patches: List<FidelityDialoguePatch> = emptyList()
 )
 
-private data class ExtractedJsonPayload(
+internal data class ExtractedJsonPayload(
     val json: String,
     val wasTruncatedRepaired: Boolean
 )
@@ -432,7 +432,7 @@ class LlmScriptGenerator(
         val trimmedSourceNovel = sourceNovelText.trim()
         val resolvedShotCount = when {
             targetShotCount > 0 -> targetShotCount.coerceIn(1, MAX_SHOTS_PER_CHAPTER)
-            trimmedSourceNovel.isNotEmpty() -> computeDynamicShotCount(trimmedSourceNovel)
+            trimmedSourceNovel.isNotEmpty() -> computeDynamicShotCount(trimmedSourceNovel.length)
             else -> 4
         }
 

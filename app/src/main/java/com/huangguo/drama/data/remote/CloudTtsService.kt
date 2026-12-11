@@ -288,6 +288,7 @@ class CloudTtsService(
                         speed = config.speed,
                         voiceId = rawVoice
                     ) ?: throw AdapterException(
+                        504,
                         "本地系统语音合成超时或失败（已重试，单次超时 ${ANDROID_TTS_TIMEOUT_MS / 1000}s），请检查系统中文语音引擎或切换云端配音"
                     )
                 } else {

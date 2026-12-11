@@ -870,9 +870,9 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
     // Auto-run NovelFidelityChecker after chapter adaptation and record result
     try {
         val fidelityReport = NovelFidelityChecker.analyze(
-            sourceNovelText = chapterText,
+            episode = updatedEpisode,
             shots = normalizedShots,
-            characters = allCharactersAfterAdapt
+            projectCharacters = allCharactersAfterAdapt
         )
         chapterFidelityReportCache[episode.id] = fidelityReport
         scriptDomainLogger.info(

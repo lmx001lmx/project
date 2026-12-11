@@ -92,10 +92,10 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
         val mergedAppearance = listOf(ch.appearancePrompt, variant.appearanceDelta)
             .filter { it.isNotBlank() }
             .joinToString("，")
-        val mergedWardrobe = variant.wardrobeOverride.ifBlank { ch.outfitStyle }
+        val mergedWardrobe = variant.wardrobeOverride.ifBlank { ch.wardrobePrompt }
         ch.copy(
             appearancePrompt = mergedAppearance,
-            outfitStyle = mergedWardrobe
+            wardrobePrompt = mergedWardrobe
         )
     }
     val prompt = PromptCompiler.compileKeyframePrompt(

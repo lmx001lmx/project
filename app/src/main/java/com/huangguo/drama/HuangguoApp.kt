@@ -165,7 +165,9 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         ttsHelper = DramaTtsHelper(this)
 
         agentModelSlotStore = AgentModelSlotStore(filesDir)
-        runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }
+        appScope.launch {
+            runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }
+        }
         agentSessionStore = AgentSessionStore(filesDir)
         val agentClient = NovelAgentClient(httpClient = okHttpClient)
         val agentToolExecutor = RepositoryNovelToolExecutor(
