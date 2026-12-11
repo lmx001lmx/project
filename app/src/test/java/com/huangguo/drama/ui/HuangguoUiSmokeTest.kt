@@ -667,18 +667,18 @@ class HuangguoUiSmokeTest {
         }
 
         // Storyboard tab: scroll LazyColumn to shot card then click SFX and transition quick toggle chips
-        composeRule.onAllNodes(hasScrollToNodeAction()).filterToOne(hasAnyDescendant(hasText("音效：自动"))).performScrollToNode(hasText("音效：自动"))
-        composeRule.waitForIdle()
+        scrollLazyListToText("音效：自动")
         composeRule.onNodeWithText("音效：自动").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple("shot_sfx_1", "slap", "cut"), sfxTransitionCalls.last())
-        composeRule.onAllNodes(hasScrollToNodeAction()).filterToOne(hasAnyDescendant(hasText("音效：耳光脆响"))).performScrollToNode(hasText("音效：耳光脆响"))
+        scrollLazyListToText("音效：耳光脆响")
         composeRule.onNodeWithText("音效：耳光脆响").assertIsDisplayed()
 
+        scrollLazyListToText("转场：硬切")
         composeRule.onNodeWithText("转场：硬切").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple("shot_sfx_1", "slap", "flash_white"), sfxTransitionCalls.last())
-        composeRule.onAllNodes(hasScrollToNodeAction()).filterToOne(hasAnyDescendant(hasText("转场：闪白冲击"))).performScrollToNode(hasText("转场：闪白冲击"))
+        scrollLazyListToText("转场：闪白冲击")
         composeRule.onNodeWithText("转场：闪白冲击").assertIsDisplayed()
 
         // Character & Scene tab: inline outfit state editing without AlertDialog
@@ -770,7 +770,9 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("生成 9:16 封面海报").performClick()
             composeRule.waitForIdle()
             assertEquals(ep.id, coverEpId)
+            scrollLazyListToText("9:16 封面海报已生成：${tempCover.absolutePath}")
             composeRule.onNodeWithText("9:16 封面海报已生成：${tempCover.absolutePath}").assertIsDisplayed()
+            scrollLazyListToText("分享封面海报")
             composeRule.onNodeWithText("分享封面海报").assertIsDisplayed()
 
             scrollLazyListToText("打包剪映草稿 ZIP")
@@ -844,9 +846,7 @@ class HuangguoUiSmokeTest {
         }
 
         // Scroll to the shot card and click timeline trim chip
-        composeRule.onAllNodes(hasScrollToNodeAction())
-            .filterToOne(hasAnyDescendant(hasText("入点：0ms")))
-            .performScrollToNode(hasText("入点：0ms"))
+        scrollLazyListToText("入点：0ms")
         composeRule.onNodeWithText("入点：0ms").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple(300L, 0L, 0L), capturedTimeline)
@@ -1341,6 +1341,7 @@ class HuangguoUiSmokeTest {
             scrollLazyListToText("片尾悬念尾卡：开")
             composeRule.onNodeWithText("片尾悬念尾卡：开").performClick()
             composeRule.waitForIdle()
+            scrollLazyListToText("片尾悬念尾卡：关")
             composeRule.onNodeWithText("片尾悬念尾卡：关").assertIsDisplayed()
 
             composeRule.onNodeWithText("胶片调色：自然原片").performClick()

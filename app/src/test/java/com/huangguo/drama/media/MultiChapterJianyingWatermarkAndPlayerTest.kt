@@ -355,7 +355,7 @@ class MultiChapterJianyingWatermarkAndPlayerTest {
             }
         }
 
-        composeRule.onNodeWithText("00:00 / 00:00").assertIsDisplayed()
+        composeRule.onNodeWithText("00:00.000 / 00:00").assertIsDisplayed()
         composeRule.onNodeWithText("-5s").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("+5s").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("0.75x").assertIsDisplayed().performClick()

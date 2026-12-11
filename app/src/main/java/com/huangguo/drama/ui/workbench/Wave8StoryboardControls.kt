@@ -642,9 +642,12 @@ private fun Wave8BatchDurationDialog(
                     color = HuangguoColors.TextSecondary,
                     fontSize = 12.sp
                 )
-                FlowRow(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     WAVE8_PRESET_DURATIONS_SECONDS.forEach { preset ->
                         val isPicked = validation.durationSeconds == preset
