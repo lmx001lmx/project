@@ -33,6 +33,7 @@ internal object EpisodeAudioMixPipeline {
     internal const val MAX_BGM_LOOP_SEGMENTS = 2000
     private const val MAX_AUDIO_OFFSET_MS = 1000L
     internal const val MIN_AUDIO_GAP_PADDING_MS = 10L
+    internal const val VOICEOVER_TAIL_PADDING_MS = 250L
     private const val MAX_DECODE_EMPTY_POLLS = 200
     private const val MAX_DECODE_WALL_CLOCK_MS = 30_000L
     private const val MAX_DECODED_PCM_BYTES = 32L * 1024L * 1024L
@@ -41,8 +42,28 @@ internal object EpisodeAudioMixPipeline {
 
     internal data class SegmentAudioTrackResult(
         val audioItems: List<EditedMediaItem>,
-        val voiceDurationsMs: List<Long>
+        val voiceDurationsMs: List<Long>,
+        val effectiveShotDurationsMs: List<Long> = emptyList()
     )
+
+    /**
+     * 计算单镜有效时长：当人声/配音时长超过视频原时长时，不截断配音，
+     * 而是扩展分镜目标时长至 `maxOf(videoDurationMs, audioDurationMs + tailPaddingMs)`，
+     * 由视频轨补齐时长以保证小说原句完整播完。
+     */
+    internal fun computeEffectiveShotDurationMs(
+        videoDurationMs: Long,
+        audioDurationMs: Long,
+        tailPaddingMs: Long = VOICEOVER_TAIL_PADDING_MS
+    ): Long {
+        val safeVideoMs = videoDurationMs.coerceAtLeast(1L)
+        val safeAudioMs = audioDurationMs.coerceAtLeast(0L)
+        return if (safeAudioMs > safeVideoMs) {
+            maxOf(safeVideoMs, safeAudioMs + tailPaddingMs.coerceAtLeast(0L))
+        } else {
+            safeVideoMs
+        }
+    }
 
     /**
      * 计算单段音频尾部的静音补齐时长与残留漂移量。
@@ -186,6 +207,7 @@ internal object EpisodeAudioMixPipeline {
     ): SegmentAudioTrackResult {
         val audioItems = mutableListOf<EditedMediaItem>()
         val voiceDurationsMs = MutableList(validSegments.size) { 0L }
+        val effectiveShotDurationsMs = effectiveDurationsMs.toMutableList()
 
         if (validIntroVideoFile != null && probedIntroDurationMs > 0L) {
             if (introHasAudio) {
@@ -386,24 +408,18 @@ internal object EpisodeAudioMixPipeline {
                 } else {
                     null
                 } ?: probeDurationMs(effectiveAudioFile, fallbackAudioMs)
-                val audioMediaItem = if (audioDurMs > videoDurMs) {
-                    MediaItem.Builder()
-                        .setUri(Uri.fromFile(effectiveAudioFile))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setEndPositionMs(videoDurMs)
-                                .build()
-                        )
-                        .build()
-                } else {
-                    MediaItem.fromUri(Uri.fromFile(effectiveAudioFile))
-                }
+                val effectiveShotDurMs = computeEffectiveShotDurationMs(
+                    videoDurationMs = videoDurMs,
+                    audioDurationMs = audioDurMs
+                )
+                effectiveShotDurationsMs[index] = effectiveShotDurMs
+                val audioMediaItem = MediaItem.fromUri(Uri.fromFile(effectiveAudioFile))
                 audioItems += EditedMediaItem.Builder(audioMediaItem)
                     .setRemoveVideo(true)
                     .build()
 
                 val (gapMs, nextDriftMs) = resolveTailSilenceGapMs(
-                    videoDurationMs = videoDurMs,
+                    videoDurationMs = effectiveShotDurMs,
                     audioDurationMs = audioDurMs,
                     accumulatedDriftMs = accumulatedAudioDriftMs
                 )
@@ -452,7 +468,8 @@ internal object EpisodeAudioMixPipeline {
 
         return SegmentAudioTrackResult(
             audioItems = audioItems,
-            voiceDurationsMs = voiceDurationsMs
+            voiceDurationsMs = voiceDurationsMs,
+            effectiveShotDurationsMs = effectiveShotDurationsMs
         )
     }
 

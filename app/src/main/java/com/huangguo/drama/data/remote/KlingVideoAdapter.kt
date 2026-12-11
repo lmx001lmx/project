@@ -49,11 +49,19 @@ class KlingVideoAdapter(
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
-        val hasFirstFrame = request.firstFrameUrl.isNotBlank()
-        val hasLastFrame = request.lastFrameUrl.isNotBlank()
-        // P0-B1: lastFrameUrl takes strict precedence over multi-image2video so image + image_tail are never silently dropped
-        val isMultiImage = !hasLastFrame && validRefUrls.size >= 2
-        val isI2v = hasLastFrame || (!isMultiImage && hasFirstFrame)
+        val firstFrame = request.firstFrameUrl.trim()
+        val lastFrame = request.lastFrameUrl.trim()
+        val hasFirstFrame = firstFrame.isNotBlank()
+        val hasLastFrame = lastFrame.isNotBlank()
+        val distinctRefPlusFirstCount = buildSet {
+            addAll(validRefUrls)
+            if (hasFirstFrame) add(firstFrame)
+        }.size
+        // lastFrameUrl takes precedence over multi-image2video so image + image_tail are preserved;
+        // single reference images without lastFrameUrl are never dropped.
+        val isMultiImage = !hasLastFrame && validRefUrls.isNotEmpty() && distinctRefPlusFirstCount >= 2
+        val effectiveFirstFrame = firstFrame.ifBlank { validRefUrls.firstOrNull().orEmpty() }
+        val isI2v = !isMultiImage && (hasLastFrame || effectiveFirstFrame.isNotBlank())
         val modePath = when {
             isI2v -> "image2video"
             isMultiImage -> "multi-image2video"
@@ -63,14 +71,18 @@ class KlingVideoAdapter(
 
         val multiImageList = if (isMultiImage) {
             buildList {
-                validRefUrls.forEach { url ->
-                    if (size < MAX_MULTI_REFERENCE_IMAGES) {
-                        add(url)
+                if (hasFirstFrame) {
+                    val refSlots = if (firstFrame in validRefUrls.take(MAX_MULTI_REFERENCE_IMAGES)) {
+                        MAX_MULTI_REFERENCE_IMAGES
+                    } else {
+                        MAX_MULTI_REFERENCE_IMAGES - 1
                     }
-                }
-                val firstFrame = request.firstFrameUrl.trim()
-                if (firstFrame.isNotBlank() && firstFrame !in this && size < MAX_MULTI_REFERENCE_IMAGES) {
-                    add(firstFrame)
+                    validRefUrls.take(refSlots).forEach { add(it) }
+                    if (firstFrame !in this) {
+                        add(firstFrame)
+                    }
+                } else {
+                    validRefUrls.take(MAX_MULTI_REFERENCE_IMAGES).forEach { add(it) }
                 }
             }
         } else {
@@ -85,7 +97,7 @@ class KlingVideoAdapter(
             if (request.negativePrompt.isNotBlank()) {
                 put("negative_prompt", request.negativePrompt)
             }
-            put("duration", if (request.durationSeconds >= 8) "10" else "5")
+            put("duration", if (request.durationSeconds > 5) "10" else "5")
             put("aspect_ratio", request.aspectRatio.ifBlank { "16:9" })
             put("mode", if (resolvedResolution.contains("1080", ignoreCase = true)) "pro" else "std")
             if (isMultiImage) {
@@ -97,11 +109,11 @@ class KlingVideoAdapter(
                     }
                 })
             } else if (isI2v) {
-                if (hasFirstFrame) {
-                    put("image", request.firstFrameUrl)
+                if (effectiveFirstFrame.isNotBlank()) {
+                    put("image", effectiveFirstFrame)
                 }
                 if (hasLastFrame) {
-                    put("image_tail", request.lastFrameUrl)
+                    put("image_tail", lastFrame)
                 }
             }
         }.toString()

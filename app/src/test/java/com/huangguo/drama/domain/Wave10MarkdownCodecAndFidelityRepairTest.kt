@@ -457,4 +457,59 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
         assertNotNull(emptyResult)
         assertTrue(emptyResult.isEmpty())
     }
+
+    @Test
+    fun `wave15 deterministic fidelity repair inserts missing dialogue chronologically relative to sourceNovelText`() = runTest {
+        val generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
+        val project = DramaProject(
+            id = "proj_chrono",
+            title = "时序测试",
+            genre = DramaGenre.ANCIENT_MYSTERY,
+            logline = "测试按原著顺序补齐对白"
+        )
+        val sourceText = """
+            林深推开书房门说道：「第一句早就在开篇说过。」
+            苏晚低声回应：「第二句漏掉的中间台词。」
+            林深转身望向窗外：「第三句留在章节末尾。」
+        """.trimIndent()
+        val episode = Episode(
+            id = "ep_chrono",
+            projectId = project.id,
+            episodeNumber = 1,
+            title = "第1章 时序",
+            synopsis = "书房对话",
+            sourceNovelText = sourceText
+        )
+        val shot1 = StoryboardShot(
+            id = "shot_c1",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 1,
+            scale = ShotScale.MS,
+            cameraMovement = CameraMovement.FIXED,
+            visualPrompt = "书房门口",
+            dialogue = "「第一句早就在开篇说过。」"
+        )
+        val shot2 = StoryboardShot(
+            id = "shot_c2",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 2,
+            scale = ShotScale.WS,
+            cameraMovement = CameraMovement.PULL_OUT,
+            visualPrompt = "书房窗边",
+            dialogue = "「第三句留在章节末尾。」"
+        )
+        val patches = generator.buildDeterministicFidelityPatches(
+            episode = episode,
+            orderedShots = listOf(shot1, shot2),
+            missingDialogues = listOf("第二句漏掉的中间台词。"),
+            characters = emptyList(),
+            scenes = emptyList(),
+            lockedShotIds = emptySet()
+        )
+        assertEquals(1, patches.size)
+        assertEquals("INSERT_AFTER", patches.first().action)
+        assertEquals(shot1.id, patches.first().targetShotId)
+    }
 }

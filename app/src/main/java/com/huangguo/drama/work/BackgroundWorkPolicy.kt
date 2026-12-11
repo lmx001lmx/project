@@ -54,6 +54,18 @@ data class BackgroundWorkPolicy(
         .setRequiresBatteryNotLow(requireBatteryNotLow && !ignorePowerLimits)
         .build()
 
+    /**
+     * 生成纯本地任务（如本地 MP4 长片合片）的 WorkManager 约束：
+     * 强制不要求网络（[NetworkType.NOT_REQUIRED]）并要求存储空间充足（[Constraints.Builder.setRequiresStorageNotLow]），
+     * 避免离线状态下长片拼接卡在等待 Wi-Fi。
+     */
+    fun toLocalOnlyConstraints(ignorePowerLimits: Boolean = false): Constraints = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+        .setRequiresStorageNotLow(true)
+        .setRequiresCharging(requireCharging && !ignorePowerLimits)
+        .setRequiresBatteryNotLow(requireBatteryNotLow && !ignorePowerLimits)
+        .build()
+
     /** 运行期电量护栏：充电中或电量达到阈值即放行；遥测缺失时安全放行。 */
     fun isBatteryLevelSafe(level: Int, scale: Int, charging: Boolean): Boolean {
         if (level < 0 || scale <= 0) return true
@@ -67,6 +79,11 @@ data class BackgroundWorkPolicy(
         const val DEFAULT_MIN_BATTERY_PERCENT = 20
 
         val SAFE_DEFAULT = BackgroundWorkPolicy()
+        val LOCAL_ONLY = BackgroundWorkPolicy(
+            network = BackgroundNetworkPolicy.NOT_REQUIRED,
+            requireCharging = false,
+            requireBatteryNotLow = false
+        )
     }
 }
 

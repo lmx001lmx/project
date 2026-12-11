@@ -1408,14 +1408,14 @@ class DramaRepository(
 
     suspend fun adaptImportedChapterFaithfully(
         episodeId: String,
-        targetShotCount: Int = 8
+        targetShotCount: Int = 0
     ): Result<List<StoryboardShot>> =
         adaptImportedChapterFaithfullyImpl(episodeId, targetShotCount)
 
     suspend fun batchAdaptChaptersFaithfully(
         projectId: String,
         episodeIds: List<String> = emptyList(),
-        targetShotCount: Int = 8,
+        targetShotCount: Int = 0,
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
     ): Result<Int> =
         batchAdaptChaptersFaithfullyImpl(projectId, episodeIds, targetShotCount, onProgress)
@@ -2981,7 +2981,7 @@ class DramaRepository(
 
     companion object {
         const val LIVE_ACTION_VISUAL_STYLE =
-            "真人影视级写实，ARRI 35mm/85mm浅景深，真实皮肤纹理与自然毛孔，高对比戏剧光影，竖屏9:16微短剧构图"
+            "真人影视级写实，ARRI 35mm/85mm浅景深，真实皮肤纹理与自然毛孔，自然电影光影，宽银幕电影感构图"
         internal const val MAX_SHOT_TAKE_HISTORY = 5
         internal const val MAX_HTML_INLINE_IMAGE_BYTES = 2L * 1024L * 1024L
         private val DIALOGUE_SPEAKER_LINE_REGEX = Regex("""^\s*([^：:\n]{1,16})[：:]\s*(.+)$""")
@@ -3023,6 +3023,24 @@ class DramaRepository(
                 if (rawSpeaker.contains('[') || rawSpeaker.contains(']') ||
                     rawSpeaker.contains('【') || rawSpeaker.contains('】')
                 ) {
+                    return null
+                }
+                val hasClausePunctuation = rawSpeaker.any { ch ->
+                    ch == '，' || ch == ',' || ch == '。' || ch == '！' || ch == '？' ||
+                        ch == '、' || ch == '；' || ch == ';' || ch == '“' || ch == '”' ||
+                        ch == '「' || ch == '」' || ch == '"'
+                }
+                if (hasClausePunctuation) return null
+                val isNarratorLabel = rawSpeaker == "旁白" || rawSpeaker == "画外音" || rawSpeaker.equals("Narrator", ignoreCase = true)
+                val matchesKnownCharacter = characters.any { ch ->
+                    val name = ch.name.trim()
+                    name.isNotEmpty() && (
+                        name.equals(rawSpeaker, ignoreCase = true) ||
+                            name.contains(rawSpeaker, ignoreCase = true) ||
+                            rawSpeaker.contains(name, ignoreCase = true)
+                    )
+                }
+                if (!isNarratorLabel && !matchesKnownCharacter && rawSpeaker.length > 6) {
                     return null
                 }
                 return rawSpeaker to spoken

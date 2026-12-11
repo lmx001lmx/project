@@ -330,4 +330,91 @@ class VideoModelAdaptersTest {
         assertEquals(0, result.httpCode)
         assertTrue(result.message.contains("无效的端点配置"))
     }
+
+    @Test
+    fun `runway maps >5s to 10s and falls back to referenceImageUrls when firstFrameUrl is blank`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"rw_ref_1"}"""))
+        val runway = RunwayVideoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.RUNWAY,
+            baseUrl = server.url("").toString(),
+            apiKey = "rw_token"
+        )
+        runway.submitTask(
+            cfg,
+            VideoGenerationRequest(
+                shotId = "s_rw_ref",
+                prompt = "对话镜头",
+                durationSeconds = 6,
+                firstFrameUrl = "",
+                referenceImageUrls = listOf(
+                    "https://cdn.example.com/ref1.png",
+                    "https://cdn.example.com/ref2.png"
+                )
+            )
+        )
+        val req = server.takeRequest()
+        assertEquals("/v1/image_to_video", req.path)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains(""duration":10"))
+        assertTrue(body.contains(""promptImage":"https://cdn.example.com/ref1.png""))
+        assertTrue(body.contains("referenceImages"))
+        assertTrue(body.contains("https://cdn.example.com/ref2.png"))
+    }
+
+    @Test
+    fun `wanx, hailuo, and custom rest forward referenceImageUrls and fall back when firstFrameUrl is blank`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"output":{"task_id":"wan_ref_1","task_status":"PENDING"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"base_resp":{"status_code":0},"task_id":"hl_ref_1"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"cr_ref_1"}"""))
+
+        val refs = listOf("https://cdn.example.com/c1.png", "https://cdn.example.com/c2.png")
+
+        // Wanx
+        val wanx = DashScopeWanxAdapter(support)
+        wanx.submitTask(
+            VideoModelConfig(
+                providerType = VideoProviderType.WANX,
+                baseUrl = server.url("").toString(),
+                modelName = "wan2.1-t2v-turbo",
+                apiKey = "sk-dash"
+            ),
+            VideoGenerationRequest(shotId = "s_w", prompt = "万相参考", referenceImageUrls = refs)
+        )
+        val wanxBody = server.takeRequest().body.readUtf8()
+        assertTrue(wanxBody.contains("wan2.1-i2v-turbo"))
+        assertTrue(wanxBody.contains(""img_url":"https://cdn.example.com/c1.png""))
+        assertTrue(wanxBody.contains("reference_image_urls"))
+        assertTrue(wanxBody.contains("https://cdn.example.com/c2.png"))
+
+        // Hailuo
+        val hailuo = MiniMaxHailuoAdapter(support)
+        hailuo.submitTask(
+            VideoModelConfig(
+                providerType = VideoProviderType.HAILUO,
+                baseUrl = server.url("").toString(),
+                apiKey = "hl_key"
+            ),
+            VideoGenerationRequest(shotId = "s_h", prompt = "海螺参考", durationSeconds = 7, referenceImageUrls = refs)
+        )
+        val hailuoBody = server.takeRequest().body.readUtf8()
+        assertTrue(hailuoBody.contains(""first_frame_image":"https://cdn.example.com/c1.png""))
+        assertTrue(hailuoBody.contains("subject_reference"))
+        assertTrue(hailuoBody.contains(""duration":10"))
+
+        // Custom REST
+        val custom = CustomRestVideoAdapter(support)
+        custom.submitTask(
+            VideoModelConfig(
+                providerType = VideoProviderType.CUSTOM_REST,
+                baseUrl = server.url("").toString(),
+                apiKey = "cr_key"
+            ),
+            VideoGenerationRequest(shotId = "s_c", prompt = "自定义参考", referenceImageUrls = refs)
+        )
+        val customBody = server.takeRequest().body.readUtf8()
+        assertTrue(customBody.contains(""image_url":"https://cdn.example.com/c1.png""))
+        assertTrue(customBody.contains("reference_image_urls"))
+        assertTrue(customBody.contains("https://cdn.example.com/c2.png"))
+    }
 }

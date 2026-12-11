@@ -1084,28 +1084,46 @@ internal suspend fun DramaRepository.exportJianyingDraftZipImpl(episodeId: Strin
 
 internal suspend fun DramaRepository.exportEpisodeSrtImpl(episodeId: String): Result<File> = runSuspendCatching {
     withContext(Dispatchers.IO) {
+        val episode = dao.getEpisode(episodeId)?.toDomain()
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
         require(shots.isNotEmpty()) { "当前剧集暂无分镜，无法导出字幕" }
+        val characterNameById = episode?.projectId?.let { projId ->
+            dao.getCharacters(projId).map { it.toDomain() }.associate { it.id to it.name }
+        }.orEmpty()
         if (!exportsDir.exists()) exportsDir.mkdirs()
         val outFile = File(exportsDir, "Huangguo_${episodeId}.srt")
-        SrtSubtitleExporter.exportSrt(
+        SrtSubtitleExporter.exportEpisodeToSrt(
             shots = shots,
             durationResolverMs = { shot ->
-                val fallbackMs = shot.durationSeconds.coerceAtLeast(1) * 1000L
-                val videoFile = resolveShotVideoFile(shot) ?: return@exportSrt fallbackMs
-                runCatching {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(videoFile.absolutePath)
-                        retriever
-                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull()
-                            ?.takeIf { it > 0L }
-                            ?: fallbackMs
-                    } finally {
-                        runCatching { retriever.release() }
-                    }
-                }.getOrDefault(fallbackMs)
+                val videoFile = resolveShotVideoFile(shot)
+                val probedVideoMs = if (videoFile != null) {
+                    runCatching {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(videoFile.absolutePath)
+                            retriever
+                                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()
+                                ?.takeIf { it > 0L }
+                                ?: 0L
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }.getOrDefault(0L)
+                } else {
+                    0L
+                }
+                SrtSubtitleExporter.resolveEffectiveShotDurationMs(
+                    shot = shot,
+                    probedVideoDurationMs = probedVideoMs
+                )
+            },
+            speakerResolver = { shot ->
+                shot.characterIds
+                    .asSequence()
+                    .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
+                    .firstOrNull()
+                    .orEmpty()
             },
             outputFile = outFile
         )
@@ -1191,15 +1209,40 @@ internal suspend fun DramaRepository.mergeChaptersToLongFilmImpl(
             Triple(ep, shots, durationMs)
         }
 
+        val glossary = getProjectGlossary(projectId)
+        val (introDurationMs, outroDurationMs) = withContext(Dispatchers.IO) {
+            fun probeOptionalDuration(path: String): Long {
+                val f = resolveExistingLocalFile(path) ?: return 0L
+                return runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(f.absolutePath)
+                        retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()
+                            ?.takeIf { it > 0L }
+                            ?: 0L
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }.getOrDefault(0L)
+            }
+            probeOptionalDuration(glossary.introVideoPath) to probeOptionalDuration(glossary.outroVideoPath)
+        }
+
         withContext(Dispatchers.IO) {
             SrtSubtitleExporter.mergeChapterSrtFiles(
                 chapterItems = chapterItems,
                 outputFile = outSrtFile,
-                characterNameById = characterNameById
+                characterNameById = characterNameById,
+                introDurationMs = introDurationMs,
+                outroDurationMs = outroDurationMs
             )
             SrtSubtitleExporter.exportChapterTimestamps(
                 chapterItems = chapterItems,
-                outputFile = outChaptersFile
+                outputFile = outChaptersFile,
+                introDurationMs = introDurationMs,
+                outroDurationMs = outroDurationMs
             )
         }
     } catch (t: Throwable) {

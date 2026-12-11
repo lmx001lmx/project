@@ -6,6 +6,8 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.net.URLEncoder
@@ -35,14 +37,31 @@ class MiniMaxHailuoAdapter(
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
         val resolution = if (resolvedResolution.contains("1080", true)) "1080P" else "768P"
 
+        val validRefUrls = request.referenceImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectiveFirstFrame = request.firstFrameUrl.trim().ifBlank {
+            validRefUrls.firstOrNull().orEmpty()
+        }
         val resolvedAspectRatio = request.aspectRatio.ifBlank { "16:9" }
         val body = buildJsonObject {
             put("model", config.modelName.ifBlank { providerType.defaultModel })
             put("prompt", request.prompt)
-            if (request.firstFrameUrl.isNotBlank()) {
-                put("first_frame_image", request.firstFrameUrl)
+            if (effectiveFirstFrame.isNotBlank()) {
+                put("first_frame_image", effectiveFirstFrame)
             }
-            put("duration", if (request.durationSeconds >= 8) 10 else 6)
+            if (validRefUrls.isNotEmpty()) {
+                put("subject_reference", buildJsonArray {
+                    validRefUrls.forEach { refUrl ->
+                        add(buildJsonObject {
+                            put("type", "character")
+                            put("image", buildJsonArray { add(refUrl) })
+                        })
+                    }
+                })
+            }
+            put("duration", if (request.durationSeconds > 6) 10 else 6)
             put("resolution", resolution)
             put("aspect_ratio", resolvedAspectRatio)
         }.toString()

@@ -35,7 +35,7 @@ typealias ParsedNovelResult = ParsedNovelBook
 object NovelChapterParser {
 
     const val DEFAULT_AUTO_SPLIT_TARGET_CHARS = 3_000
-    const val DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS = 80
+    const val DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS = 0
     internal const val MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024
     internal const val MAX_PLAIN_TEXT_FILE_BYTES = 25 * 1024 * 1024L
     internal const val MAX_EPUB_TOTAL_BYTES = 50 * 1024 * 1024L
@@ -149,7 +149,7 @@ object NovelChapterParser {
     fun parseRawText(
         rawText: String,
         fallbackTitle: String = "未命名小说",
-        cleanWebNovelNoise: Boolean = true,
+        cleanWebNovelNoise: Boolean = false,
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook {
         val defaultTitle = fallbackTitle.trim().ifBlank { "未命名小说" }
@@ -246,7 +246,7 @@ object NovelChapterParser {
     fun parsePlainText(
         rawText: String,
         fallbackTitle: String = "未命名小说",
-        cleanWebNovelNoise: Boolean = true,
+        cleanWebNovelNoise: Boolean = false,
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook = parseRawText(
         rawText = rawText,
@@ -258,7 +258,7 @@ object NovelChapterParser {
     fun parseEpub(
         file: File,
         fallbackTitle: String = file.nameWithoutExtension.trim().ifBlank { "未命名小说" },
-        cleanWebNovelNoise: Boolean = true,
+        cleanWebNovelNoise: Boolean = false,
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook = parseEpubFile(
         file = file,
@@ -270,8 +270,8 @@ object NovelChapterParser {
     fun parseDocx(
         inputStream: InputStream,
         defaultTitle: String = "未命名小说",
-        cleanNoise: Boolean = true,
-        mergeTinyChaptersUnderChars: Int = 0
+        cleanNoise: Boolean = false,
+        mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelResult {
         var documentXmlBytes: ByteArray? = null
 
@@ -310,8 +310,8 @@ object NovelChapterParser {
     fun parseMarkdown(
         rawText: String,
         defaultTitle: String = "未命名小说",
-        cleanNoise: Boolean = true,
-        mergeTinyChaptersUnderChars: Int = 0
+        cleanNoise: Boolean = false,
+        mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelResult {
         val resolvedDefaultTitle = defaultTitle.trim().ifBlank { "未命名小说" }
         val normalized = normalizeLineEndings(rawText)
@@ -450,7 +450,7 @@ object NovelChapterParser {
 
     fun parseFile(
         file: File,
-        cleanWebNovelNoise: Boolean = true,
+        cleanWebNovelNoise: Boolean = false,
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook {
         require(file.exists() && file.isFile) { "小说文件不存在或不可读: ${file.absolutePath}" }
@@ -742,7 +742,7 @@ object NovelChapterParser {
     private fun parseEpubFile(
         file: File,
         fallbackTitle: String,
-        cleanWebNovelNoise: Boolean = true,
+        cleanWebNovelNoise: Boolean = false,
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook {
         ZipFile(file).use { zip ->
@@ -1206,7 +1206,7 @@ object NovelChapterParser {
             }
             if (allMetadataLike) return false
         }
-        return countWordChars(preambleBody) >= 40
+        return countWordChars(preambleBody) > 0
     }
 
     private fun splitByParagraphBoundary(text: String, targetChars: Int): List<String> {

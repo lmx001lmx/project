@@ -27,6 +27,7 @@ object SrtSubtitleExporter {
     private const val MAX_BEAT_CHARS = 16
     private const val MIN_BEAT_CHARS = 6
     private const val MIN_BEAT_DURATION_MS = 450L
+    internal const val VOICEOVER_TAIL_PADDING_MS = 250L
 
     private val BREAK_PUNCTUATION = setOf(
         '，', '。', '！', '？', '；', '、', '：',
@@ -324,26 +325,45 @@ object SrtSubtitleExporter {
      * - 若 `chapterDurationMs <= 0L`，按该章分镜总时长估算并推进偏移量；
      * - 依次保留每章分镜的 `narration`（旁白）与 `dialogue`（对白）并连续编号，经过 `.tmp` 原子落盘。
      */
+    internal fun resolveEffectiveShotDurationMs(
+        shot: StoryboardShot,
+        probedVideoDurationMs: Long = 0L
+    ): Long {
+        val baseVideoMs = probedVideoDurationMs.takeIf { it > 0L }
+            ?: (shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L)
+        val audioMs = shot.audioDurationMs.coerceAtLeast(0L)
+        return if (audioMs > baseVideoMs) {
+            maxOf(baseVideoMs, safeAddDuration(audioMs, VOICEOVER_TAIL_PADDING_MS))
+        } else {
+            baseVideoMs
+        }
+    }
+
     fun mergeChapterSrtFiles(
         chapterItems: List<Triple<Episode, List<StoryboardShot>, Long>>,
         outputFile: File,
-        characterNameById: Map<String, String> = emptyMap()
+        characterNameById: Map<String, String> = emptyMap(),
+        introDurationMs: Long = 0L,
+        outroDurationMs: Long = 0L
     ): File {
         val builder = StringBuilder()
         var chapterOffsetMs = 0L
         var cueIndex = 1
+        val safeIntroMs = introDurationMs.coerceAtLeast(0L)
+        val safeOutroMs = outroDurationMs.coerceAtLeast(0L)
 
         for ((_, shots, chapterDurationMs) in chapterItems) {
             val sortedShots = shots.sortedBy { it.shotIndex }
             val durationResolver: (StoryboardShot) -> Long = { shot ->
-                maxOf(
-                    shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
-                    shot.audioDurationMs.coerceAtLeast(0L)
-                )
+                resolveEffectiveShotDurationMs(shot)
             }
-            val estimatedChapterDurationMs = sortedShots.fold(0L) { acc, shot ->
+            val estimatedShotsDurationMs = sortedShots.fold(0L) { acc, shot ->
                 safeAddDuration(acc, durationResolver(shot))
             }
+            val estimatedChapterDurationMs = safeAddDuration(
+                safeAddDuration(safeIntroMs, estimatedShotsDurationMs),
+                safeOutroMs
+            )
             val effectiveAdvanceMs = if (chapterDurationMs > 0L) {
                 chapterDurationMs
             } else {
@@ -351,15 +371,27 @@ object SrtSubtitleExporter {
             }
 
             if (sortedShots.isNotEmpty() && effectiveAdvanceMs > 0L) {
-                val maxBoundMs = if (chapterDurationMs > 0L && estimatedChapterDurationMs > chapterDurationMs) {
-                    chapterDurationMs
+                val appliedIntroMs = if (chapterDurationMs > 0L && safeIntroMs >= chapterDurationMs) {
+                    0L
+                } else {
+                    safeIntroMs
+                }
+                val appliedOutroMs = if (chapterDurationMs > 0L && appliedIntroMs + safeOutroMs >= chapterDurationMs) {
+                    0L
+                } else {
+                    safeOutroMs
+                }
+                val contentStartMs = safeAddDuration(chapterOffsetMs, appliedIntroMs)
+                val availableContentWindowMs = (effectiveAdvanceMs - appliedIntroMs - appliedOutroMs).coerceAtLeast(1L)
+                val maxBoundMs = if (chapterDurationMs > 0L && estimatedShotsDurationMs > availableContentWindowMs) {
+                    availableContentWindowMs
                 } else {
                     null
                 }
                 cueIndex = appendEpisodeShotsToBuilder(
                     builder = builder,
                     sortedShots = sortedShots,
-                    baseOffsetMs = chapterOffsetMs,
+                    baseOffsetMs = contentStartMs,
                     startingCueIndex = cueIndex,
                     maxChapterDurationMs = maxBoundMs,
                     durationResolverMs = durationResolver,
@@ -388,23 +420,27 @@ object SrtSubtitleExporter {
      */
     fun exportChapterTimestamps(
         chapterItems: List<Triple<Episode, List<StoryboardShot>, Long>>,
-        outputFile: File
+        outputFile: File,
+        introDurationMs: Long = 0L,
+        outroDurationMs: Long = 0L
     ): String {
         val lines = mutableListOf<String>()
         var chapterOffsetMs = 0L
+        val safeIntroMs = introDurationMs.coerceAtLeast(0L)
+        val safeOutroMs = outroDurationMs.coerceAtLeast(0L)
 
         for ((episode, shots, chapterDurationMs) in chapterItems) {
             val timestamp = formatChapterTimestamp(chapterOffsetMs)
             val chapterLabel = formatChapterLabel(episode)
             lines += "$timestamp $chapterLabel"
 
-            val estimatedChapterDurationMs = shots.sortedBy { it.shotIndex }.fold(0L) { acc, shot ->
-                val shotMs = maxOf(
-                    shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
-                    shot.audioDurationMs.coerceAtLeast(0L)
-                )
-                safeAddDuration(acc, shotMs)
+            val estimatedShotsDurationMs = shots.sortedBy { it.shotIndex }.fold(0L) { acc, shot ->
+                safeAddDuration(acc, resolveEffectiveShotDurationMs(shot))
             }
+            val estimatedChapterDurationMs = safeAddDuration(
+                safeAddDuration(safeIntroMs, estimatedShotsDurationMs),
+                safeOutroMs
+            )
             val effectiveAdvanceMs = if (chapterDurationMs > 0L) {
                 chapterDurationMs
             } else {

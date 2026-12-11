@@ -331,7 +331,7 @@ fun WorkbenchProjectsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var selectedTemplateId by remember { mutableStateOf<String?>(null) }
     var draftTitle by remember { mutableStateOf("") }
-    var draftGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
+    var draftGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var draftLogline by remember { mutableStateOf("") }
     var draftStyle by remember { mutableStateOf("电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图") }
     var draftAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9) }
@@ -346,7 +346,7 @@ fun WorkbenchProjectsScreen(
     var showLibraryMaintenance by remember { mutableStateOf(false) }
     var editingProjectId by remember { mutableStateOf<String?>(null) }
     var editTitle by remember { mutableStateOf("") }
-    var editGenre by remember { mutableStateOf(DramaGenre.GOD_OF_WAR) }
+    var editGenre by remember { mutableStateOf(DramaGenre.NOVEL_GENERAL) }
     var editAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9.ratio) }
     var isSavingMetadata by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
@@ -489,7 +489,7 @@ fun WorkbenchProjectsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "AI 短剧创作工作台",
+                                    text = "小说 AI 影视工作台",
                                     color = HuangguoColors.MangoGold,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -512,7 +512,7 @@ fun WorkbenchProjectsScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "短剧创作工作台",
+                                text = "小说影视工作台",
                                 color = HuangguoColors.TextPrimary,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -525,10 +525,10 @@ fun WorkbenchProjectsScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         MangoGradientButton(
-                            text = "新建短剧",
+                            text = "新建小说项目",
                             onClick = {
                                 draftTitle = ""
-                                draftGenre = DramaGenre.GOD_OF_WAR
+                                draftGenre = DramaGenre.NOVEL_GENERAL
                                 draftLogline = ""
                                 draftStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图"
                                 draftAspectRatio = VideoAspectRatio.LANDSCAPE_16_9
@@ -1191,7 +1191,7 @@ fun WorkbenchProjectsScreen(
                             ?.second
                             .orEmpty()
                         templateCreator(
-                            draftTitle.trim().ifBlank { chosenTemplateName.ifBlank { "未命名短剧" } },
+                            draftTitle.trim().ifBlank { chosenTemplateName.ifBlank { "未命名小说项目" } },
                             chosenTemplateId
                         )
                     } else if (onCreateProjectWithAspectRatio != null) {

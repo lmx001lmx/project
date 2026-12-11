@@ -7,6 +7,11 @@ import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
+import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentSessionStore
+import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.agent.RepositoryNovelToolExecutor
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
@@ -61,6 +66,12 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     lateinit var repository: DramaRepository
         private set
     lateinit var ttsHelper: DramaTtsHelper
+        private set
+    lateinit var agentModelSlotStore: AgentModelSlotStore
+        private set
+    lateinit var agentSessionStore: AgentSessionStore
+        private set
+    lateinit var novelAgentCore: NovelAgentCore
         private set
 
     internal fun getRepositoryOrNull(): DramaRepository? =
@@ -152,6 +163,22 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             runCatching { ttsHelper.release() }
         }
         ttsHelper = DramaTtsHelper(this)
+
+        agentModelSlotStore = AgentModelSlotStore(filesDir)
+        runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }
+        agentSessionStore = AgentSessionStore(filesDir)
+        val agentClient = NovelAgentClient(httpClient = okHttpClient)
+        val agentToolExecutor = RepositoryNovelToolExecutor(
+            repository = repository,
+            modelSlotStore = agentModelSlotStore,
+            agentClient = agentClient
+        )
+        novelAgentCore = NovelAgentCore(
+            modelSlotStore = agentModelSlotStore,
+            sessionStore = agentSessionStore,
+            llmBackend = agentClient,
+            toolExecutor = agentToolExecutor
+        )
 
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
             appScope.launch {

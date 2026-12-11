@@ -202,7 +202,10 @@ internal suspend fun DramaRepository.mergeCharactersImpl(
     mergedTarget
 }
 
-internal suspend fun DramaRepository.autoAssignCharacterVoicesImpl(projectId: String): Result<Int> = runSuspendCatching {
+internal suspend fun DramaRepository.autoAssignCharacterVoicesImpl(
+    projectId: String,
+    overwriteExisting: Boolean = false
+): Result<Int> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
     val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val characters = dao.getCharacters(projectId).map { it.toDomain() }
@@ -231,12 +234,24 @@ internal suspend fun DramaRepository.autoAssignCharacterVoicesImpl(projectId: St
     ).filter { it != narratorVoice }.ifEmpty { allVoices }
 
     val usedVoices = mutableSetOf<String>()
+    if (!overwriteExisting) {
+        characters.forEach { character ->
+            val existingVoice = character.voiceId.trim()
+            if (existingVoice.isNotEmpty() && existingVoice != narratorVoice) {
+                usedVoices.add(existingVoice)
+            }
+        }
+    }
     var femaleCursor = 0
     var maleCursor = 0
     var fallbackCursor = 0
 
     val updatedCharacters = mutableListOf<CharacterAsset>()
     for (character in characters) {
+        val existingVoice = character.voiceId.trim()
+        if (!overwriteExisting && existingVoice.isNotEmpty() && existingVoice != narratorVoice) {
+            continue
+        }
         val identityProfile = "${character.name} ${character.roleTag} ${character.appearancePrompt}"
         val profile = "$identityProfile ${character.voiceStyle}"
         val femaleKeywords = listOf("女", "少女", "御姐", "千金", "夫人", "小姐", "姑娘", "公主", "皇后", "姐", "妹", "母", "婆", "甜", "清亮", "温柔", "温润")
@@ -303,12 +318,14 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(characterId: 
             )
         }
         val styleControls = getProjectStyleControls(project.id)
+        val glossary = getProjectGlossary(project.id)
         val res = svc.generateCharacterPortrait(
             config = imgCfg,
             character = character,
             project = project,
             outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
-            seed = styleControls.globalSeed
+            seed = styleControls.globalSeed,
+            customNegativePrompt = glossary.customNegativePrompt
         )
         if (res.usedRemote && estImageCost > 0.0) {
             actualCostLedger.append(
@@ -366,12 +383,14 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(sceneId: String
             )
         }
         val styleControls = getProjectStyleControls(project.id)
+        val glossary = getProjectGlossary(project.id)
         val res = svc.generateSceneConceptArt(
             config = imgCfg,
             scene = scene,
             project = project,
             outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}",
-            seed = styleControls.globalSeed
+            seed = styleControls.globalSeed,
+            customNegativePrompt = glossary.customNegativePrompt
         )
         if (res.usedRemote && estImageCost > 0.0) {
             actualCostLedger.append(
@@ -775,10 +794,8 @@ internal suspend fun DramaRepository.resolveContinuityDirectivesForShotImpl(
 
 internal fun DramaRepository.continuityCandidateDirs(): List<File> = buildList {
     appContext?.filesDir?.let { filesDir ->
-        add(filesDir)
         add(File(filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
     }
-    add(sidecarRootDir)
     add(File(sidecarRootDir, ContinuityStateStore.DEFAULT_SUBDIR))
 }.distinctBy { it.absolutePath }
 
@@ -842,8 +859,19 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
             )
         )
     }
+    val latestCharacter = dao.getCharacters(projectId)
+        .firstOrNull { it.id == characterId }
+        ?.toDomain()
+        ?: dao.getCharacter(characterId)?.toDomain()
+        ?: character
+    if (latestCharacter.referenceImageUrl.isBlank()) {
+        dao.upsertCharacter(latestCharacter.copy(referenceImageUrl = turnaroundFile.absolutePath).toEntity())
+    }
     turnaroundFile
 }
+
+internal fun DramaRepository.resolveCharacterTurnaroundPath(characterId: String): String? =
+    getCharacterTurnaroundFileImpl(characterId)?.absolutePath
 
 internal fun DramaRepository.getCharacterTurnaroundFileImpl(characterId: String): File? {
     if (characterId.isBlank()) return null

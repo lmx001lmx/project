@@ -107,9 +107,9 @@ class HuangguoUiSmokeTest {
             }
         }
 
-        composeRule.onNodeWithText("短剧创作工作台").assertIsDisplayed()
-        composeRule.onNodeWithText("新建短剧").performClick()
-        composeRule.onNodeWithText("立项新短剧").assertIsDisplayed()
+        composeRule.onNodeWithText("小说影视工作台").assertIsDisplayed()
+        composeRule.onNodeWithText("新建小说项目").performClick()
+        composeRule.onNodeWithText("立项新小说项目").assertIsDisplayed()
     }
 
     @Test
@@ -128,8 +128,8 @@ class HuangguoUiSmokeTest {
             }
         }
 
-        scrollLazyListToText("还没有短剧项目")
-        composeRule.onNodeWithText("还没有短剧项目").assertIsDisplayed()
+        scrollLazyListToText("还没有小说项目")
+        composeRule.onNodeWithText("还没有小说项目").assertIsDisplayed()
     }
 
     @Test
@@ -300,6 +300,10 @@ class HuangguoUiSmokeTest {
                 )
             }
         }
+
+        // Switch to Storyboard tab (default is now Tab 0 Script/Novel)
+        composeRule.onNodeWithText("分镜出片").performClick()
+        composeRule.waitForIdle()
 
         // Batch failure must reset loading state and show error banner
         composeRule.onNodeWithText("一键生成本集 (2镜)").performClick()
@@ -767,11 +771,11 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab: cover poster generation + Jianying draft ZIP packaging
             composeRule.onNodeWithText("合成发布").performClick()
-            scrollLazyListToText("生成 9:16 封面海报")
-            composeRule.onNodeWithText("生成 9:16 封面海报").performClick()
+            scrollLazyListToText("生成 16:9 封面海报")
+            composeRule.onNodeWithText("生成 16:9 封面海报").performClick()
             composeRule.waitForIdle()
             assertEquals(ep.id, coverEpId)
-            composeRule.onNodeWithText("9:16 封面海报已生成：${tempCover.absolutePath}").assertIsDisplayed()
+            composeRule.onNodeWithText("16:9 封面海报已生成：${tempCover.absolutePath}").assertIsDisplayed()
             scrollLazyListToText("分享封面海报")
             composeRule.onNodeWithText("分享封面海报").assertIsDisplayed()
 
@@ -1338,6 +1342,9 @@ class HuangguoUiSmokeTest {
             }
 
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("片尾悬念尾卡：关")
+            composeRule.onNodeWithText("片尾悬念尾卡：关").performClick()
+            composeRule.waitForIdle()
             scrollLazyListToText("片尾悬念尾卡：开")
             composeRule.onNodeWithText("片尾悬念尾卡：开").performClick()
             composeRule.waitForIdle()

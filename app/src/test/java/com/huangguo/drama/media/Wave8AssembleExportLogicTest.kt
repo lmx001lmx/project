@@ -9,7 +9,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -224,5 +227,51 @@ class Wave8AssembleExportLogicTest {
             set(Calendar.SECOND, second)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
+    }
+
+    @Test
+    fun computeMergeTimeoutScalesToAtLeast30MinutesForLongFilms() {
+        assertEquals(180_000L, EpisodeVideoAssembler.computeMergeTimeoutMs(2))
+        assertEquals(600_000L, EpisodeVideoAssembler.computeMergeTimeoutMs(10))
+        assertTrue(EpisodeVideoAssembler.computeMergeTimeoutMs(15) >= 1_800_000L)
+        assertTrue(EpisodeVideoAssembler.computeMergeTimeoutMs(40) >= 3_600_000L)
+    }
+
+    @Test
+    fun mergeFilesInChunksGroupsBy10AndCleansUpIntermediateFiles() = runTest {
+        val dir = Files.createTempDirectory("chunk_merge_test").toFile()
+        try {
+            val inputs = (1..25).map { idx ->
+                File(dir, "chap_$idx.mp4").apply { writeText("clip_$idx") }
+            }
+            val output = File(dir, "longfilm_out.mp4")
+            val recordedBatchSizes = mutableListOf<Int>()
+            val createdIntermediates = mutableListOf<File>()
+
+            val result = EpisodeVideoAssembler.mergeFilesInChunks(
+                inputFiles = inputs,
+                outputFile = output,
+                chunkSize = 10,
+                tempDir = dir,
+                singlePassMerge = { batch, out, report ->
+                    recordedBatchSizes += batch.size
+                    out.writeText(batch.joinToString("|") { it.name })
+                    if (out != output) {
+                        createdIntermediates += out
+                    }
+                    report(100)
+                    out
+                }
+            )
+
+            assertEquals(output.absolutePath, result.absolutePath)
+            assertTrue(output.exists())
+            // 25 clips -> chunks of 10, 10, 5 -> final merge of 3 chunk files
+            assertEquals(listOf(10, 10, 5, 3), recordedBatchSizes)
+            assertEquals(3, createdIntermediates.size)
+            assertTrue(createdIntermediates.none { it.exists() })
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

@@ -590,7 +590,7 @@ internal fun ProjectStudioAssembleTabHost(
                     try {
                         val res = onPublishToTheater(epId)
                         session.statusBanner = res.fold(
-                            onSuccess = { "已发布到「黄果剧场」，现在即可全屏刷剧观看！" },
+                            onSuccess = { "已发布到「影视剧场」，现在即可全屏影院预览！" },
                             onFailure = { "发布失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {
@@ -607,7 +607,7 @@ internal fun ProjectStudioAssembleTabHost(
             if (!session.isGeneratingCover) {
                 scope.launch {
                     session.isGeneratingCover = true
-                    session.statusBanner = "正在生成 9:16 封面海报..."
+                    session.statusBanner = "正在生成 ${project.aspectRatio} 封面海报..."
                     try {
                         val res = onGenerateCoverPoster(epId)
                         session.statusBanner = res.fold(
@@ -615,7 +615,7 @@ internal fun ProjectStudioAssembleTabHost(
                                 if (selectedEpisodeId == epId) {
                                     episodeState.lastCoverPosterFile = file
                                 }
-                                "9:16 封面海报已生成：${file.absolutePath}"
+                                "${project.aspectRatio} 封面海报已生成：${file.absolutePath}"
                             },
                             onFailure = { "封面海报生成失败：${it.message}" }
                         )
@@ -1780,6 +1780,7 @@ private fun AssembleAndPublishTab(
                     lastLongFilmPath = lastLongFilmPath,
                     isExportingLongFilmToGallery = isExportingLongFilmToGallery,
                     onMergeChaptersToLongFilm = onMergeChaptersToLongFilm,
+                    onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
                     onBuildLongFilmChapters = onBuildLongFilmChapters,
                     onCleanupProjectCache = onCleanupProjectCache,
                     onCancelExport = onCancelExport,
@@ -1882,7 +1883,7 @@ private fun AssembleAndPublishTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ChipButton(
-                            label = if (burnSubtitles) "烧录黄果描边字幕：开" else "烧录黄果描边字幕：关",
+                            label = if (burnSubtitles) "烧录影视字幕：开" else "烧录影视字幕：关",
                             selected = burnSubtitles
                         ) { onFinishingStateChange(finishingState.copy(burnSubtitles = !burnSubtitles)) }
                         val activeSubtitlePreset = SubtitleStylePreset.fromId(currentEp.subtitleStyleId)
@@ -1997,7 +1998,7 @@ private fun AssembleAndPublishTab(
                         val hasCoverPoster = exportArtifacts.hasCoverPoster
                         val hasJianyingZip = exportArtifacts.hasJianyingZip
                         ChipButton(
-                            label = if (isGeneratingCover) "生成海报中..." else "生成 9:16 封面海报",
+                            label = if (isGeneratingCover) "生成海报中..." else "生成 $projectAspectRatio 封面海报",
                             selected = false,
                             enabled = !isGeneratingCover
                         ) { onGenerateCoverPoster(currentEp.id) }
@@ -2009,8 +2010,8 @@ private fun AssembleAndPublishTab(
                                 context = context,
                                 file = lastCoverPosterFile,
                                 mimeType = "image/png",
-                                chooserTitle = "分享 9:16 封面海报",
-                                missingFileMessage = "尚未生成 9:16 封面海报，请先点击「生成 9:16 封面海报」",
+                                chooserTitle = "分享 $projectAspectRatio 封面海报",
+                                missingFileMessage = "尚未生成 $projectAspectRatio 封面海报，请先点击「生成 $projectAspectRatio 封面海报」",
                                 onStatusMessage = onStatusMessage
                             )
                         }

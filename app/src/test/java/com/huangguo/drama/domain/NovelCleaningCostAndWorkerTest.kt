@@ -476,4 +476,23 @@ class NovelCleaningCostAndWorkerTest {
         assertTrue(bundle.episodes.all { it.sourceNovelText.isNotBlank() })
         assertTrue(bundle.shots.all { it.narration.isNotBlank() && it.dialogue.isNotBlank() })
     }
+
+    @Test
+    fun `wave15 NovelChapterParser defaults preserve short preambles, tiny chapters, and raw text losslessly`() {
+        val rawNovel = """
+            楔子：雪夜归人。
+
+            第一章 短章引子
+            门开了。
+
+            第二章 正式开篇
+            求月票求推荐票，正文内容在这里继续展开，长街灯火通明。
+        """.trimIndent()
+
+        val parsed = NovelChapterParser.parseRawText(rawNovel, defaultTitle = "雪夜记")
+        assertEquals(3, parsed.chapters.size)
+        assertTrue("Short preamble (<40 chars) should be preserved", parsed.chapters[0].content.contains("雪夜归人"))
+        assertTrue("Tiny chapter should not be merged by default", parsed.chapters[1].content.contains("门开了"))
+        assertTrue("Raw text should not be stripped by default when cleanWebNovelNoise=false", parsed.chapters[2].content.contains("求月票"))
+    }
 }

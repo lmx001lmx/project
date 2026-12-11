@@ -420,4 +420,41 @@ class ContinuityStateStoreTest {
         assertTrue(expected.isFile)
         store.deleteEntry("proj_ctx", "ctx_1")
     }
+
+    @Test
+    fun `legacy root continuity file migrates once into canonical subdir and delete cleans legacy file`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val projectId = "proj_legacy_mig"
+        val legacyRootFile = File(context.filesDir, "continuity_${projectId}.json")
+        val canonicalFile = File(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR), "continuity_${projectId}.json")
+        canonicalFile.delete()
+        legacyRootFile.writeText(
+            """
+            [
+              {
+                "id": "leg_1",
+                "projectId": "$projectId",
+                "category": "PROP",
+                "subjectName": "林渊",
+                "description": "怀中藏着半块玉佩",
+                "startEpisodeIndex": 1,
+                "isActive": true
+              }
+            ]
+            """.trimIndent()
+        )
+
+        val store = ContinuityStateStore(context)
+        val loaded = store.listEntries(projectId)
+        assertEquals(1, loaded.size)
+        assertEquals("leg_1", loaded.single().id)
+        assertTrue(canonicalFile.isFile)
+        assertFalse(legacyRootFile.exists())
+
+        // Recreate a stale legacy root file and verify deleteEntry cleans it up so entry never resurrects
+        legacyRootFile.writeText(canonicalFile.readText())
+        store.deleteEntry(projectId, "leg_1")
+        assertFalse(legacyRootFile.exists())
+        assertTrue(store.listEntries(projectId).isEmpty())
+    }
 }

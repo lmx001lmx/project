@@ -146,4 +146,23 @@ class BackgroundWorkPolicyTest {
             )
         )
     }
+
+    @Test
+    fun localOnlyConstraintsDisableNetworkRequirementAndRequireStorageNotLow() {
+        val constraints = BackgroundWorkPolicy.SAFE_DEFAULT.toLocalOnlyConstraints()
+        assertEquals(NetworkType.NOT_REQUIRED, constraints.requiredNetworkType)
+        assertTrue(constraints.requiresStorageNotLow())
+        assertTrue(constraints.requiresCharging())
+
+        val mergeConstraints = BatchGenerationScheduler.resolveConstraintsForSpec(
+            spec = BackgroundJobSpec(
+                mode = BatchGenerationWorker.MODE_MERGE_LONG_FILM,
+                projectId = "proj_long_1"
+            ),
+            policy = BackgroundWorkPolicy.SAFE_DEFAULT,
+            ignorePowerLimits = false
+        )
+        assertEquals(NetworkType.NOT_REQUIRED, mergeConstraints.requiredNetworkType)
+        assertTrue(mergeConstraints.requiresStorageNotLow())
+    }
 }

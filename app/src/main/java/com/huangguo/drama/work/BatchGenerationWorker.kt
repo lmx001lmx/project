@@ -26,6 +26,7 @@ import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.EpisodeBatchItemResult
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -617,10 +618,23 @@ class BatchGenerationWorker(
 
         if (mode == MODE_AUTO_PRODUCE_PROJECT) {
             val cleanProjectId = rawProjectId.takeIf { it.isNotEmpty() }
+            val resolvedEpisodeIds = when {
+                targetEpisodeIds.isNotEmpty() -> targetEpisodeIds
+                !existingCheckpoint?.episodeIds.isNullOrEmpty() -> existingCheckpoint?.episodeIds.orEmpty()
+                cleanProjectId != null -> runCatching {
+                    repository.observeEpisodes(cleanProjectId)
+                        .first()
+                        .sortedBy { it.episodeNumber }
+                        .map { it.id }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                }.getOrDefault(emptyList())
+                else -> emptyList()
+            }
             tryPromoteForeground("多章自动制片中", existingCheckpoint?.progressPercent ?: 0, mode)
             return runAutoProduceProjectWithCheckpoint(
                 projectId = cleanProjectId,
-                episodeIds = targetEpisodeIds,
+                episodeIds = resolvedEpisodeIds,
                 burnSubtitles = burnSubtitles,
                 enableLipSync = enableLipSync,
                 maxBudgetCny = maxBudgetCny,
@@ -662,6 +676,16 @@ class BatchGenerationWorker(
                             reportEpProgress(p.stage, p.currentStep, p.totalSteps)
                         }
                     )
+                },
+                estimateEpisodeCostCny = { epId, summary ->
+                    runCatching {
+                        repository.estimateEpisodeProductionCost(
+                            episodeId = epId,
+                            enableAutoLipSync = enableLipSync
+                        ).estimatedCostCny
+                    }.getOrElse {
+                        summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY
+                    }
                 }
             )
         }
@@ -701,10 +725,18 @@ class BatchGenerationWorker(
 
         if (mode == MODE_BATCH_ADAPT_CHAPTERS) {
             val cleanProjectId = rawProjectId.takeIf { it.isNotEmpty() }
-            val effectiveEpisodeIds = if (targetEpisodeIds.isNotEmpty()) {
-                targetEpisodeIds
-            } else {
-                existingCheckpoint?.episodeIds.orEmpty()
+            val effectiveEpisodeIds = when {
+                targetEpisodeIds.isNotEmpty() -> targetEpisodeIds
+                !existingCheckpoint?.episodeIds.isNullOrEmpty() -> existingCheckpoint?.episodeIds.orEmpty()
+                cleanProjectId != null -> runCatching {
+                    repository.observeEpisodes(cleanProjectId)
+                        .first()
+                        .sortedBy { it.episodeNumber }
+                        .map { it.id }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                }.getOrDefault(emptyList())
+                else -> emptyList()
             }
             tryPromoteForeground("后台批量拆解章节中", existingCheckpoint?.progressPercent ?: 0, mode)
             val result = executeBatchAdaptChaptersWork(
@@ -1362,7 +1394,11 @@ class BatchGenerationWorker(
                 burnSubtitles: Boolean,
                 enableLipSync: Boolean,
                 reportEpisodeProgress: (stage: String, currentStep: Int, totalSteps: Int) -> Unit
-            ) -> kotlin.Result<AutoProductionSummary>
+            ) -> kotlin.Result<AutoProductionSummary>,
+            estimateEpisodeCostCny: (suspend (
+                episodeId: String,
+                summary: AutoProductionSummary
+            ) -> Double)? = null
         ): Result {
             val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
             val rawProjectId = cleanProjectId.orEmpty()
@@ -1521,8 +1557,10 @@ class BatchGenerationWorker(
                                 val summary = res.getOrThrow()
                                 totalShotsSucceeded += summary.videosSucceeded
                                 totalVideosFailed += summary.videosFailed
-                                accumulatedEstimatedCostCny +=
-                                    summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY
+                                val episodeCostCny = estimateEpisodeCostCny?.invoke(epId, summary)
+                                    ?.takeIf { it.isFinite() && it >= 0.0 }
+                                    ?: (summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY)
+                                accumulatedEstimatedCostCny += episodeCostCny
                                 val epSuccess = !summary.exportedVideoPath.isNullOrBlank()
                                 if (epSuccess) {
                                     succeededEpisodes++
@@ -2702,6 +2740,19 @@ object BatchGenerationScheduler {
      * 以统一约束策略入队后台任务；[ignorePowerLimits] 为 true 时仅放开充电与电量约束，
      * 网络策略仍然生效。
      */
+    internal fun resolveConstraintsForSpec(
+        spec: BackgroundJobSpec,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        ignorePowerLimits: Boolean = false
+    ): androidx.work.Constraints {
+        val safePolicy = policy.sanitized()
+        return if (spec.mode == BatchGenerationWorker.MODE_MERGE_LONG_FILM) {
+            safePolicy.toLocalOnlyConstraints(ignorePowerLimits)
+        } else {
+            safePolicy.toConstraints(ignorePowerLimits)
+        }
+    }
+
     internal fun buildInputDataAndManifestRef(
         spec: BackgroundJobSpec,
         ignorePowerLimits: Boolean = false,
@@ -2760,6 +2811,11 @@ object BatchGenerationScheduler {
             existingWorkPolicy = existingWorkPolicy
         )
 
+        val resolvedConstraints = resolveConstraintsForSpec(
+            spec = spec,
+            policy = policy,
+            ignorePowerLimits = ignorePowerLimits
+        )
         val builder = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
             .setInputData(inputData)
             .setBackoffCriteria(
@@ -2767,7 +2823,7 @@ object BatchGenerationScheduler {
                 WorkRequest.MIN_BACKOFF_MILLIS,
                 TimeUnit.MILLISECONDS
             )
-            .setConstraints(policy.sanitized().toConstraints(ignorePowerLimits))
+            .setConstraints(resolvedConstraints)
 
         builder.addTag(TAG_GENERATION_WORK)
         spec.toTags(manifestPath).forEach { builder.addTag(it) }

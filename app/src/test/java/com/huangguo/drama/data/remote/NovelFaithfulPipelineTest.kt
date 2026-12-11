@@ -375,4 +375,39 @@ class NovelFaithfulPipelineTest {
         assertEquals("720x1280", service.resolveEffectiveSize(defaultConfig, VideoAspectRatio.PORTRAIT_9_16.ratio))
         assertEquals("1024x1024", service.resolveEffectiveSize(defaultConfig.copy(size = "1024x1024"), VideoAspectRatio.LANDSCAPE_16_9.ratio))
     }
+
+    @Test
+    fun `wave15 lifts shot cap above 20, detects truncated JSON, and resolves dialogue speakers`() = runTest {
+        val generator = LlmScriptGenerator(support)
+        val longParagraphs = (1..30).joinToString("\n") { idx ->
+            "第${idx}段：林渊沿着青石长街缓缓前行，风灯摇曳间他低声自语：「第${idx}条线索就在前方茶馆。」"
+        }
+
+        val bundle = generator.adaptNovelChapterFaithfully(
+            config = LlmModelConfig(apiKey = "", baseUrl = ""),
+            project = widescreenNovelProject,
+            chapterNumber = 1,
+            chapterTitle = "第1章 长街寻踪",
+            chapterText = longParagraphs,
+            existingCharacters = existingCharacters,
+            existingScenes = existingScenes,
+            targetShotCount = 0
+        )
+        assertTrue("Dynamic shot count should exceed old 20-shot cap, actual=${bundle.shots.size}", bundle.shots.size > 20)
+        assertTrue("Dynamic shot count should stay <= 120, actual=${bundle.shots.size}", bundle.shots.size <= 120)
+
+        val truncatedRaw = """{"episodes":[{"episodeNumber":1,"title":"第1章","shots":[{"scale":"WS","camera":"FIXED","visualPrompt":"长街雨夜","dialogue":"「出发。」","narration":"雨夜降临"},{"scale":"CU","visualPrompt":"未闭合"""
+        val extracted = generator.extractJsonPayloadWithStatus(truncatedRaw)
+        assertTrue("Truncated JSON repair should flag wasTruncatedRepaired=true", extracted.wasTruncatedRepaired)
+        assertTrue(extracted.json.contains("长街雨夜"))
+
+        val charIds = generator.resolveShotCharacterIds(
+            characterName = "",
+            visualPrompt = "茶馆木桌特写",
+            characters = existingCharacters,
+            dialogue = "${existingCharacters.first().name}低声开口",
+            narration = ""
+        )
+        assertTrue(existingCharacters.first().id in charIds)
+    }
 }

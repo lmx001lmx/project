@@ -101,6 +101,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val updated = existing.filterNot { it.id == normalizedId } + normalizedEntry
         val sorted = sortEntries(updated)
         writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
+        deleteLegacyRootFileQuietly(normalizedProjectId)
         sorted
     }
 
@@ -113,6 +114,7 @@ class ContinuityStateStore(private val baseDir: File) {
         if (remaining.size != existing.size) {
             writeEntriesAtomicallyLocked(file, normalizedProjectId, remaining)
         }
+        deleteLegacyRootFileQuietly(normalizedProjectId)
         remaining
     }
 
@@ -135,6 +137,7 @@ class ContinuityStateStore(private val baseDir: File) {
         }
         val sorted = sortEntries(deduplicated.values.toList())
         writeEntriesAtomicallyLocked(file, normalizedProjectId, sorted)
+        deleteLegacyRootFileQuietly(normalizedProjectId)
     }
 
     fun exportJson(projectId: String): String = synchronized(lock) {
@@ -162,6 +165,7 @@ class ContinuityStateStore(private val baseDir: File) {
         }
         val sorted = sortEntries(deduplicated.values.toList())
         writeEntriesAtomicallyLocked(storeFileFor(normalizedProjectId), normalizedProjectId, sorted)
+        deleteLegacyRootFileQuietly(normalizedProjectId)
         sorted
     }
 
@@ -458,9 +462,49 @@ class ContinuityStateStore(private val baseDir: File) {
     private fun storeFileFor(projectId: String): File =
         File(baseDir, "$FILE_PREFIX${toSafeProjectId(projectId)}$FILE_SUFFIX")
 
+    private fun legacyRootFileFor(projectId: String): File? {
+        if (baseDir.name != DEFAULT_SUBDIR && baseDir.name != LEGACY_STATE_SUBDIR) {
+            return null
+        }
+        val parent = baseDir.parentFile ?: return null
+        return File(parent, "$FILE_PREFIX${toSafeProjectId(projectId)}$FILE_SUFFIX")
+    }
+
+    private fun deleteLegacyRootFileQuietly(projectId: String) {
+        val legacyFile = legacyRootFileFor(projectId) ?: return
+        try {
+            if (legacyFile.exists() && legacyFile.isFile) {
+                legacyFile.delete()
+            }
+            val legacyTmp = File(legacyFile.parentFile ?: File("."), "${legacyFile.name}.tmp")
+            if (legacyTmp.exists() && legacyTmp.isFile) {
+                legacyTmp.delete()
+            }
+        } catch (_: Exception) {
+            // ignore cleanup failure
+        }
+    }
+
     private fun readEntriesLocked(file: File, fallbackProjectId: String): List<ContinuityEntry> {
         val cacheKey = file.absolutePath
         if (!file.exists() || !file.isFile) {
+            val legacyFile = legacyRootFileFor(fallbackProjectId)
+            if (legacyFile != null && legacyFile.exists() && legacyFile.isFile) {
+                val migrated = try {
+                    val raw = legacyFile.readText(Charsets.UTF_8)
+                    parseEntriesJsonOrNull(raw, fallbackProjectId).orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val sorted = sortEntries(migrated)
+                try {
+                    writeEntriesAtomicallyLocked(file, fallbackProjectId, sorted)
+                    deleteLegacyRootFileQuietly(fallbackProjectId)
+                } catch (_: Exception) {
+                    // Migration write failure falls back to returning parsed entries
+                }
+                return sorted
+            }
             memoryCache.remove(cacheKey)
             return emptyList()
         }
@@ -582,6 +626,7 @@ class ContinuityStateStore(private val baseDir: File) {
 
     companion object {
         const val DEFAULT_SUBDIR = "continuity_ledger"
+        private const val LEGACY_STATE_SUBDIR = "continuity_state"
         const val SEVERITY_ERROR = "ERROR"
         const val SEVERITY_WARNING = "WARNING"
 

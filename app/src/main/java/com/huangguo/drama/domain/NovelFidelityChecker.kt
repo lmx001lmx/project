@@ -13,12 +13,15 @@ data class NovelFidelityReport(
     val suggestions: List<String>,
     val summary: String,
     val missingDialogues: List<String> = emptyList(),
-    val missingCharacterIds: List<String> = emptyList()
+    val missingCharacterIds: List<String> = emptyList(),
+    val narrationCoveragePercent: Int = 100,
+    val missingNarrationSentences: List<String> = emptyList(),
+    val overallFidelityPercent: Int = dialogueCoveragePercent
 )
 
 object NovelFidelityChecker {
 
-    private data class ExtractedQuote(
+    private data class ExtractedSegment(
         val raw: String,
         val core: String
     )
@@ -27,11 +30,15 @@ object NovelFidelityChecker {
         "“([^”\\r\\n]+)”|「([^」\\r\\n]+)」|『([^』\\r\\n]+)』|\"([^\"\\r\\n]+)\""
     )
 
+    private val NARRATION_SENTENCE_SPLIT_REGEX = Regex("[。！？!?；;\\r\\n]+")
+
     private val NON_CORE_CHAR_REGEX = Regex(
         """[\s\p{P}\p{S}，。！？；：、“”‘’「」『』（）()【】\[\]《》—…·~～\-]+"""
     )
 
-    private const val MAX_LCS_TEXT_LEN = 240
+    private const val MAX_LCS_TEXT_LEN = 800
+    private const val FAITHFUL_MATCH_THRESHOLD = 0.50
+    private const val MIN_NARRATION_CORE_LEN = 6
 
     fun analyze(
         episode: Episode,
@@ -43,17 +50,46 @@ object NovelFidelityChecker {
         val estimatedTotalDurationSec = shots.sumOf { it.durationSeconds }
 
         val extractedQuotes = extractQuotedDialogues(sourceText)
+        val extractedNarrations = extractKeyNarrationSentences(sourceText)
         val shotCoreTexts = shots.map { shot ->
             normalizeCoreText("${shot.narration} ${shot.dialogue}")
         }.filter { it.isNotEmpty() }
         val storyboardCorpus = shotCoreTexts.joinToString("")
 
-        val (dialogueCoveragePercent, missingDialogues) = evaluateDialogueCoverage(
-            extractedQuotes = extractedQuotes,
+        val (narrationCoveragePercent, missingNarrationSentences) = evaluateSegmentCoverage(
+            segments = extractedNarrations,
             shotCoreTexts = shotCoreTexts,
             storyboardCorpus = storyboardCorpus,
             shotCount = shotCount
         )
+
+        val (dialogueCoveragePercent, missingDialogues) = if (extractedQuotes.isNotEmpty()) {
+            evaluateSegmentCoverage(
+                segments = extractedQuotes,
+                shotCoreTexts = shotCoreTexts,
+                storyboardCorpus = storyboardCorpus,
+                shotCount = shotCount
+            )
+        } else if (extractedNarrations.isNotEmpty()) {
+            // Quote-less chapters are scored on narration/plot coverage instead of returning a fake 100%
+            narrationCoveragePercent to emptyList()
+        } else {
+            val fallbackPercent = if (sourceText.isNotBlank() && shotCount > 0 && storyboardCorpus.isNotEmpty()) 100 else 0
+            fallbackPercent to emptyList()
+        }
+
+        val overallFidelityPercent = when {
+            extractedQuotes.isNotEmpty() && extractedNarrations.isNotEmpty() -> {
+                val totalItems = extractedQuotes.size + extractedNarrations.size
+                ((dialogueCoveragePercent * extractedQuotes.size + narrationCoveragePercent * extractedNarrations.size)
+                    .toDouble() / totalItems.toDouble())
+                    .roundToInt()
+                    .coerceIn(0, 100)
+            }
+            extractedQuotes.isNotEmpty() -> dialogueCoveragePercent
+            extractedNarrations.isNotEmpty() -> narrationCoveragePercent
+            else -> dialogueCoveragePercent
+        }
 
         val boundCharacterIds = shots.flatMap { it.characterIds }.toSet()
         val missingCharacters = projectCharacters
@@ -76,7 +112,9 @@ object NovelFidelityChecker {
         val suggestions = buildSuggestions(
             sourceText = sourceText,
             extractedQuoteCount = extractedQuotes.size,
+            extractedNarrationCount = extractedNarrations.size,
             dialogueCoveragePercent = dialogueCoveragePercent,
+            narrationCoveragePercent = narrationCoveragePercent,
             missingCharacterNames = missingCharacterNames,
             estimatedTotalDurationSec = estimatedTotalDurationSec,
             shotCount = shotCount
@@ -87,7 +125,12 @@ object NovelFidelityChecker {
         } else {
             "漏绑角色 ${missingCharacterNames.size} 位（${missingCharacterNames.joinToString("、")}）"
         }
-        val summary = "共 ${shotCount} 个分镜（预计 ${estimatedTotalDurationSec} 秒），原著对白覆盖率 ${dialogueCoveragePercent}%，${characterSummary}。"
+        val coverageSummary = if (extractedQuotes.isNotEmpty()) {
+            "原著对白覆盖率 ${dialogueCoveragePercent}%，叙事覆盖率 ${narrationCoveragePercent}%"
+        } else {
+            "原著叙事覆盖率 ${narrationCoveragePercent}%"
+        }
+        val summary = "共 ${shotCount} 个分镜（预计 ${estimatedTotalDurationSec} 秒），${coverageSummary}，${characterSummary}。"
 
         return NovelFidelityReport(
             dialogueCoveragePercent = dialogueCoveragePercent,
@@ -97,13 +140,16 @@ object NovelFidelityChecker {
             suggestions = suggestions,
             summary = summary,
             missingDialogues = missingDialogues,
-            missingCharacterIds = missingCharacterIds
+            missingCharacterIds = missingCharacterIds,
+            narrationCoveragePercent = narrationCoveragePercent,
+            missingNarrationSentences = missingNarrationSentences,
+            overallFidelityPercent = overallFidelityPercent
         )
     }
 
-    private fun extractQuotedDialogues(sourceText: String): List<ExtractedQuote> {
+    private fun extractQuotedDialogues(sourceText: String): List<ExtractedSegment> {
         if (sourceText.isBlank()) return emptyList()
-        val quotes = mutableListOf<ExtractedQuote>()
+        val quotes = mutableListOf<ExtractedSegment>()
         for (match in QUOTED_DIALOGUE_REGEX.findAll(sourceText)) {
             val rawQuote = (1..4)
                 .asSequence()
@@ -113,61 +159,129 @@ object NovelFidelityChecker {
                 .orEmpty()
             val core = normalizeCoreText(rawQuote)
             if (core.length >= 2) {
-                quotes.add(ExtractedQuote(raw = rawQuote, core = core))
+                quotes.add(ExtractedSegment(raw = rawQuote, core = core))
             }
         }
         return quotes
     }
 
-    private fun evaluateDialogueCoverage(
-        extractedQuotes: List<ExtractedQuote>,
+    private fun extractKeyNarrationSentences(sourceText: String): List<ExtractedSegment> {
+        if (sourceText.isBlank()) return emptyList()
+        val withoutQuotes = QUOTED_DIALOGUE_REGEX.replace(sourceText, "\n")
+        val segments = mutableListOf<ExtractedSegment>()
+        val seenCores = HashSet<String>()
+        for (part in NARRATION_SENTENCE_SPLIT_REGEX.split(withoutQuotes)) {
+            val trimmed = part.trim().trim('：', ':', '，', ',', '、', '—', '-')
+            if (trimmed.isEmpty()) continue
+            val core = normalizeCoreText(trimmed)
+            if (core.length >= MIN_NARRATION_CORE_LEN && seenCores.add(core)) {
+                segments.add(ExtractedSegment(raw = trimmed, core = core))
+            }
+        }
+        return segments
+    }
+
+    private fun evaluateSegmentCoverage(
+        segments: List<ExtractedSegment>,
         shotCoreTexts: List<String>,
         storyboardCorpus: String,
         shotCount: Int
     ): Pair<Int, List<String>> {
-        if (extractedQuotes.isEmpty()) {
+        if (segments.isEmpty()) {
             val percent = if (shotCount > 0 && storyboardCorpus.isNotEmpty()) 100 else 0
             return percent to emptyList()
         }
         if (storyboardCorpus.isEmpty()) {
-            return 0 to extractedQuotes.map { it.raw }.distinct()
+            return 0 to segments.map { it.raw }.distinct()
         }
 
         var totalScore = 0.0
         val missing = mutableListOf<String>()
-        for (quote in extractedQuotes) {
-            val quoteCore = quote.core
+        for (segment in segments) {
+            val needleCore = segment.core
             val score = when {
-                storyboardCorpus.contains(quoteCore) -> 1.0
+                storyboardCorpus.contains(needleCore) -> 1.0
                 else -> {
                     val bestShotRatio = shotCoreTexts.maxOfOrNull { shotCore ->
-                        lcsLength(quoteCore, shotCore).toDouble() / quoteCore.length.toDouble()
+                        lcsLength(needleCore, shotCore).toDouble() / needleCore.length.toDouble()
                     } ?: 0.0
-                    val corpusRatio = if (storyboardCorpus.length <= MAX_LCS_TEXT_LEN * 2) {
-                        lcsLength(quoteCore, storyboardCorpus).toDouble() / quoteCore.length.toDouble()
-                    } else {
-                        0.0
-                    }
+                    val corpusRatio = computeCorpusLcsRatio(needleCore, storyboardCorpus)
                     val best = maxOf(bestShotRatio, corpusRatio)
-                    if (best >= 0.35) best else 0.0
+                    if (best >= FAITHFUL_MATCH_THRESHOLD) best else 0.0
                 }
             }
-            if (score < 0.35) {
-                missing.add(quote.raw)
+            if (score < FAITHFUL_MATCH_THRESHOLD) {
+                missing.add(segment.raw)
             }
             totalScore += score
         }
 
-        val percent = ((totalScore / extractedQuotes.size.toDouble()) * 100.0)
+        val percent = ((totalScore / segments.size.toDouble()) * 100.0)
             .roundToInt()
             .coerceIn(0, 100)
         return percent to missing.distinct()
     }
 
+    private fun computeCorpusLcsRatio(needleCore: String, storyboardCorpus: String): Double {
+        if (needleCore.isEmpty() || storyboardCorpus.isEmpty()) return 0.0
+        if (storyboardCorpus.length <= MAX_LCS_TEXT_LEN) {
+            return lcsLength(needleCore, storyboardCorpus).toDouble() / needleCore.length.toDouble()
+        }
+        val windowSize = maxOf(MAX_LCS_TEXT_LEN, (needleCore.length * 2).coerceAtMost(MAX_LCS_TEXT_LEN))
+        val bestWindow = selectBestCorpusWindow(needleCore, storyboardCorpus, windowSize)
+        return lcsLength(needleCore, bestWindow).toDouble() / needleCore.length.toDouble()
+    }
+
+    private fun selectBestCorpusWindow(
+        needleCore: String,
+        corpus: String,
+        windowSize: Int
+    ): String {
+        if (corpus.length <= windowSize) return corpus
+        val step = (windowSize / 2).coerceAtLeast(1)
+        val needleBigrams = HashSet<String>()
+        if (needleCore.length >= 2) {
+            for (i in 0 until needleCore.length - 1) {
+                needleBigrams.add(needleCore.substring(i, i + 2))
+            }
+        }
+        var bestStart = 0
+        var bestHits = -1
+        var start = 0
+        while (start < corpus.length) {
+            val end = (start + windowSize).coerceAtMost(corpus.length)
+            val hits = if (needleBigrams.isNotEmpty()) {
+                var count = 0
+                for (i in start until end - 1) {
+                    if (corpus.substring(i, i + 2) in needleBigrams) {
+                        count++
+                    }
+                }
+                count
+            } else {
+                var count = 0
+                for (i in start until end) {
+                    if (corpus[i] in needleCore) count++
+                }
+                count
+            }
+            if (hits > bestHits) {
+                bestHits = hits
+                bestStart = start
+            }
+            if (end == corpus.length) break
+            start += step
+        }
+        val bestEnd = (bestStart + windowSize).coerceAtMost(corpus.length)
+        return corpus.substring(bestStart, bestEnd)
+    }
+
     private fun buildSuggestions(
         sourceText: String,
         extractedQuoteCount: Int,
+        extractedNarrationCount: Int,
         dialogueCoveragePercent: Int,
+        narrationCoveragePercent: Int,
         missingCharacterNames: List<String>,
         estimatedTotalDurationSec: Int,
         shotCount: Int
@@ -184,6 +298,9 @@ object NovelFidelityChecker {
         } else if (extractedQuoteCount > 0 && dialogueCoveragePercent < 85) {
             list.add("原著对白覆盖率为 ${dialogueCoveragePercent}%，可进一步核对重要情绪转折台词是否完整保留。")
         }
+        if (extractedNarrationCount > 0 && narrationCoveragePercent < 60) {
+            list.add("原著关键叙事与情节旁白覆盖率偏低（${narrationCoveragePercent}%），建议补全遗漏的剧情推进与环境描写。")
+        }
         if (missingCharacterNames.isNotEmpty()) {
             list.add("原著中出现的角色「${missingCharacterNames.joinToString("、")}」尚未绑定到任何分镜，建议补充角色关联以保持形象一致。")
         }
@@ -191,7 +308,7 @@ object NovelFidelityChecker {
             list.add("当前预计总时长较短（${estimatedTotalDurationSec}秒），建议适当增加环境空镜或情绪停顿。")
         }
         if (list.isEmpty()) {
-            list.add("分镜对白与角色绑定整体忠实于原著，可直接进入下一步生成。")
+            list.add("分镜对白、叙事旁白与角色绑定整体忠实于原著，可直接进入下一步生成。")
         }
         return list
     }

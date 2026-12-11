@@ -629,4 +629,65 @@ class ImageGenerationServiceTest {
         assertTrue(sceneRes.localFile.exists() && sceneRes.localFile.length() > 0L)
         assertEquals(0, server.requestCount)
     }
+
+    @Test
+    fun `generateKeyframe filters local file paths so valid remote reference URLs are preserved`() = runTest {
+        val fakePngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
+        val downloadUrl = server.url("/cdn/kf_filtered.png").toString()
+        val remoteRef = "https://img.cdn.example.com/char_valid.png"
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"url":"$downloadUrl"}]}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(fakePngBytes))
+        )
+
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = server.url("/api/v3").toString(),
+            modelName = "doubao-seedream-3-0-t2i-250415",
+            apiKey = "sk-ref-key",
+            size = "1280x720"
+        )
+        val result = service.generateKeyframe(
+            config = config,
+            prompt = "测试首帧",
+            outputFileName = "kf_filtered",
+            referenceImageUrls = listOf("/data/user/0/app/files/local_only.png", remoteRef)
+        )
+        assertTrue(result.usedRemote)
+        val genReq = server.takeRequest()
+        val genBody = genReq.body.readUtf8()
+        assertTrue(genBody.contains(remoteRef))
+        assertFalse(genBody.contains("local_only.png"))
+    }
+
+    @Test
+    fun `buildCharacterPortraitPrompt appends customNegativePrompt`() {
+        val service = ImageGenerationService(support, tempDir)
+        val project = DramaProject(
+            id = "proj_neg",
+            title = "古装正剧",
+            genre = DramaGenre.ANCIENT_MYSTERY,
+            logline = "长安悬案",
+            aspectRatio = "16:9"
+        )
+        val character = CharacterAsset(
+            id = "c_neg",
+            projectId = "proj_neg",
+            name = "沈砚",
+            roleTag = "主角",
+            appearancePrompt = "清瘦书生"
+        )
+        val prompt = service.buildCharacterPortraitPrompt(
+            character = character,
+            project = project,
+            customNegativePrompt = "现代眼镜，西装领带"
+        )
+        assertTrue(prompt.contains("现代眼镜"))
+        assertTrue(prompt.contains("西装领带"))
+    }
 }

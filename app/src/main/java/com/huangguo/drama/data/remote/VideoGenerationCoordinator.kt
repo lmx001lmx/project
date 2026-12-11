@@ -1,7 +1,9 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.data.ProjectModelRoutingConfig
+import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.DramaDao
+import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
@@ -55,7 +57,8 @@ data class ShotPromptContext(
     val turnaroundCharacterIds: Set<String> = emptySet(),
     val customNegativePrompt: String = "",
     val moodboardUrl: String = "",
-    val globalSeed: Long? = null
+    val globalSeed: Long? = null,
+    val resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
 )
 
 class BudgetExceededException(message: String) : IllegalStateException(message)
@@ -305,7 +308,10 @@ class VideoGenerationCoordinator(
             .build()
     }
 
-    private val costLedgerFile = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
+    private val sidecarRootDir: File = shotsDir.parentFile ?: shotsDir
+    private val characterVariantStore: CharacterVariantStore = CharacterVariantStore(sidecarRootDir)
+    private val characterTurnaroundsDir: File = File(sidecarRootDir, "character_turnarounds")
+    private val costLedgerFile = File(sidecarRootDir, "actual_cost_ledger.jsonl")
     private val costLedgerJson = Json { encodeDefaults = true }
 
     fun setMaxConcurrency(limit: Int) {
@@ -372,7 +378,7 @@ class VideoGenerationCoordinator(
             return Result.failure(IllegalStateException(errMsg))
         }
 
-        val promptContext = shotPromptContextProvider?.let { provider ->
+        val rawPromptContext = shotPromptContextProvider?.let { provider ->
             try {
                 provider(project.id, shot, characters, scene)
             } catch (ce: CancellationException) {
@@ -381,8 +387,39 @@ class VideoGenerationCoordinator(
                 null
             }
         }
+        val resolvedCharacterVariants = resolveCharacterVariantsForShot(
+            projectId = project.id,
+            shot = shot,
+            characters = characters,
+            preResolved = rawPromptContext?.resolvedCharacterVariants.orEmpty()
+        )
+        val effectiveTurnaroundIds = buildSet {
+            addAll(rawPromptContext?.turnaroundCharacterIds.orEmpty())
+            characters.forEach { char ->
+                if (resolveCharacterTurnaroundFile(char.id) != null) {
+                    add(char.id)
+                }
+            }
+        }
+        val promptContext = when {
+            rawPromptContext != null -> rawPromptContext.copy(
+                turnaroundCharacterIds = effectiveTurnaroundIds,
+                resolvedCharacterVariants = resolvedCharacterVariants
+            )
+            resolvedCharacterVariants.isNotEmpty() || effectiveTurnaroundIds.isNotEmpty() -> ShotPromptContext(
+                turnaroundCharacterIds = effectiveTurnaroundIds,
+                resolvedCharacterVariants = resolvedCharacterVariants
+            )
+            else -> null
+        }
         val hostConfigCache = ImageHostConfigCache()
-        val baseReferenceImageUrls = collectReferenceImageUrls(shot, characters, scene, hostConfigCache)
+        val baseReferenceImageUrls = collectReferenceImageUrls(
+            shot = shot,
+            characters = characters,
+            scene = scene,
+            hostConfigCache = hostConfigCache,
+            resolvedCharacterVariants = resolvedCharacterVariants
+        )
         val moodboardUrl = promptContext?.moodboardUrl?.trim().orEmpty()
         val referenceImageUrls = if (
             moodboardUrl.isNotEmpty() &&
@@ -638,17 +675,76 @@ class VideoGenerationCoordinator(
         }
     }
 
+    private suspend fun resolveCharacterVariantsForShot(
+        projectId: String,
+        shot: StoryboardShot,
+        characters: List<CharacterAsset>,
+        preResolved: Map<String, ResolvedCharacterVariant>
+    ): Map<String, ResolvedCharacterVariant> {
+        if (characters.isEmpty()) return preResolved
+        val episodeNumber = try {
+            dao.getEpisode(shot.episodeId)?.episodeNumber ?: 1
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            1
+        }
+        val merged = LinkedHashMap<String, ResolvedCharacterVariant>(preResolved)
+        for (character in characters) {
+            if (character.id in merged || character.id.trim() in merged) continue
+            val resolved = try {
+                withContext(Dispatchers.IO) {
+                    characterVariantStore.resolveForShot(
+                        projectId = projectId,
+                        characterId = character.id,
+                        episodeNumber = episodeNumber,
+                        shotId = shot.id
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+            if (resolved != null) {
+                merged[character.id] = resolved
+            }
+        }
+        return merged
+    }
+
+    private fun resolveCharacterTurnaroundFile(characterId: String): File? {
+        if (characterId.isBlank()) return null
+        val safeCharId = characterId.trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .ifBlank { "character" }
+        val file = File(characterTurnaroundsDir, "$safeCharId.png")
+        return file.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    }
+
     internal suspend fun collectReferenceImageUrls(
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset?
-    ): List<String> = collectReferenceImageUrls(shot, characters, scene, ImageHostConfigCache())
+    ): List<String> = collectReferenceImageUrls(
+        shot = shot,
+        characters = characters,
+        scene = scene,
+        hostConfigCache = ImageHostConfigCache(),
+        resolvedCharacterVariants = resolveCharacterVariantsForShot(
+            projectId = shot.projectId,
+            shot = shot,
+            characters = characters,
+            preResolved = emptyMap()
+        )
+    )
 
     private suspend fun collectReferenceImageUrls(
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
-        hostConfigCache: ImageHostConfigCache
+        hostConfigCache: ImageHostConfigCache,
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): List<String> {
         val sceneUrl = if (scene != null) {
             (resolvePublicUrl(scene.referenceImageUrl, hostConfigCache)
@@ -668,7 +764,18 @@ class VideoGenerationCoordinator(
         val shotCharacters = shot.characterIds.distinct().mapNotNull { charById[it] }
         for (character in shotCharacters) {
             if (collected.size >= maxCharacterSlots) break
-            val resolved = resolvePublicUrl(character.referenceImageUrl, hostConfigCache)
+            val variant = resolvedCharacterVariants[character.id]
+                ?: resolvedCharacterVariants[character.id.trim()]
+            val turnaroundPath = resolveCharacterTurnaroundFile(character.id)?.absolutePath.orEmpty()
+            val resolved = (
+                variant?.preferredImageUrl?.takeIf { it.isNotBlank() }
+                    ?.let { resolvePublicUrl(it, hostConfigCache) }
+                    ?: variant?.preferredImagePath?.takeIf { it.isNotBlank() }
+                        ?.let { resolvePublicUrl(it, hostConfigCache) }
+                    ?: resolvePublicUrl(character.referenceImageUrl, hostConfigCache)
+                    ?: turnaroundPath.takeIf { it.isNotBlank() }
+                        ?.let { resolvePublicUrl(it, hostConfigCache) }
+                )
             if (!resolved.isNullOrBlank()) {
                 collected.add(resolved)
             }
@@ -893,7 +1000,8 @@ class VideoGenerationCoordinator(
             scene = scene,
             customNegativePrompt = promptContext?.customNegativePrompt.orEmpty(),
             turnaroundCharacterIds = promptContext?.turnaroundCharacterIds.orEmpty(),
-            continuityDirectives = promptContext?.continuityDirectives.orEmpty()
+            continuityDirectives = promptContext?.continuityDirectives.orEmpty(),
+            resolvedCharacterVariants = promptContext?.resolvedCharacterVariants.orEmpty()
         )
         val safeFirstFrame = if (config.providerType == VideoProviderType.LOCAL_DEMO) {
             firstFrame

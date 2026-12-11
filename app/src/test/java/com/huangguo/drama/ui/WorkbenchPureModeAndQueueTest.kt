@@ -213,8 +213,8 @@ class WorkbenchPureModeAndQueueTest {
             }
         }
 
-        composeRule.onNodeWithText("AI 短剧创作工作台").assertIsDisplayed()
-        composeRule.onNodeWithText("短剧创作工作台").assertIsDisplayed()
+        composeRule.onNodeWithText("小说 AI 影视工作台").assertIsDisplayed()
+        composeRule.onNodeWithText("小说影视工作台").assertIsDisplayed()
         composeRule.onNodeWithText("项目总数 2").assertIsDisplayed()
         composeRule.onNodeWithText("导入备份").assertIsDisplayed()
     }

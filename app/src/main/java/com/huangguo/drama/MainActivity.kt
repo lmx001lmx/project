@@ -76,6 +76,9 @@ import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
 import com.huangguo.drama.ui.workbench.discardWorkerCheckpoint
 import com.huangguo.drama.ui.workbench.loadWorkerCheckpointUiItems
 import com.huangguo.drama.work.BatchGenerationWorker
+import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.ui.agent.AgentDirectorRouteHost
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
@@ -150,6 +153,8 @@ class MainActivity : ComponentActivity() {
             HuangguoTheme {
                 HuangguoRootApp(
                     repository = app.repository,
+                    agentCore = app.novelAgentCore,
+                    agentModelSlotStore = app.agentModelSlotStore,
                     onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
                     pendingExternalUri = pendingExternalUri,
                     onExternalUriConsumed = { consumedUri ->
@@ -248,6 +253,7 @@ internal enum class TopTab(val route: String, val label: String, val icon: Image
     MODELS("models", "模型引擎", HuangguoIcons.Tune)
 }
 
+private const val ROUTE_AGENT_DIRECTOR = "agent_director"
 private val TOP_TAB_ROUTES: Set<String> = TopTab.entries.map { it.route }.toSet()
 
 internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): String {
@@ -385,7 +391,9 @@ fun HuangguoRootApp(
     onSpeakDialogue: (String) -> Unit,
     pendingExternalUri: Uri? = null,
     onExternalUriConsumed: (Uri) -> Unit = {},
-    onRenderingActiveChanged: (Boolean) -> Unit = {}
+    onRenderingActiveChanged: (Boolean) -> Unit = {},
+    agentCore: NovelAgentCore? = null,
+    agentModelSlotStore: AgentModelSlotStore? = null
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -516,11 +524,28 @@ fun HuangguoRootApp(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = TopTab.WORKBENCH.route,
+            startDestination = if (agentCore != null && agentModelSlotStore != null) ROUTE_AGENT_DIRECTOR else TopTab.WORKBENCH.route,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
         ) {
+            composable(ROUTE_AGENT_DIRECTOR) {
+                if (agentCore != null && agentModelSlotStore != null) {
+                    AgentDirectorRouteHost(
+                        repository = repository,
+                        agentCore = agentCore,
+                        modelSlotStore = agentModelSlotStore,
+                        projects = projects,
+                        pendingExternalUri = pendingExternalUri,
+                        onExternalUriConsumed = onExternalUriConsumed,
+                        onOpenLegacyStudio = {
+                            navController.navigate(TopTab.WORKBENCH.route) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+            }
             composable(TopTab.WORKBENCH.route) {
                 var lifecycleRecords by remember {
                     mutableStateOf<Map<String, ProjectLifecycleRecord>>(emptyMap())

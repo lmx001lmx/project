@@ -113,6 +113,38 @@ class EpisodeVideoAssembler(private val context: Context) {
             ).getOrThrow()
         }
 
+        val totalTimeoutMs = computeMergeTimeoutMs(validFiles.size)
+        val merged = mergeFilesInChunks(
+            inputFiles = validFiles,
+            outputFile = outputFile,
+            chunkSize = MERGE_CHUNK_SIZE,
+            tempDir = targetDir,
+            onProgress = onProgress,
+            singlePassMerge = { batchFiles, batchOut, batchProgress ->
+                val batchTimeoutMs = maxOf(
+                    computeMergeTimeoutMs(batchFiles.size),
+                    totalTimeoutMs / maxOf(1, (validFiles.size + MERGE_CHUNK_SIZE - 1) / MERGE_CHUNK_SIZE)
+                )
+                mergeSinglePassMp4(
+                    validFiles = batchFiles,
+                    outputFile = batchOut,
+                    timeoutMs = batchTimeoutMs,
+                    onProgress = batchProgress
+                )
+            }
+        )
+        onProgress(100)
+        merged
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun mergeSinglePassMp4(
+        validFiles: List<File>,
+        outputFile: File,
+        timeoutMs: Long,
+        onProgress: (Int) -> Unit
+    ): File = withContext(Dispatchers.Main) {
+        val targetDir = outputFile.parentFile ?: context.cacheDir
         val workingOutputFile = File(
             targetDir,
             ".tmp_merge_${System.nanoTime()}_${outputFile.name}"
@@ -173,7 +205,6 @@ class EpisodeVideoAssembler(private val context: Context) {
         }
         val composition = compositionBuilder.build()
 
-        val timeoutMs = (validFiles.size * 60_000L).coerceIn(MIN_MERGE_TIMEOUT_MS, MAX_MERGE_TIMEOUT_MS)
         val mergedFile = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<File> { cont ->
                 val handler = Handler(Looper.getMainLooper())
@@ -262,14 +293,12 @@ class EpisodeVideoAssembler(private val context: Context) {
 
         val completedWorkingFile = mergedFile
             ?: throw IllegalStateException("视频拼接超时（超过 ${timeoutMs / 1000L} 秒）")
-        val finalFile = withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             finalizeMergedOutputFile(
                 workingOutputFile = completedWorkingFile,
                 outputFile = outputFile
             )
         }
-        onProgress(100)
-        finalFile
     }
 
     suspend fun saveToPublicMovies(sourceFile: File, displayName: String): String = withContext(Dispatchers.IO) {
@@ -278,6 +307,12 @@ class EpisodeVideoAssembler(private val context: Context) {
         }
         val safeBaseName = sanitizeDisplayName(displayName)
         val fileName = "$safeBaseName.mp4"
+        val spaceCheckDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+            ?: context.filesDir
+        StorageSpaceGuard.requireAvailableBytes(
+            targetDir = spaceCheckDir,
+            requiredBytes = sourceFile.length()
+        ).getOrThrow()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -450,8 +485,114 @@ class EpisodeVideoAssembler(private val context: Context) {
         Companion.sanitizeDisplayName(rawName)
 
     companion object {
-        private const val MIN_MERGE_TIMEOUT_MS = 180_000L
-        private const val MAX_MERGE_TIMEOUT_MS = 900_000L
+        internal const val MERGE_CHUNK_SIZE = 10
+        internal const val MIN_MERGE_TIMEOUT_MS = 180_000L
+        internal const val LONG_FILM_MIN_TIMEOUT_MS = 1_800_000L
+        internal const val MAX_MERGE_TIMEOUT_MS = 7_200_000L
+
+        /**
+         * 按输入片段总数动态计算合片超时：
+         * - 常规短片（<=10 段）：按每段 60 秒伸缩，下限 3 分钟；
+         * - 长片多章合片（>10 段）：下限至少 30 分钟，按每段 90 秒动态扩容，上限 2 小时。
+         */
+        internal fun computeMergeTimeoutMs(clipCount: Int): Long {
+            val safeCount = clipCount.coerceAtLeast(1).toLong()
+            return if (safeCount > MERGE_CHUNK_SIZE.toLong()) {
+                maxOf(LONG_FILM_MIN_TIMEOUT_MS, safeCount * 90_000L).coerceAtMost(MAX_MERGE_TIMEOUT_MS)
+            } else {
+                (safeCount * 60_000L).coerceIn(MIN_MERGE_TIMEOUT_MS, LONG_FILM_MIN_TIMEOUT_MS)
+            }
+        }
+
+        internal fun <T> partitionMergeChunks(
+            items: List<T>,
+            chunkSize: Int = MERGE_CHUNK_SIZE
+        ): List<List<T>> {
+            val safeChunk = chunkSize.coerceAtLeast(2)
+            if (items.isEmpty()) return emptyList()
+            return items.chunked(safeChunk)
+        }
+
+        /**
+         * 分批树状合片：当片段数超过 [chunkSize] 时，按每组 [chunkSize] 章先合并为中间断点文件，
+         * 再逐层合并为最终成片，并在完成后自动清理全部中间文件，避免长片单次 Transformer 句柄/内存溢出。
+         */
+        internal suspend fun mergeFilesInChunks(
+            inputFiles: List<File>,
+            outputFile: File,
+            chunkSize: Int = MERGE_CHUNK_SIZE,
+            tempDir: File = outputFile.parentFile ?: File("."),
+            onProgress: (Int) -> Unit = {},
+            singlePassMerge: suspend (List<File>, File, (Int) -> Unit) -> File
+        ): File {
+            val safeChunkSize = chunkSize.coerceAtLeast(2)
+            if (inputFiles.size <= safeChunkSize) {
+                return singlePassMerge(inputFiles, outputFile, onProgress)
+            }
+
+            // 预估总批次数用于平滑进度映射
+            var totalBatches = 0
+            var remainingCount = inputFiles.size
+            while (remainingCount > safeChunkSize) {
+                val groups = (remainingCount + safeChunkSize - 1) / safeChunkSize
+                totalBatches += groups
+                remainingCount = groups
+            }
+            totalBatches += 1 // 最终一轮合并
+
+            val intermediateFiles = mutableListOf<File>()
+            var completedBatches = 0
+            var currentRound = inputFiles
+            var roundIndex = 0
+
+            try {
+                while (currentRound.size > safeChunkSize) {
+                    val chunks = partitionMergeChunks(currentRound, safeChunkSize)
+                    val nextRound = mutableListOf<File>()
+                    for ((chunkIdx, chunk) in chunks.withIndex()) {
+                        if (chunk.size == 1) {
+                            nextRound += chunk.first()
+                            completedBatches++
+                            val pct = ((completedBatches * 99) / totalBatches).coerceIn(1, 99)
+                            onProgress(pct)
+                            continue
+                        }
+                        val chunkOut = File(
+                            tempDir,
+                            ".tmp_chunk_r${roundIndex}_g${chunkIdx}_${System.nanoTime()}_${outputFile.name}"
+                        )
+                        intermediateFiles += chunkOut
+                        val batchBase = completedBatches
+                        val produced = singlePassMerge(chunk, chunkOut) { subPct ->
+                            val overall = (((batchBase + subPct.coerceIn(0, 100) / 100.0) / totalBatches) * 99.0)
+                                .toInt()
+                                .coerceIn(1, 99)
+                            onProgress(overall)
+                        }
+                        nextRound += produced
+                        completedBatches++
+                    }
+                    currentRound = nextRound
+                    roundIndex++
+                }
+
+                val finalBatchBase = completedBatches
+                return singlePassMerge(currentRound, outputFile) { subPct ->
+                    val overall = (((finalBatchBase + subPct.coerceIn(0, 100) / 100.0) / totalBatches) * 99.0)
+                        .toInt()
+                        .coerceIn(1, 99)
+                    onProgress(overall)
+                }
+            } finally {
+                intermediateFiles.forEach { tmp ->
+                    runCatching {
+                        if (tmp.exists() && tmp.canonicalFile != outputFile.canonicalFile) {
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+        }
 
         internal fun resolveAudioTrackMergePolicy(spec: UnifiedMergeSpec): AudioTrackMergePolicy {
             val forceAudioTrack = spec.anyHasAudio && !spec.allHaveAudio

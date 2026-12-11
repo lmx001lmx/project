@@ -191,4 +191,61 @@ class Wave9FidelityAndJumpTest {
         assertEquals(".wav", inferAudioExtensionFromMimeType(""))
         assertEquals(".wav", inferAudioExtensionFromMimeType("application/octet-stream"))
     }
+
+    @Test
+    fun `wave15 NovelFidelityChecker scores quote-less narration chapters and long storyboards accurately`() {
+        val narrationOnlyNovel = """
+            深秋的细雨敲打着青砖屋檐，整条长街在暮色中显得格外冷清。
+            陈安推开吱呀作响的木门，将湿透的油纸伞靠在门廊的石柱旁。
+            厅堂尽头的长案上点着一盏孤灯，几页泛黄的手稿在微风里轻轻翻动。
+            他走上前去拾起最上面的一页，指尖触到纸角残留的干涸墨迹。
+        """.trimIndent()
+
+        val emptyShots = listOf(
+            StoryboardShot(
+                id = "shot_1",
+                episodeId = "ep_narr",
+                projectId = "proj_narr",
+                shotIndex = 1,
+                scale = ShotScale.WS,
+                cameraMovement = CameraMovement.FIXED,
+                visualPrompt = "完全无关的太空飞船画面",
+                dialogue = "",
+                narration = "无关的测试旁白内容。"
+            )
+        )
+        val reportUncovered = NovelFidelityChecker.analyze(
+            sourceNovelText = narrationOnlyNovel,
+            shots = emptyShots,
+            characters = emptyList()
+        )
+        assertTrue(
+            "Quote-less chapter with uncovered narration must not return 100%, actual=${reportUncovered.dialogueCoveragePercent}",
+            reportUncovered.dialogueCoveragePercent < 100
+        )
+        assertTrue(reportUncovered.missingNarrationSentences.isNotEmpty())
+        assertEquals(reportUncovered.narrationCoveragePercent, reportUncovered.dialogueCoveragePercent)
+
+        val longFiller = "环境细节与光影描写铺垫。".repeat(40) // > 480 chars
+        val coveredShots = listOf(
+            StoryboardShot(
+                id = "shot_2",
+                episodeId = "ep_narr",
+                projectId = "proj_narr",
+                shotIndex = 1,
+                scale = ShotScale.WS,
+                cameraMovement = CameraMovement.FIXED,
+                visualPrompt = longFiller,
+                dialogue = "",
+                narration = narrationOnlyNovel
+            )
+        )
+        val reportCovered = NovelFidelityChecker.analyze(
+            sourceNovelText = narrationOnlyNovel,
+            shots = coveredShots,
+            characters = emptyList()
+        )
+        assertEquals(100, reportCovered.narrationCoveragePercent)
+        assertEquals(100, reportCovered.overallFidelityPercent)
+    }
 }

@@ -6,6 +6,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -51,7 +52,15 @@ class RunwayVideoAdapter(
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val root = rootUrl(config.baseUrl)
-        val hasImage = request.firstFrameUrl.isNotBlank()
+        val validRefUrls = request.referenceImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectivePromptImage = request.firstFrameUrl.trim().ifBlank {
+            validRefUrls.firstOrNull().orEmpty()
+        }
+        val extraRefUrls = validRefUrls.filter { it != effectivePromptImage }
+        val hasImage = effectivePromptImage.isNotBlank()
         val endpoint = "$root/v1/${if (hasImage) "image_to_video" else "text_to_video"}"
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
         val ratio = resolveRatio(resolvedResolution, request.aspectRatio)
@@ -60,10 +69,19 @@ class RunwayVideoAdapter(
             put("model", config.modelName.ifBlank { providerType.defaultModel })
             put("promptText", request.prompt)
             if (hasImage) {
-                put("promptImage", request.firstFrameUrl)
+                put("promptImage", effectivePromptImage)
+            }
+            if (extraRefUrls.isNotEmpty()) {
+                put("referenceImages", buildJsonArray {
+                    extraRefUrls.take(MAX_REFERENCE_IMAGES).forEach { refUrl ->
+                        add(buildJsonObject {
+                            put("uri", refUrl)
+                        })
+                    }
+                })
             }
             put("ratio", ratio)
-            put("duration", if (request.durationSeconds >= 8) 10 else 5)
+            put("duration", if (request.durationSeconds > 5) 10 else 5)
             request.seed?.let { put("seed", it) }
         }.toString()
 
@@ -152,5 +170,9 @@ class RunwayVideoAdapter(
     override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
         val url = "${rootUrl(config.baseUrl)}/v1/tasks/probe_test_id"
         return support.probeEndpoint(url, authHeaders(config))
+    }
+
+    companion object {
+        private const val MAX_REFERENCE_IMAGES = 3
     }
 }

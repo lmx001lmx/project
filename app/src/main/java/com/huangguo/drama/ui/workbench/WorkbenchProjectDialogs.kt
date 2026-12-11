@@ -201,7 +201,7 @@ internal suspend fun executeNovelFileImport(
                                 onImportNovelDocx(
                                     stream,
                                     defaultTitle,
-                                    DramaGenre.GOD_OF_WAR,
+                                    DramaGenre.NOVEL_GENERAL,
                                     VideoAspectRatio.LANDSCAPE_16_9.ratio,
                                     "zh_male_narrator_warm"
                                 )
@@ -223,7 +223,7 @@ internal suspend fun executeNovelFileImport(
                         onImportNovelMarkdown(
                             rawText,
                             defaultTitle,
-                            DramaGenre.GOD_OF_WAR,
+                            DramaGenre.NOVEL_GENERAL,
                             VideoAspectRatio.LANDSCAPE_16_9.ratio,
                             "zh_male_narrator_warm"
                         )
@@ -249,7 +249,7 @@ internal suspend fun executeNovelFileImport(
                             onImportNovelFileAsProject(
                                 stagedFile,
                                 defaultTitle,
-                                DramaGenre.GOD_OF_WAR,
+                                DramaGenre.NOVEL_GENERAL,
                                 VideoAspectRatio.LANDSCAPE_16_9.ratio,
                                 "zh_male_narrator_warm"
                             )
@@ -265,7 +265,7 @@ internal suspend fun executeNovelFileImport(
                             onImportNovelMarkdown(
                                 rawText,
                                 defaultTitle,
-                                DramaGenre.GOD_OF_WAR,
+                                DramaGenre.NOVEL_GENERAL,
                                 VideoAspectRatio.LANDSCAPE_16_9.ratio,
                                 "zh_male_narrator_warm"
                             )
@@ -553,14 +553,14 @@ internal fun WorkbenchEmptyProjectsCard() {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "还没有短剧项目",
+            text = "还没有小说项目",
             color = HuangguoColors.TextPrimary,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "点击右上角「新建短剧」、上方长篇题材模板或「导入备份」即可一键立项",
+            text = "点击右上角「新建小说项目」、上方长篇题材模板或「导入备份」即可一键立项",
             color = HuangguoColors.TextMuted,
             fontSize = 12.sp
         )
@@ -1319,11 +1319,11 @@ internal fun CreateDramaProjectDialog(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("立项新短剧", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("立项新小说项目", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = draftTitle,
                     onValueChange = onDraftTitleChange,
-                    label = { Text("短剧名称") },
+                    label = { Text("小说项目名称") },
                     singleLine = true,
                     colors = workbenchFieldColors(),
                     modifier = Modifier.fillMaxWidth()

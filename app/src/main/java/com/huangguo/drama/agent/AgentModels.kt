@@ -1,0 +1,190 @@
+package com.huangguo.drama.agent
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class AgentModelSlot(
+    val label: String,
+    val subtitle: String,
+    val isRequired: Boolean
+) {
+    DIRECTOR(
+        label = "总控导演",
+        subtitle = "意图理解、长篇统筹规划与工具编排（需支持 Function Calling）",
+        isRequired = true
+    ),
+    SCRIPT(
+        label = "编剧改编",
+        subtitle = "原著忠实拆解、故事圣经提取与 16:9 电影分镜脚本生成",
+        isRequired = true
+    ),
+    IMAGE(
+        label = "美术绘图",
+        subtitle = "角色定妆照、场景概念图与分镜关键首帧生成",
+        isRequired = false
+    ),
+    VIDEO(
+        label = "视频渲染",
+        subtitle = "图生视频 / 文生视频与首尾帧电影级镜头渲染",
+        isRequired = false
+    ),
+    VOICE(
+        label = "配音合成",
+        subtitle = "角色情感对白、旁白配音与多音色语音合成",
+        isRequired = false
+    ),
+    VISION(
+        label = "视觉质检",
+        subtitle = "多模态画面一致性审核、人物造型核验与穿帮检测",
+        isRequired = false
+    )
+}
+
+@Serializable
+enum class AgentProviderKind(val label: String) {
+    OPENAI_COMPATIBLE("OpenAI 兼容"),
+    GEMINI("Google Gemini"),
+    ANTHROPIC("Anthropic Claude"),
+    KLING("可灵 AI (Kling)"),
+    SEEDANCE("即梦 / 火山方舟 Seedance"),
+    DASHSCOPE_WANX("通义万相 / 阿里百炼"),
+    MINIMAX_HAILUO("海螺 AI / MiniMax"),
+    RUNWAY("Runway Gen-3 / Gen-4"),
+    CLOUD_TTS("云端情感配音 TTS"),
+    LOCAL_BUILTIN("本地内置引擎 (免Key)")
+}
+
+@Serializable
+data class AgentModelProfile(
+    val id: String,
+    val name: String,
+    val providerKind: AgentProviderKind,
+    val baseUrl: String,
+    val modelName: String,
+    val apiKeyAlias: String,
+    val maxConcurrency: Int = 2,
+    val rpmLimit: Int = 30,
+    val timeoutSec: Int = 120,
+    val temperature: Double = 0.2,
+    val maxTokens: Int = 8192
+) {
+    val requiresApiKey: Boolean
+        get() = providerKind != AgentProviderKind.LOCAL_BUILTIN
+}
+
+@Serializable
+data class AgentModelRegistryState(
+    val profiles: List<AgentModelProfile> = emptyList(),
+    val assignments: Map<AgentModelSlot, String> = emptyMap()
+) {
+    fun profileFor(slot: AgentModelSlot): AgentModelProfile? {
+        val assignedId = assignments[slot]?.trim().orEmpty()
+        if (assignedId.isEmpty()) return null
+        return profiles.firstOrNull { it.id == assignedId }
+    }
+}
+
+@Serializable
+data class AgentApprovalPolicy(
+    val pauseAfterCharacterPortraits: Boolean = true,
+    val pauseOnBudgetLimit: Boolean = true,
+    val pauseAfterChapterStoryboard: Boolean = false,
+    val budgetCapCny: Double = 200.0
+) {
+    fun sanitized(): AgentApprovalPolicy = copy(
+        budgetCapCny = if (budgetCapCny.isNaN() || budgetCapCny < 0.0) 0.0 else budgetCapCny
+    )
+}
+
+@Serializable
+enum class AgentMessageRole {
+    USER,
+    ASSISTANT,
+    SYSTEM
+}
+
+@Serializable
+enum class ToolCallStatus {
+    PENDING,
+    RUNNING,
+    SUCCEEDED,
+    FAILED,
+    WAITING_APPROVAL
+}
+
+@Serializable
+enum class ApprovalKind {
+    CHARACTER_PORTRAITS,
+    BUDGET_LIMIT,
+    STORYBOARD_REVIEW
+}
+
+@Serializable
+data class AgentToolInvocation(
+    val id: String,
+    val toolName: String,
+    val displayTitle: String,
+    val argumentsJson: String = "{}",
+    val status: ToolCallStatus = ToolCallStatus.PENDING,
+    val summary: String = "",
+    val payloadJson: String = "",
+    val artifactPaths: List<String> = emptyList(),
+    val previewVideoPath: String? = null,
+    val costDeltaCny: Double = 0.0,
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val finishedAtMs: Long = 0L
+)
+
+@Serializable
+data class AgentApprovalRequest(
+    val id: String,
+    val kind: ApprovalKind,
+    val title: String,
+    val description: String,
+    val toolInvocationId: String = "",
+    val previewPaths: List<String> = emptyList(),
+    val estimatedCostCny: Double = 0.0,
+    val currentSpentCny: Double = 0.0,
+    val budgetCapCny: Double = 0.0,
+    val metadataJson: String = "{}",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class AgentChatMessage(
+    val id: String,
+    val role: AgentMessageRole,
+    val content: String,
+    val reasoningContent: String = "",
+    val toolInvocations: List<AgentToolInvocation> = emptyList(),
+    val previewVideoPath: String? = null,
+    val artifactPaths: List<String> = emptyList(),
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class AgentSessionState(
+    val sessionId: String,
+    val projectId: String = "",
+    val projectTitle: String = "",
+    val messages: List<AgentChatMessage> = emptyList(),
+    val isRunning: Boolean = false,
+    val activeStatusText: String = "",
+    val pendingApproval: AgentApprovalRequest? = null,
+    val approvalPolicy: AgentApprovalPolicy = AgentApprovalPolicy(),
+    val spentCny: Double = 0.0,
+    val latestPreviewVideoPath: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class AgentSessionSummary(
+    val sessionId: String,
+    val projectId: String = "",
+    val projectTitle: String = "",
+    val messageCount: Int = 0,
+    val lastMessagePreview: String = "",
+    val hasPendingApproval: Boolean = false,
+    val latestPreviewVideoPath: String? = null,
+    val updatedAtMs: Long = 0L
+)

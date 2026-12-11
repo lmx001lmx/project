@@ -312,7 +312,7 @@ class MultiCharacterReferenceTest {
         val capBody = json.parseToJsonElement(capReq.body.readUtf8()).jsonObject
         val capList = capBody["image_list"]!!.jsonArray
         assertEquals(4, capList.size)
-        assertEquals("https://cdn.example.com/4.jpg", capList[3].jsonObject["image"]!!.jsonPrimitive.content)
+        assertEquals("https://cdn.example.com/kf.jpg", capList[3].jsonObject["image"]!!.jsonPrimitive.content)
 
         // 1 reference URL + firstFrameUrl -> standard image2video
         val singleSub = adapter.submitTask(
@@ -597,5 +597,101 @@ class MultiCharacterReferenceTest {
             .map { it.jsonObject["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content }
         assertTrue(allImageUrls.contains("https://litter.catbox.moe/char1.png"))
         assertTrue(allImageUrls.contains("https://cdn.example.com/scenes/plaza.jpg"))
+    }
+
+    @Test
+    fun `kling adapter preserves single reference image, lastFrame fallback, and >5s duration`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":0,"data":{"task_id":"kling_1ref_only"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":0,"data":{"task_id":"kling_1ref_plus_first"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":0,"data":{"task_id":"kling_last_plus_ref"}}"""))
+
+        val adapter = KlingVideoAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.KLING,
+            baseUrl = server.url("").toString(),
+            apiKey = "ak_kling",
+            secondaryKey = "sk_kling"
+        )
+
+        // Single reference without firstFrameUrl -> image2video using ref, duration 6s -> "10"
+        adapter.submitTask(
+            cfg,
+            VideoGenerationRequest(
+                shotId = "s_1ref",
+                prompt = "单参考图镜头",
+                durationSeconds = 6,
+                referenceImageUrls = listOf("https://cdn.example.com/chars/lu.jpg")
+            )
+        )
+        val req1 = server.takeRequest()
+        assertEquals("/v1/videos/image2video", req1.path)
+        val body1 = json.parseToJsonElement(req1.body.readUtf8()).jsonObject
+        assertEquals("https://cdn.example.com/chars/lu.jpg", body1["image"]!!.jsonPrimitive.content)
+        assertEquals("10", body1["duration"]!!.jsonPrimitive.content)
+
+        // Single reference + distinct firstFrameUrl -> multi-image2video with both, duration 5s -> "5"
+        adapter.submitTask(
+            cfg,
+            VideoGenerationRequest(
+                shotId = "s_1ref_kf",
+                prompt = "单参考图加首帧",
+                durationSeconds = 5,
+                firstFrameUrl = "https://cdn.example.com/kf.jpg",
+                referenceImageUrls = listOf("https://cdn.example.com/chars/lu.jpg")
+            )
+        )
+        val req2 = server.takeRequest()
+        assertEquals("/v1/videos/multi-image2video", req2.path)
+        val body2 = json.parseToJsonElement(req2.body.readUtf8()).jsonObject
+        val list2 = body2["image_list"]!!.jsonArray
+        assertEquals(2, list2.size)
+        assertEquals("https://cdn.example.com/chars/lu.jpg", list2[0].jsonObject["image"]!!.jsonPrimitive.content)
+        assertEquals("https://cdn.example.com/kf.jpg", list2[1].jsonObject["image"]!!.jsonPrimitive.content)
+        assertEquals("5", body2["duration"]!!.jsonPrimitive.content)
+
+        // lastFrameUrl without firstFrameUrl + referenceImageUrls -> image2video keeps top ref as image + image_tail
+        adapter.submitTask(
+            cfg,
+            VideoGenerationRequest(
+                shotId = "s_last_ref",
+                prompt = "尾帧加参考图",
+                lastFrameUrl = "https://cdn.example.com/end.jpg",
+                referenceImageUrls = listOf("https://cdn.example.com/chars/lu.jpg")
+            )
+        )
+        val req3 = server.takeRequest()
+        assertEquals("/v1/videos/image2video", req3.path)
+        val body3 = json.parseToJsonElement(req3.body.readUtf8()).jsonObject
+        assertEquals("https://cdn.example.com/chars/lu.jpg", body3["image"]!!.jsonPrimitive.content)
+        assertEquals("https://cdn.example.com/end.jpg", body3["image_tail"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `seedance adapter keeps reference_image when lastFrameUrl is set without firstFrameUrl`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"cgt_last_only_ref"}"""))
+
+        val adapter = VolcengineSeedanceAdapter(support)
+        val cfg = VideoModelConfig(
+            providerType = VideoProviderType.SEEDANCE,
+            baseUrl = server.url("/api/v3").toString(),
+            apiKey = "volc_key"
+        )
+        adapter.submitTask(
+            cfg,
+            VideoGenerationRequest(
+                shotId = "s_seed_last_only",
+                prompt = "保留参考图",
+                firstFrameUrl = "",
+                lastFrameUrl = "https://cdn.example.com/end.jpg",
+                referenceImageUrls = listOf(
+                    "https://cdn.example.com/chars/lu.jpg",
+                    "https://cdn.example.com/chars/su.jpg"
+                )
+            )
+        )
+        val req = server.takeRequest()
+        val contentArr = json.parseToJsonElement(req.body.readUtf8()).jsonObject["content"]!!.jsonArray
+        val roles = contentArr.drop(1).map { it.jsonObject["role"]!!.jsonPrimitive.content }
+        assertEquals(listOf("reference_image", "reference_image"), roles)
     }
 }

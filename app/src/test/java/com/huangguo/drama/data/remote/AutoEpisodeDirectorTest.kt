@@ -301,7 +301,7 @@ class AutoEpisodeDirectorTest {
             generateAudio = { id ->
                 val durationMs = when (id) {
                     "shot_1" -> 7200L   // ceil -> 8s (> 5s, should update to 8)
-                    "shot_2" -> 14500L  // ceil -> 15s -> clamped to 10s (> 5s, should update to 10)
+                    "shot_2" -> 14500L  // ceil -> 15s (within 5..15s clamp, should update to 15)
                     else -> 4200L       // ceil -> 5s (<= 6s, should not shrink)
                 }
                 val updated = stateMap.getValue(id).copy(
@@ -332,7 +332,7 @@ class AutoEpisodeDirectorTest {
         )
 
         assertEquals(
-            listOf("shot_1" to 8, "shot_2" to 10),
+            listOf("shot_1" to 8, "shot_2" to 15),
             durationUpdates
         )
     }

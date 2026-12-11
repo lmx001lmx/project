@@ -133,13 +133,14 @@ class NovelMultiEpisodeSplitTest {
     }
 
     @Test
-    fun `offline splitNovelIntoEpisodes splits 1200+ char novel into 3 distinct episodes with hooks and 9-16 shots`() = runTest {
+    fun `offline splitNovelIntoEpisodes splits 1200+ char novel into 3 faithful episodes with sourceNovelText and project aspect ratio`() = runTest {
         val novelText = buildLongNovelOver1200Chars()
         assertTrue("Test novel should exceed 1200 chars, actual=${novelText.length}", novelText.length >= 1200)
+        val project = sampleProject().copy(aspectRatio = "16:9")
 
         val results = generator.splitNovelIntoEpisodes(
             config = LlmModelConfig(apiKey = "", baseUrl = ""),
-            project = sampleProject(),
+            project = project,
             novelText = novelText,
             targetEpisodeCount = 3,
             characters = sampleCharacters(),
@@ -152,27 +153,27 @@ class NovelMultiEpisodeSplitTest {
             assertEquals(idx + 1, result.episode.episodeNumber)
             assertTrue(result.episode.title.isNotBlank())
             assertTrue(result.episode.synopsis.isNotBlank())
-            assertTrue(result.episode.hookEnding.isNotBlank())
+            assertTrue(result.episode.sourceNovelText.isNotBlank())
             assertTrue(result.storyMemorySummary.isNotBlank())
             assertTrue(
-                "Episode ${idx + 1} should have 4..6 shots, actual=${result.shots.size}",
-                result.shots.size in 4..6
+                "Episode ${idx + 1} should have at least 1 shot, actual=${result.shots.size}",
+                result.shots.isNotEmpty()
             )
             assertTrue(result.shots.all { it.episodeId == result.episode.id })
-            assertTrue(result.shots.all { it.visualPrompt.contains("9:16") })
-            assertTrue(result.shots.any { it.scale == ShotScale.ECU })
-            assertTrue(result.shots.any { it.scale == ShotScale.OTS || it.scale == ShotScale.CU })
+            assertTrue(result.shots.all { it.visualPrompt.contains("16:9") })
+            assertTrue(result.shots.none { it.dialogue.contains("三分钟后，你会跪着收回去") })
+            assertTrue(result.shots.any { it.scale == ShotScale.WS || it.scale == ShotScale.MS || it.scale == ShotScale.CU || it.scale == ShotScale.OTS })
         }
 
-        // Verify progressive episode titles
-        assertTrue(results[0].episode.title.contains("第1集"))
-        assertTrue(results[2].episode.title.contains("第3集"))
-        assertTrue(results[2].episode.title.contains("终局"))
+        // Verify faithful chapter titles (no short-drama clickbait)
+        assertTrue(results[0].episode.title.contains("第1章"))
+        assertTrue(results[2].episode.title.contains("第3章"))
+        assertFalse(results[2].episode.title.contains("终局逆转"))
 
         // Verify each episode covers different paragraphs/content from the original novel
-        val ep1Blob = results[0].episode.synopsis + results[0].shots.joinToString { it.visualPrompt + it.dialogue }
-        val ep2Blob = results[1].episode.synopsis + results[1].shots.joinToString { it.visualPrompt + it.dialogue }
-        val ep3Blob = results[2].episode.synopsis + results[2].shots.joinToString { it.visualPrompt + it.dialogue }
+        val ep1Blob = results[0].episode.sourceNovelText + results[0].shots.joinToString { it.visualPrompt + it.dialogue + it.narration }
+        val ep2Blob = results[1].episode.sourceNovelText + results[1].shots.joinToString { it.visualPrompt + it.dialogue + it.narration }
+        val ep3Blob = results[2].episode.sourceNovelText + results[2].shots.joinToString { it.visualPrompt + it.dialogue + it.narration }
 
         assertTrue("Episode 1 should cover part 1", ep1Blob.contains("退婚") || ep1Blob.contains("暴雨"))
         assertTrue("Episode 2 should cover part 2", ep2Blob.contains("迈巴赫") || ep2Blob.contains("控股权") || ep2Blob.contains("三亿") || ep2Blob.contains("红酒杯") || ep2Blob.contains("倒戈") || ep2Blob.contains("加密求助") || ep2Blob.contains("顾明轩"))
@@ -180,7 +181,7 @@ class NovelMultiEpisodeSplitTest {
     }
 
     @Test
-    fun `splitNovelIntoEpisodes clamps targetEpisodeCount to range 1 to 10`() = runTest {
+    fun `splitNovelIntoEpisodes clamps targetEpisodeCount to range 1 to 120`() = runTest {
         val novelText = buildLongNovelOver1200Chars()
         val offlineConfig = LlmModelConfig(apiKey = "", baseUrl = "")
 
@@ -192,7 +193,7 @@ class NovelMultiEpisodeSplitTest {
         )
         assertEquals(1, singleEp.size)
         assertEquals(1, singleEp.first().episode.episodeNumber)
-        assertTrue(singleEp.first().shots.size in 4..6)
+        assertTrue(singleEp.first().shots.isNotEmpty())
 
         val zeroClamped = generator.splitNovelIntoEpisodes(
             config = offlineConfig,
@@ -202,15 +203,24 @@ class NovelMultiEpisodeSplitTest {
         )
         assertEquals(1, zeroClamped.size)
 
-        val maxClamped = generator.splitNovelIntoEpisodes(
+        val twentyFiveEps = generator.splitNovelIntoEpisodes(
             config = offlineConfig,
             project = sampleProject(),
             novelText = novelText,
             targetEpisodeCount = 25
         )
-        assertEquals(10, maxClamped.size)
-        assertEquals((1..10).toList(), maxClamped.map { it.episode.episodeNumber })
-        assertTrue(maxClamped.all { it.episode.title.isNotBlank() && it.episode.hookEnding.isNotBlank() && it.shots.size in 4..6 })
+        assertEquals(25, twentyFiveEps.size)
+        assertEquals((1..25).toList(), twentyFiveEps.map { it.episode.episodeNumber })
+
+        val maxClamped = generator.splitNovelIntoEpisodes(
+            config = offlineConfig,
+            project = sampleProject(),
+            novelText = novelText,
+            targetEpisodeCount = 150
+        )
+        assertEquals(120, maxClamped.size)
+        assertEquals((1..120).toList(), maxClamped.map { it.episode.episodeNumber })
+        assertTrue(maxClamped.all { it.episode.title.isNotBlank() && it.episode.sourceNovelText.isNotBlank() && it.shots.isNotEmpty() })
     }
 
     @Test

@@ -601,4 +601,47 @@ class TtsAndLipSyncServiceTest {
         val genReq = server.takeRequest()
         assertTrue(genReq.body.readUtf8().contains("\"emotion\":\"happy\""))
     }
+
+    @Test
+    fun `mapInternalVoiceId maps internal tokens per provider and preserves native voices`() {
+        val service = CloudTtsService(httpClient, tempDir)
+
+        assertEquals("onyx", service.mapInternalVoiceId("zh_male_calm", TtsProviderType.OPENAI_COMPAT_TTS))
+        assertEquals("ash", service.mapInternalVoiceId("zh_male_boss", TtsProviderType.OPENAI_COMPAT_TTS))
+        assertEquals("echo", service.mapInternalVoiceId("zh_male_young", TtsProviderType.OPENAI_COMPAT_TTS))
+        assertEquals("nova", service.mapInternalVoiceId("zh_female_gentle", TtsProviderType.OPENAI_COMPAT_TTS))
+        assertEquals("shimmer", service.mapInternalVoiceId("zh_female_cold", TtsProviderType.OPENAI_COMPAT_TTS))
+        assertEquals("sage", service.mapInternalVoiceId("zh_narrator_warm", TtsProviderType.OPENAI_COMPAT_TTS))
+
+        assertEquals("male-qn-badao", service.mapInternalVoiceId("zh_male_boss", TtsProviderType.MINIMAX_TTS))
+        assertEquals("female-yujie", service.mapInternalVoiceId("zh_female_cold", TtsProviderType.MINIMAX_TTS))
+        assertEquals("presenter_male", service.mapInternalVoiceId("zh_narrator_warm", TtsProviderType.MINIMAX_TTS))
+
+        assertEquals("longcheng", service.mapInternalVoiceId("zh_male_calm", TtsProviderType.DASHSCOPE_COSYVOICE))
+        assertEquals("longxiaochun", service.mapInternalVoiceId("zh_female_gentle", TtsProviderType.DASHSCOPE_COSYVOICE))
+        assertEquals("longshu", service.mapInternalVoiceId("zh_narrator_warm", TtsProviderType.DASHSCOPE_COSYVOICE))
+
+        // Already-native provider voice IDs must pass through untouched
+        assertEquals("nova", service.mapInternalVoiceId("nova", TtsProviderType.OPENAI_COMPAT_TTS))
+        assertEquals("male-qn-qingse", service.mapInternalVoiceId("male-qn-qingse", TtsProviderType.MINIMAX_TTS))
+        assertEquals("longxiaochun", service.mapInternalVoiceId("longxiaochun", TtsProviderType.DASHSCOPE_COSYVOICE))
+        assertEquals("ref_voice_female_01", service.mapInternalVoiceId("ref_voice_female_01", TtsProviderType.FISH_SPEECH))
+    }
+
+    @Test
+    fun `resolveLocalAndroidTtsProfile differentiates roles and timeout is 25s`() {
+        val service = CloudTtsService(httpClient, tempDir)
+        assertEquals(25_000L, CloudTtsService.ANDROID_TTS_TIMEOUT_MS)
+
+        val narrator = service.resolveLocalAndroidTtsProfile("zh_narrator_warm", 1.0f)
+        val maleBoss = service.resolveLocalAndroidTtsProfile("zh_male_boss", 1.0f)
+        val femaleGentle = service.resolveLocalAndroidTtsProfile("zh_female_gentle", 1.0f)
+        val elder = service.resolveLocalAndroidTtsProfile("zh_male_elder", 1.0f)
+
+        assertTrue(femaleGentle.pitch > narrator.pitch)
+        assertTrue(narrator.pitch > maleBoss.pitch)
+        assertTrue(maleBoss.pitch > elder.pitch)
+        assertEquals(true, femaleGentle.preferFemale)
+        assertEquals(false, maleBoss.preferFemale)
+    }
 }

@@ -209,7 +209,7 @@ internal class StudioExportJobTracker {
 
 internal data class AssembleFinishingUiState(
     val burnSubtitles: Boolean = true,
-    val enableSuspenseEndCard: Boolean = true,
+    val enableSuspenseEndCard: Boolean = false,
     val enableChapterTitleCard: Boolean = true,
     val selectedColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
     val selectedQualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
@@ -286,7 +286,7 @@ internal data class AssembleFinishingUiState(
             val coverAspectName = saved[26] as? String
             return AssembleFinishingUiState(
                 burnSubtitles = saved[0] as? Boolean ?: true,
-                enableSuspenseEndCard = saved[1] as? Boolean ?: true,
+                enableSuspenseEndCard = saved[1] as? Boolean ?: false,
                 enableChapterTitleCard = saved[2] as? Boolean ?: true,
                 selectedColorGrade = FilmColorGrade.entries.firstOrNull { it.name == colorGradeName } ?: FilmColorGrade.NATURAL,
                 selectedQualityPreset = ExportQualityPreset.entries.firstOrNull { it.name == qualityName } ?: ExportQualityPreset.CINEMA_1080P,
@@ -567,7 +567,7 @@ fun ProjectStudioScreen(
     onConsumedStudioTarget: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
-    var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
+    var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(0) } // Default to Script/Novel tab for long-form fidelity
     val tabs = listOf("剧本拆解", "角色场景", "分镜出片", "合成发布")
 
     var selectedEpisodeId by rememberSaveable(project.id, initialEpisodeId) {

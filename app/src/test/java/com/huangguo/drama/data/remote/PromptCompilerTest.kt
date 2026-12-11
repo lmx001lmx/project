@@ -170,4 +170,47 @@ class PromptCompilerTest {
             assertTrue(summary.contains("第${num}集结尾黑衣人现身"))
         }
     }
+
+    @Test
+    fun compileKeyframePrompt_landscapeAndSquare_usesMatchingFramingAndAppliesCustomNegativePrompt() {
+        val landscapeProject = sampleProject.copy(aspectRatio = "16:9")
+        val landscapePrompt = PromptCompiler.compileKeyframePrompt(
+            project = landscapeProject,
+            shot = sampleShot,
+            characters = sampleCharacters,
+            scene = sampleScene,
+            customNegativePrompt = "现代汽车，霓虹广告牌"
+        )
+        assertTrue(landscapePrompt.contains("16:9宽银幕电影感首帧构图"))
+        assertFalse(landscapePrompt.contains("竖屏微短剧"))
+        assertTrue(landscapePrompt.contains("现代汽车"))
+        assertTrue(landscapePrompt.contains("霓虹广告牌"))
+
+        val squareProject = sampleProject.copy(aspectRatio = "1:1")
+        val squarePrompt = PromptCompiler.compileKeyframePrompt(
+            project = squareProject,
+            shot = sampleShot,
+            characters = sampleCharacters,
+            scene = sampleScene
+        )
+        assertTrue(squarePrompt.contains("1:1方画幅电影感首帧构图"))
+        assertFalse(squarePrompt.contains("竖屏微短剧"))
+    }
+
+    @Test
+    fun compileVideoPrompt_preservesExpandedStoryBibleAndContinuityCaps() {
+        val longStoryBible = "世界观设定" + "甲".repeat(500) + "尾标BIBLE"
+        val longContinuity = "连贯性约束" + "乙".repeat(650) + "尾标CONT"
+        val prompt = PromptCompiler.compileVideoPrompt(
+            providerType = VideoProviderType.SEEDANCE,
+            project = sampleProject.copy(aspectRatio = "16:9"),
+            shot = sampleShot,
+            characters = sampleCharacters,
+            scene = sampleScene,
+            storyBibleNotes = longStoryBible,
+            continuityDirectives = longContinuity
+        )
+        assertTrue(prompt.contains("尾标BIBLE"))
+        assertTrue(prompt.contains("尾标CONT"))
+    }
 }

@@ -198,7 +198,7 @@ internal suspend fun importExternalUri(
                         repository = repository,
                         file = cached,
                         defaultTitle = defaultTitle,
-                        genre = DramaGenre.GOD_OF_WAR,
+                        genre = DramaGenre.NOVEL_GENERAL,
                         aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio,
                         narratorVoiceId = "zh_male_narrator_warm",
                         providerId = activeProviderId

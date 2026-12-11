@@ -153,6 +153,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     if (patches.isEmpty()) return@runWave10Catching 0
 
     val working = existingShots.toMutableList()
+    val lastInsertedAfterAnchor = mutableMapOf<String, String>()
     val now = System.currentTimeMillis()
     var appliedCount = 0
 
@@ -194,24 +195,28 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
             }
 
             else -> {
-                // INSERT_AFTER
-                val anchorIdx = if (patch.targetShotId.isNotBlank()) {
-                    working.indexOfFirst { it.id == patch.targetShotId }
+                // INSERT_AFTER: preserve chronological order when multiple patches target the same anchor shot
+                val rawAnchorId = patch.targetShotId.trim()
+                val anchorIdx = if (rawAnchorId.isNotEmpty()) {
+                    val effectiveAnchorId = lastInsertedAfterAnchor[rawAnchorId] ?: rawAnchorId
+                    val idxByEffective = working.indexOfFirst { it.id == effectiveAnchorId }
+                    if (idxByEffective >= 0) idxByEffective else working.indexOfFirst { it.id == rawAnchorId }
                 } else {
                     -1
                 }
                 val anchorShot = if (anchorIdx >= 0) working[anchorIdx] else working.lastOrNull()
+                val newShotId = "shot_${UUID.randomUUID().toString().take(8)}"
                 val newShot = StoryboardShot(
-                    id = "shot_${UUID.randomUUID().toString().take(8)}",
+                    id = newShotId,
                     episodeId = cleanEpisodeId,
                     projectId = episode.projectId,
                     shotIndex = working.size + 1,
                     scale = ShotScale.CU,
                     cameraMovement = CameraMovement.PUSH_IN,
                     characterIds = patch.characterIds.ifEmpty { anchorShot?.characterIds.orEmpty() }.distinct(),
-                    visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪张力" },
+                    visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪氛围" },
                     dialogue = cleanDialogue,
-                    emotionMood = anchorShot?.emotionMood?.ifBlank { "紧张悬念" } ?: "紧张悬念",
+                    emotionMood = anchorShot?.emotionMood?.ifBlank { "人物对白" } ?: "人物对白",
                     durationSeconds = 5,
                     providerId = project.defaultProviderId,
                     status = ShotStatus.DRAFT,
@@ -221,6 +226,9 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                 )
                 val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else working.size
                 working.add(insertPos, newShot)
+                if (rawAnchorId.isNotEmpty()) {
+                    lastInsertedAfterAnchor[rawAnchorId] = newShotId
+                }
                 appliedCount++
             }
         }

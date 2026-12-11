@@ -21,8 +21,8 @@ object PromptCompiler {
     private const val MAX_MEMORY_EPISODES = 5
     private val NEGATIVE_PROMPT_SPLIT_REGEX = Regex("[,，;；\n]+")
     private const val MAX_NARRATION_CONTEXT_CHARS = 120
-    private const val MAX_STORY_BIBLE_CHARS = 180
-    private const val MAX_CONTINUITY_DIRECTIVES_CHARS = 360
+    private const val MAX_STORY_BIBLE_CHARS = 600
+    private const val MAX_CONTINUITY_DIRECTIVES_CHARS = 800
     private val STORY_BIBLE_WHITESPACE_REGEX = Regex("\\s+")
     private val NON_LIVE_ACTION_STYLE_KEYWORDS = listOf("漫剧", "二次元", "动漫", "anime", "comic")
     private val SHOT_REVERSE_SHOT_SCALES = setOf(ShotScale.OTS, ShotScale.CU, ShotScale.ECU)
@@ -269,25 +269,32 @@ object PromptCompiler {
         scene: SceneAsset? = null,
         turnaroundCharacterIds: Set<String> = emptySet(),
         continuityDirectives: String = "",
-        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap(),
+        customNegativePrompt: String = ""
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val isLiveAction = isLiveActionProject(project)
+        val isSquare = project.aspectRatio.trim() == "1:1"
         val aspect = resolveAspectRatio(project)
-        val ratio = aspect.ratio
+        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val isLandscape = !isSquare && aspect.isLandscape
         val parts = mutableListOf<String>()
 
-        parts += if (aspect.isLandscape) {
-            "静态电影剧照，${ratio}电影宽屏首帧构图（${aspect.displayName}），${shot.scale.label}电影构图，画面定格清晰"
-        } else {
-            "静态电影剧照，${ratio}竖屏微短剧首帧构图，${shot.scale.label}人物构图，画面定格清晰"
+        parts += when {
+            isSquare -> "静态电影剧照，${ratio}方画幅电影感首帧构图，${shot.scale.label}电影构图，画面定格清晰"
+            isLandscape -> "静态电影剧照，${ratio}宽银幕电影感首帧构图（${ratio}电影宽屏首帧构图，${aspect.displayName}），${shot.scale.label}电影构图，画面定格清晰"
+            else -> "静态电影剧照，${ratio}竖屏影视首帧构图，${shot.scale.label}人物构图，画面定格清晰"
         }
 
         val subject = buildString {
             append("主体画面：")
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    if (aspect.isLandscape) "电影级真人写实叙事定格画面" else "竖屏微短剧核心冲突定格画面"
+                    when {
+                        isSquare -> "方画幅电影级真人写实叙事定格画面"
+                        isLandscape -> "电影级真人写实叙事定格画面"
+                        else -> "竖屏影视核心冲突定格画面"
+                    }
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -362,14 +369,16 @@ object PromptCompiler {
         }
 
         if (isLiveAction) {
-            parts += if (aspect.isLandscape) {
+            parts += if (isLandscape) {
                 "实拍摄影约束：真人实拍电影质感，${ratio} widescreen cinema framing, 35mm live-action film photography, natural skin texture, realistic cinematic lighting, faithful novel atmosphere，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
             } else {
                 "实拍摄影约束：真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
             }
         }
 
-        parts += "画质与约束：8K电影级细节，真实肌肤质感与景深层次，无文字，无字幕，无水印，无Logo，无多余肢体畸变"
+        val cleanedNegative = mergeNegativePrompts("", customNegativePrompt)
+        val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
+        parts += "画质与约束：8K电影级细节，真实肌肤质感与景深层次，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
         return parts.joinToString("。")
     }
 
@@ -414,21 +423,23 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val segments = mutableListOf<String>()
+        val isSquare = project.aspectRatio.trim() == "1:1"
         val aspect = resolveAspectRatio(project)
-        val ratio = aspect.ratio
+        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val isLandscape = !isSquare && aspect.isLandscape
         val isLiveAction = isLiveActionProject(project)
 
-        segments += if (aspect.isLandscape) {
-            "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, $ratio widescreen cinema framing, aspect ratio $ratio"
-        } else {
-            "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
+        segments += when {
+            isSquare -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, 1:1 square cinema framing, aspect ratio 1:1"
+            isLandscape -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, $ratio widescreen cinema framing, aspect ratio $ratio"
+            else -> "Cinematic ${shotScaleToEnglish(shot.scale)}, ${shot.cameraMovement.promptHint}, aspect ratio $ratio"
         }
 
         val subject = buildString {
             append("Subject & Action: ")
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    if (aspect.isLandscape) "Live-action cinema narrative scene" else "Vertical micro-drama key conflict scene"
+                    if (isLandscape || isSquare) "Live-action cinema narrative scene" else "Vertical live-action drama key conflict scene"
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -535,7 +546,7 @@ object PromptCompiler {
         }
 
         if (isLiveAction) {
-            segments += if (aspect.isLandscape) {
+            segments += if (isLandscape) {
                 "Cinematography: $ratio widescreen cinema framing, 35mm live-action film photography, photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin texture, natural skin pores and subtle micro-expressions, realistic cinematic lighting, faithful novel atmosphere"
             } else {
                 "Cinematography: photorealistic live-action cinematography, shot on ARRI Alexa 35mm/85mm prime lens, natural skin pores and subtle micro-expressions, authentic cinematic lighting"
@@ -560,14 +571,16 @@ object PromptCompiler {
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val sections = mutableListOf<String>()
+        val isSquare = project.aspectRatio.trim() == "1:1"
         val aspect = resolveAspectRatio(project)
-        val ratio = aspect.ratio
+        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val isLandscape = !isSquare && aspect.isLandscape
         val isLiveAction = isLiveActionProject(project)
 
         val subjectContent = buildString {
             append(
                 shot.visualPrompt.trim().ifBlank {
-                    if (aspect.isLandscape) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
+                    if (isLandscape || isSquare) "电影级真人写实叙事画面" else "竖屏微短剧核心冲突画面"
                 }
             )
             if (shot.emotionMood.isNotBlank()) {
@@ -638,7 +651,11 @@ object PromptCompiler {
         sections += "【运镜与景别】${shot.scale.label}，${shot.cameraMovement.label}（${shot.cameraMovement.promptHint}），画幅${ratio}，时长${shot.durationSeconds.coerceAtLeast(1)}秒"
 
         val styleContent = project.visualStyle.trim().ifBlank {
-            if (aspect.isLandscape) "电影级真人写实宽屏长片质感" else "电影级写实竖屏微短剧质感"
+            when {
+                isSquare -> "电影级真人写实方画幅质感"
+                isLandscape -> "电影级真人写实宽屏长片质感"
+                else -> "电影级写实竖屏影视质感"
+            }
         }
         sections += "【风格】$styleContent"
 
@@ -648,7 +665,7 @@ object PromptCompiler {
         }
 
         if (isLiveAction) {
-            sections += if (aspect.isLandscape) {
+            sections += if (isLandscape) {
                 "【真人实拍摄影约束】真人实拍电影质感，${ratio} widescreen cinema framing, 35mm live-action film photography, natural skin texture, realistic cinematic lighting, faithful novel atmosphere，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"
             } else {
                 "【真人实拍摄影约束】真人实拍电影质感，ARRI Alexa 35mm/85mm定焦浅景深，真实皮肤纹理毛孔与自然微表情"

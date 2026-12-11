@@ -211,6 +211,8 @@ class StudioMegaClosureUiTest {
                 )
             }
         }
+        composeRule.onNodeWithText("分镜出片").performClick()
+        composeRule.waitForIdle()
 
         // Filter: 失败 -> only shot_2 visible
         composeRule.onNodeWithText("失败").performClick()

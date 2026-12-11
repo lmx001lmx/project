@@ -319,7 +319,7 @@ class AutoEpisodeDirector {
 
             // 1.5) Align video duration to audio duration so dialogue is never truncated
             if (currentShot.audioDurationMs > 0L && updateShotDuration != null) {
-                val recommendedSec = ceil(currentShot.audioDurationMs / 1000.0).toInt().coerceIn(5, 10)
+                val recommendedSec = ceil(currentShot.audioDurationMs / 1000.0).toInt().coerceIn(5, 15)
                 if (recommendedSec > currentShot.durationSeconds) {
                     safeUnitCall { updateShotDuration(currentShot.id, recommendedSec) }
                     currentShot = currentShot.copy(durationSeconds = recommendedSec)

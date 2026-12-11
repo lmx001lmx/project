@@ -10,6 +10,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.contentOrNull
 
 class CustomRestVideoAdapter(
@@ -47,9 +49,25 @@ class CustomRestVideoAdapter(
         return "$cleanBase$cleanPath"
     }
 
-    internal fun cleanRenderedBody(rendered: String): String {
+    internal fun cleanRenderedBody(
+        rendered: String,
+        referenceImageUrls: List<String> = emptyList()
+    ): String {
         val parsed = JsonPathExtractor.parseOrNull(rendered) ?: return rendered
-        return pruneEmptyFrameUrlFields(parsed).toString()
+        val pruned = pruneEmptyFrameUrlFields(parsed)
+        val enriched = if (pruned is JsonObject &&
+            referenceImageUrls.isNotEmpty() &&
+            !pruned.containsKey("reference_image_urls")
+        ) {
+            JsonObject(
+                pruned + ("reference_image_urls" to buildJsonArray {
+                    referenceImageUrls.forEach { add(it) }
+                })
+            )
+        } else {
+            pruned
+        }
+        return enriched.toString()
     }
 
     private fun pruneEmptyFrameUrlFields(element: JsonElement): JsonElement = when (element) {
@@ -74,6 +92,16 @@ class CustomRestVideoAdapter(
         val tpl = config.customTemplate
         val url = joinUrl(config.baseUrl, tpl.submitPath)
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
+        val validRefUrls = request.referenceImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectiveFirstFrame = request.firstFrameUrl.trim().ifBlank {
+            validRefUrls.firstOrNull().orEmpty()
+        }
+        val refUrlsJson = buildJsonArray {
+            validRefUrls.forEach { add(it) }
+        }.toString()
         val renderedBody = JsonPathExtractor.renderTemplate(
             tpl.requestBodyTemplate,
             mapOf(
@@ -83,15 +111,16 @@ class CustomRestVideoAdapter(
                 "aspect_ratio" to request.aspectRatio,
                 "duration" to request.durationSeconds.toString(),
                 "resolution" to resolvedResolution,
-                "image_url" to request.firstFrameUrl,
+                "image_url" to effectiveFirstFrame,
                 "last_frame_url" to request.lastFrameUrl,
+                "reference_image_urls" to refUrlsJson,
                 "seed" to (request.seed?.toString() ?: "null"),
                 "fps" to (request.fps?.toString() ?: "null"),
                 "generate_audio" to request.generateAudio.toString(),
                 "camera_movement" to request.cameraMovement
             )
         )
-        val body = cleanRenderedBody(renderedBody)
+        val body = cleanRenderedBody(renderedBody, validRefUrls)
         val resp = support.postJson(url, body, buildHeaders(config))
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)

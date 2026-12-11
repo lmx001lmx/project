@@ -6,6 +6,8 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -68,9 +70,16 @@ class DashScopeWanxAdapter(
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
         val size = resolveSize(resolvedResolution, request.aspectRatio)
 
-        val hasFirstFrame = request.firstFrameUrl.isNotBlank()
+        val validRefUrls = request.referenceImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectiveImgUrl = request.firstFrameUrl.trim().ifBlank {
+            validRefUrls.firstOrNull().orEmpty()
+        }
+        val hasFirstFrame = effectiveImgUrl.isNotBlank()
         val configuredModel = config.modelName.ifBlank { providerType.defaultModel }
-        // Automatically switch t2v model variant to i2v when a first-frame reference image is provided
+        // Automatically switch t2v model variant to i2v when a first-frame or reference image is provided
         val resolvedModel = if (hasFirstFrame && configuredModel.contains("-t2v-", ignoreCase = true)) {
             configuredModel.replace("-t2v-", "-i2v-", ignoreCase = true)
         } else {
@@ -83,7 +92,12 @@ class DashScopeWanxAdapter(
                 put("negative_prompt", request.negativePrompt)
             }
             if (hasFirstFrame) {
-                put("img_url", request.firstFrameUrl)
+                put("img_url", effectiveImgUrl)
+            }
+            if (validRefUrls.isNotEmpty()) {
+                put("reference_image_urls", buildJsonArray {
+                    validRefUrls.forEach { add(it) }
+                })
             }
         }
         val paramsObj = buildJsonObject {

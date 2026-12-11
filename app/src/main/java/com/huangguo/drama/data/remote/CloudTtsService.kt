@@ -193,7 +193,13 @@ class CloudTtsService(
         val safeBaseName = outputBaseName.trim()
             .replace(Regex("[/\\\\:*?\"<>|]"), "_")
             .ifBlank { "tts_${System.currentTimeMillis()}" }
-        val resolvedVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
+        val rawVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
+        val resolvedVoice = mapInternalVoiceId(
+            voiceId = rawVoice,
+            provider = config.providerType,
+            baseUrl = config.baseUrl,
+            modelName = config.modelName
+        )
         val canonicalEmotion = normalizeEmotion(emotion, cleanedText)
         val isRemoteProvider = config.providerType != TtsProviderType.LOCAL_SYNTH_TTS &&
             (config.apiKey.isNotBlank() || isFishSpeechLocalEndpoint(config))
@@ -273,8 +279,17 @@ class CloudTtsService(
                         cleanedText = cleanedText,
                         pauseSegments = pauseSegments,
                         outputBaseName = safeBaseName,
-                        speed = config.speed
-                    ) ?: synthesizeLocalWav(cleanedText, safeBaseName, pauseSegments)
+                        speed = config.speed,
+                        voiceId = rawVoice
+                    ) ?: synthesizeWithAndroidTtsSegmented(
+                        cleanedText = cleanedText,
+                        pauseSegments = pauseSegments,
+                        outputBaseName = safeBaseName,
+                        speed = config.speed,
+                        voiceId = rawVoice
+                    ) ?: throw AdapterException(
+                        "本地系统语音合成超时或失败（已重试，单次超时 ${ANDROID_TTS_TIMEOUT_MS / 1000}s），请检查系统中文语音引擎或切换云端配音"
+                    )
                 } else {
                     synthesizeLocalWav(cleanedText, safeBaseName, pauseSegments)
                 }
@@ -560,6 +575,226 @@ class CloudTtsService(
             lower.contains("tts-2")
     }
 
+    internal data class LocalAndroidTtsProfile(
+        val pitch: Float,
+        val speechRate: Float,
+        val preferFemale: Boolean?,
+        val roleTag: String
+    )
+
+    fun mapInternalVoiceId(
+        voiceId: String,
+        provider: TtsProviderType
+    ): String = mapInternalVoiceId(voiceId, provider, baseUrl = "", modelName = "")
+
+    internal fun mapInternalVoiceId(
+        voiceId: String,
+        provider: TtsProviderType,
+        baseUrl: String = "",
+        modelName: String = ""
+    ): String {
+        val trimmed = voiceId.trim()
+        if (trimmed.isEmpty()) {
+            return when (provider) {
+                TtsProviderType.OPENAI_COMPAT_TTS -> "alloy"
+                TtsProviderType.MINIMAX_TTS -> "male-qn-qingse"
+                TtsProviderType.DASHSCOPE_COSYVOICE -> "longxiaochun"
+                TtsProviderType.FISH_SPEECH -> ""
+                TtsProviderType.LOCAL_SYNTH_TTS -> "zh_narrator_warm"
+            }
+        }
+        val lower = trimmed.lowercase(Locale.US)
+        val isInternalToken = lower.startsWith("zh_") &&
+            !lower.contains("_bigtts") &&
+            !lower.contains("_mars_") &&
+            !lower.contains("_moon_")
+        if (!isInternalToken) {
+            return trimmed
+        }
+
+        val urlAndModel = "${baseUrl.lowercase(Locale.US)} ${modelName.lowercase(Locale.US)}"
+        val isEdgeCompat = urlAndModel.contains("edge")
+        val isVolcCompat = urlAndModel.contains("volc") ||
+            urlAndModel.contains("bytedance") ||
+            urlAndModel.contains("doubao")
+
+        return when (provider) {
+            TtsProviderType.OPENAI_COMPAT_TTS -> when {
+                isEdgeCompat -> mapInternalToEdgeVoice(lower)
+                isVolcCompat -> mapInternalToVolcVoice(lower)
+                else -> mapInternalToOpenAiVoice(lower)
+            }
+            TtsProviderType.MINIMAX_TTS -> mapInternalToMiniMaxVoice(lower)
+            TtsProviderType.DASHSCOPE_COSYVOICE -> mapInternalToCosyVoice(lower)
+            TtsProviderType.FISH_SPEECH -> trimmed
+            TtsProviderType.LOCAL_SYNTH_TTS -> trimmed
+        }
+    }
+
+    private fun mapInternalToOpenAiVoice(token: String): String = when (token) {
+        "zh_male_calm", "zh_male_magnetic", "zh_male_elder", "zh_male_old" -> "onyx"
+        "zh_male_boss", "zh_male_villain" -> "ash"
+        "zh_male_young", "zh_male_youth", "zh_male_teen" -> "echo"
+        "zh_female_gentle", "zh_female_warm", "zh_female_sweet", "zh_female_young" -> "nova"
+        "zh_female_cold", "zh_female_dramatic", "zh_female_elder" -> "shimmer"
+        "zh_narrator_warm", "zh_male_narrator_warm", "zh_narrator_calm" -> "sage"
+        else -> when {
+            token.contains("narrator") -> "sage"
+            token.contains("female") -> if (token.contains("cold") || token.contains("dramatic")) "shimmer" else "nova"
+            token.contains("boss") || token.contains("villain") -> "ash"
+            token.contains("young") || token.contains("youth") || token.contains("teen") -> "echo"
+            else -> "onyx"
+        }
+    }
+
+    private fun mapInternalToEdgeVoice(token: String): String = when {
+        token.contains("narrator") -> "zh-CN-YunyangNeural"
+        token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "zh-CN-XiaoyiNeural"
+        token.contains("female") -> "zh-CN-XiaoxiaoNeural"
+        token.contains("boss") || token.contains("villain") -> "zh-CN-YunjianNeural"
+        else -> "zh-CN-YunxiNeural"
+    }
+
+    private fun mapInternalToVolcVoice(token: String): String = when {
+        token.contains("narrator") -> "zh_male_jingqiangkanye_moon_bigtts"
+        token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "zh_female_gaolengyujie_moon_bigtts"
+        token.contains("female") -> "zh_female_wenrou_moon_bigtts"
+        token.contains("boss") || token.contains("villain") -> "zh_male_badaozongcai_moon_bigtts"
+        token.contains("young") || token.contains("youth") || token.contains("teen") -> "zh_male_shaonianzixin_moon_bigtts"
+        else -> "zh_male_chunhou_mars_bigtts"
+    }
+
+    private fun mapInternalToMiniMaxVoice(token: String): String = when (token) {
+        "zh_male_calm", "zh_male_elder", "zh_male_old" -> "male-qn-jingying"
+        "zh_male_boss", "zh_male_villain" -> "male-qn-badao"
+        "zh_male_young", "zh_male_youth", "zh_male_teen" -> "male-qn-qingse"
+        "zh_male_magnetic" -> "male-qn-daxuesheng"
+        "zh_female_gentle", "zh_female_warm" -> "female-tianmei"
+        "zh_female_cold", "zh_female_dramatic", "zh_female_elder" -> "female-yujie"
+        "zh_female_sweet", "zh_female_young" -> "female-shaonv"
+        "zh_narrator_warm", "zh_male_narrator_warm", "zh_narrator_calm" -> "presenter_male"
+        else -> when {
+            token.contains("narrator") -> "presenter_male"
+            token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "female-yujie"
+            token.contains("female") && (token.contains("sweet") || token.contains("young")) -> "female-shaonv"
+            token.contains("female") -> "female-tianmei"
+            token.contains("boss") || token.contains("villain") -> "male-qn-badao"
+            token.contains("young") || token.contains("youth") || token.contains("teen") -> "male-qn-qingse"
+            else -> "male-qn-jingying"
+        }
+    }
+
+    private fun mapInternalToCosyVoice(token: String): String = when (token) {
+        "zh_male_calm" -> "longcheng"
+        "zh_male_boss", "zh_male_villain" -> "longshuo"
+        "zh_male_young", "zh_male_youth", "zh_male_teen" -> "longyuan"
+        "zh_male_magnetic", "zh_male_elder", "zh_male_old" -> "longlaotie"
+        "zh_female_gentle", "zh_female_warm" -> "longxiaochun"
+        "zh_female_cold", "zh_female_dramatic", "zh_female_elder" -> "longwan"
+        "zh_female_sweet", "zh_female_young" -> "longxiaoxia"
+        "zh_narrator_warm", "zh_male_narrator_warm", "zh_narrator_calm" -> "longshu"
+        else -> when {
+            token.contains("narrator") -> "longshu"
+            token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "longwan"
+            token.contains("female") && (token.contains("sweet") || token.contains("young")) -> "longxiaoxia"
+            token.contains("female") -> "longxiaochun"
+            token.contains("boss") || token.contains("villain") -> "longshuo"
+            token.contains("young") || token.contains("youth") || token.contains("teen") -> "longyuan"
+            else -> "longcheng"
+        }
+    }
+
+    internal fun resolveLocalAndroidTtsProfile(
+        voiceId: String,
+        baseSpeed: Float = 1.0f
+    ): LocalAndroidTtsProfile {
+        val safeBaseSpeed = if (baseSpeed.isFinite()) baseSpeed.coerceIn(0.5f, 2.0f) else 1.0f
+        val token = voiceId.trim().lowercase(Locale.US)
+        val isNarrator = token.contains("narrator") || token.contains("旁白") || token.contains("presenter")
+        val isFemale = token.contains("female") ||
+            token.contains("nova") ||
+            token.contains("shimmer") ||
+            token.contains("shaonv") ||
+            token.contains("yujie") ||
+            token.contains("tianmei") ||
+            token.contains("xiaochun") ||
+            token.contains("xiaoxia") ||
+            token.contains("女")
+        val isMale = token.contains("male") ||
+            token.contains("onyx") ||
+            token.contains("echo") ||
+            token.contains("ash") ||
+            token.contains("boss") ||
+            token.contains("badao") ||
+            token.contains("男")
+        val isElder = token.contains("elder") || token.contains("old") || token.contains("老")
+        val isYoung = token.contains("young") ||
+            token.contains("youth") ||
+            token.contains("teen") ||
+            token.contains("sweet") ||
+            token.contains("shaonv") ||
+            token.contains("少")
+        val isBossOrVillain = token.contains("boss") || token.contains("villain") || token.contains("badao")
+        val isCold = token.contains("cold") || token.contains("dramatic") || token.contains("yujie")
+
+        return when {
+            isNarrator -> LocalAndroidTtsProfile(
+                pitch = 0.96f,
+                speechRate = (safeBaseSpeed * 0.94f).coerceIn(0.5f, 2.0f),
+                preferFemale = null,
+                roleTag = "narrator"
+            )
+            isElder -> LocalAndroidTtsProfile(
+                pitch = if (isFemale) 0.90f else 0.80f,
+                speechRate = (safeBaseSpeed * 0.88f).coerceIn(0.5f, 2.0f),
+                preferFemale = if (isFemale) true else false,
+                roleTag = "elder"
+            )
+            isFemale && isYoung -> LocalAndroidTtsProfile(
+                pitch = 1.22f,
+                speechRate = (safeBaseSpeed * 1.06f).coerceIn(0.5f, 2.0f),
+                preferFemale = true,
+                roleTag = "female_young"
+            )
+            isFemale && isCold -> LocalAndroidTtsProfile(
+                pitch = 1.08f,
+                speechRate = (safeBaseSpeed * 0.97f).coerceIn(0.5f, 2.0f),
+                preferFemale = true,
+                roleTag = "female_cold"
+            )
+            isFemale -> LocalAndroidTtsProfile(
+                pitch = 1.15f,
+                speechRate = (safeBaseSpeed * 1.00f).coerceIn(0.5f, 2.0f),
+                preferFemale = true,
+                roleTag = "female"
+            )
+            isYoung -> LocalAndroidTtsProfile(
+                pitch = 1.06f,
+                speechRate = (safeBaseSpeed * 1.05f).coerceIn(0.5f, 2.0f),
+                preferFemale = false,
+                roleTag = "male_young"
+            )
+            isBossOrVillain -> LocalAndroidTtsProfile(
+                pitch = 0.84f,
+                speechRate = (safeBaseSpeed * 0.94f).coerceIn(0.5f, 2.0f),
+                preferFemale = false,
+                roleTag = "male_boss"
+            )
+            isMale -> LocalAndroidTtsProfile(
+                pitch = 0.90f,
+                speechRate = (safeBaseSpeed * 0.98f).coerceIn(0.5f, 2.0f),
+                preferFemale = false,
+                roleTag = "male"
+            )
+            else -> LocalAndroidTtsProfile(
+                pitch = 1.00f,
+                speechRate = safeBaseSpeed,
+                preferFemale = null,
+                roleTag = "default"
+            )
+        }
+    }
+
     private fun canUseAndroidDeviceTts(): Boolean {
         if (context == null) return false
         val fingerprint = Build.FINGERPRINT.orEmpty()
@@ -570,11 +805,12 @@ class CloudTtsService(
         cleanedText: String,
         pauseSegments: List<Pair<String, Long>>,
         outputBaseName: String,
-        speed: Float
+        speed: Float,
+        voiceId: String = ""
     ): TtsSynthesisResult? {
         val hasPauseGaps = pauseSegments.size > 1 || pauseSegments.any { it.second > 0L }
         if (!hasPauseGaps || pauseSegments.isEmpty()) {
-            return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+            return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed, voiceId)
         }
         val tempFiles = mutableListOf<File>()
         return try {
@@ -586,12 +822,12 @@ class CloudTtsService(
             for ((index, segment) in pauseSegments.withIndex()) {
                 val (segText, pauseMs) = segment
                 val partName = "${outputBaseName}_seg_$index"
-                val partResult = synthesizeWithAndroidTts(segText, partName, speed)
-                    ?: return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                val partResult = synthesizeWithAndroidTts(segText, partName, speed, voiceId)
+                    ?: return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed, voiceId)
                 tempFiles.add(partResult.audioFile)
 
                 val parsed = parsePcmWav(partResult.audioFile)
-                    ?: return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                    ?: return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed, voiceId)
                 if (sampleRate == 0) {
                     sampleRate = parsed.sampleRate
                     channels = parsed.channels
@@ -600,7 +836,7 @@ class CloudTtsService(
                     parsed.channels != channels ||
                     parsed.bitsPerSample != bitsPerSample
                 ) {
-                    return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                    return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed, voiceId)
                 }
                 pcmChunks.add(parsed.pcmData)
                 if (pauseMs > 0L) {
@@ -611,7 +847,7 @@ class CloudTtsService(
             }
 
             if (sampleRate <= 0 || channels <= 0 || bitsPerSample <= 0) {
-                return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed, voiceId)
             }
             val totalDataSize = pcmChunks.sumOf { it.size }
             val outFile = writeAudioAtomically(outputBaseName, "wav") { tmpFile ->
@@ -644,7 +880,8 @@ class CloudTtsService(
     private suspend fun synthesizeWithAndroidTts(
         cleanedText: String,
         outputBaseName: String,
-        speed: Float
+        speed: Float,
+        voiceId: String = ""
     ): TtsSynthesisResult? = androidTtsMutex.withLock {
         withContext(Dispatchers.IO) {
             val appContext = context?.applicationContext ?: context ?: return@withContext null
@@ -704,7 +941,35 @@ class CloudTtsService(
                                     ) {
                                         engine.setLanguage(Locale.CHINESE)
                                     }
-                                    engine.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
+                                    val ttsProfile = resolveLocalAndroidTtsProfile(voiceId, speed)
+                                    runCatching {
+                                        val zhVoices = engine.voices
+                                            ?.filter { v ->
+                                                !v.isNetworkConnectionRequired &&
+                                                    v.locale?.language.equals("zh", ignoreCase = true)
+                                            }
+                                            .orEmpty()
+                                        if (zhVoices.isNotEmpty()) {
+                                            val matchedVoice = when (ttsProfile.preferFemale) {
+                                                true -> zhVoices.firstOrNull { v ->
+                                                    val n = v.name.lowercase(Locale.US)
+                                                    n.contains("female") || n.contains("woman") || n.contains("cmn-cn-x-ccc") || n.contains("cmn-cn-x-cce")
+                                                }
+                                                false -> zhVoices.firstOrNull { v ->
+                                                    val n = v.name.lowercase(Locale.US)
+                                                    n.contains("male") && !n.contains("female") || n.contains("cmn-cn-x-ccd") || n.contains("cmn-cn-x-ssa")
+                                                }
+                                                null -> zhVoices.firstOrNull { v ->
+                                                    v.locale?.country.equals("CN", ignoreCase = true)
+                                                }
+                                            } ?: zhVoices.firstOrNull { v ->
+                                                v.locale?.country.equals("CN", ignoreCase = true)
+                                            } ?: zhVoices.first()
+                                            engine.voice = matchedVoice
+                                        }
+                                    }
+                                    engine.setPitch(ttsProfile.pitch)
+                                    engine.setSpeechRate(ttsProfile.speechRate)
                                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                                         override fun onStart(id: String?) = Unit
 
@@ -1565,7 +1830,7 @@ class CloudTtsService(
         (cleanedText.length * 260L).coerceIn(1800L, 9000L)
 
     companion object {
-        private const val ANDROID_TTS_TIMEOUT_MS = 8000L
+        internal const val ANDROID_TTS_TIMEOUT_MS = 25_000L
         private const val TTS_CACHE_DIR_NAME = "tts_cache"
         private const val TTS_CACHE_MAX_FILES = 200
         private const val TTS_CACHE_MAX_BYTES = 150L * 1024L * 1024L

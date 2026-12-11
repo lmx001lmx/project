@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -370,9 +371,10 @@ internal fun ProjectStudioScriptTabHost(
         onEnqueueAutoProduceProject = { maxBudgetCny ->
             val budgetEnqueuer = onEnqueueAutoProduceProjectWithBudget
             val legacyEnqueuer = onEnqueueAutoProduceProject
+            val targetEpisodeIds = episodes.map { it.id }
             when {
                 budgetEnqueuer != null -> {
-                    budgetEnqueuer(project.id, emptyList(), maxBudgetCny)
+                    budgetEnqueuer(project.id, targetEpisodeIds, maxBudgetCny)
                     val budgetHint = if (maxBudgetCny > 0.0) {
                         "（预算熔断上限 ¥${String.format(Locale.US, "%.0f", maxBudgetCny)}）"
                     } else {
@@ -381,7 +383,7 @@ internal fun ProjectStudioScriptTabHost(
                     session.statusBanner = "已加入后台多章连制队列$budgetHint，切后台/锁屏也能持续出片！"
                 }
                 legacyEnqueuer != null -> {
-                    legacyEnqueuer(project.id, emptyList())
+                    legacyEnqueuer(project.id, targetEpisodeIds)
                     session.statusBanner = "已加入后台多章连制队列，切后台/锁屏也能持续出片！"
                 }
                 else -> {
@@ -401,6 +403,7 @@ internal fun ProjectStudioScriptTabHost(
         },
         isAnalyzingFidelity = session.isAnalyzingFidelity,
         fidelityReport = session.fidelityReportsByEpisode[selectedEpisodeId],
+        fidelityReportsByEpisode = session.fidelityReportsByEpisode,
         onAnalyzeNovelFidelity = { epId ->
             val analyzer = onAnalyzeNovelFidelity
             if (analyzer == null) {
@@ -662,6 +665,7 @@ private fun ScriptAndAiSplitTab(
     onPreviewNarratorVoice: (sampleText: String, voiceId: String) -> Unit = { _, _ -> },
     isAnalyzingFidelity: Boolean = false,
     fidelityReport: NovelFidelityReport? = null,
+    fidelityReportsByEpisode: Map<String, NovelFidelityReport> = emptyMap(),
     onAnalyzeNovelFidelity: (episodeId: String) -> Unit = {},
     isUpdatingStoryMemory: Boolean = false,
     onUpdateEpisodeStoryMemory: (episodeId: String, summary: String) -> Unit = { _, _ -> },
@@ -715,6 +719,8 @@ private fun ScriptAndAiSplitTab(
     }
     var showBatchManageEpisodes by remember(project.id) { mutableStateOf(false) }
     var selectedDeleteEpIds by remember(project.id, episodes) { mutableStateOf<Set<String>>(emptySet()) }
+    var chapterFidelityFilter by remember(project.id) { mutableStateOf(ChapterFidelityFilter.ALL) }
+    var showOriginalNovelDialog by remember(currentEp?.id) { mutableStateOf(false) }
     var showAdvancedScriptTools by remember(project.id) { mutableStateOf(true) }
     var showGlossaryCard by remember(project.id) { mutableStateOf(false) }
     var showStyleControlsCard by remember(project.id) { mutableStateOf(false) }
@@ -888,9 +894,19 @@ private fun ScriptAndAiSplitTab(
         }
     }
 
+    val filteredEpisodes = remember(episodes, chapterFidelityFilter, fidelityReportsByEpisode, episodeProgressById) {
+        filterEpisodesByFidelity(
+            episodes = episodes,
+            filter = chapterFidelityFilter,
+            fidelityReportsByEpisode = fidelityReportsByEpisode,
+            episodeProgressById = episodeProgressById
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 72.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "book_production_progress") {
@@ -1023,9 +1039,11 @@ private fun ScriptAndAiSplitTab(
                         onImportNovelSplit = onImportNovelSplit
                     )
                 }
-                if (isNovelMode) {
+                val hasCurrentNovelSource = currentEp != null && currentEp.sourceNovelText.isNotBlank()
+                val hasAnyNovelSource = episodes.any { it.sourceNovelText.isNotBlank() }
+                if (isNovelMode || hasCurrentNovelSource) {
                     Text(
-                        text = "网文拆解模式：将自动提取角色库、场景库、黄金 3 秒钩子与卡点断章，建议粘贴章节正文。",
+                        text = "原著忠实模式：已检测到原著章节正文，将严格按原著提取角色库、场景库并逐段忠实拆解为影视分镜。",
                         color = HuangguoColors.WarningInk,
                         fontSize = 11.sp
                     )
@@ -1035,10 +1053,10 @@ private fun ScriptAndAiSplitTab(
                     onValueChange = { premise = it },
                     label = {
                         Text(
-                            if (isNovelMode) {
-                                "粘贴网文/小说章节正文（按原著忠实拆解为 16:9 影视分镜）"
+                            if (isNovelMode || hasCurrentNovelSource) {
+                                "粘贴小说章节正文（按原著忠实拆解为 16:9 影视分镜）"
                             } else {
-                                "输入故事核心爽点 / 反转设定"
+                                "输入故事梗概 / 章节核心剧情"
                             }
                         )
                     },
@@ -1046,35 +1064,51 @@ private fun ScriptAndAiSplitTab(
                     colors = studioFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("生成集数：$epCount 集", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1, 2, 3, 4).forEach { n ->
-                            ChipButton(label = "${n}集", selected = epCount == n) { epCount = n }
+                if (!hasCurrentNovelSource && !hasAnyNovelSource) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("生成集数：$epCount 集", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 2, 3, 4).forEach { n ->
+                                ChipButton(label = "${n}集", selected = epCount == n) { epCount = n }
+                            }
                         }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("每集分镜：$shotsPerEp 镜", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(3, 4, 5, 6).forEach { n ->
-                            ChipButton(label = "${n}镜", selected = shotsPerEp == n) { shotsPerEp = n }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("每集分镜：$shotsPerEp 镜", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(3, 4, 5, 6).forEach { n ->
+                                ChipButton(label = "${n}镜", selected = shotsPerEp == n) { shotsPerEp = n }
+                            }
                         }
                     }
                 }
                 MangoGradientButton(
-                    text = if (isGenerating) "正在生成分镜..." else "AI 一键拆解剧本与分镜",
-                    enabled = !isGenerating,
+                    text = if (isGenerating || isAdaptingFaithfully || isBatchAdaptingFaithfully) {
+                        "正在按原著拆解分镜..."
+                    } else {
+                        "按原著忠实拆解分镜"
+                    },
+                    enabled = !isGenerating && !isAdaptingFaithfully && !isBatchAdaptingFaithfully,
                     onClick = {
-                        onGenerate(premise, epCount, shotsPerEp)
+                        when {
+                            hasCurrentNovelSource && currentEp != null -> {
+                                onAdaptChapterFaithfully(currentEp.id, faithfulTargetShots)
+                            }
+                            hasAnyNovelSource -> {
+                                onBatchAdaptChaptersFaithfully(faithfulTargetShots)
+                            }
+                            else -> {
+                                onGenerate(premise, epCount, shotsPerEp)
+                            }
+                        }
                     },
                     icon = {
                         Icon(
@@ -1296,15 +1330,57 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
-        itemsIndexed(episodes, key = { _, ep -> ep.id }) { epIndex, ep ->
-            EpisodeListItemCard(
-                epIndex = epIndex,
-                ep = ep,
-                totalEpisodes = episodes.size,
-                onJumpToStoryboard = onJumpToStoryboard,
-                onMoveEpisode = onMoveEpisode
+        if (episodes.isNotEmpty()) {
+            item(key = "chapter_fidelity_filter_bar") {
+                ChapterFidelityFilterBar(
+                    episodes = episodes,
+                    selectedFilter = chapterFidelityFilter,
+                    onSelectFilter = { chapterFidelityFilter = it },
+                    fidelityReportsByEpisode = fidelityReportsByEpisode,
+                    episodeProgressById = episodeProgressById
+                )
+            }
+        }
+
+        if (filteredEpisodes.isEmpty() && episodes.isNotEmpty()) {
+            item(key = "chapter_fidelity_filter_empty") {
+                Text(
+                    text = "当前筛选「${chapterFidelityFilter.label}」暂无匹配章节，可切换回「全部章节」查看。",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+        } else {
+            itemsIndexed(filteredEpisodes, key = { _, ep -> ep.id }) { epIndex, ep ->
+                val actualIndex = episodes.indexOfFirst { it.id == ep.id }.takeIf { it >= 0 } ?: epIndex
+                EpisodeListItemCard(
+                    epIndex = actualIndex,
+                    ep = ep,
+                    totalEpisodes = episodes.size,
+                    onJumpToStoryboard = onJumpToStoryboard,
+                    onMoveEpisode = if (chapterFidelityFilter == ChapterFidelityFilter.ALL) onMoveEpisode else null
+                )
+            }
+        }
+    }
+
+        if (currentEp != null && currentEp.sourceNovelText.isNotBlank()) {
+            OriginalNovelQuickToggleButton(
+                charCount = currentEp.sourceNovelText.length,
+                onClick = { showOriginalNovelDialog = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 14.dp)
             )
         }
+    }
+
+    if (showOriginalNovelDialog && currentEp != null) {
+        OriginalNovelTextDialog(
+            episode = currentEp,
+            onDismiss = { showOriginalNovelDialog = false }
+        )
     }
 
     if (showStyleTemplateDialog) {

@@ -168,7 +168,8 @@ data class ShotRenderSegment(
     val narration: String = "",
     val audioDurationMs: Long = 0L,
     val sfxOffsetMs: Long = 0L,
-    val sfxGain: Float = 0.85f
+    val sfxGain: Float = 0.85f,
+    val speakerColorByName: Map<String, Long> = emptyMap()
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -492,10 +493,14 @@ class EpisodeMediaComposer(private val context: Context) {
                     0L
                 }
 
+                val resolvedEffectiveDurationsMs = segmentAudioResult.effectiveShotDurationsMs
+                    .takeIf { it.size == effectiveDurationsMs.size }
+                    ?: effectiveDurationsMs
+
                 PreparedMediaData(
                     probes = probes,
                     trimRanges = trimRanges,
-                    effectiveDurationsMs = effectiveDurationsMs,
+                    effectiveDurationsMs = resolvedEffectiveDurationsMs,
                     audioItems = segmentAudioResult.audioItems,
                     bgmDurationMs = probedBgmDurationMs,
                     introDurationMs = probedIntroDurationMs,
@@ -607,128 +612,50 @@ class EpisodeMediaComposer(private val context: Context) {
                     ).also { sharedBlackSolidBitmap = it }
                 }
 
-                val videoEditedItems = validSegments.mapIndexed { index, segment ->
+                val videoEditedItems = validSegments.flatMapIndexed { index, segment ->
                     val rawVideoDurMs = probeResults[index].durationMs
                     val (trimStartMs, trimEndMs) = trimRanges[index]
-                    val hasEffectiveTrim = trimStartMs > 0L || trimEndMs < rawVideoDurMs
-                    val videoMediaItem = if (hasEffectiveTrim) {
-                        MediaItem.Builder()
-                            .setUri(Uri.fromFile(segment.videoFile))
-                            .setClippingConfiguration(
-                                MediaItem.ClippingConfiguration.Builder()
-                                    .setStartPositionMs(trimStartMs)
-                                    .setEndPositionMs(trimEndMs)
-                                    .build()
-                            )
-                            .build()
-                    } else {
-                        MediaItem.fromUri(Uri.fromFile(segment.videoFile))
-                    }
-                    val itemBuilder = EditedMediaItem.Builder(videoMediaItem)
-                    if (hasAudioTrack) {
-                        itemBuilder.setRemoveAudio(true)
-                    }
-
-                    val videoEffects = mutableListOf<Effect>()
-                    if (shouldClampResolution) {
-                        videoEffects += Presentation.createForWidthAndHeight(
-                            targetWidth,
-                            targetHeight,
-                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                        )
-                    }
-                    if (shouldClampFps) {
-                        videoEffects += FrameDropEffect.createDefaultFrameDropEffect(
-                            safeExportSpec.recommendedFps.toFloat()
-                        )
-                    }
-                    if (hasFilmColorGrade) {
-                        videoEffects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
-                    }
-
-                    val overlays = mutableListOf<TextureOverlay>()
-                    if (burnSubtitles && (segment.dialogue.isNotBlank() || segment.narration.isNotBlank())) {
-                        val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
-                        val cues = buildSegmentSubtitleCues(
+                    val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
+                    val clipPlan = buildExtendedVideoClipPlan(
+                        trimStartMs = trimStartMs,
+                        trimEndMs = trimEndMs,
+                        targetDurationMs = segDurationMs
+                    )
+                    val cues = if (burnSubtitles && (segment.dialogue.isNotBlank() || segment.narration.isNotBlank())) {
+                        buildSegmentSubtitleCues(
                             narration = segment.narration,
                             dialogue = segment.dialogue,
-                            durationMs = segDurationMs
+                            durationMs = segDurationMs,
+                            defaultSpeakerName = segment.speakerName,
+                            defaultSpeakerColorHex = segment.speakerColorHex,
+                            speakerColorByName = segment.speakerColorByName
                         )
-                        if (cues.isNotEmpty()) {
-                            val lazySubtitleOverlay = LazySubtitleBitmapOverlay(
-                                cues = cues,
-                                overlaySettings = subtitleOverlaySettings,
-                                renderCueBitmap = { cue ->
-                                    renderSubtitleBitmap(
-                                        dialogue = cue.text,
-                                        subtitleStyle = subtitleStyle,
-                                        speakerName = if (cue.isNarration) "" else segment.speakerName,
-                                        speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
-                                        isLandscape = isLandscape,
-                                        isNarration = cue.isNarration,
-                                        burnInConfig = effectiveBurnInConfig
-                                    )
-                                }
-                            )
-                            registerOverlayCleanup(lazySubtitleOverlay::recycleCachedBitmap)
-                            overlays += lazySubtitleOverlay
-                        }
+                    } else {
+                        emptyList()
                     }
-                    if (index == 0 && hasEpisodeBadge) {
-                        val badgeBitmap = trackBitmap(renderEpisodeBadgeBitmap(episodeBadgeText.trim()))
-                        overlays += BitmapOverlay.createStaticBitmapOverlay(
-                            badgeBitmap,
-                            badgeOverlaySettings
-                        )
+                    val badgeBitmap = if (index == 0 && hasEpisodeBadge) {
+                        trackBitmap(renderEpisodeBadgeBitmap(episodeBadgeText.trim()))
+                    } else {
+                        null
                     }
-                    if (index == 0 && hasColdOpenTitle) {
-                        val coldOpenBitmap = trackBitmap(
+                    val coldOpenBitmap = if (index == 0 && hasColdOpenTitle) {
+                        trackBitmap(
                             renderColdOpenTitleBitmap(
                                 titleText = resolvedColdOpenTitle,
                                 isLandscape = isLandscape,
                                 customSubtitle = resolvedColdOpenSubtitle
                             )
                         )
-                        if (chapterTitleCardConfig != null) {
-                            val transparentCardBitmap = getSharedTransparentBitmap()
-                            overlays += object : BitmapOverlay() {
-                                override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                    val alpha = computeChapterCardAlpha(
-                                        presentationTimeUs = presentationTimeUs,
-                                        displayDurationMs = resolvedChapterCardDurationMs
-                                    )
-                                    return if (alpha > 0f) coldOpenBitmap else transparentCardBitmap
-                                }
-
-                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                    val alpha = computeChapterCardAlpha(
-                                        presentationTimeUs = presentationTimeUs,
-                                        displayDurationMs = resolvedChapterCardDurationMs
-                                    )
-                                    return OverlaySettings.Builder()
-                                        .setOverlayFrameAnchor(0f, 0f)
-                                        .setBackgroundFrameAnchor(0f, 0.42f)
-                                        .setScale(overlayScale, overlayScale)
-                                        .setAlphaScale(alpha)
-                                        .build()
-                                }
-                            }
-                        } else {
-                            overlays += BitmapOverlay.createStaticBitmapOverlay(
-                                coldOpenBitmap,
-                                coldOpenTitleOverlaySettings
-                            )
-                        }
+                    } else {
+                        null
                     }
-                    if (hasHookBanner && index == validSegments.lastIndex) {
-                        val hookBitmap = trackBitmap(renderHookBannerBitmap(hookBannerText.trim()))
-                        overlays += BitmapOverlay.createStaticBitmapOverlay(
-                            hookBitmap,
-                            hookBannerOverlaySettings
-                        )
+                    val hookBitmap = if (hasHookBanner && index == validSegments.lastIndex) {
+                        trackBitmap(renderHookBannerBitmap(hookBannerText.trim()))
+                    } else {
+                        null
                     }
-                    if (hasCliffhangerEndCard && index == validSegments.lastIndex) {
-                        val lastSegDurUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
+                    val endCardData = if (hasCliffhangerEndCard && index == validSegments.lastIndex) {
+                        val lastSegDurUs = segDurationMs.coerceAtLeast(1000L) * 1000L
                         val endCardStartUs = (lastSegDurUs - CLIFFHANGER_END_CARD_DURATION_US).coerceAtLeast(0L)
                         val (endCardWidth, endCardHeight) = resolveEndCardCanvasSize(targetAspectRatio)
                         val endCardBitmap = trackBitmap(
@@ -738,8 +665,6 @@ class EpisodeMediaComposer(private val context: Context) {
                                 height = endCardHeight
                             )
                         )
-                        val transparentBitmap = getSharedTransparentBitmap()
-
                         val endCardScale = computeEndCardOverlayScale(
                             referenceWidth = referenceWidth,
                             referenceHeight = referenceHeight,
@@ -751,153 +676,280 @@ class EpisodeMediaComposer(private val context: Context) {
                             .setBackgroundFrameAnchor(0f, 0f)
                             .setScale(endCardScale, endCardScale)
                             .build()
-
-                        overlays += object : BitmapOverlay() {
-                            override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                return if (presentationTimeUs >= endCardStartUs) {
-                                    endCardBitmap
-                                } else {
-                                    transparentBitmap
-                                }
-                            }
-
-                            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                return endCardOverlaySettings
-                            }
-                        }
+                        Triple(endCardStartUs, endCardBitmap, endCardOverlaySettings)
+                    } else {
+                        null
                     }
-                    val incomingTransition = if (index > 0) {
+                    val segIncomingTransition = if (index > 0) {
                         resolveEffectiveTransitionKind(segment.transitionType, defaultTransitionType)
                     } else {
                         ResolvedTransitionKind.CUT
                     }
-                    val outgoingTransition = if (index < validSegments.lastIndex) {
+                    val segOutgoingTransition = if (index < validSegments.lastIndex) {
                         resolveEffectiveTransitionKind(validSegments[index + 1].transitionType, defaultTransitionType)
                     } else {
                         ResolvedTransitionKind.CUT
                     }
-                    val segDurationUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
-                    val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, segDurationUs / 3L).coerceAtLeast(1L)
 
-                    val hasMotionTransition = incomingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
-                        outgoingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
-                        incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
-                        outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
-                    if (hasMotionTransition) {
-                        videoEffects += createTransitionMatrixTransformation(
-                            clipDurationUs = segDurationUs,
-                            incomingKind = incomingTransition,
-                            outgoingKind = outgoingTransition,
-                            transitionHalfDurationUs = transitionHalfDurUs
-                        )
-                    }
+                    var chunkOffsetMs = 0L
+                    clipPlan.mapIndexed { chunkIdx, (chunkTrimStartMs, chunkTrimEndMs) ->
+                        val currentChunkOffsetUs = chunkOffsetMs * 1000L
+                        val chunkDurMs = (chunkTrimEndMs - chunkTrimStartMs).coerceAtLeast(1L)
+                        chunkOffsetMs += chunkDurMs
 
-                    val hasWipeCurtain = incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
-                        outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
-                    if (hasWipeCurtain) {
-                        val wipeCurtainBitmap = getSharedWipeCurtainBitmap()
-                        val wipeTransparentBitmap = getSharedTransparentBitmap()
-
-                        overlays += object : BitmapOverlay() {
-                            override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                val anchorX = computeWipeCurtainAnchorX(
-                                    presentationTimeUs = presentationTimeUs,
-                                    clipDurationUs = segDurationUs,
-                                    incomingKind = incomingTransition,
-                                    outgoingKind = outgoingTransition,
-                                    transitionHalfDurationUs = transitionHalfDurUs
-                                )
-                                return if (anchorX != null) wipeCurtainBitmap else wipeTransparentBitmap
-                            }
-
-                            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                val anchorX = computeWipeCurtainAnchorX(
-                                    presentationTimeUs = presentationTimeUs,
-                                    clipDurationUs = segDurationUs,
-                                    incomingKind = incomingTransition,
-                                    outgoingKind = outgoingTransition,
-                                    transitionHalfDurationUs = transitionHalfDurUs
-                                )
-                                return if (anchorX != null) {
-                                    OverlaySettings.Builder()
-                                        .setOverlayFrameAnchor(0f, 0f)
-                                        .setBackgroundFrameAnchor(anchorX, 0f)
-                                        .setScale(40f, 40f)
+                        val hasEffectiveTrim = chunkTrimStartMs > 0L || chunkTrimEndMs < rawVideoDurMs
+                        val videoMediaItem = if (hasEffectiveTrim) {
+                            MediaItem.Builder()
+                                .setUri(Uri.fromFile(segment.videoFile))
+                                .setClippingConfiguration(
+                                    MediaItem.ClippingConfiguration.Builder()
+                                        .setStartPositionMs(chunkTrimStartMs)
+                                        .setEndPositionMs(chunkTrimEndMs)
                                         .build()
-                                } else {
-                                    transitionOverlaySettings
+                                )
+                                .build()
+                        } else {
+                            MediaItem.fromUri(Uri.fromFile(segment.videoFile))
+                        }
+                        val itemBuilder = EditedMediaItem.Builder(videoMediaItem)
+                        if (hasAudioTrack) {
+                            itemBuilder.setRemoveAudio(true)
+                        }
+
+                        val videoEffects = mutableListOf<Effect>()
+                        if (shouldClampResolution) {
+                            videoEffects += Presentation.createForWidthAndHeight(
+                                targetWidth,
+                                targetHeight,
+                                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                            )
+                        }
+                        if (shouldClampFps) {
+                            videoEffects += FrameDropEffect.createDefaultFrameDropEffect(
+                                safeExportSpec.recommendedFps.toFloat()
+                            )
+                        }
+                        if (hasFilmColorGrade) {
+                            videoEffects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
+                        }
+
+                        val overlays = mutableListOf<TextureOverlay>()
+                        if (cues.isNotEmpty()) {
+                            val lazySubtitleOverlay = LazySubtitleBitmapOverlay(
+                                cues = cues,
+                                overlaySettings = subtitleOverlaySettings,
+                                timeOffsetUs = currentChunkOffsetUs,
+                                renderCueBitmap = { cue ->
+                                    val resolvedCueSpeaker = if (cue.isNarration) {
+                                        ""
+                                    } else {
+                                        cue.speakerName.ifBlank { segment.speakerName }
+                                    }
+                                    val resolvedCueColor = if (cue.isNarration) {
+                                        0L
+                                    } else {
+                                        cue.speakerColorHex.takeIf { it != 0L } ?: segment.speakerColorHex
+                                    }
+                                    renderSubtitleBitmap(
+                                        dialogue = cue.text,
+                                        subtitleStyle = subtitleStyle,
+                                        speakerName = resolvedCueSpeaker,
+                                        speakerColorHex = resolvedCueColor,
+                                        isLandscape = isLandscape,
+                                        isNarration = cue.isNarration,
+                                        burnInConfig = effectiveBurnInConfig
+                                    )
+                                }
+                            )
+                            registerOverlayCleanup(lazySubtitleOverlay::recycleCachedBitmap)
+                            overlays += lazySubtitleOverlay
+                        }
+                        if (badgeBitmap != null) {
+                            overlays += BitmapOverlay.createStaticBitmapOverlay(
+                                badgeBitmap,
+                                badgeOverlaySettings
+                            )
+                        }
+                        if (coldOpenBitmap != null) {
+                            if (chapterTitleCardConfig != null) {
+                                val transparentCardBitmap = getSharedTransparentBitmap()
+                                overlays += object : BitmapOverlay() {
+                                    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                        val alpha = computeChapterCardAlpha(
+                                            presentationTimeUs = presentationTimeUs + currentChunkOffsetUs,
+                                            displayDurationMs = resolvedChapterCardDurationMs
+                                        )
+                                        return if (alpha > 0f) coldOpenBitmap else transparentCardBitmap
+                                    }
+
+                                    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                        val alpha = computeChapterCardAlpha(
+                                            presentationTimeUs = presentationTimeUs + currentChunkOffsetUs,
+                                            displayDurationMs = resolvedChapterCardDurationMs
+                                        )
+                                        return OverlaySettings.Builder()
+                                            .setOverlayFrameAnchor(0f, 0f)
+                                            .setBackgroundFrameAnchor(0f, 0.42f)
+                                            .setScale(overlayScale, overlayScale)
+                                            .setAlphaScale(alpha)
+                                            .build()
+                                    }
+                                }
+                            } else {
+                                overlays += BitmapOverlay.createStaticBitmapOverlay(
+                                    coldOpenBitmap,
+                                    coldOpenTitleOverlaySettings
+                                )
+                            }
+                        }
+                        if (hookBitmap != null) {
+                            overlays += BitmapOverlay.createStaticBitmapOverlay(
+                                hookBitmap,
+                                hookBannerOverlaySettings
+                            )
+                        }
+                        if (endCardData != null) {
+                            val (endCardStartUs, endCardBitmap, endCardOverlaySettings) = endCardData
+                            val transparentBitmap = getSharedTransparentBitmap()
+                            overlays += object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                    return if (presentationTimeUs + currentChunkOffsetUs >= endCardStartUs) {
+                                        endCardBitmap
+                                    } else {
+                                        transparentBitmap
+                                    }
+                                }
+
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                    return endCardOverlaySettings
                                 }
                             }
                         }
-                    }
+                        val incomingTransition = if (chunkIdx == 0) segIncomingTransition else ResolvedTransitionKind.CUT
+                        val outgoingTransition = if (chunkIdx == clipPlan.lastIndex) segOutgoingTransition else ResolvedTransitionKind.CUT
+                        val chunkDurationUs = chunkDurMs.coerceAtLeast(1000L) * 1000L
+                        val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, chunkDurationUs / 3L).coerceAtLeast(1L)
 
-                    val hasFadeTransition = incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
-                        incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
-                        outgoingTransition == ResolvedTransitionKind.FADE_BLACK ||
-                        outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
-                    if (hasFadeTransition) {
-                        val whiteSolidBitmap = if (
+                        val hasMotionTransition = incomingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
+                            outgoingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
+                            incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
+                            outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
+                        if (hasMotionTransition) {
+                            videoEffects += createTransitionMatrixTransformation(
+                                clipDurationUs = chunkDurationUs,
+                                incomingKind = incomingTransition,
+                                outgoingKind = outgoingTransition,
+                                transitionHalfDurationUs = transitionHalfDurUs
+                            )
+                        }
+
+                        val hasWipeCurtain = incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
+                            outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
+                        if (hasWipeCurtain) {
+                            val wipeCurtainBitmap = getSharedWipeCurtainBitmap()
+                            val wipeTransparentBitmap = getSharedTransparentBitmap()
+
+                            overlays += object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                    val anchorX = computeWipeCurtainAnchorX(
+                                        presentationTimeUs = presentationTimeUs,
+                                        clipDurationUs = chunkDurationUs,
+                                        incomingKind = incomingTransition,
+                                        outgoingKind = outgoingTransition,
+                                        transitionHalfDurationUs = transitionHalfDurUs
+                                    )
+                                    return if (anchorX != null) wipeCurtainBitmap else wipeTransparentBitmap
+                                }
+
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                    val anchorX = computeWipeCurtainAnchorX(
+                                        presentationTimeUs = presentationTimeUs,
+                                        clipDurationUs = chunkDurationUs,
+                                        incomingKind = incomingTransition,
+                                        outgoingKind = outgoingTransition,
+                                        transitionHalfDurationUs = transitionHalfDurUs
+                                    )
+                                    return if (anchorX != null) {
+                                        OverlaySettings.Builder()
+                                            .setOverlayFrameAnchor(0f, 0f)
+                                            .setBackgroundFrameAnchor(anchorX, 0f)
+                                            .setScale(40f, 40f)
+                                            .build()
+                                    } else {
+                                        transitionOverlaySettings
+                                    }
+                                }
+                            }
+                        }
+
+                        val hasFadeTransition = incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
                             incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
+                            outgoingTransition == ResolvedTransitionKind.FADE_BLACK ||
                             outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
-                        ) {
-                            getSharedWhiteSolidBitmap()
-                        } else {
-                            null
-                        }
-                        val blackSolidBitmap = if (
-                            incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
-                            outgoingTransition == ResolvedTransitionKind.FADE_BLACK
-                        ) {
-                            getSharedBlackSolidBitmap()
-                        } else {
-                            null
-                        }
-                        val transparentBitmap = getSharedTransparentBitmap()
+                        if (hasFadeTransition) {
+                            val whiteSolidBitmap = if (
+                                incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
+                                outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
+                            ) {
+                                getSharedWhiteSolidBitmap()
+                            } else {
+                                null
+                            }
+                            val blackSolidBitmap = if (
+                                incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
+                                outgoingTransition == ResolvedTransitionKind.FADE_BLACK
+                            ) {
+                                getSharedBlackSolidBitmap()
+                            } else {
+                                null
+                            }
+                            val transparentBitmap = getSharedTransparentBitmap()
 
-                        overlays += object : BitmapOverlay() {
-                            override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                val activeKind = resolveActiveFadeTransitionKind(
-                                    presentationTimeUs = presentationTimeUs,
-                                    clipDurationUs = segDurationUs,
-                                    incomingKind = incomingTransition,
-                                    outgoingKind = outgoingTransition,
-                                    transitionHalfDurationUs = transitionHalfDurUs
-                                )
-                                return when (activeKind) {
-                                    ResolvedTransitionKind.FLASH_WHITE -> whiteSolidBitmap ?: transparentBitmap
-                                    ResolvedTransitionKind.FADE_BLACK -> blackSolidBitmap ?: transparentBitmap
-                                    else -> transparentBitmap
+                            overlays += object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                    val activeKind = resolveActiveFadeTransitionKind(
+                                        presentationTimeUs = presentationTimeUs,
+                                        clipDurationUs = chunkDurationUs,
+                                        incomingKind = incomingTransition,
+                                        outgoingKind = outgoingTransition,
+                                        transitionHalfDurationUs = transitionHalfDurUs
+                                    )
+                                    return when (activeKind) {
+                                        ResolvedTransitionKind.FLASH_WHITE -> whiteSolidBitmap ?: transparentBitmap
+                                        ResolvedTransitionKind.FADE_BLACK -> blackSolidBitmap ?: transparentBitmap
+                                        else -> transparentBitmap
+                                    }
+                                }
+
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                    val alpha = computeTransitionFadeAlpha(
+                                        presentationTimeUs = presentationTimeUs,
+                                        clipDurationUs = chunkDurationUs,
+                                        incomingKind = incomingTransition,
+                                        outgoingKind = outgoingTransition,
+                                        transitionHalfDurationUs = transitionHalfDurUs
+                                    )
+                                    return OverlaySettings.Builder()
+                                        .setScale(40f, 40f)
+                                        .setAlphaScale(alpha)
+                                        .build()
                                 }
                             }
-
-                            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                val alpha = computeTransitionFadeAlpha(
-                                    presentationTimeUs = presentationTimeUs,
-                                    clipDurationUs = segDurationUs,
-                                    incomingKind = incomingTransition,
-                                    outgoingKind = outgoingTransition,
-                                    transitionHalfDurationUs = transitionHalfDurUs
-                                )
-                                return OverlaySettings.Builder()
-                                    .setScale(40f, 40f)
-                                    .setAlphaScale(alpha)
-                                    .build()
-                            }
                         }
+                        if (watermarkBitmap != null) {
+                            overlays += BitmapOverlay.createStaticBitmapOverlay(
+                                watermarkBitmap,
+                                watermarkOverlaySettings
+                            )
+                        }
+                        if (overlays.isNotEmpty()) {
+                            videoEffects += OverlayEffect(overlays)
+                        }
+                        if (videoEffects.isNotEmpty()) {
+                            itemBuilder.setEffects(Effects(emptyList(), videoEffects))
+                        }
+                        itemBuilder.build()
                     }
-                    if (watermarkBitmap != null) {
-                        overlays += BitmapOverlay.createStaticBitmapOverlay(
-                            watermarkBitmap,
-                            watermarkOverlaySettings
-                        )
-                    }
-                    if (overlays.isNotEmpty()) {
-                        videoEffects += OverlayEffect(overlays)
-                    }
-                    if (videoEffects.isNotEmpty()) {
-                        itemBuilder.setEffects(Effects(emptyList(), videoEffects))
-                    }
-                    itemBuilder.build()
                 }
 
                 fun buildBookendVideoItem(bookendFile: File, bookendHasAudio: Boolean): EditedMediaItem {
@@ -1281,18 +1333,52 @@ class EpisodeMediaComposer(private val context: Context) {
         val text: String,
         val startMs: Long,
         val endMs: Long,
-        val isNarration: Boolean
+        val isNarration: Boolean,
+        val speakerName: String = "",
+        val speakerColorHex: Long = 0L
     )
 
     internal fun buildSegmentSubtitleCues(
         narration: String,
         dialogue: String,
-        durationMs: Long
+        durationMs: Long,
+        defaultSpeakerName: String = "",
+        defaultSpeakerColorHex: Long = 0L,
+        speakerColorByName: Map<String, Long> = emptyMap()
     ): List<TimedSubtitleCue> = EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues(
         narration = narration,
         dialogue = dialogue,
-        durationMs = durationMs
+        durationMs = durationMs,
+        defaultSpeakerName = defaultSpeakerName,
+        defaultSpeakerColorHex = defaultSpeakerColorHex,
+        speakerColorByName = speakerColorByName
     )
+
+    /**
+     * 当有效分镜时长（因配音长于原视频而扩展）大于单次视频片段时长时，
+     * 通过循环衔接原视频裁剪区间并精确截断尾段，使视频轨总时长严格等于 [targetDurationMs]。
+     */
+    internal fun buildExtendedVideoClipPlan(
+        trimStartMs: Long,
+        trimEndMs: Long,
+        targetDurationMs: Long
+    ): List<Pair<Long, Long>> {
+        val safeStart = trimStartMs.coerceAtLeast(0L)
+        val baseDurMs = (trimEndMs - safeStart).coerceAtLeast(1L)
+        val safeEnd = safeStart + baseDurMs
+        val safeTargetMs = targetDurationMs.coerceAtLeast(baseDurMs)
+        if (safeTargetMs <= baseDurMs) {
+            return listOf(safeStart to safeEnd)
+        }
+        val plan = mutableListOf<Pair<Long, Long>>()
+        var remainingMs = safeTargetMs
+        while (remainingMs > 0L) {
+            val chunkDurMs = minOf(baseDurMs, remainingMs)
+            plan += safeStart to (safeStart + chunkDurMs)
+            remainingMs -= chunkDurMs
+        }
+        return plan
+    }
 
     internal fun writeSilenceWav(file: File, durationMs: Long) =
         EpisodeAudioMixPipeline.writeSilenceWav(file = file, durationMs = durationMs)
@@ -1957,6 +2043,7 @@ class EpisodeMediaComposer(private val context: Context) {
     private class LazySubtitleBitmapOverlay(
         private val cues: List<TimedSubtitleCue>,
         private val overlaySettings: OverlaySettings,
+        private val timeOffsetUs: Long = 0L,
         private val renderCueBitmap: (TimedSubtitleCue) -> Bitmap
     ) : BitmapOverlay() {
         private val lock = Any()
@@ -1964,7 +2051,7 @@ class EpisodeMediaComposer(private val context: Context) {
         private var currentBitmap: Bitmap? = null
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
-            val targetIndex = resolveSubtitleCueIndex(cues, presentationTimeUs)
+            val targetIndex = resolveSubtitleCueIndex(cues, presentationTimeUs + timeOffsetUs)
             synchronized(lock) {
                 val existing = currentBitmap
                 if (targetIndex == currentCueIndex && existing != null && !existing.isRecycled) {

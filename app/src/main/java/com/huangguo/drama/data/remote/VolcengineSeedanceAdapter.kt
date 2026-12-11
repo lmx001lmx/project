@@ -31,13 +31,18 @@ class VolcengineSeedanceAdapter(
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val endpoint = "${apiRoot(config.baseUrl)}/contents/generations/tasks"
-        val hasLastFrame = request.lastFrameUrl.isNotBlank()
+        val firstFrame = request.firstFrameUrl.trim()
+        val lastFrame = request.lastFrameUrl.trim()
+        val hasFirstFrame = firstFrame.isNotBlank()
+        val hasLastFrame = lastFrame.isNotBlank()
+        val hasFirstAndLastFrame = hasFirstFrame && hasLastFrame
         val usedFrameUrls = buildSet {
-            if (request.firstFrameUrl.isNotBlank()) add(request.firstFrameUrl.trim())
-            if (hasLastFrame) add(request.lastFrameUrl.trim())
+            if (hasFirstFrame) add(firstFrame)
+            if (hasFirstAndLastFrame) add(lastFrame)
         }
-        // P0-B1: Do not mix reference_image when last_frame (first+last frame mode) is present to avoid 400
-        val extraReferenceUrls = if (hasLastFrame) {
+        // Only suppress reference_image when BOTH first_frame and last_frame are set (first+last frame mode);
+        // otherwise keep referenceImageUrls so character/scene references are not blindly dropped.
+        val extraReferenceUrls = if (hasFirstAndLastFrame) {
             emptyList()
         } else {
             request.referenceImageUrls
@@ -46,26 +51,27 @@ class VolcengineSeedanceAdapter(
                 .distinct()
                 .take(MAX_REFERENCE_IMAGES)
         }
+        val includeLastFrame = hasLastFrame && (hasFirstAndLastFrame || extraReferenceUrls.isEmpty())
 
         val contentArray = buildJsonArray {
             add(buildJsonObject {
                 put("type", "text")
                 put("text", request.prompt)
             })
-            if (request.firstFrameUrl.isNotBlank()) {
+            if (hasFirstFrame) {
                 add(buildJsonObject {
                     put("type", "image_url")
                     put("image_url", buildJsonObject {
-                        put("url", request.firstFrameUrl)
+                        put("url", firstFrame)
                     })
                     put("role", "first_frame")
                 })
             }
-            if (hasLastFrame) {
+            if (includeLastFrame) {
                 add(buildJsonObject {
                     put("type", "image_url")
                     put("image_url", buildJsonObject {
-                        put("url", request.lastFrameUrl)
+                        put("url", lastFrame)
                     })
                     put("role", "last_frame")
                 })

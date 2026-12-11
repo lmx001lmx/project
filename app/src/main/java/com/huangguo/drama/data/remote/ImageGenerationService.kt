@@ -66,14 +66,11 @@ class ImageGenerationService(
         character: CharacterAsset,
         project: DramaProject,
         outputFileName: String,
-        seed: Long? = null
+        seed: Long? = null,
+        customNegativePrompt: String = ""
     ): ImageGenerationResult {
-        val prompt = buildCharacterPortraitPrompt(character, project)
-        val refUrls = listOfNotNull(
-            character.referenceImageUrl.trim().takeIf {
-                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-            }
-        )
+        val prompt = buildCharacterPortraitPrompt(character, project, customNegativePrompt)
+        val refUrls = filterRemoteReferenceUrls(listOf(character.referenceImageUrl))
         val displayName = character.name.trim().ifBlank { character.roleTag.ifBlank { "未命名角色" } }
         return generateKeyframe(
             config = config,
@@ -84,7 +81,8 @@ class ImageGenerationService(
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
             aspectRatio = project.aspectRatio,
-            seed = seed
+            seed = seed,
+            negativePrompt = customNegativePrompt
         )
     }
 
@@ -205,14 +203,11 @@ class ImageGenerationService(
         scene: SceneAsset,
         project: DramaProject,
         outputFileName: String,
-        seed: Long? = null
+        seed: Long? = null,
+        customNegativePrompt: String = ""
     ): ImageGenerationResult {
-        val prompt = buildSceneConceptArtPrompt(scene, project)
-        val refUrls = listOfNotNull(
-            scene.referenceImageUrl.trim().takeIf {
-                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-            }
-        )
+        val prompt = buildSceneConceptArtPrompt(scene, project, customNegativePrompt)
+        val refUrls = filterRemoteReferenceUrls(listOf(scene.referenceImageUrl))
         val displayName = scene.name.trim().ifBlank { "未命名场景" }
         return generateKeyframe(
             config = config,
@@ -223,54 +218,94 @@ class ImageGenerationService(
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
             aspectRatio = project.aspectRatio,
-            seed = seed
+            seed = seed,
+            negativePrompt = customNegativePrompt
         )
     }
 
     internal fun buildCharacterPortraitPrompt(
         character: CharacterAsset,
-        project: DramaProject
+        project: DramaProject,
+        customNegativePrompt: String = ""
     ): String {
+        val isSquare = project.aspectRatio.trim() == "1:1"
+        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val framingLabel = when {
+            isSquare -> "方画幅${ratio}电影感构图"
+            aspect.isLandscape -> "${ratio}宽银幕电影感构图"
+            else -> "竖屏${ratio}影视构图"
+        }
         val namePart = character.name.trim().ifBlank { "核心角色" }
         val rolePart = character.roleTag.trim().ifBlank { "主演" }
         val appearancePart = character.appearancePrompt.trim()
-            .ifBlank { "五官立体清晰、气质鲜明的微短剧主演" }
+            .ifBlank { "五官立体清晰、气质鲜明的电影主演" }
         val wardrobePart = character.wardrobePrompt.trim()
             .ifBlank { "角色标志性高定定妆服饰" }
         val stylePart = project.visualStyle.trim()
-            .ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图" }
+            .ifBlank { "电影级写实质感，高对比暖金冷青布光，$framingLabel" }
+        val negativePart = customNegativePrompt.trim()
 
         return buildString {
-            append("影视级短剧角色定妆照与三视图设定表（正面半身、侧面轮廓、面部特写参考），")
+            append("影视级角色定妆照与三视图设定表（正面半身、侧面轮廓、面部特写参考），")
             append("角色：").append(namePart).append("（").append(rolePart).append("），")
             append("外貌特征锁定：").append(appearancePart).append("，")
             append("服装与造型锁定：").append(wardrobePart).append("，")
             append("项目画风：").append(stylePart).append("，题材：").append(project.genre.label).append("，")
-            append("干净影棚与剧集氛围光影，面部五官高度一致清晰，无任何水印、无文字、无字幕、无logo、无多余路人。")
+            append("干净影棚与剧集氛围光影，面部五官高度一致清晰，无任何水印、无文字、无字幕、无logo、无多余路人")
+            if (negativePart.isNotEmpty()) {
+                append("，避免元素：").append(negativePart)
+            }
+            append("。")
         }
     }
 
     internal fun buildSceneConceptArtPrompt(
         scene: SceneAsset,
-        project: DramaProject
+        project: DramaProject,
+        customNegativePrompt: String = ""
     ): String {
+        val isSquare = project.aspectRatio.trim() == "1:1"
+        val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
+        val ratio = if (isSquare) "1:1" else aspect.ratio
+        val orientationLabel = when {
+            isSquare -> "方画幅"
+            aspect.isLandscape -> "宽银幕"
+            else -> "竖屏"
+        }
         val namePart = scene.name.trim().ifBlank { "核心场景" }
         val envPart = scene.environmentPrompt.trim()
-            .ifBlank { "电影级微短剧实景空间，建筑与陈设层次丰富" }
+            .ifBlank { "电影级实景空间，建筑与陈设层次丰富" }
         val lightingPart = scene.lightingStyle.trim()
             .ifBlank { "霓虹冷青与暖金强对比" }
         val stylePart = project.visualStyle.trim()
-            .ifBlank { "电影级写实质感，高对比暖金冷青布光，竖屏9:16微短剧构图" }
+            .ifBlank { "电影级写实质感，高对比暖金冷青布光，${ratio}${orientationLabel}影视构图" }
+        val negativePart = customNegativePrompt.trim()
 
         return buildString {
-            append("9:16 竖屏空镜场景概念图（影视美术环境设定），")
+            append("${ratio} ${orientationLabel}空镜场景概念图（影视美术环境设定），")
             append("场景名称：").append(namePart).append("，")
             append("环境与陈设描述：").append(envPart).append("，")
             append("光影与氛围：").append(lightingPart).append("，")
             append("项目画风：").append(stylePart).append("，题材：").append(project.genre.label).append("，")
-            append("纯空镜环境参考，无人物占位、无人影、无任何水印、无文字、无字幕、无logo。")
+            append("纯空镜环境参考，无人物占位、无人影、无任何水印、无文字、无字幕、无logo")
+            if (negativePart.isNotEmpty()) {
+                append("，避免元素：").append(negativePart)
+            }
+            append("。")
         }
     }
+
+    internal fun filterRemoteReferenceUrls(referenceImageUrls: List<String>): List<String> =
+        referenceImageUrls
+            .asSequence()
+            .map { it.trim() }
+            .filter {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+            .distinct()
+            .toList()
 
     internal fun resolveEffectiveSize(
         config: ImageModelConfig,
@@ -300,7 +335,8 @@ class ImageGenerationService(
         secondaryColor: Long = 0xFFEA580C,
         referenceImageUrls: List<String> = emptyList(),
         aspectRatio: String? = null,
-        seed: Long? = null
+        seed: Long? = null,
+        negativePrompt: String = ""
     ): GeneratedKeyframeResult {
         keyframesDir.mkdirs()
         val safeName = outputName.trim()
@@ -310,7 +346,7 @@ class ImageGenerationService(
             .ifBlank { "keyframe_${System.currentTimeMillis()}" }
         val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
         val outputFile = File(keyframesDir, fileName)
-        val validRefUrls = referenceImageUrls.map { it.trim() }.filter { it.isNotBlank() }
+        val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
         val effectiveSize = resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
@@ -338,15 +374,16 @@ class ImageGenerationService(
                 config = effectiveConfig,
                 prompt = prompt,
                 outputFile = outputFile,
-                referenceImageUrls = validRefUrls,
+                referenceImageUrls = remoteRefUrls,
                 seed = seed
             )
             ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
                 config = effectiveConfig,
                 prompt = prompt,
                 outputFile = outputFile,
-                referenceImageUrls = validRefUrls,
-                seed = seed
+                referenceImageUrls = remoteRefUrls,
+                seed = seed,
+                negativePrompt = negativePrompt
             )
             ImageProviderType.LOCAL_KEYFRAME -> {
                 renderLocalKeyframe(
@@ -380,7 +417,8 @@ class ImageGenerationService(
 
         val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
         val size = config.size.ifBlank { "720x1280" }
-        fun buildOpenAiImgBody(includeRefs: Boolean): String = buildJsonObject {
+        val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
+        fun buildOpenAiImgBody(includeRefs: Boolean, includeMultiRefArray: Boolean = true): String = buildJsonObject {
             put("model", model)
             put("prompt", prompt)
             put("size", size)
@@ -388,21 +426,30 @@ class ImageGenerationService(
             if (seed != null) {
                 put("seed", seed)
             }
-            if (includeRefs && referenceImageUrls.isNotEmpty()) {
-                put("image", referenceImageUrls.first())
-                put("image_urls", buildJsonArray { referenceImageUrls.forEach { add(it) } })
+            if (includeRefs && remoteRefUrls.isNotEmpty()) {
+                put("image", remoteRefUrls.first())
+                if (includeMultiRefArray) {
+                    put("image_urls", buildJsonArray { remoteRefUrls.forEach { add(it) } })
+                }
             }
         }.toString()
 
         val headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
         var resp = try {
-            support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true), headers)
+            support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
         }
-        if (!resp.isSuccessful && referenceImageUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
+        if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
             resp = try {
-                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = false), headers)
+                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+            }
+        }
+        if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
+            resp = try {
+                support.postJson(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
             }
@@ -471,7 +518,8 @@ class ImageGenerationService(
         prompt: String,
         outputFile: File,
         referenceImageUrls: List<String> = emptyList(),
-        seed: Long? = null
+        seed: Long? = null,
+        negativePrompt: String = ""
     ): GeneratedKeyframeResult {
         val root = support.stripPathSuffix(
             config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl },
@@ -481,13 +529,21 @@ class ImageGenerationService(
 
         val model = config.modelName.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultModel }
         val normalizedSize = config.size.ifBlank { "720*1280" }.replace('x', '*', ignoreCase = true)
+        val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
+        val cleanNegative = negativePrompt.trim()
 
-        val body = buildJsonObject {
+        fun buildDashBody(includeMultiRefImages: Boolean): String = buildJsonObject {
             put("model", model)
             put("input", buildJsonObject {
                 put("prompt", prompt)
-                if (referenceImageUrls.isNotEmpty()) {
-                    put("ref_img", referenceImageUrls.first())
+                if (cleanNegative.isNotEmpty()) {
+                    put("negative_prompt", cleanNegative)
+                }
+                if (remoteRefUrls.isNotEmpty()) {
+                    put("ref_img", remoteRefUrls.first())
+                    if (includeMultiRefImages && remoteRefUrls.size > 1) {
+                        put("ref_images", buildJsonArray { remoteRefUrls.forEach { add(it) } })
+                    }
                 }
             })
             put("parameters", buildJsonObject {
@@ -504,10 +560,17 @@ class ImageGenerationService(
             "Authorization" to authHeader,
             "X-DashScope-Async" to "enable"
         )
-        val submitResp = try {
-            support.postJson(submitEndpoint, body, submitHeaders)
+        var submitResp = try {
+            support.postJson(submitEndpoint, buildDashBody(includeMultiRefImages = true), submitHeaders)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
+        }
+        if (!submitResp.isSuccessful && remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422)) {
+            submitResp = try {
+                support.postJson(submitEndpoint, buildDashBody(includeMultiRefImages = false), submitHeaders)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
+            }
         }
         if (!submitResp.isSuccessful) {
             throw AdapterException(

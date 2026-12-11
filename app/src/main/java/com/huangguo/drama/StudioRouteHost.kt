@@ -33,6 +33,7 @@ import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ContinuityCategory
 import com.huangguo.drama.data.ContinuityEntry
+import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.PresetCategory
 import com.huangguo.drama.data.PromptPreset
 import com.huangguo.drama.data.analyzeProjectCharacterRelations
@@ -275,7 +276,7 @@ internal fun StudioRouteContent(
         }
 
         LaunchedEffect(projectId, eps.size, shots.size, chars.size, wave3RefreshTick) {
-            val cStore = repository.continuityStore(context.filesDir)
+            val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
             val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
             val entries = cStore.listEntries(projectId)
             val warnings = cStore.detectContinuityWarnings(projectId, epEntities)
@@ -1155,7 +1156,7 @@ internal fun buildStudioWave3Actions(
             try {
                 val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: 1
                 val mappedCat = mapContinuityCategoryFromUi(catUi)
-                repository.continuityStore(context.filesDir).upsertEntry(
+                repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).upsertEntry(
                     ContinuityEntry(
                         id = "cont_${System.currentTimeMillis()}",
                         projectId = projId,
@@ -1175,7 +1176,7 @@ internal fun buildStudioWave3Actions(
         },
         onDeleteContinuityState = { stateId ->
             try {
-                repository.continuityStore(context.filesDir).deleteEntry(projectId, stateId)
+                repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).deleteEntry(projectId, stateId)
                 onWave3Refresh()
                 Result.success(Unit)
             } catch (e: CancellationException) {
@@ -1188,7 +1189,7 @@ internal fun buildStudioWave3Actions(
             try {
                 val ep = eps.firstOrNull { it.id == epId }
                 val rawText = ep?.sourceNovelText?.ifBlank { ep.synopsis }.orEmpty()
-                val cStore = repository.continuityStore(context.filesDir)
+                val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
                 val candidates = cStore.extractRuleBasedCandidates(
                     projectId = projId,
                     episodeIndex = ep?.episodeNumber ?: 1,

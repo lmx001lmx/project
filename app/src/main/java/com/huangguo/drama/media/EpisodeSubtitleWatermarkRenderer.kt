@@ -56,6 +56,8 @@ internal object EpisodeSubtitleWatermarkRenderer {
     private const val NARRATION_BG_COLOR = 0x8C10141A.toInt()
     private val STRONG_PAUSE_REGEX = Regex("[。！？!?；;]")
     private val SUBTITLE_SPLIT_PUNCTUATION = setOf('。', '！', '？', '!', '?', '；', ';', '，', ',')
+    private val SPEAKER_TURN_PREFIX_REGEX = Regex("^([^：:\n]{1,16})[：:]\\s*(.+)$")
+    private val BRACKETED_STAGE_TAG_REGEX = Regex("^[\\[【（(].*[\\]】）)]$")
 
     internal fun buildFilmColorMatrix(grade: FilmColorGrade): FloatArray = when (grade) {
         FilmColorGrade.NATURAL -> floatArrayOf(
@@ -144,10 +146,136 @@ internal object EpisodeSubtitleWatermarkRenderer {
         return (baseY + safeOffset).coerceIn(-0.95f, 0.85f)
     }
 
+    internal data class ParsedSubtitleTurn(
+        val speakerName: String,
+        val text: String
+    )
+
+    internal fun parseDialogueSubtitleTurns(
+        dialogue: String,
+        defaultSpeakerName: String = ""
+    ): List<ParsedSubtitleTurn> {
+        val normalizedDefault = defaultSpeakerName.replace(Regex("\\s+"), " ").trim()
+        val rawLines = dialogue
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (rawLines.isEmpty()) return emptyList()
+
+        val turns = mutableListOf<ParsedSubtitleTurn>()
+        for (line in rawLines) {
+            val match = SPEAKER_TURN_PREFIX_REGEX.matchEntire(line)
+            if (match != null) {
+                val candidateSpeaker = match.groupValues[1].trim()
+                val spokenText = match.groupValues[2]
+                    .replace("「", "")
+                    .replace("」", "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (candidateSpeaker.isNotEmpty() &&
+                    !BRACKETED_STAGE_TAG_REGEX.matches(candidateSpeaker) &&
+                    spokenText.isNotEmpty()
+                ) {
+                    turns += ParsedSubtitleTurn(speakerName = candidateSpeaker, text = spokenText)
+                    continue
+                }
+            }
+            val cleanedLine = line
+                .replace("「", "")
+                .replace("」", "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleanedLine.isNotEmpty()) {
+                val prevSpeaker = turns.lastOrNull()?.speakerName?.takeIf { it.isNotBlank() } ?: normalizedDefault
+                turns += ParsedSubtitleTurn(speakerName = prevSpeaker, text = cleanedLine)
+            }
+        }
+        return turns
+    }
+
+    private fun buildDialogueTurnCues(
+        dialogue: String,
+        durationMs: Long,
+        baseOffsetMs: Long,
+        maxEndMs: Long,
+        defaultSpeakerName: String,
+        defaultSpeakerColorHex: Long,
+        speakerColorByName: Map<String, Long>
+    ): List<EpisodeMediaComposer.TimedSubtitleCue> {
+        val turns = parseDialogueSubtitleTurns(dialogue, defaultSpeakerName)
+        if (turns.isEmpty()) return emptyList()
+
+        fun resolveColor(speaker: String): Long {
+            if (speaker.isBlank()) return defaultSpeakerColorHex
+            return speakerColorByName[speaker]
+                ?: speakerColorByName.entries.firstOrNull { it.key.equals(speaker, ignoreCase = true) }?.value
+                ?: if (speaker.equals(defaultSpeakerName.trim(), ignoreCase = true)) defaultSpeakerColorHex else 0L
+        }
+
+        if (turns.size == 1) {
+            val turn = turns.first()
+            val colorHex = resolveColor(turn.speakerName)
+            return splitDialogueIntoSubtitleBeats(turn.text, durationMs).map { (text, startMs, endMs) ->
+                EpisodeMediaComposer.TimedSubtitleCue(
+                    text = text,
+                    startMs = baseOffsetMs + startMs,
+                    endMs = (baseOffsetMs + endMs).coerceAtMost(maxEndMs),
+                    isNarration = false,
+                    speakerName = turn.speakerName,
+                    speakerColorHex = colorHex
+                )
+            }
+        }
+
+        val safeDurationMs = durationMs.coerceAtLeast(1L)
+        val totalWeight = turns.sumOf { it.text.length.coerceAtLeast(1).toLong() }.coerceAtLeast(1L)
+        val minTurnMs = if (safeDurationMs >= turns.size.toLong() * MIN_SUBTITLE_BEAT_MS) MIN_SUBTITLE_BEAT_MS else 1L
+        val remainingMs = (safeDurationMs - minTurnMs * turns.size.toLong()).coerceAtLeast(0L)
+
+        val cues = mutableListOf<EpisodeMediaComposer.TimedSubtitleCue>()
+        var cursorMs = 0L
+        for (i in turns.indices) {
+            val turn = turns[i]
+            val turnStart = cursorMs
+            val turnEnd = if (i == turns.lastIndex) {
+                safeDurationMs
+            } else {
+                val share = (remainingMs * turn.text.length.coerceAtLeast(1).toLong()) / totalWeight
+                val maxAllowed = (safeDurationMs - (turns.lastIndex - i).toLong()).coerceAtLeast(turnStart + 1L)
+                (turnStart + minTurnMs + share).coerceIn(turnStart + 1L, maxAllowed)
+            }
+            val turnDurMs = (turnEnd - turnStart).coerceAtLeast(1L)
+            val colorHex = resolveColor(turn.speakerName)
+            val beats = splitDialogueIntoSubtitleBeats(turn.text, turnDurMs)
+            for ((beatText, beatStart, beatEnd) in beats) {
+                val cueStart = baseOffsetMs + turnStart + beatStart
+                val cueEnd = (baseOffsetMs + turnStart + beatEnd)
+                    .coerceAtMost(baseOffsetMs + turnEnd)
+                    .coerceAtMost(maxEndMs)
+                    .coerceAtLeast(cueStart + 1L)
+                cues += EpisodeMediaComposer.TimedSubtitleCue(
+                    text = beatText,
+                    startMs = cueStart,
+                    endMs = cueEnd,
+                    isNarration = false,
+                    speakerName = turn.speakerName,
+                    speakerColorHex = colorHex
+                )
+            }
+            cursorMs = turnEnd
+        }
+        return cues
+    }
+
     internal fun buildSegmentSubtitleCues(
         narration: String,
         dialogue: String,
-        durationMs: Long
+        durationMs: Long,
+        defaultSpeakerName: String = "",
+        defaultSpeakerColorHex: Long = 0L,
+        speakerColorByName: Map<String, Long> = emptyMap()
     ): List<EpisodeMediaComposer.TimedSubtitleCue> {
         val safeDurationMs = durationMs.coerceAtLeast(1L)
         val cleanNarration = narration
@@ -164,14 +292,15 @@ internal object EpisodeSubtitleWatermarkRenderer {
         return when {
             cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> emptyList()
             cleanNarration.isEmpty() -> {
-                splitDialogueIntoSubtitleBeats(dialogue, safeDurationMs).map { (text, startMs, endMs) ->
-                    EpisodeMediaComposer.TimedSubtitleCue(
-                        text = text,
-                        startMs = startMs,
-                        endMs = endMs,
-                        isNarration = false
-                    )
-                }
+                buildDialogueTurnCues(
+                    dialogue = dialogue,
+                    durationMs = safeDurationMs,
+                    baseOffsetMs = 0L,
+                    maxEndMs = safeDurationMs,
+                    defaultSpeakerName = defaultSpeakerName,
+                    defaultSpeakerColorHex = defaultSpeakerColorHex,
+                    speakerColorByName = speakerColorByName
+                )
             }
             cleanDialogue.isEmpty() -> {
                 splitDialogueIntoSubtitleBeats(cleanNarration, safeDurationMs).map { (text, startMs, endMs) ->
@@ -189,7 +318,9 @@ internal object EpisodeSubtitleWatermarkRenderer {
                         text = "$cleanNarration\n$cleanDialogue",
                         startMs = 0L,
                         endMs = safeDurationMs,
-                        isNarration = false
+                        isNarration = false,
+                        speakerName = defaultSpeakerName,
+                        speakerColorHex = defaultSpeakerColorHex
                     )
                 )
             }
@@ -210,15 +341,15 @@ internal object EpisodeSubtitleWatermarkRenderer {
                             isNarration = true
                         )
                     }
-                val dialogueCues = splitDialogueIntoSubtitleBeats(dialogue, dialogueMs)
-                    .map { (text, startMs, endMs) ->
-                        EpisodeMediaComposer.TimedSubtitleCue(
-                            text = text,
-                            startMs = narrationMs + startMs,
-                            endMs = (narrationMs + endMs).coerceAtMost(safeDurationMs),
-                            isNarration = false
-                        )
-                    }
+                val dialogueCues = buildDialogueTurnCues(
+                    dialogue = dialogue,
+                    durationMs = dialogueMs,
+                    baseOffsetMs = narrationMs,
+                    maxEndMs = safeDurationMs,
+                    defaultSpeakerName = defaultSpeakerName,
+                    defaultSpeakerColorHex = defaultSpeakerColorHex,
+                    speakerColorByName = speakerColorByName
+                )
                 narrationCues + dialogueCues
             }
         }
@@ -422,11 +553,11 @@ internal object EpisodeSubtitleWatermarkRenderer {
         val maxContentHeight = (canvasHeight - subtitleAreaTop - 8f - verticalPadding * 2f).coerceAtLeast(40f)
 
         val baseCandidateSizes = when {
-            isLandscape && isNarration -> floatArrayOf(34f, 30f, 26f)
-            isLandscape && hasSpeaker -> floatArrayOf(34f, 30f, 26f)
-            isLandscape -> floatArrayOf(38f, 34f, 30f)
-            hasSpeaker -> floatArrayOf(48f, 42f, 36f)
-            else -> floatArrayOf(54f, 46f, 40f)
+            isLandscape && isNarration -> floatArrayOf(34f, 30f, 26f, 22f, 18f)
+            isLandscape && hasSpeaker -> floatArrayOf(34f, 30f, 26f, 22f, 18f)
+            isLandscape -> floatArrayOf(38f, 34f, 30f, 26f, 22f, 18f)
+            hasSpeaker -> floatArrayOf(48f, 42f, 36f, 30f, 24f, 20f)
+            else -> floatArrayOf(54f, 46f, 40f, 34f, 28f, 22f)
         }
         val candidateSizes = FloatArray(baseCandidateSizes.size) { i ->
             (baseCandidateSizes[i] * safeBurnIn.fontScale).coerceAtLeast(16f)
@@ -466,7 +597,6 @@ internal object EpisodeSubtitleWatermarkRenderer {
                 .setLineSpacing(lineSpacingPx, 1.0f)
                 .setIncludePad(false)
                 .setMaxLines(maxLines)
-                .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
             strokeLayout = StaticLayout.Builder
                 .obtain(text, 0, text.length, strokePaint, maxTextWidth)
@@ -474,7 +604,6 @@ internal object EpisodeSubtitleWatermarkRenderer {
                 .setLineSpacing(lineSpacingPx, 1.0f)
                 .setIncludePad(false)
                 .setMaxLines(maxLines)
-                .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
             if (fillLayout.height <= maxContentHeight) {
                 break

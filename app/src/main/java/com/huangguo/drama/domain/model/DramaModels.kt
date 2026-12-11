@@ -5,6 +5,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class DramaGenre(val label: String) {
     ALL("全部"),
+    NOVEL_GENERAL("长篇小说"),
+    XIANXIA_FANTASY("仙侠玄幻"),
+    HISTORICAL_EPIC("历史权谋"),
+    SCI_FI_EPIC("科幻史诗"),
+    SUSPENSE_MYSTERY("悬疑推理"),
     AI_COMIC("AI漫剧"),
     DOMINEERING_CEO("霸总甜宠"),
     GOD_OF_WAR("战神逆袭"),

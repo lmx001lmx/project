@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -79,7 +78,8 @@ internal fun AssembleLongFilmAndCacheCard(
     onBuildLongFilmChapters: (List<String>) -> Unit,
     onCleanupProjectCache: () -> Unit,
     onCancelExport: () -> Unit,
-    onExportLongFilmToGallery: (videoPath: String, displayTitle: String) -> Unit
+    onExportLongFilmToGallery: (videoPath: String, displayTitle: String) -> Unit,
+    onEnqueueBackgroundMergeLongFilm: (() -> Unit)? = null
 ) {
     val exportedEpisodes = episodes
         .filter { it.exportedVideoPath.isNotBlank() }
@@ -121,25 +121,25 @@ internal fun AssembleLongFilmAndCacheCard(
             )
         }
         if (exportedEpisodes.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ChipButton(
-                    label = "全选",
-                    selected = allExportedSelected,
-                    enabled = !isMergingLongFilm && !isBuildingChapterTimestamps
-                ) {
-                    selectedMergeIdSet = if (allExportedSelected) {
-                        emptySet()
-                    } else {
-                        exportedEpisodeIds.toSet()
+                item(key = "select_all_merge") {
+                    ChipButton(
+                        label = "全选",
+                        selected = allExportedSelected,
+                        enabled = !isMergingLongFilm && !isBuildingChapterTimestamps
+                    ) {
+                        selectedMergeIdSet = if (allExportedSelected) {
+                            emptySet()
+                        } else {
+                            exportedEpisodeIds.toSet()
+                        }
                     }
                 }
-                exportedEpisodes.forEach { ep ->
+                items(exportedEpisodes, key = { it.id }) { ep ->
                     val isChecked = ep.id in selectedMergeIdSet
                     ChipButton(
                         label = if (isChecked) "✓ 第${ep.episodeNumber}章" else "第${ep.episodeNumber}章",
@@ -155,14 +155,36 @@ internal fun AssembleLongFilmAndCacheCard(
                 }
             }
         }
+        val recommendBackgroundMerge = selectedMergeIds.size >= 5
+        if (recommendBackgroundMerge && onEnqueueBackgroundMergeLongFilm != null) {
+            Text(
+                text = "已选 ${selectedMergeIds.size} 章，推荐使用「后台队列合片长视频」防止长时合成中断",
+                color = HuangguoColors.WarningInk,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (onEnqueueBackgroundMergeLongFilm != null) {
+                ChipButton(
+                    label = if (recommendBackgroundMerge) {
+                        "后台队列合片（推荐，${selectedMergeIds.size}章）"
+                    } else {
+                        "后台队列合片长视频"
+                    },
+                    selected = recommendBackgroundMerge && !isMergingLongFilm,
+                    enabled = selectedMergeIds.isNotEmpty() && !isMergingLongFilm && !isMerging
+                ) {
+                    onEnqueueBackgroundMergeLongFilm()
+                }
+            }
             ChipButton(
                 label = if (isMergingLongFilm) "多章合片导出中..." else "多章合片导出长视频",
-                selected = selectedMergeIds.isNotEmpty() && !isMergingLongFilm,
+                selected = !recommendBackgroundMerge && selectedMergeIds.isNotEmpty() && !isMergingLongFilm,
                 enabled = selectedMergeIds.isNotEmpty() && !isMergingLongFilm && !isMerging
             ) {
                 onMergeChaptersToLongFilm(selectedMergeIds)

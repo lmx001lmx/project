@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.AutoEpisodeDirector
@@ -74,17 +75,80 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
         characters = chars,
         scene = scene
     )
+    val episodeNumber = dao.getEpisode(shot.episodeId)?.episodeNumber ?: 1
+    val resolvedVariantsByCharId = withContext(Dispatchers.IO) {
+        val variantStore = CharacterVariantStore(sidecarRootDir)
+        shot.characterIds.mapNotNull { charId ->
+            variantStore.resolveForShot(
+                projectId = project.id,
+                characterId = charId,
+                episodeNumber = episodeNumber,
+                shotId = shot.id
+            )?.let { charId to it }
+        }.toMap()
+    }
+    val effectiveChars = chars.map { ch ->
+        val variant = resolvedVariantsByCharId[ch.id] ?: return@map ch
+        val mergedAppearance = listOf(ch.appearancePrompt, variant.appearanceDelta)
+            .filter { it.isNotBlank() }
+            .joinToString("，")
+        val mergedWardrobe = variant.wardrobeOverride.ifBlank { ch.outfitStyle }
+        ch.copy(
+            appearancePrompt = mergedAppearance,
+            outfitStyle = mergedWardrobe
+        )
+    }
     val prompt = PromptCompiler.compileKeyframePrompt(
         project = effectiveProject,
         shot = shot,
-        characters = chars,
+        characters = effectiveChars,
         scene = scene,
         turnaroundCharacterIds = turnaroundCharacterIds,
         continuityDirectives = continuityDirectives
     )
+    val hostCfg = configStore.getImageHostConfig()
+    val uploader = imageHostUploader
+    val hostReady = isImageHostReady(hostCfg) && uploader != null
     val refUrls = buildList {
-        chars.filter { it.id in shot.characterIds && it.referenceImageUrl.isNotBlank() }
-            .forEach { add(it.referenceImageUrl) }
+        for (ch in chars.filter { it.id in shot.characterIds }) {
+            val variant = resolvedVariantsByCharId[ch.id]
+            val variantRemoteUrl = variant?.preferredImageUrl?.trim().orEmpty()
+            val variantLocalFile = variant?.preferredImagePath?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::File)
+                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            val resolvedRef = when {
+                variantRemoteUrl.isNotBlank() -> variantRemoteUrl
+                variantLocalFile != null -> {
+                    if (hostReady && uploader != null) {
+                        runSuspendCatching { uploader.uploadImage(hostCfg, variantLocalFile) }
+                            .getOrDefault("")
+                            .ifBlank { variantLocalFile.absolutePath }
+                    } else {
+                        variantLocalFile.absolutePath
+                    }
+                }
+                ch.referenceImageUrl.isNotBlank() -> ch.referenceImageUrl
+                else -> {
+                    val turnaroundFile = withContext(Dispatchers.IO) {
+                        getCharacterTurnaroundFile(ch.id)
+                            ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                    }
+                    when {
+                        turnaroundFile == null -> ""
+                        hostReady && uploader != null -> {
+                            runSuspendCatching { uploader.uploadImage(hostCfg, turnaroundFile) }
+                                .getOrDefault("")
+                                .ifBlank { turnaroundFile.absolutePath }
+                        }
+                        else -> turnaroundFile.absolutePath
+                    }
+                }
+            }
+            if (resolvedRef.isNotBlank()) {
+                add(resolvedRef)
+            }
+        }
         scene?.referenceImageUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
         styleControls.moodboardUrl.trim().takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
@@ -152,13 +216,40 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
 internal suspend fun DramaRepository.extractPreviousTailFrameToShotImpl(shotId: String): Result<StoryboardShot> = runSuspendCatching {
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
     val episodeShots = dao.getEpisodeShots(shot.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-    val (prevShot, prevVideoFile) = withContext(Dispatchers.IO) {
+    val inEpisodePrev = withContext(Dispatchers.IO) {
         episodeShots
             .filter { it.shotIndex < shot.shotIndex }
             .mapNotNull { candidate ->
                 resolveShotVideoFile(candidate)?.let { candidate to it }
             }
             .lastOrNull()
+    }
+    val (prevShot, prevVideoFile) = inEpisodePrev ?: run {
+        val currentEpisode = dao.getEpisode(shot.episodeId)?.toDomain()
+        val prevEpisodes = if (currentEpisode != null) {
+            dao.getProjectEpisodes(shot.projectId)
+                .map { it.toDomain() }
+                .filter { it.episodeNumber < currentEpisode.episodeNumber }
+                .sortedByDescending { it.episodeNumber }
+        } else {
+            emptyList()
+        }
+        var crossChapterMatch: Pair<StoryboardShot, File>? = null
+        for (prevEp in prevEpisodes) {
+            val prevEpShots = dao.getEpisodeShots(prevEp.id)
+                .map { it.toDomain() }
+                .sortedBy { it.shotIndex }
+            val matched = withContext(Dispatchers.IO) {
+                prevEpShots.mapNotNull { candidate ->
+                    resolveShotVideoFile(candidate)?.let { candidate to it }
+                }.lastOrNull()
+            }
+            if (matched != null) {
+                crossChapterMatch = matched
+                break
+            }
+        }
+        crossChapterMatch
     } ?: error("前序分镜尚未生成可用视频，无法抽取尾帧")
 
     val extracted = withContext(Dispatchers.IO) {
@@ -211,6 +302,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
         val text: String,
         val voiceId: String,
         val outputBaseName: String,
+        val emotion: String = "neutral",
         val referenceAudioPath: String = "",
         val referenceAudioUrl: String = ""
     )
@@ -226,7 +318,8 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
                     config = ttsCfg,
                     text = spokenNarration,
                     voiceId = narratorVoiceId,
-                    outputBaseName = "tts_${shot.id}_narration_$timestamp"
+                    outputBaseName = "tts_${shot.id}_narration_$timestamp",
+                    emotion = "neutral"
                 )
             )
         }
@@ -245,6 +338,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
                     text = turn.text,
                     voiceId = voiceId,
                     outputBaseName = baseName,
+                    emotion = shot.emotionMood,
                     referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
                     referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
                 )
@@ -271,7 +365,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
             text = seg.text,
             voiceId = seg.voiceId,
             outputBaseName = seg.outputBaseName,
-            emotion = shot.emotionMood,
+            emotion = seg.emotion,
             referenceAudioPath = seg.referenceAudioPath,
             referenceAudioUrl = seg.referenceAudioUrl
         )
@@ -316,7 +410,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
                     text = seg.text,
                     voiceId = seg.voiceId,
                     outputBaseName = seg.outputBaseName,
-                    emotion = shot.emotionMood,
+                    emotion = seg.emotion,
                     referenceAudioPath = seg.referenceAudioPath,
                     referenceAudioUrl = seg.referenceAudioUrl
                 )
@@ -432,6 +526,7 @@ internal suspend fun DramaRepository.applyLipSyncToShotImpl(shotId: String, audi
     val svc = lipSyncService ?: error("对口型服务未初始化")
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
     require(shot.dialogue.isNotBlank() || shot.narration.isBlank()) { "当前分镜为纯旁白镜头，无需进行人物对口型" }
+    require(shot.narration.isBlank()) { "当前分镜包含旁白与对白混轨，为避免旁白期间人物错误张口，已跳过对口型" }
     require(shot.remoteVideoUrl.isNotBlank()) { "请先使用云端视频模型生成带公网地址的视频" }
     var resolvedAudioUrl = audioPublicUrl.trim()
     if (resolvedAudioUrl.isBlank() && shot.localAudioPath.isNotBlank()) {
@@ -878,6 +973,12 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     }
     require(readyPairs.isNotEmpty()) { "当前剧集尚未生成任何可用分镜视频" }
 
+    val speakerColorByName = charactersById.values
+        .mapNotNull { ch ->
+            val cleanName = ch.name.trim()
+            if (cleanName.isNotEmpty() && ch.accentColor != 0L) cleanName to ch.accentColor else null
+        }
+        .toMap()
     val segments = withContext(Dispatchers.IO) {
         readyPairs.map { (shot, videoFile) ->
             val audioFile = shot.localAudioPath.takeIf { it.isNotBlank() }
@@ -900,7 +1001,8 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
                 speakerName = leadChar?.name.orEmpty(),
                 speakerColorHex = leadChar?.accentColor ?: 0L,
                 narration = shot.narration,
-                audioDurationMs = shot.audioDurationMs
+                audioDurationMs = shot.audioDurationMs,
+                speakerColorByName = speakerColorByName
             )
         }
     }
@@ -910,22 +1012,21 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
             resolveExistingLocalFile(glossary.outroVideoPath)
     }
     val resolvedSubtitleStyle = SubtitleStylePreset.fromId(episode.subtitleStyleId)
-    val resolvedHookBanner = episode.hookEnding.trim()
-    val resolvedColdOpenTitle = when {
-        includeChapterTitleCard -> {
-            val epTitle = episode.title.trim().ifBlank { "第${episode.episodeNumber}章" }
-            val projTitle = project?.title?.trim().orEmpty()
-            if (projTitle.isNotBlank() && !epTitle.contains(projTitle)) {
-                "$projTitle · $epTitle"
-            } else {
-                epTitle
-            }
-        }
-        episode.episodeNumber == 1 -> project?.title?.trim().orEmpty()
-        else -> ""
-    }
     val resolvedAspectRatio = project?.aspectRatio?.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
         ?: VideoAspectRatio.LANDSCAPE_16_9.ratio
+    val resolvedRespectVerticalSafeArea = resolvedAspectRatio == VideoAspectRatio.PORTRAIT_9_16.ratio
+    val resolvedHookBanner = if (includeCliffhangerEndCard) episode.hookEnding.trim() else ""
+    val resolvedColdOpenTitle = if (includeChapterTitleCard) {
+        val epTitle = episode.title.trim().ifBlank { "第${episode.episodeNumber}章" }
+        val projTitle = project?.title?.trim().orEmpty()
+        if (projTitle.isNotBlank() && !epTitle.contains(projTitle)) {
+            "$projTitle · $epTitle"
+        } else {
+            epTitle
+        }
+    } else {
+        ""
+    }
     val resolvedWatermark = watermarkText.trim()
     val watermarkSignature = EpisodeMediaComposer.buildWatermarkSignature(
         watermarkText = resolvedWatermark
@@ -945,7 +1046,7 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
                 normalizeResolution = true,
                 hookBannerText = resolvedHookBanner,
                 subtitleStyle = resolvedSubtitleStyle,
-                respectVerticalSafeArea = true,
+                respectVerticalSafeArea = resolvedRespectVerticalSafeArea,
                 coldOpenTitleText = resolvedColdOpenTitle,
                 includeCliffhangerEndCard = includeCliffhangerEndCard,
                 filmColorGrade = filmColorGrade,
@@ -1007,7 +1108,7 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
                 normalizeResolution = true,
                 hookBannerText = resolvedHookBanner,
                 subtitleStyle = resolvedSubtitleStyle,
-                respectVerticalSafeArea = true,
+                respectVerticalSafeArea = resolvedRespectVerticalSafeArea,
                 coldOpenTitleText = resolvedColdOpenTitle,
                 includeCliffhangerEndCard = includeCliffhangerEndCard,
                 filmColorGrade = filmColorGrade,

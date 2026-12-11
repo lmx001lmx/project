@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.SubtitleStylePreset
 import org.junit.Assert.assertEquals
@@ -287,5 +288,92 @@ class DynamicSubtitleAndSrtTest {
         val s = parts[2].toLong()
         val ms = parts[3].toLong()
         return h * 3_600_000L + m * 60_000L + s * 1_000L + ms
+    }
+
+    @Test
+    fun buildSegmentSubtitleCuesAttributesEachSpeakerInMultiSpeakerDialogue() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val composer = EpisodeMediaComposer(context)
+        val cues = composer.buildSegmentSubtitleCues(
+            narration = "",
+            dialogue = "林默：你终于来了。\n苏清颜：我等了你三年。",
+            durationMs = 6000L,
+            defaultSpeakerName = "林默",
+            defaultSpeakerColorHex = 0xFF38BDF8L,
+            speakerColorByName = mapOf("林默" to 0xFF38BDF8L, "苏清颜" to 0xFFE11D48L)
+        )
+
+        assertEquals(2, cues.size)
+        assertEquals("林默", cues[0].speakerName)
+        assertEquals(0xFF38BDF8L, cues[0].speakerColorHex)
+        assertEquals("你终于来了。", cues[0].text)
+        assertEquals("苏清颜", cues[1].speakerName)
+        assertEquals(0xFFE11D48L, cues[1].speakerColorHex)
+        assertEquals("我等了你三年。", cues[1].text)
+        assertTrue(cues[0].endMs <= cues[1].startMs)
+    }
+
+    @Test
+    fun effectiveShotDurationAndExtendedClipPlanPreventVoiceoverTruncation() {
+        val extendedMs = EpisodeAudioMixPipeline.computeEffectiveShotDurationMs(
+            videoDurationMs = 5000L,
+            audioDurationMs = 8400L
+        )
+        assertEquals(8650L, extendedMs)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val composer = EpisodeMediaComposer(context)
+        val plan = composer.buildExtendedVideoClipPlan(
+            trimStartMs = 0L,
+            trimEndMs = 5000L,
+            targetDurationMs = extendedMs
+        )
+        assertEquals(2, plan.size)
+        assertEquals(0L to 5000L, plan[0])
+        assertEquals(0L to 3650L, plan[1])
+        assertEquals(extendedMs, plan.sumOf { (s, e) -> e - s })
+    }
+
+    @Test
+    fun mergeChapterSrtFilesAccountsForIntroOutroAndExtendedAudioDuration() {
+        val ep1 = Episode(id = "ep1", projectId = "p1", episodeNumber = 1, title = "第一章")
+        val ep2 = Episode(id = "ep2", projectId = "p1", episodeNumber = 2, title = "第二章")
+        val shot1 = StoryboardShot(
+            id = "s1",
+            episodeId = "ep1",
+            projectId = "p1",
+            shotIndex = 1,
+            visualPrompt = "v1",
+            dialogue = "第一句对白。",
+            durationSeconds = 5,
+            audioDurationMs = 7000L
+        )
+        val shot2 = StoryboardShot(
+            id = "s2",
+            episodeId = "ep2",
+            projectId = "p1",
+            shotIndex = 1,
+            visualPrompt = "v2",
+            dialogue = "第二章对白。",
+            durationSeconds = 4
+        )
+        val outSrt = File(tempFolder.root, "merged_intro_outro.srt")
+        SrtSubtitleExporter.mergeChapterSrtFiles(
+            chapterItems = listOf(
+                Triple(ep1, listOf(shot1), 0L),
+                Triple(ep2, listOf(shot2), 0L)
+            ),
+            outputFile = outSrt,
+            introDurationMs = 2000L,
+            outroDurationMs = 1000L
+        )
+        val entries = SrtSubtitleExporter.parseSrtEntries(outSrt.readText(Charsets.UTF_8))
+        assertEquals(2, entries.size)
+        // Chapter 1: intro 2000ms + extended shot1 (7000 + 250 = 7250ms) + outro 1000ms = 10250ms
+        assertEquals(2000L, entries[0].startMs)
+        assertEquals(9250L, entries[0].endMs)
+        // Chapter 2 starts at 10250ms + 2000ms intro = 12250ms
+        assertEquals(12250L, entries[1].startMs)
+        assertEquals(16250L, entries[1].endMs)
     }
 }
