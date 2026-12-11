@@ -1206,7 +1206,8 @@ fun ProExportAndPublishPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!status.isBusy && existingOutputFile != null) {
+                val readyOutputFile = existingOutputFile
+                if (!status.isBusy && readyOutputFile != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1216,8 +1217,8 @@ fun ProExportAndPublishPanel(
                             onClick = {
                                 ExportDeliveryHelper.shareFile(
                                     context = context,
-                                    file = existingOutputFile,
-                                    chooserTitle = "分享 ${existingOutputFile.name}"
+                                    file = readyOutputFile,
+                                    chooserTitle = "分享 ${readyOutputFile.name}"
                                 ).onFailure { err ->
                                     deliveryFeedback = "系统分享失败：${err.message ?: "未知错误"}"
                                 }
@@ -1236,10 +1237,10 @@ fun ProExportAndPublishPanel(
                             onClick = {
                                 scope.launch {
                                     val savedResult = withContext(Dispatchers.IO) {
-                                        ExportDeliveryHelper.saveFileToPublicDownloads(context, existingOutputFile)
+                                        ExportDeliveryHelper.saveFileToPublicDownloads(context, readyOutputFile)
                                     }
                                     deliveryFeedback = savedResult.fold(
-                                        onSuccess = { "已保存到下载目录：${existingOutputFile.name}" },
+                                        onSuccess = { "已保存到下载目录：${readyOutputFile.name}" },
                                         onFailure = { err -> "保存到下载失败：${err.message ?: "未知错误"}" }
                                     )
                                 }
