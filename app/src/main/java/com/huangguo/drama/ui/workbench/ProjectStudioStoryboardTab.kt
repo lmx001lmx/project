@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1393,6 +1394,7 @@ private fun StoryboardPipelineTab(
     var extractFrameMsDraft by remember(selectedEpisodeId) { mutableStateOf("1500") }
     var playingAudioShotId by remember { mutableStateOf<String?>(null) }
     var shotAudioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var audioPlaybackGeneration by remember { mutableLongStateOf(0L) }
     var pendingVideoShotId by remember { mutableStateOf<String?>(null) }
     var isCopyingShotVideo by remember { mutableStateOf(false) }
     var abCompareShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
@@ -1402,51 +1404,106 @@ private fun StoryboardPipelineTab(
     val clipboardManager = LocalClipboardManager.current
 
     fun stopShotAudioPlayback() {
-        runCatching {
-            shotAudioPlayer?.stop()
-            shotAudioPlayer?.release()
-        }
+        val existing = shotAudioPlayer
         shotAudioPlayer = null
         playingAudioShotId = null
+        if (existing != null) {
+            runCatching { existing.setOnPreparedListener(null) }
+            runCatching { existing.setOnCompletionListener(null) }
+            runCatching { existing.setOnErrorListener(null) }
+            runCatching {
+                if (existing.isPlaying) {
+                    existing.stop()
+                }
+            }
+            runCatching { existing.reset() }
+            runCatching { existing.release() }
+        }
     }
 
     fun toggleShotAudioPlayback(shot: StoryboardShot) {
         if (playingAudioShotId == shot.id) {
+            audioPlaybackGeneration++
             stopShotAudioPlayback()
             return
         }
+        val requestGen = ++audioPlaybackGeneration
         stopShotAudioPlayback()
-        val audioFile = File(shot.localAudioPath)
-        if (!audioFile.exists()) {
-            onStatusMessage("配音文件不存在：${audioFile.name}")
-            return
-        }
-        runCatching {
-            val player = MediaPlayer().apply {
-                setDataSource(audioFile.absolutePath)
-                setOnCompletionListener { mp ->
-                    runCatching { mp.release() }
-                    if (shotAudioPlayer === mp) {
-                        shotAudioPlayer = null
-                        playingAudioShotId = null
+        val audioPath = shot.localAudioPath
+        scope.launch {
+            val audioFile = withContext(Dispatchers.IO) {
+                audioPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+            }
+            if (audioPlaybackGeneration != requestGen) return@launch
+            if (audioFile == null) {
+                val displayName = audioPath.substringAfterLast('/').ifBlank { "未知文件" }
+                onStatusMessage("配音文件不存在：$displayName")
+                return@launch
+            }
+            var createdPlayer: MediaPlayer? = null
+            try {
+                val player = MediaPlayer()
+                createdPlayer = player
+                shotAudioPlayer = player
+                playingAudioShotId = shot.id
+                player.setDataSource(audioFile.absolutePath)
+                player.setOnPreparedListener { mp ->
+                    if (shotAudioPlayer !== mp || audioPlaybackGeneration != requestGen) {
+                        runCatching { mp.release() }
+                        return@setOnPreparedListener
+                    }
+                    runCatching { mp.start() }.onFailure { err ->
+                        runCatching { mp.release() }
+                        if (shotAudioPlayer === mp) {
+                            shotAudioPlayer = null
+                            playingAudioShotId = null
+                        }
+                        onStatusMessage("播放配音失败：${err.message ?: "未知错误"}")
                     }
                 }
-                prepare()
-                start()
+                player.setOnCompletionListener { mp ->
+                    if (shotAudioPlayer !== mp || audioPlaybackGeneration != requestGen) {
+                        runCatching { mp.release() }
+                        return@setOnCompletionListener
+                    }
+                    runCatching { mp.release() }
+                    shotAudioPlayer = null
+                    playingAudioShotId = null
+                }
+                player.setOnErrorListener { mp, what, extra ->
+                    if (shotAudioPlayer !== mp || audioPlaybackGeneration != requestGen) {
+                        runCatching { mp.release() }
+                        return@setOnErrorListener true
+                    }
+                    runCatching { mp.release() }
+                    shotAudioPlayer = null
+                    playingAudioShotId = null
+                    onStatusMessage("播放配音失败（错误码：$what/$extra）")
+                    true
+                }
+                player.prepareAsync()
+            } catch (e: CancellationException) {
+                runCatching { createdPlayer?.release() }
+                if (shotAudioPlayer === createdPlayer) {
+                    shotAudioPlayer = null
+                    playingAudioShotId = null
+                }
+                throw e
+            } catch (err: Exception) {
+                runCatching { createdPlayer?.release() }
+                if (shotAudioPlayer === createdPlayer) {
+                    shotAudioPlayer = null
+                    playingAudioShotId = null
+                }
+                onStatusMessage("播放配音失败：${err.message ?: "未知错误"}")
             }
-            shotAudioPlayer = player
-            playingAudioShotId = shot.id
-        }.onFailure { err ->
-            stopShotAudioPlayback()
-            onStatusMessage("播放配音失败：${err.message ?: "未知错误"}")
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(selectedEpisodeId) {
         onDispose {
-            runCatching { shotAudioPlayer?.release() }
-            shotAudioPlayer = null
-            playingAudioShotId = null
+            audioPlaybackGeneration++
+            stopShotAudioPlayback()
         }
     }
 

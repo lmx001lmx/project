@@ -62,6 +62,12 @@ internal data class UnifiedMergeSpec(
         get() = hasHeterogeneousResolution || hasHeterogeneousFps
 }
 
+internal data class AudioTrackMergePolicy(
+    val removeAudioOnItems: Boolean,
+    val forceAudioTrack: Boolean,
+    val transmuxAudio: Boolean
+)
+
 class EpisodeVideoAssembler(private val context: Context) {
 
     @OptIn(UnstableApi::class)
@@ -142,9 +148,10 @@ class EpisodeVideoAssembler(private val context: Context) {
                 )
             }
         }
+        val audioPolicy = resolveAudioTrackMergePolicy(unifiedSpec)
         val editedItems = validFiles.map { file ->
             val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file)))
-            if (!unifiedSpec.anyHasAudio) {
+            if (audioPolicy.removeAudioOnItems) {
                 builder.setRemoveAudio(true)
             }
             if (mergeVideoEffects.isNotEmpty()) {
@@ -154,7 +161,10 @@ class EpisodeVideoAssembler(private val context: Context) {
         }
         val sequence = EditedMediaItemSequence.Builder(editedItems).build()
         val compositionBuilder = Composition.Builder(sequence)
-        if (unifiedSpec.anyHasAudio && unifiedSpec.hasHeterogeneousAudio) {
+        if (audioPolicy.forceAudioTrack) {
+            compositionBuilder.experimentalSetForceAudioTrack(true)
+        }
+        if (!audioPolicy.transmuxAudio) {
             // 存在有声/无声或采样率/声道异构片段时统一音频轨配置
             compositionBuilder.setTransmuxAudio(false)
         }
@@ -190,27 +200,7 @@ class EpisodeVideoAssembler(private val context: Context) {
                         if (!settled.compareAndSet(false, true)) return
                         handler.removeCallbacks(progressPoller)
                         runCatching { transformer.removeListener(listener) }
-                        try {
-                            check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
-                                "视频拼接输出文件缺失或为空: ${workingOutputFile.absolutePath}"
-                            }
-                            if (outputFile.exists()) {
-                                outputFile.delete()
-                            }
-                            if (!workingOutputFile.renameTo(outputFile)) {
-                                workingOutputFile.copyTo(outputFile, overwrite = true)
-                                cleanupWorkingOutput()
-                            }
-                            onProgress(100)
-                            if (cont.isActive) cont.resume(outputFile)
-                        } catch (e: CancellationException) {
-                            cleanupWorkingOutput()
-                            if (cont.isActive) cont.cancel(e)
-                            throw e
-                        } catch (e: Exception) {
-                            cleanupWorkingOutput()
-                            if (cont.isActive) cont.resumeWithException(e)
-                        }
+                        if (cont.isActive) cont.resume(workingOutputFile)
                     }
 
                     override fun onError(
@@ -252,6 +242,7 @@ class EpisodeVideoAssembler(private val context: Context) {
                     }
                 }
 
+                if (!cont.isActive || settled.get()) return@suspendCancellableCoroutine
                 try {
                     transformer.start(composition, workingOutputFile.absolutePath)
                     handler.postDelayed(progressPoller, 200L)
@@ -266,7 +257,16 @@ class EpisodeVideoAssembler(private val context: Context) {
             }
         }
 
-        mergedFile ?: throw IllegalStateException("视频拼接超时（超过 ${timeoutMs / 1000L} 秒）")
+        val completedWorkingFile = mergedFile
+            ?: throw IllegalStateException("视频拼接超时（超过 ${timeoutMs / 1000L} 秒）")
+        val finalFile = withContext(Dispatchers.IO) {
+            finalizeMergedOutputFile(
+                workingOutputFile = completedWorkingFile,
+                outputFile = outputFile
+            )
+        }
+        onProgress(100)
+        finalFile
     }
 
     suspend fun saveToPublicMovies(sourceFile: File, displayName: String): String = withContext(Dispatchers.IO) {
@@ -355,66 +355,8 @@ class EpisodeVideoAssembler(private val context: Context) {
      * - 帧率异构：取全部有效帧率的最小值（保证 FrameDropEffect 仅做平滑降帧不插帧），并标记统一帧率；
      * - 音轨异构：存在部分有声部分无声，或采样率/声道数不一致时标记异构音轨，交由合片序列统一音轨。
      */
-    internal fun unifyVideoSpecs(specs: List<VideoFileSpec>): UnifiedMergeSpec {
-        if (specs.isEmpty()) {
-            return UnifiedMergeSpec(
-                targetWidth = DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
-                targetHeight = DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
-                targetFps = DeviceCodecDiagnostics.FALLBACK_SAFE_FPS,
-                hasHeterogeneousResolution = false,
-                hasHeterogeneousFps = false,
-                hasHeterogeneousAudio = false,
-                anyHasAudio = false,
-                allHaveAudio = false,
-                probedSpecs = emptyList()
-            )
-        }
-
-        val normalizedSpecs = specs.map { spec ->
-            spec.copy(
-                width = spec.width.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
-                height = spec.height.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
-                fps = spec.fps.takeIf { it > 0 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS
-            )
-        }
-
-        val resolutionGroups = linkedMapOf<Pair<Int, Int>, Int>()
-        normalizedSpecs.forEach { spec ->
-            val key = spec.width to spec.height
-            resolutionGroups[key] = (resolutionGroups[key] ?: 0) + 1
-        }
-        val hasHeterogeneousResolution = resolutionGroups.size > 1
-        val chosenResolution = resolutionGroups.entries
-            .maxWithOrNull(
-                compareBy<Map.Entry<Pair<Int, Int>, Int>> { it.value }
-                    .thenBy { it.key.first.toLong() * it.key.second.toLong() }
-            )?.key
-            ?: (DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH to DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT)
-
-        val distinctFps = normalizedSpecs.map { it.fps }.distinct()
-        val hasHeterogeneousFps = distinctFps.size > 1
-        val chosenFps = distinctFps.minOrNull()?.coerceAtLeast(1) ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS
-
-        val anyHasAudio = normalizedSpecs.any { it.hasAudio }
-        val allHaveAudio = normalizedSpecs.all { it.hasAudio }
-        val audioProfiles = normalizedSpecs
-            .filter { it.hasAudio && (it.audioSampleRate > 0 || it.audioChannelCount > 0) }
-            .map { it.audioSampleRate to it.audioChannelCount }
-            .distinct()
-        val hasHeterogeneousAudio = (anyHasAudio && !allHaveAudio) || audioProfiles.size > 1
-
-        return UnifiedMergeSpec(
-            targetWidth = chosenResolution.first,
-            targetHeight = chosenResolution.second,
-            targetFps = chosenFps,
-            hasHeterogeneousResolution = hasHeterogeneousResolution,
-            hasHeterogeneousFps = hasHeterogeneousFps,
-            hasHeterogeneousAudio = hasHeterogeneousAudio,
-            anyHasAudio = anyHasAudio,
-            allHaveAudio = allHaveAudio,
-            probedSpecs = normalizedSpecs
-        )
-    }
+    internal fun unifyVideoSpecs(specs: List<VideoFileSpec>): UnifiedMergeSpec =
+        Companion.unifyVideoSpecs(specs)
 
     private fun probeSingleVideoSpec(file: File): VideoFileSpec {
         var displayWidth = 0
@@ -501,19 +443,124 @@ class EpisodeVideoAssembler(private val context: Context) {
         )
     }
 
-    internal fun sanitizeDisplayName(rawName: String): String {
-        val strippedExt = rawName.trim().removeSuffix(".mp4").removeSuffix(".MP4")
-        val cleaned = strippedExt
-            .replace("..", "_")
-            .replace(Regex("[\\x00-\\x1F\\\\/:*?\"<>|\\s]+"), "_")
-            .trim('.', '_')
-            .take(120)
-            .trim('.', '_')
-        return cleaned.ifBlank { "Huangguo_${System.currentTimeMillis()}" }
-    }
+    internal fun sanitizeDisplayName(rawName: String): String =
+        Companion.sanitizeDisplayName(rawName)
 
     companion object {
         private const val MIN_MERGE_TIMEOUT_MS = 180_000L
         private const val MAX_MERGE_TIMEOUT_MS = 900_000L
+
+        internal fun resolveAudioTrackMergePolicy(spec: UnifiedMergeSpec): AudioTrackMergePolicy {
+            val forceAudioTrack = spec.anyHasAudio && !spec.allHaveAudio
+            return AudioTrackMergePolicy(
+                removeAudioOnItems = !spec.anyHasAudio,
+                forceAudioTrack = forceAudioTrack,
+                transmuxAudio = !forceAudioTrack && !(spec.anyHasAudio && spec.hasHeterogeneousAudio)
+            )
+        }
+
+        internal fun unifyVideoSpecs(specs: List<VideoFileSpec>): UnifiedMergeSpec {
+            if (specs.isEmpty()) {
+                return UnifiedMergeSpec(
+                    targetWidth = DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
+                    targetHeight = DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
+                    targetFps = DeviceCodecDiagnostics.FALLBACK_SAFE_FPS,
+                    hasHeterogeneousResolution = false,
+                    hasHeterogeneousFps = false,
+                    hasHeterogeneousAudio = false,
+                    anyHasAudio = false,
+                    allHaveAudio = false,
+                    probedSpecs = emptyList()
+                )
+            }
+
+            val normalizedSpecs = specs.map { spec ->
+                spec.copy(
+                    width = spec.width.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH,
+                    height = spec.height.takeIf { it >= 16 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT,
+                    fps = spec.fps.takeIf { it > 0 } ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS
+                )
+            }
+
+            val resolutionGroups = linkedMapOf<Pair<Int, Int>, Int>()
+            normalizedSpecs.forEach { spec ->
+                val key = spec.width to spec.height
+                resolutionGroups[key] = (resolutionGroups[key] ?: 0) + 1
+            }
+            val hasHeterogeneousResolution = resolutionGroups.size > 1
+            val chosenResolution = resolutionGroups.entries
+                .maxWithOrNull(
+                    compareBy<Map.Entry<Pair<Int, Int>, Int>> { it.value }
+                        .thenBy { it.key.first.toLong() * it.key.second.toLong() }
+                )?.key
+                ?: (DeviceCodecDiagnostics.FALLBACK_SAFE_WIDTH to DeviceCodecDiagnostics.FALLBACK_SAFE_HEIGHT)
+
+            val distinctFps = normalizedSpecs.map { it.fps }.distinct()
+            val hasHeterogeneousFps = distinctFps.size > 1
+            val chosenFps = distinctFps.minOrNull()?.coerceAtLeast(1) ?: DeviceCodecDiagnostics.FALLBACK_SAFE_FPS
+
+            val anyHasAudio = normalizedSpecs.any { it.hasAudio }
+            val allHaveAudio = normalizedSpecs.all { it.hasAudio }
+            val audioProfiles = normalizedSpecs
+                .filter { it.hasAudio && (it.audioSampleRate > 0 || it.audioChannelCount > 0) }
+                .map { it.audioSampleRate to it.audioChannelCount }
+                .distinct()
+            val hasHeterogeneousAudio = (anyHasAudio && !allHaveAudio) || audioProfiles.size > 1
+
+            return UnifiedMergeSpec(
+                targetWidth = chosenResolution.first,
+                targetHeight = chosenResolution.second,
+                targetFps = chosenFps,
+                hasHeterogeneousResolution = hasHeterogeneousResolution,
+                hasHeterogeneousFps = hasHeterogeneousFps,
+                hasHeterogeneousAudio = hasHeterogeneousAudio,
+                anyHasAudio = anyHasAudio,
+                allHaveAudio = allHaveAudio,
+                probedSpecs = normalizedSpecs
+            )
+        }
+
+        internal fun finalizeMergedOutputFile(
+            workingOutputFile: File,
+            outputFile: File,
+            renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+        ): File {
+            try {
+                check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
+                    "视频拼接输出文件缺失或为空: ${workingOutputFile.absolutePath}"
+                }
+                val sameFile = runCatching {
+                    workingOutputFile.canonicalFile == outputFile.canonicalFile
+                }.getOrDefault(false)
+                if (!sameFile) {
+                    outputFile.parentFile?.mkdirs()
+                    if (outputFile.exists()) {
+                        outputFile.delete()
+                    }
+                    if (!renameAction(workingOutputFile, outputFile)) {
+                        workingOutputFile.copyTo(outputFile, overwrite = true)
+                        runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                    }
+                }
+                return outputFile
+            } catch (e: CancellationException) {
+                runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                throw e
+            } catch (t: Throwable) {
+                runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                throw t
+            }
+        }
+
+        internal fun sanitizeDisplayName(rawName: String): String {
+            val strippedExt = rawName.trim().removeSuffix(".mp4").removeSuffix(".MP4")
+            val cleaned = strippedExt
+                .replace("..", "_")
+                .replace(Regex("[\\x00-\\x1F\\\\/:*?\"<>|\\s]+"), "_")
+                .trim('.', '_')
+                .take(120)
+                .trim('.', '_')
+            return cleaned.ifBlank { "Huangguo_${System.currentTimeMillis()}" }
+        }
     }
 }

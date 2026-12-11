@@ -81,6 +81,10 @@ data class ShotRewriteProposal(
 class SingleShotAiRewriter(
     private val support: HttpAdapterSupport = HttpAdapterSupport(defaultHttpClient())
 ) {
+    var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+
+    private fun estimateRewriteCostCny(payloadChars: Int): Double =
+        ((payloadChars.coerceAtLeast(0) / 1000.0) * 0.015).coerceAtLeast(0.02)
     fun buildRewritePrompt(
         context: ShotRewriteContext,
         preset: ShotRewritePreset,
@@ -96,7 +100,8 @@ class SingleShotAiRewriter(
         config: LlmModelConfig,
         context: ShotRewriteContext,
         preset: ShotRewritePreset,
-        customInstruction: String = ""
+        customInstruction: String = "",
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): Result<ShotRewriteProposal> {
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
             return Result.failure(
@@ -133,6 +138,10 @@ class SingleShotAiRewriter(
                 })
             }.toString()
 
+            (budgetGate ?: defaultBudgetGate)?.invoke(
+                estimateRewriteCostCny(body.length),
+                "单镜AI改写(${config.modelName.ifBlank { DEFAULT_MODEL_NAME }})"
+            )
             val resp = support.postJson(
                 url = endpoint,
                 bodyJson = body,
@@ -163,6 +172,8 @@ class SingleShotAiRewriter(
             parseRewriteResponse(rawContent = content, fallbackShot = context.currentShot)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            Result.failure(be)
         } catch (err: Exception) {
             val safeMsg = SecretRedactor.redact(err.message ?: err.javaClass.simpleName)
             Result.failure(

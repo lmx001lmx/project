@@ -57,7 +57,9 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 
@@ -440,7 +442,9 @@ fun WorkbenchProjectsScreen(
         if (uri == null || isImportingNovel) return@rememberLauncherForActivityResult
         scope.launch {
             isImportingNovel = true
-            val displayName = resolveDocumentDisplayName(context, uri)
+            val displayName = withContext(Dispatchers.IO) {
+                resolveDocumentDisplayName(context, uri)
+            }
             statusBanner = "正在解析小说文件${if (displayName.isNotBlank()) "「$displayName」" else ""}..."
             try {
                 statusBanner = executeNovelFileImport(

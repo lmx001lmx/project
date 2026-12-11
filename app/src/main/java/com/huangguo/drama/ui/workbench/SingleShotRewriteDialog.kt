@@ -68,7 +68,8 @@ fun SingleShotRewriteDialog(
     onApplyProposal: (ShotRewriteProposal) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    rewriter: SingleShotAiRewriter = remember { SingleShotAiRewriter() }
+    rewriter: SingleShotAiRewriter = remember { SingleShotAiRewriter() },
+    budgetGate: (suspend (Double, String) -> Unit)? = null
 ) {
     SingleShotRewriteDialog(
         context = context,
@@ -77,7 +78,8 @@ fun SingleShotRewriteDialog(
                 config = llmConfig,
                 context = context,
                 preset = preset,
-                customInstruction = customInstruction
+                customInstruction = customInstruction,
+                budgetGate = budgetGate
             )
         },
         onApplyProposal = onApplyProposal,

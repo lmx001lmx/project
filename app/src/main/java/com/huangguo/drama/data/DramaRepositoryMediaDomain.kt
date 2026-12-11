@@ -8,6 +8,7 @@ import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.media.ExportQualityPreset
 import java.text.SimpleDateFormat
@@ -1182,27 +1184,77 @@ internal suspend fun DramaRepository.calibrateShotDurationsToAudioImpl(episodeId
     updatedShots.size
 }
 
-internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(): List<ActualCostLedgerEntry> = withContext(Dispatchers.IO) {
-    try {
-        if (!costLedgerFile.exists() || !costLedgerFile.isFile) return@withContext emptyList()
-        ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
-    } catch (e: CancellationException) {
-        throw e
+private data class LedgerCacheKey(
+    val canonicalPath: String,
+    val lastModified: Long,
+    val length: Long,
+    val ledgerVersion: Long
+)
+
+private data class CachedLedgerSnapshot(
+    val key: LedgerCacheKey,
+    val entries: List<ActualCostLedgerEntry>
+)
+
+private val actualCostLedgerCache = ConcurrentHashMap<String, CachedLedgerSnapshot>()
+
+internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(): List<ActualCostLedgerEntry> =
+    BudgetLedgerCoordinator.withLedgerLock {
+        withContext(Dispatchers.IO) {
+            try {
+                val path = BudgetLedgerCoordinator.ledgerKey(costLedgerFile)
+                if (!costLedgerFile.exists() || !costLedgerFile.isFile) {
+                    actualCostLedgerCache.remove(path)
+                    return@withContext emptyList()
+                }
+                val key = LedgerCacheKey(
+                    canonicalPath = path,
+                    lastModified = costLedgerFile.lastModified(),
+                    length = costLedgerFile.length(),
+                    ledgerVersion = BudgetLedgerCoordinator.currentLedgerVersion(costLedgerFile)
+                )
+                actualCostLedgerCache[path]?.takeIf { it.key == key }?.let { cached ->
+                    return@withContext cached.entries
+                }
+                val parsed = ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
+                actualCostLedgerCache[path] = CachedLedgerSnapshot(key = key, entries = parsed)
+                parsed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
+
+internal suspend fun DramaRepository.buildLedgerShotContext(): Map<String, LedgerShotContext> {
+    val projects = try {
+        dao.observeProjects().first()
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (_: Exception) {
         emptyList()
     }
-}
-
-internal suspend fun DramaRepository.buildLedgerShotContext(): Map<String, LedgerShotContext> {
-    val projects = runCatching { dao.observeProjects().first() }.getOrElse { emptyList() }
     val context = HashMap<String, LedgerShotContext>()
     for (project in projects) {
         val projectLabel = project.title.ifBlank { "未命名项目" }
-        val episodes = runCatching { dao.getProjectEpisodes(project.id) }.getOrElse { emptyList() }
+        val episodes = try {
+            dao.getProjectEpisodes(project.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
         val episodeLabels = episodes.associate { ep ->
             ep.id to "第${ep.episodeNumber}集 ${ep.title}".trim()
         }
-        val shots = runCatching { dao.getProjectShots(project.id) }.getOrElse { emptyList() }
+        val shots = try {
+            dao.getProjectShots(project.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
         for (shot in shots) {
             context[shot.id] = LedgerShotContext(
                 episodeId = shot.episodeId,
@@ -1227,7 +1279,13 @@ internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: Stri
     if (cleanId.isEmpty()) return 0.0
     val entries = readActualCostLedgerEntries()
     if (entries.isEmpty()) return 0.0
-    val context = buildLedgerShotContext()
+    val needsShotContext = entries.any { entry ->
+        entry.projectId.isBlank() &&
+            entry.shotId.isNotBlank() &&
+            entry.amountCny.isFinite() &&
+            entry.amountCny > 0.0
+    }
+    val context = if (needsShotContext) buildLedgerShotContext() else emptyMap()
     return entries.sumOf { entry ->
         val belongs = entry.projectId.trim() == cleanId || context[entry.shotId]?.projectId == cleanId
         if (belongs && entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
@@ -1296,42 +1354,54 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
     } else {
         0.0
     }
-    val entries = readActualCostLedgerEntries()
-    val nowMs = System.currentTimeMillis()
-    val monthStartMs = Calendar.getInstance().apply {
-        timeInMillis = nowMs
-        set(Calendar.DAY_OF_MONTH, 1)
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
+    BudgetLedgerCoordinator.withLedgerLock {
+        val entries = readActualCostLedgerEntries()
+        val nowMs = System.currentTimeMillis()
+        val monthStartMs = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
 
-    if (hasMonthlyCap) {
-        val monthlySpent = entries.sumOf { entry ->
-            val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
-            if (entry.timestamp >= monthStartMs) amount else 0.0
+        if (hasMonthlyCap) {
+            val monthlySpent = entries.sumOf { entry ->
+                val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+                if (entry.timestamp >= monthStartMs) amount else 0.0
+            }
+            val inFlightMonthly = BudgetLedgerCoordinator.inFlightMonthlyCny(costLedgerFile)
+            val effectiveMonthlySpent = monthlySpent + inFlightMonthly
+            if (effectiveMonthlySpent + nextCost > governance.monthlyBudgetCapCny) {
+                throw BudgetExceededException(
+                    "已触发月度预算硬熔断（$stageLabel）：本月累计 ¥${String.format(Locale.US, "%.2f", effectiveMonthlySpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过月度上限 ¥${String.format(Locale.US, "%.2f", governance.monthlyBudgetCapCny)}"
+                )
+            }
         }
-        if (monthlySpent + nextCost > governance.monthlyBudgetCapCny) {
-            throw BudgetExceededException(
-                "已触发月度预算硬熔断（$stageLabel）：本月累计 ¥${String.format(Locale.US, "%.2f", monthlySpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过月度上限 ¥${String.format(Locale.US, "%.2f", governance.monthlyBudgetCapCny)}"
-            )
-        }
-    }
 
-    val cleanProjectId = projectId.trim()
-    if (hasProjectCap && cleanProjectId.isNotEmpty()) {
-        val context = buildLedgerShotContext()
-        val projectSpent = entries.sumOf { entry ->
-            val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
-            val belongs = entry.projectId.trim() == cleanProjectId ||
-                context[entry.shotId]?.projectId == cleanProjectId
-            if (belongs) amount else 0.0
-        }
-        if (projectSpent + nextCost > governance.projectBudgetCapCny) {
-            throw BudgetExceededException(
-                "已触发项目预算硬熔断（$stageLabel）：该项目累计 ¥${String.format(Locale.US, "%.2f", projectSpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过项目上限 ¥${String.format(Locale.US, "%.2f", governance.projectBudgetCapCny)}"
-            )
+        val cleanProjectId = projectId.trim()
+        if (hasProjectCap && cleanProjectId.isNotEmpty()) {
+            val needsShotContext = entries.any { entry ->
+                entry.projectId.isBlank() &&
+                    entry.shotId.isNotBlank() &&
+                    entry.amountCny.isFinite() &&
+                    entry.amountCny > 0.0
+            }
+            val context = if (needsShotContext) buildLedgerShotContext() else emptyMap()
+            val projectSpent = entries.sumOf { entry ->
+                val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+                val belongs = entry.projectId.trim() == cleanProjectId ||
+                    context[entry.shotId]?.projectId == cleanProjectId
+                if (belongs) amount else 0.0
+            }
+            val inFlightProject = BudgetLedgerCoordinator.inFlightProjectCny(costLedgerFile, cleanProjectId)
+            val effectiveProjectSpent = projectSpent + inFlightProject
+            if (effectiveProjectSpent + nextCost > governance.projectBudgetCapCny) {
+                throw BudgetExceededException(
+                    "已触发项目预算硬熔断（$stageLabel）：该项目累计 ¥${String.format(Locale.US, "%.2f", effectiveProjectSpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过项目上限 ¥${String.format(Locale.US, "%.2f", governance.projectBudgetCapCny)}"
+                )
+            }
         }
     }
 }
@@ -1354,18 +1424,28 @@ internal suspend fun DramaRepository.exportActualCostLedgerCsvImpl(): Result<Fil
     }
 }
 
-internal suspend fun DramaRepository.clearActualCostLedgerImpl(): Int = withContext(Dispatchers.IO) {
-    val entries = runCatching {
-        if (costLedgerFile.exists() && costLedgerFile.isFile) {
-            ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
-        } else {
-            emptyList()
+internal suspend fun DramaRepository.clearActualCostLedgerImpl(): Int =
+    BudgetLedgerCoordinator.withLedgerLock {
+        withContext(Dispatchers.IO) {
+            val path = BudgetLedgerCoordinator.ledgerKey(costLedgerFile)
+            val entries = try {
+                if (costLedgerFile.exists() && costLedgerFile.isFile) {
+                    ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
+                } else {
+                    emptyList()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val removed = entries.size
+            runCatching { if (costLedgerFile.exists()) costLedgerFile.delete() }
+            actualCostLedgerCache.remove(path)
+            BudgetLedgerCoordinator.bumpLedgerVersion(costLedgerFile)
+            removed
         }
-    }.getOrDefault(emptyList())
-    val removed = entries.size
-    runCatching { if (costLedgerFile.exists()) costLedgerFile.delete() }
-    removed
-}
+    }
 
 internal fun DramaRepository.shotTakesDir(shotId: String): File =
     File(shotTakesRootDir, sanitizeToken(shotId, "shot"))

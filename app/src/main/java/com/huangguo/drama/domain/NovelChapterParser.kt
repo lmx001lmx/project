@@ -37,6 +37,8 @@ object NovelChapterParser {
     const val DEFAULT_AUTO_SPLIT_TARGET_CHARS = 3_000
     const val DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS = 80
     internal const val MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024
+    internal const val MAX_PLAIN_TEXT_FILE_BYTES = 25 * 1024 * 1024L
+    internal const val MAX_EPUB_TOTAL_BYTES = 50 * 1024 * 1024L
     private const val MAX_DOCX_XML_BYTES = MAX_ZIP_ENTRY_BYTES
 
     private val GB18030_CHARSET: Charset = Charset.forName("GB18030")
@@ -503,7 +505,7 @@ object NovelChapterParser {
             file.extension.equals("html", ignoreCase = true) ||
                 file.extension.equals("htm", ignoreCase = true) ||
                 file.extension.equals("xhtml", ignoreCase = true) -> {
-                val bytes = file.readBytes()
+                val bytes = readBoundedPlainTextFileBytes(file)
                 val html = decodeTextBytes(bytes)
                 val (htmlTitle, plainText) = extractPlainTextFromHtml(html)
                 val resolvedTitle = htmlTitle
@@ -518,7 +520,7 @@ object NovelChapterParser {
             }
             file.extension.equals("md", ignoreCase = true) ||
                 file.extension.equals("markdown", ignoreCase = true) -> {
-                val bytes = file.readBytes()
+                val bytes = readBoundedPlainTextFileBytes(file)
                 val text = decodeTextBytes(bytes)
                 parseMarkdown(
                     rawText = text,
@@ -528,7 +530,7 @@ object NovelChapterParser {
                 )
             }
             else -> {
-                val bytes = file.readBytes()
+                val bytes = readBoundedPlainTextFileBytes(file)
                 val text = decodeTextBytes(bytes)
                 parseRawText(
                     rawText = text,
@@ -773,21 +775,37 @@ object NovelChapterParser {
             val bookTitle = opfInfo.bookTitle?.takeIf { it.isNotBlank() } ?: fallbackTitle
             val opfDir = opfPath.substringBeforeLast('/', "")
 
+            var totalEpubBytes = containerBytes.size.toLong() + opfBytes.size.toLong()
+            if (totalEpubBytes > MAX_EPUB_TOTAL_BYTES) {
+                throw IllegalArgumentException("EPUB 解压总体积超过安全上限（${MAX_EPUB_TOTAL_BYTES / (1024 * 1024)}MB）")
+            }
+
+            val visitedEntryPaths = HashSet<String>()
             val rawSections = mutableListOf<Pair<String?, String>>()
             for (idRef in opfInfo.spineIdRefs) {
                 val rawHref = opfInfo.manifestHrefById[idRef] ?: continue
                 val cleanHref = decodeHrefPath(rawHref.substringBefore('#').substringBefore('?'))
                 val combined = if (opfDir.isEmpty()) cleanHref else "$opfDir/$cleanHref"
                 val safeEntryPath = normalizeSafeZipPath(combined) ?: continue
+                if (!visitedEntryPaths.add(safeEntryPath)) continue
                 val chapterEntry = zip.getEntry(safeEntryPath) ?: continue
                 if (chapterEntry.isDirectory) continue
+                val remainingBudget = (MAX_EPUB_TOTAL_BYTES - totalEpubBytes)
+                    .coerceAtMost(MAX_ZIP_ENTRY_BYTES.toLong())
+                if (remainingBudget <= 0L) {
+                    throw IllegalArgumentException("EPUB 解压总体积超过安全上限（${MAX_EPUB_TOTAL_BYTES / (1024 * 1024)}MB）")
+                }
                 val htmlBytes = zip.getInputStream(chapterEntry).use {
                     readBoundedZipEntryBytes(
                         input = it,
-                        maxBytes = MAX_ZIP_ENTRY_BYTES,
+                        maxBytes = remainingBudget.toInt(),
                         entryLabel = "EPUB 章节 $safeEntryPath",
                         declaredSize = chapterEntry.size
                     )
+                }
+                totalEpubBytes += htmlBytes.size.toLong()
+                if (totalEpubBytes > MAX_EPUB_TOTAL_BYTES) {
+                    throw IllegalArgumentException("EPUB 解压总体积超过安全上限（${MAX_EPUB_TOTAL_BYTES / (1024 * 1024)}MB）")
                 }
                 val htmlText = decodeTextBytes(htmlBytes)
                 val (htmlTitle, plainBody) = extractPlainTextFromHtml(htmlText)
@@ -964,6 +982,10 @@ object NovelChapterParser {
     )
 
     private fun parseOpfPathFromContainer(containerBytes: ByteArray): String? {
+        val containerPreview = decodeTextBytes(containerBytes)
+        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(containerPreview)) {
+            throw IllegalArgumentException("不安全的 EPUB container.xml：禁止 DOCTYPE 或外部实体声明")
+        }
         val doc = createSafeDocumentBuilder().parse(ByteArrayInputStream(containerBytes))
         val rootfiles = doc.getElementsByTagName("rootfile")
         for (i in 0 until rootfiles.length) {
@@ -977,6 +999,10 @@ object NovelChapterParser {
     }
 
     private fun parseOpfDocument(opfBytes: ByteArray): OpfPackageInfo {
+        val opfPreview = decodeTextBytes(opfBytes)
+        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(opfPreview)) {
+            throw IllegalArgumentException("不安全的 EPUB OPF XML：禁止 DOCTYPE 或外部实体声明")
+        }
         val doc = createSafeDocumentBuilder().parse(ByteArrayInputStream(opfBytes))
         val title = findFirstElementText(doc.documentElement, "title")
 
@@ -1265,6 +1291,24 @@ object NovelChapterParser {
         while (last >= first && lines[last].isBlank()) last--
         if (first > last) return ""
         return lines.subList(first, last + 1).joinToString("\n")
+    }
+
+    private fun readBoundedPlainTextFileBytes(
+        file: File,
+        maxBytes: Long = MAX_PLAIN_TEXT_FILE_BYTES
+    ): ByteArray {
+        val declaredLength = file.length()
+        if (declaredLength > maxBytes) {
+            throw IllegalArgumentException("文本文件体积超过安全上限（${maxBytes / (1024 * 1024)}MB）")
+        }
+        return file.inputStream().use { input ->
+            readBoundedZipEntryBytes(
+                input = input,
+                maxBytes = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                entryLabel = "文本文件",
+                declaredSize = declaredLength
+            )
+        }
     }
 
     private fun readBoundedZipEntryBytes(

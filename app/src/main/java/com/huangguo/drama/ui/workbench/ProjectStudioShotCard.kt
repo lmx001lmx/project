@@ -32,6 +32,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +65,9 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.ShotStatusBadge
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -70,6 +77,23 @@ private val SFX_CUE_CYCLE = listOf(
 )
 
 private val TRANSITION_TYPE_CYCLE = listOf("cut", "flash_white", "fade_black")
+
+internal data class ShotMediaExistenceSnapshot(
+    val hasKeyframe: Boolean = false,
+    val hasAudio: Boolean = false,
+    val hasVideo: Boolean = false
+)
+
+internal fun computeShotMediaExistence(
+    keyframeLocalPath: String,
+    localAudioPath: String,
+    localVideoPath: String,
+    fileExists: (String) -> Boolean = { path -> File(path).exists() }
+): ShotMediaExistenceSnapshot = ShotMediaExistenceSnapshot(
+    hasKeyframe = keyframeLocalPath.isNotBlank() && fileExists(keyframeLocalPath),
+    hasAudio = localAudioPath.isNotBlank() && fileExists(localAudioPath),
+    hasVideo = localVideoPath.isNotBlank() && fileExists(localVideoPath)
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -158,6 +182,24 @@ internal fun StoryboardShotCard(
     val isShotLocked = shot.id in lockedShotIds
     val isLockBusy = "lock:${shot.id}" in busyShotActions
     val shotReviewNotes = episodeReviewNotes.filter { it.shotId == shot.id }
+    val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
+    var mediaExistence by remember(shot.id) { mutableStateOf(ShotMediaExistenceSnapshot()) }
+    LaunchedEffect(
+        shot.id,
+        shot.keyframeLocalPath,
+        shot.localAudioPath,
+        shot.localVideoPath,
+        shot.status,
+        shotHasBusyAction
+    ) {
+        mediaExistence = withContext(Dispatchers.IO) {
+            computeShotMediaExistence(
+                keyframeLocalPath = shot.keyframeLocalPath,
+                localAudioPath = shot.localAudioPath,
+                localVideoPath = shot.localVideoPath
+            )
+        }
+    }
     val unresolvedShotNotes = shotReviewNotes.filter { !it.resolved }
 
     Column(
@@ -287,7 +329,7 @@ internal fun StoryboardShotCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            val kfExists = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
+            val kfExists = mediaExistence.hasKeyframe
             if (kfExists) {
                 AsyncImage(
                     model = File(shot.keyframeLocalPath),
@@ -375,6 +417,8 @@ internal fun StoryboardShotCard(
             characters = characters,
             scenes = scenes,
             busyShotActions = busyShotActions,
+            hasKeyframe = mediaExistence.hasKeyframe,
+            hasAudio = mediaExistence.hasAudio,
             editingLastFrameShotId = editingLastFrameShotId,
             lastFrameUrlDraft = lastFrameUrlDraft,
             onEditingLastFrameShotIdChange = onEditingLastFrameShotIdChange,
@@ -403,6 +447,7 @@ internal fun StoryboardShotCard(
             compiledPromptsByShot = compiledPromptsByShot,
             providerBadge = providerBadge,
             isBusy = isBusy,
+            hasVideo = mediaExistence.hasVideo,
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
             playingAudioShotId = playingAudioShotId,
@@ -509,6 +554,8 @@ private fun ShotPipelineAndTimelineSection(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     busyShotActions: Set<String>,
+    hasKeyframe: Boolean = false,
+    hasAudio: Boolean = false,
     editingLastFrameShotId: String?,
     lastFrameUrlDraft: String,
     onEditingLastFrameShotIdChange: (String?) -> Unit,
@@ -522,8 +569,6 @@ private fun ShotPipelineAndTimelineSection(
     onUpdateShotTimeline: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
     onUpdateShotAssetBindings: (shotId: String, characterIds: List<String>, sceneId: String) -> Unit
 ) {
-    val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
-    val hasAudio = shot.localAudioPath.isNotBlank() && File(shot.localAudioPath).exists()
     val kfBusy = "keyframe:${shot.id}" in busyShotActions
     val tailBusy = "tail:${shot.id}" in busyShotActions
     val audioBusy = "audio:${shot.id}" in busyShotActions
@@ -767,6 +812,7 @@ private fun ShotAdvancedActionsAndDrawersSection(
     compiledPromptsByShot: Map<String, CompiledPromptPreview>,
     providerBadge: String,
     isBusy: Boolean,
+    hasVideo: Boolean = false,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     playingAudioShotId: String?,
@@ -1121,8 +1167,17 @@ private fun ShotAdvancedActionsAndDrawersSection(
         }
     }
 
-    if (expandedTakesShotId == shot.id) {
-        val takeRecords = onListShotTakes(shot.id)
+    val isTakesExpanded = expandedTakesShotId == shot.id
+    val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
+    var takeRecords by remember(shot.id) { mutableStateOf<List<ShotTakeRecord>>(emptyList()) }
+    LaunchedEffect(isTakesExpanded, shot.id, shot.localVideoPath, takes.size, shotHasBusyAction) {
+        if (isTakesExpanded) {
+            takeRecords = withContext(Dispatchers.IO) {
+                runCatching { onListShotTakes(shot.id) }.getOrElse { emptyList() }
+            }
+        }
+    }
+    if (isTakesExpanded) {
         val restoreBusy = "restore_take:${shot.id}" in busyShotActions
         Column(
             modifier = Modifier
@@ -1265,7 +1320,6 @@ private fun ShotAdvancedActionsAndDrawersSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val hasVideo = shot.localVideoPath.isNotBlank() && File(shot.localVideoPath).exists()
         if (hasVideo) {
             Row(
                 modifier = Modifier

@@ -68,6 +68,7 @@ import com.huangguo.drama.media.SfxCueType
 import com.huangguo.drama.media.ShotTransitionType
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -404,11 +405,13 @@ fun VisualTimelineCard(
         val loaded = withContext(Dispatchers.IO) {
             val map = LinkedHashMap<String, FloatArray>()
             for (path in audioPaths) {
+                coroutineContext.ensureActive()
                 AudioWaveformExtractor.extractAmplitudesCached(File(path), bucketCount = 64)?.let { amps ->
                     map[path] = amps
                 }
             }
             if (bgmFile != null && bgmPath != null) {
+                coroutineContext.ensureActive()
                 AudioWaveformExtractor.extractAmplitudesCached(bgmFile, bucketCount = 96)?.let { amps ->
                     map[bgmPath] = amps
                 }

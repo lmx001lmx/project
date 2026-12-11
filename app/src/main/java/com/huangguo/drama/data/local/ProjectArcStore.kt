@@ -35,28 +35,31 @@ data class ProjectArcConfig(
 class ProjectArcStore(sidecarRootDir: File) {
 
     private val arcsDir: File = File(sidecarRootDir, DIR_NAME)
-    private val lock = Any()
 
     fun getArcFile(projectId: String): File {
         val safeToken = sanitizeProjectToken(projectId)
         return File(arcsDir, "project_arcs_${safeToken}.json")
     }
 
-    fun getArcConfig(projectId: String): ProjectArcConfig = synchronized(lock) {
+    fun getArcConfig(projectId: String): ProjectArcConfig {
         val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return@synchronized ProjectArcConfig(projectId = "")
-        readConfigLocked(cleanId)
+        if (cleanId.isEmpty()) return ProjectArcConfig(projectId = "")
+        return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanId)) {
+            readConfigLocked(cleanId)
+        }
     }
 
-    fun saveArcConfig(config: ProjectArcConfig): ProjectArcConfig = synchronized(lock) {
+    fun saveArcConfig(config: ProjectArcConfig): ProjectArcConfig {
         val cleanId = config.projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
-        val normalized = normalizeConfig(config.copy(projectId = cleanId), System.currentTimeMillis())
-        writeConfigAtomicallyLocked(cleanId, normalized)
-        normalized
+        return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanId)) {
+            val normalized = normalizeConfig(config.copy(projectId = cleanId), System.currentTimeMillis())
+            writeConfigAtomicallyLocked(cleanId, normalized)
+            normalized
+        }
     }
 
-    fun upsertArc(projectId: String, arc: StoryArcGroup): ProjectArcConfig = synchronized(lock) {
+    fun upsertArc(projectId: String, arc: StoryArcGroup): ProjectArcConfig {
         val cleanProjectId = projectId.trim()
         require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
         val cleanArcId = arc.id.trim().ifEmpty { "arc_${UUID.randomUUID().toString().take(8)}" }
@@ -64,47 +67,49 @@ class ProjectArcStore(sidecarRootDir: File) {
         val cleanEpIds = arc.episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val claimedEpSet = cleanEpIds.toSet()
 
-        val current = readConfigLocked(cleanProjectId)
-        val sanitizedArc = arc.copy(
-            id = cleanArcId,
-            title = cleanTitle,
-            summary = arc.summary.trim(),
-            episodeIds = cleanEpIds
-        )
+        return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
+            val current = readConfigLocked(cleanProjectId)
+            val sanitizedArc = arc.copy(
+                id = cleanArcId,
+                title = cleanTitle,
+                summary = arc.summary.trim(),
+                episodeIds = cleanEpIds
+            )
 
-        val updatedArcs = mutableListOf<StoryArcGroup>()
-        var replaced = false
-        for (existing in current.arcs) {
-            if (existing.id == cleanArcId) {
-                updatedArcs.add(sanitizedArc)
-                replaced = true
-            } else {
-                val remaining = if (claimedEpSet.isEmpty()) {
-                    existing.episodeIds
+            val updatedArcs = mutableListOf<StoryArcGroup>()
+            var replaced = false
+            for (existing in current.arcs) {
+                if (existing.id == cleanArcId) {
+                    updatedArcs.add(sanitizedArc)
+                    replaced = true
                 } else {
-                    existing.episodeIds.filterNot { it in claimedEpSet }
+                    val remaining = if (claimedEpSet.isEmpty()) {
+                        existing.episodeIds
+                    } else {
+                        existing.episodeIds.filterNot { it in claimedEpSet }
+                    }
+                    updatedArcs.add(existing.copy(episodeIds = remaining))
                 }
-                updatedArcs.add(existing.copy(episodeIds = remaining))
             }
-        }
-        if (!replaced) {
-            updatedArcs.add(sanitizedArc)
-        }
+            if (!replaced) {
+                updatedArcs.add(sanitizedArc)
+            }
 
-        val updated = ProjectArcConfig(
-            projectId = cleanProjectId,
-            arcs = updatedArcs,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        writeConfigAtomicallyLocked(cleanProjectId, updated)
-        updated
+            val updated = ProjectArcConfig(
+                projectId = cleanProjectId,
+                arcs = updatedArcs,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            writeConfigAtomicallyLocked(cleanProjectId, updated)
+            updated
+        }
     }
 
     fun assignEpisodesToArc(
         projectId: String,
         arcId: String,
         episodeIds: List<String>
-    ): ProjectArcConfig = synchronized(lock) {
+    ): ProjectArcConfig {
         val cleanProjectId = projectId.trim()
         val cleanArcId = arcId.trim()
         require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
@@ -112,26 +117,28 @@ class ProjectArcStore(sidecarRootDir: File) {
 
         val targetEpIds = episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val targetEpSet = targetEpIds.toSet()
-        val current = readConfigLocked(cleanProjectId)
+        return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
+            val current = readConfigLocked(cleanProjectId)
 
-        var foundArc = false
-        val updatedArcs = current.arcs.map { arc ->
-            if (arc.id == cleanArcId) {
-                foundArc = true
-                arc.copy(episodeIds = (arc.episodeIds + targetEpIds).distinct())
-            } else {
-                arc.copy(episodeIds = arc.episodeIds.filterNot { it in targetEpSet })
+            var foundArc = false
+            val updatedArcs = current.arcs.map { arc ->
+                if (arc.id == cleanArcId) {
+                    foundArc = true
+                    arc.copy(episodeIds = (arc.episodeIds + targetEpIds).distinct())
+                } else {
+                    arc.copy(episodeIds = arc.episodeIds.filterNot { it in targetEpSet })
+                }
             }
-        }
-        require(foundArc) { "未找到指定分卷: $cleanArcId" }
+            require(foundArc) { "未找到指定分卷: $cleanArcId" }
 
-        val updated = ProjectArcConfig(
-            projectId = cleanProjectId,
-            arcs = updatedArcs,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        writeConfigAtomicallyLocked(cleanProjectId, updated)
-        updated
+            val updated = ProjectArcConfig(
+                projectId = cleanProjectId,
+                arcs = updatedArcs,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            writeConfigAtomicallyLocked(cleanProjectId, updated)
+            updated
+        }
     }
 
     /**
@@ -144,87 +151,91 @@ class ProjectArcStore(sidecarRootDir: File) {
         projectId: String,
         sourceEpisodeId: String,
         newEpisodeIds: List<String>
-    ): ProjectArcConfig = synchronized(lock) {
+    ): ProjectArcConfig {
         val cleanProjectId = projectId.trim()
         val cleanSourceId = sourceEpisodeId.trim()
         if (cleanProjectId.isEmpty() || cleanSourceId.isEmpty()) {
-            return@synchronized getArcConfig(cleanProjectId)
+            return getArcConfig(cleanProjectId)
         }
         val cleanNewIds = newEpisodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (cleanNewIds.isEmpty()) {
-            return@synchronized readConfigLocked(cleanProjectId)
-        }
-
-        val current = readConfigLocked(cleanProjectId)
-        val newIdSet = cleanNewIds.toSet()
-        val replacement = if (cleanSourceId in newIdSet) {
-            cleanNewIds
-        } else {
-            listOf(cleanSourceId) + cleanNewIds
-        }
-
-        var changed = false
-        val updatedArcs = current.arcs.map { arc ->
-            if (cleanSourceId in arc.episodeIds) {
-                val rebuilt = mutableListOf<String>()
-                for (epId in arc.episodeIds) {
-                    if (epId == cleanSourceId) {
-                        rebuilt.addAll(replacement)
-                    } else if (epId !in newIdSet) {
-                        rebuilt.add(epId)
-                    }
-                }
-                val deduped = rebuilt.distinct()
-                if (deduped != arc.episodeIds) {
-                    changed = true
-                }
-                arc.copy(episodeIds = deduped)
-            } else {
-                val filtered = arc.episodeIds.filterNot { it in newIdSet }
-                if (filtered != arc.episodeIds) {
-                    changed = true
-                }
-                arc.copy(episodeIds = filtered)
+        return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
+            if (cleanNewIds.isEmpty()) {
+                return@withCanonicalPathLock readConfigLocked(cleanProjectId)
             }
-        }
 
-        if (!changed) return@synchronized current
-        val updated = current.copy(
-            arcs = updatedArcs,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        writeConfigAtomicallyLocked(cleanProjectId, updated)
-        updated
+            val current = readConfigLocked(cleanProjectId)
+            val newIdSet = cleanNewIds.toSet()
+            val replacement = if (cleanSourceId in newIdSet) {
+                cleanNewIds
+            } else {
+                listOf(cleanSourceId) + cleanNewIds
+            }
+
+            var changed = false
+            val updatedArcs = current.arcs.map { arc ->
+                if (cleanSourceId in arc.episodeIds) {
+                    val rebuilt = mutableListOf<String>()
+                    for (epId in arc.episodeIds) {
+                        if (epId == cleanSourceId) {
+                            rebuilt.addAll(replacement)
+                        } else if (epId !in newIdSet) {
+                            rebuilt.add(epId)
+                        }
+                    }
+                    val deduped = rebuilt.distinct()
+                    if (deduped != arc.episodeIds) {
+                        changed = true
+                    }
+                    arc.copy(episodeIds = deduped)
+                } else {
+                    val filtered = arc.episodeIds.filterNot { it in newIdSet }
+                    if (filtered != arc.episodeIds) {
+                        changed = true
+                    }
+                    arc.copy(episodeIds = filtered)
+                }
+            }
+
+            if (!changed) return@withCanonicalPathLock current
+            val updated = current.copy(
+                arcs = updatedArcs,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            writeConfigAtomicallyLocked(cleanProjectId, updated)
+            updated
+        }
     }
 
     fun syncAfterEpisodesDeleted(
         projectId: String,
         deletedEpisodeIds: Collection<String>
-    ): ProjectArcConfig = synchronized(lock) {
+    ): ProjectArcConfig {
         val cleanProjectId = projectId.trim()
-        if (cleanProjectId.isEmpty()) return@synchronized ProjectArcConfig(projectId = "")
+        if (cleanProjectId.isEmpty()) return ProjectArcConfig(projectId = "")
         val deletedSet = deletedEpisodeIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        val current = readConfigLocked(cleanProjectId)
-        if (deletedSet.isEmpty()) return@synchronized current
+        return ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(cleanProjectId)) {
+            val current = readConfigLocked(cleanProjectId)
+            if (deletedSet.isEmpty()) return@withCanonicalPathLock current
 
-        var changed = false
-        val updatedArcs = current.arcs.map { arc ->
-            val remaining = arc.episodeIds.filterNot { it in deletedSet }
-            if (remaining.size != arc.episodeIds.size) {
-                changed = true
-                arc.copy(episodeIds = remaining)
-            } else {
-                arc
+            var changed = false
+            val updatedArcs = current.arcs.map { arc ->
+                val remaining = arc.episodeIds.filterNot { it in deletedSet }
+                if (remaining.size != arc.episodeIds.size) {
+                    changed = true
+                    arc.copy(episodeIds = remaining)
+                } else {
+                    arc
+                }
             }
-        }
 
-        if (!changed) return@synchronized current
-        val updated = current.copy(
-            arcs = updatedArcs,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        writeConfigAtomicallyLocked(cleanProjectId, updated)
-        updated
+            if (!changed) return@withCanonicalPathLock current
+            val updated = current.copy(
+                arcs = updatedArcs,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            writeConfigAtomicallyLocked(cleanProjectId, updated)
+            updated
+        }
     }
 
     private fun readConfigLocked(projectId: String): ProjectArcConfig {

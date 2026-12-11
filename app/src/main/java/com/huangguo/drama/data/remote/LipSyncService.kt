@@ -195,15 +195,20 @@ class LipSyncService(
             put("audio_url", audioUrl.trim())
         }.toString()
 
-        val submitResp = support.postJson(endpoint, submitBody, headers)
+        val submitResp = postJsonSafe(endpoint, submitBody, headers, "fal.ai LatentSync")
         if (!submitResp.isSuccessful) {
-            throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
+            throw AdapterException(
+                submitResp.code,
+                redactSensitiveText(support.extractErrorMessage(submitResp)),
+                redactSensitiveText(submitResp.body),
+                retryAfterMs = submitResp.retryAfterMs
+            )
         }
         val submitJson = submitResp.parsedJson
             ?: throw AdapterException(
                 submitResp.code,
-                "fal.ai LatentSync 返回空响应或非合法 JSON: ${submitResp.body.take(200)}",
-                submitResp.body
+                "fal.ai LatentSync 返回空响应或非合法 JSON: ${redactSensitiveText(submitResp.body).take(200)}",
+                redactSensitiveText(submitResp.body)
             )
 
         val immediateVideoUrl = JsonPathExtractor.firstNonBlank(
@@ -238,18 +243,24 @@ class LipSyncService(
         }
         val submitResponseUrl = JsonPathExtractor.extractString(submitResp.parsedJson, "response_url")
 
-        val attempts = maxAttempts.coerceAtLeast(1)
+        val attempts = maxAttempts.coerceIn(1, MAX_POLL_ATTEMPTS)
+        val effectivePollIntervalMs = pollIntervalMs.coerceIn(0L, MAX_POLL_INTERVAL_MS)
         for (attempt in 0 until attempts) {
             currentCoroutineContext().ensureActive()
-            val pollResp = support.get(statusUrl, headers)
+            val pollResp = getWithRateLimitRetry(statusUrl, headers, effectivePollIntervalMs, "fal.ai LatentSync")
             if (!pollResp.isSuccessful) {
-                throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
+                throw AdapterException(
+                    pollResp.code,
+                    redactSensitiveText(support.extractErrorMessage(pollResp)),
+                    redactSensitiveText(pollResp.body),
+                    retryAfterMs = pollResp.retryAfterMs
+                )
             }
             val pollJson = pollResp.parsedJson
                 ?: throw AdapterException(
                     pollResp.code,
-                    "fal.ai LatentSync 状态查询返回空响应或非合法 JSON: ${pollResp.body.take(200)}",
-                    pollResp.body
+                    "fal.ai LatentSync 状态查询返回空响应或非合法 JSON: ${redactSensitiveText(pollResp.body).take(200)}",
+                    redactSensitiveText(pollResp.body)
                 )
             val status = JsonPathExtractor.firstNonBlank(
                 pollJson,
@@ -257,7 +268,7 @@ class LipSyncService(
                 "data.status"
             ).trim().uppercase()
             if (status.isBlank()) {
-                throw AdapterException(pollResp.code, "fal.ai LatentSync 状态查询返回缺少 status", pollResp.body)
+                throw AdapterException(pollResp.code, "fal.ai LatentSync 状态查询返回缺少 status", redactSensitiveText(pollResp.body))
             }
 
             when (status) {
@@ -284,18 +295,23 @@ class LipSyncService(
                         throw AdapterException(
                             pollResp.code,
                             "fal.ai LatentSync 任务完成但缺少 video.url 与 response_url",
-                            pollResp.body
+                            redactSensitiveText(pollResp.body)
                         )
                     }
-                    val resultResp = support.get(responseUrl, headers)
+                    val resultResp = getWithRateLimitRetry(responseUrl, headers, effectivePollIntervalMs, "fal.ai LatentSync")
                     if (!resultResp.isSuccessful) {
-                        throw AdapterException(resultResp.code, support.extractErrorMessage(resultResp), resultResp.body)
+                        throw AdapterException(
+                            resultResp.code,
+                            redactSensitiveText(support.extractErrorMessage(resultResp)),
+                            redactSensitiveText(resultResp.body),
+                            retryAfterMs = resultResp.retryAfterMs
+                        )
                     }
                     val resultJson = resultResp.parsedJson
                         ?: throw AdapterException(
                             resultResp.code,
-                            "fal.ai LatentSync 结果查询返回空响应或非合法 JSON: ${resultResp.body.take(200)}",
-                            resultResp.body
+                            "fal.ai LatentSync 结果查询返回空响应或非合法 JSON: ${redactSensitiveText(resultResp.body).take(200)}",
+                            redactSensitiveText(resultResp.body)
                         )
                     val resultVideoUrl = JsonPathExtractor.firstNonBlank(
                         resultJson,
@@ -304,31 +320,33 @@ class LipSyncService(
                         "output.video.url"
                     )
                     if (resultVideoUrl.isBlank()) {
-                        throw AdapterException(resultResp.code, "fal.ai LatentSync 结果响应缺少 video.url", resultResp.body)
+                        throw AdapterException(resultResp.code, "fal.ai LatentSync 结果响应缺少 video.url", redactSensitiveText(resultResp.body))
                     }
                     return downloadVideo(resultVideoUrl, shotId)
                 }
 
                 "FAILED", "ERROR", "CANCELED", "CANCELLED" -> {
-                    val errMsg = JsonPathExtractor.firstNonBlank(
-                        pollResp.parsedJson,
-                        "error.message",
-                        "error",
-                        "message",
-                        "detail"
-                    ).ifBlank { "fal.ai LatentSync 任务失败 (status=$status)" }
-                    throw AdapterException(pollResp.code, errMsg, pollResp.body)
+                    val errMsg = redactSensitiveText(
+                        JsonPathExtractor.firstNonBlank(
+                            pollResp.parsedJson,
+                            "error.message",
+                            "error",
+                            "message",
+                            "detail"
+                        ).ifBlank { "fal.ai LatentSync 任务失败 (status=$status)" }
+                    )
+                    throw AdapterException(pollResp.code, errMsg, redactSensitiveText(pollResp.body))
                 }
 
                 "IN_QUEUE", "IN_PROGRESS", "QUEUED", "PROCESSING", "PENDING", "RUNNING" -> {
-                    if (attempt < attempts - 1 && pollIntervalMs > 0L) {
-                        delay(pollIntervalMs)
+                    if (attempt < attempts - 1 && effectivePollIntervalMs > 0L) {
+                        delay(effectivePollIntervalMs)
                     }
                 }
 
                 else -> {
-                    if (attempt < attempts - 1 && pollIntervalMs > 0L) {
-                        delay(pollIntervalMs)
+                    if (attempt < attempts - 1 && effectivePollIntervalMs > 0L) {
+                        delay(effectivePollIntervalMs)
                     }
                 }
             }
@@ -360,15 +378,20 @@ class LipSyncService(
             }
         }.toString()
 
-        val submitResp = support.postJson(endpoint, submitBody, headers)
+        val submitResp = postJsonSafe(endpoint, submitBody, headers, "可灵对口型")
         if (!submitResp.isSuccessful) {
-            throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
+            throw AdapterException(
+                submitResp.code,
+                redactSensitiveText(support.extractErrorMessage(submitResp)),
+                redactSensitiveText(submitResp.body),
+                retryAfterMs = submitResp.retryAfterMs
+            )
         }
         val submitJson = submitResp.parsedJson
             ?: throw AdapterException(
                 submitResp.code,
-                "可灵对口型返回空响应或非合法 JSON: ${submitResp.body.take(200)}",
-                submitResp.body
+                "可灵对口型返回空响应或非合法 JSON: ${redactSensitiveText(submitResp.body).take(200)}",
+                redactSensitiveText(submitResp.body)
             )
         val code = JsonPathExtractor.extractString(submitJson, "code").toIntOrNull() ?: 0
         if (code != 0) {
@@ -382,18 +405,24 @@ class LipSyncService(
         }
 
         val pollUrl = "$endpoint/$taskId"
-        val attempts = maxAttempts.coerceAtLeast(1)
+        val attempts = maxAttempts.coerceIn(1, MAX_POLL_ATTEMPTS)
+        val effectivePollIntervalMs = pollIntervalMs.coerceIn(0L, MAX_POLL_INTERVAL_MS)
         for (attempt in 0 until attempts) {
             currentCoroutineContext().ensureActive()
-            val pollResp = support.get(pollUrl, headers)
+            val pollResp = getWithRateLimitRetry(pollUrl, headers, effectivePollIntervalMs, "可灵对口型")
             if (!pollResp.isSuccessful) {
-                throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
+                throw AdapterException(
+                    pollResp.code,
+                    redactSensitiveText(support.extractErrorMessage(pollResp)),
+                    redactSensitiveText(pollResp.body),
+                    retryAfterMs = pollResp.retryAfterMs
+                )
             }
             val pollJson = pollResp.parsedJson
                 ?: throw AdapterException(
                     pollResp.code,
-                    "可灵对口型状态查询返回空响应或非合法 JSON: ${pollResp.body.take(200)}",
-                    pollResp.body
+                    "可灵对口型状态查询返回空响应或非合法 JSON: ${redactSensitiveText(pollResp.body).take(200)}",
+                    redactSensitiveText(pollResp.body)
                 )
             val pollCode = JsonPathExtractor.extractString(pollJson, "code").toIntOrNull() ?: 0
             if (pollCode != 0) {
@@ -433,8 +462,8 @@ class LipSyncService(
                 }
 
                 else -> {
-                    if (attempt < attempts - 1 && pollIntervalMs > 0L) {
-                        delay(pollIntervalMs)
+                    if (attempt < attempts - 1 && effectivePollIntervalMs > 0L) {
+                        delay(effectivePollIntervalMs)
                     }
                 }
             }
@@ -466,15 +495,20 @@ class LipSyncService(
             put("audio_url", audioUrl)
         }.toString()
 
-        val submitResp = support.postJson(endpoint, submitBody, headers)
+        val submitResp = postJsonSafe(endpoint, submitBody, headers, "MuseTalk")
         if (!submitResp.isSuccessful) {
-            throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
+            throw AdapterException(
+                submitResp.code,
+                redactSensitiveText(support.extractErrorMessage(submitResp)),
+                redactSensitiveText(submitResp.body),
+                retryAfterMs = submitResp.retryAfterMs
+            )
         }
         val submitJson = submitResp.parsedJson
             ?: throw AdapterException(
                 submitResp.code,
-                "MuseTalk 接口返回空响应或非合法 JSON: ${submitResp.body.take(200)}",
-                submitResp.body
+                "MuseTalk 接口返回空响应或非合法 JSON: ${redactSensitiveText(submitResp.body).take(200)}",
+                redactSensitiveText(submitResp.body)
             )
 
         val immediateUrl = JsonPathExtractor.firstNonBlank(
@@ -498,18 +532,24 @@ class LipSyncService(
         }
 
         val pollUrl = "$endpoint/$taskId"
-        val attempts = maxAttempts.coerceAtLeast(1)
+        val attempts = maxAttempts.coerceIn(1, MAX_POLL_ATTEMPTS)
+        val effectivePollIntervalMs = pollIntervalMs.coerceIn(0L, MAX_POLL_INTERVAL_MS)
         for (attempt in 0 until attempts) {
             currentCoroutineContext().ensureActive()
-            val pollResp = support.get(pollUrl, headers)
+            val pollResp = getWithRateLimitRetry(pollUrl, headers, effectivePollIntervalMs, "MuseTalk")
             if (!pollResp.isSuccessful) {
-                throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
+                throw AdapterException(
+                    pollResp.code,
+                    redactSensitiveText(support.extractErrorMessage(pollResp)),
+                    redactSensitiveText(pollResp.body),
+                    retryAfterMs = pollResp.retryAfterMs
+                )
             }
             val pollJson = pollResp.parsedJson
                 ?: throw AdapterException(
                     pollResp.code,
-                    "MuseTalk 状态查询返回空响应或非合法 JSON: ${pollResp.body.take(200)}",
-                    pollResp.body
+                    "MuseTalk 状态查询返回空响应或非合法 JSON: ${redactSensitiveText(pollResp.body).take(200)}",
+                    redactSensitiveText(pollResp.body)
                 )
             val status = JsonPathExtractor.firstNonBlank(
                 pollJson,
@@ -548,8 +588,8 @@ class LipSyncService(
                 }
 
                 else -> {
-                    if (attempt < attempts - 1 && pollIntervalMs > 0L) {
-                        delay(pollIntervalMs)
+                    if (attempt < attempts - 1 && effectivePollIntervalMs > 0L) {
+                        delay(effectivePollIntervalMs)
                     }
                 }
             }
@@ -631,10 +671,79 @@ class LipSyncService(
         }
     }
 
+    private suspend fun postJsonSafe(
+        url: String,
+        bodyJson: String,
+        headers: Map<String, String>,
+        providerLabel: String
+    ): HttpCallResult {
+        return try {
+            support.postJson(url, bodyJson, headers)
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(
+                0,
+                "$providerLabel 请求配置无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: "IllegalArgumentException")}"
+            )
+        }
+    }
+
+    private suspend fun getWithRateLimitRetry(
+        url: String,
+        headers: Map<String, String>,
+        fallbackDelayMs: Long,
+        providerLabel: String
+    ): HttpCallResult {
+        var rateLimitRetries = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val resp = try {
+                support.get(url, headers)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(
+                    0,
+                    "$providerLabel 轮询请求配置无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: "IllegalArgumentException")}"
+                )
+            }
+            if (resp.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+                rateLimitRetries++
+                val backoffMs = resolveRateLimitDelayMs(
+                    retryAfterMs = resp.retryAfterMs,
+                    attempt = rateLimitRetries,
+                    fallbackBaseMs = fallbackDelayMs
+                )
+                if (backoffMs > 0L) {
+                    delay(backoffMs)
+                }
+                continue
+            }
+            return resp
+        }
+    }
+
+    private fun resolveRateLimitDelayMs(
+        retryAfterMs: Long?,
+        attempt: Int,
+        fallbackBaseMs: Long
+    ): Long {
+        if (retryAfterMs != null && retryAfterMs > 0L) {
+            return retryAfterMs.coerceIn(
+                HttpAdapterSupport.MIN_RETRY_AFTER_MS,
+                HttpAdapterSupport.MAX_RETRY_AFTER_MS
+            )
+        }
+        val base = fallbackBaseMs.coerceAtLeast(0L)
+        if (base == 0L) return 0L
+        val shift = (attempt - 1).coerceIn(0, 4)
+        return (base * (1L shl shift)).coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+    }
+
     companion object {
         val SUPPORTED_AUDIO_EXTENSIONS: Set<String> = setOf(
             "mp3", "wav", "m4a", "aac", "ogg", "flac", "opus", "webm"
         )
         const val MAX_AUDIO_FILE_BYTES: Long = 50L * 1024L * 1024L
+        const val MAX_POLL_ATTEMPTS: Int = 180
+        const val MAX_POLL_INTERVAL_MS: Long = 60_000L
+        const val MAX_RATE_LIMIT_RETRIES: Int = 3
     }
 }

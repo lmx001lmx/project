@@ -2,6 +2,7 @@ package com.huangguo.drama.ui.workbench
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ShotAudioImportKind
@@ -72,22 +73,22 @@ internal fun buildStudioWave8Actions(
     },
     onBatchLockShots = { shotIds, locked ->
         withContext(Dispatchers.IO) {
-            runCatching { repo.batchSetShotsLocked(shotIds, locked) }
+            runCatchingCancellable { repo.batchSetShotsLocked(shotIds, locked) }
         }
     },
     onBatchChangeProvider = { episodeId, shotIds, providerId, modelName ->
         withContext(Dispatchers.IO) {
-            runCatching { repo.batchUpdateShotsProvider(episodeId, shotIds, providerId, modelName) }
+            runCatchingCancellable { repo.batchUpdateShotsProvider(episodeId, shotIds, providerId, modelName) }
         }
     },
     onBatchChangeDuration = { episodeId, shotIds, durationSeconds ->
         withContext(Dispatchers.IO) {
-            runCatching { repo.batchUpdateShotsDuration(episodeId, shotIds, durationSeconds) }
+            runCatchingCancellable { repo.batchUpdateShotsDuration(episodeId, shotIds, durationSeconds) }
         }
     },
     onBatchDeleteShots = { episodeId, shotIds ->
         withContext(Dispatchers.IO) {
-            runCatching { repo.batchDeleteShots(episodeId, shotIds) }
+            runCatchingCancellable { repo.batchDeleteShots(episodeId, shotIds) }
         }
     },
     onRollbackLipSync = { shotId ->

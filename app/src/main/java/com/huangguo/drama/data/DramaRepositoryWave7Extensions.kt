@@ -801,7 +801,7 @@ private suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(): S
         recordIfLocal(findLatestProjectCoverFile(project.id)?.absolutePath)
     }
 
-    runCatching { allTheaterEpisodesFlow.first() }.getOrDefault(emptyList()).forEach { ep ->
+    runWave7Catching { allTheaterEpisodesFlow.first() }.getOrDefault(emptyList()).forEach { ep ->
         recordIfLocal(ep.videoUri)
     }
 

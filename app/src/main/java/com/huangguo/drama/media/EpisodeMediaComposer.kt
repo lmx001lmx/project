@@ -217,7 +217,7 @@ class EpisodeMediaComposer(private val context: Context) {
         transitionDurationPreset: TransitionDurationPreset = TransitionDurationPreset.STANDARD,
         watermarkConfig: WatermarkConfig? = null,
         chapterTitleCardConfig: ChapterTitleCardConfig? = null
-    ): File = withContext(Dispatchers.Main) {
+    ): File {
         val validSegments = segments.filter { seg ->
             val f = seg.videoFile
             f.exists() && f.isFile && f.canRead() && f.length() > 0L
@@ -339,7 +339,7 @@ class EpisodeMediaComposer(private val context: Context) {
             }
             if (cacheHit) {
                 onProgress(100)
-                return@withContext outputFile
+                return outputFile
             }
         }
 
@@ -357,33 +357,64 @@ class EpisodeMediaComposer(private val context: Context) {
                 }
             }
             onProgress(100)
-            return@withContext outputFile
+            return outputFile
         }
 
+        val resourceLock = Any()
         val generatedGapFiles = mutableListOf<File>()
-        val subtitleBitmaps = mutableListOf<Bitmap>()
+        val allocatedBitmaps = mutableListOf<Bitmap>()
+        val overlayCleanups = mutableListOf<() -> Unit>()
         val workingOutputFile = File(
             outputFile.parentFile ?: context.cacheDir,
             ".tmp_compose_${System.nanoTime()}_${outputFile.name}"
         )
 
-        fun cleanupResources(deleteWorkingOutput: Boolean) {
-            generatedGapFiles.forEach { file -> runCatching { if (file.exists()) file.delete() } }
-            generatedGapFiles.clear()
-            subtitleBitmaps.forEach { bmp ->
-                runCatching {
-                    if (!bmp.isRecycled) bmp.recycle()
+        fun trackBitmap(bitmap: Bitmap): Bitmap {
+            synchronized(resourceLock) {
+                allocatedBitmaps += bitmap
+            }
+            return bitmap
+        }
+
+        fun registerOverlayCleanup(cleanup: () -> Unit) {
+            synchronized(resourceLock) {
+                overlayCleanups += cleanup
+            }
+        }
+
+        fun cleanupResources(
+            deleteWorkingOutput: Boolean,
+            recycleBitmaps: Boolean = true,
+            runOverlayCleanups: Boolean = false
+        ) {
+            val filesToDelete: List<File>
+            val bitmapsToRecycle: List<Bitmap>
+            val cleanupsToRun: List<() -> Unit>
+            synchronized(resourceLock) {
+                filesToDelete = generatedGapFiles.toList()
+                generatedGapFiles.clear()
+                bitmapsToRecycle = allocatedBitmaps.toList()
+                allocatedBitmaps.clear()
+                cleanupsToRun = if (runOverlayCleanups) overlayCleanups.toList() else emptyList()
+                overlayCleanups.clear()
+            }
+            filesToDelete.forEach { file -> runCatching { if (file.exists()) file.delete() } }
+            cleanupsToRun.forEach { action -> runCatching { action() } }
+            if (recycleBitmaps) {
+                bitmapsToRecycle.forEach { bmp ->
+                    runCatching {
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
                 }
             }
-            subtitleBitmaps.clear()
             if (deleteWorkingOutput) {
                 runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
             }
         }
 
-        val composition: Composition
-        val totalVideoDurationMs: Long
-        try {
+        val transformerHandoff = AtomicBoolean(false)
+        var timeoutMs = MIN_EXPORT_TIMEOUT_MS
+        val resultWorkingFile = try {
             val prepared = withContext(Dispatchers.IO) {
                 val probes = validSegments.map { segment ->
                     probeMediaInfo(
@@ -468,589 +499,586 @@ class EpisodeMediaComposer(private val context: Context) {
             val audioEditedItems = prepared.audioItems
             val bgmDurationMs = prepared.bgmDurationMs
 
-            totalVideoDurationMs = (prepared.introDurationMs + effectiveDurationsMs.sum() + prepared.outroDurationMs).coerceAtLeast(1000L)
+            val totalVideoDurationMs = (prepared.introDurationMs + effectiveDurationsMs.sum() + prepared.outroDurationMs).coerceAtLeast(1000L)
 
-            val targetAspectRatio = VideoAspectRatio.fromRatio(aspectRatio)
-            val safeExportSpec = resolveCodecSafeExportSpec(
-                aspectRatio = aspectRatio,
-                qualityPreset = qualityPreset
-            )
-            val targetWidth = safeExportSpec.recommendedWidth
-            val targetHeight = safeExportSpec.recommendedHeight
-            val shouldClampResolution = normalizeResolution || safeExportSpec.downgraded
-            val shouldClampFps = safeExportSpec.recommendedFps < safeExportSpec.requestedFps
-            val isLandscape = targetAspectRatio.isLandscape
-            val subtitleCanvasWidth = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_WIDTH else SUBTITLE_CANVAS_WIDTH
-            val referenceWidth = if (shouldClampResolution) {
-                targetWidth
-            } else {
-                probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: subtitleCanvasWidth
-            }
-            val overlayScale = computeSubtitleOverlayScale(referenceWidth, subtitleCanvasWidth)
-            val subtitleOverlaySettings = OverlaySettings.Builder()
-                .setOverlayFrameAnchor(0f, -1f)
-                .setBackgroundFrameAnchor(
-                    0f,
-                    resolveSubtitleAnchorY(
-                        respectVerticalSafeArea = effectiveRespectSafeArea,
-                        aspectRatio = aspectRatio,
-                        verticalOffsetNdc = effectiveBurnInConfig.verticalOffsetNdc
-                    )
+            val composition = withContext(Dispatchers.Default) {
+                val targetAspectRatio = VideoAspectRatio.fromRatio(aspectRatio)
+                val safeExportSpec = resolveCodecSafeExportSpec(
+                    aspectRatio = aspectRatio,
+                    qualityPreset = qualityPreset
                 )
-                .setScale(overlayScale, overlayScale)
-                .build()
-            val coldOpenTitleOverlaySettings = OverlaySettings.Builder()
-                .setOverlayFrameAnchor(0f, 0f)
-                .setBackgroundFrameAnchor(0f, 0.42f)
-                .setScale(overlayScale, overlayScale)
-                .build()
-            val badgeOverlaySettings = OverlaySettings.Builder()
-                .setOverlayFrameAnchor(-1f, 1f)
-                .setBackgroundFrameAnchor(-0.92f, 0.92f)
-                .setScale(overlayScale, overlayScale)
-                .build()
-            val hookBannerOverlaySettings = OverlaySettings.Builder()
-                .setOverlayFrameAnchor(0f, -1f)
-                .setBackgroundFrameAnchor(0f, -0.52f)
-                .setScale(overlayScale, overlayScale)
-                .build()
-            val transitionOverlaySettings = OverlaySettings.Builder()
-                .setScale(40f, 40f)
-                .build()
-            val (wmOverlayAnchor, wmBgAnchor) = resolveWatermarkAnchors(resolvedWatermarkCorner)
-            val watermarkOverlaySettings = OverlaySettings.Builder()
-                .setOverlayFrameAnchor(wmOverlayAnchor.first, wmOverlayAnchor.second)
-                .setBackgroundFrameAnchor(wmBgAnchor.first, wmBgAnchor.second)
-                .setScale(overlayScale, overlayScale)
-                .setAlphaScale(resolvedWatermarkOpacity)
-                .build()
-            val watermarkBitmap = if (hasWatermark) {
-                renderWatermarkBitmap(resolvedWatermarkText).also { subtitleBitmaps += it }
-            } else {
-                null
-            }
-
-            val videoEditedItems = validSegments.mapIndexed { index, segment ->
-                val rawVideoDurMs = probeResults[index].durationMs
-                val (trimStartMs, trimEndMs) = trimRanges[index]
-                val hasEffectiveTrim = trimStartMs > 0L || trimEndMs < rawVideoDurMs
-                val videoMediaItem = if (hasEffectiveTrim) {
-                    MediaItem.Builder()
-                        .setUri(Uri.fromFile(segment.videoFile))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(trimStartMs)
-                                .setEndPositionMs(trimEndMs)
-                                .build()
-                        )
-                        .build()
+                val targetWidth = safeExportSpec.recommendedWidth
+                val targetHeight = safeExportSpec.recommendedHeight
+                val shouldClampResolution = normalizeResolution || safeExportSpec.downgraded
+                val shouldClampFps = safeExportSpec.recommendedFps < safeExportSpec.requestedFps
+                val isLandscape = targetAspectRatio.isLandscape
+                val subtitleCanvasWidth = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_WIDTH else SUBTITLE_CANVAS_WIDTH
+                val referenceWidth = if (shouldClampResolution) {
+                    targetWidth
                 } else {
-                    MediaItem.fromUri(Uri.fromFile(segment.videoFile))
+                    probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: subtitleCanvasWidth
                 }
-                val itemBuilder = EditedMediaItem.Builder(videoMediaItem)
-                if (hasAudioTrack) {
-                    itemBuilder.setRemoveAudio(true)
-                }
-
-                val videoEffects = mutableListOf<Effect>()
-                if (shouldClampResolution) {
-                    videoEffects += Presentation.createForWidthAndHeight(
-                        targetWidth,
-                        targetHeight,
-                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                    )
-                }
-                if (shouldClampFps) {
-                    videoEffects += FrameDropEffect.createDefaultFrameDropEffect(
-                        safeExportSpec.recommendedFps.toFloat()
-                    )
-                }
-                if (hasFilmColorGrade) {
-                    videoEffects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
-                }
-
-                val overlays = mutableListOf<TextureOverlay>()
-                if (burnSubtitles && (segment.dialogue.isNotBlank() || segment.narration.isNotBlank())) {
-                    val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
-                    val cues = buildSegmentSubtitleCues(
-                        narration = segment.narration,
-                        dialogue = segment.dialogue,
-                        durationMs = segDurationMs
-                    )
-                    if (cues.size == 1) {
-                        val cue = cues.first()
-                        val subtitleBitmap = renderSubtitleBitmap(
-                            dialogue = cue.text,
-                            subtitleStyle = subtitleStyle,
-                            speakerName = if (cue.isNarration) "" else segment.speakerName,
-                            speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
-                            isLandscape = isLandscape,
-                            isNarration = cue.isNarration,
-                            burnInConfig = effectiveBurnInConfig
+                val overlayScale = computeSubtitleOverlayScale(referenceWidth, subtitleCanvasWidth)
+                val subtitleOverlaySettings = OverlaySettings.Builder()
+                    .setOverlayFrameAnchor(0f, -1f)
+                    .setBackgroundFrameAnchor(
+                        0f,
+                        resolveSubtitleAnchorY(
+                            respectVerticalSafeArea = effectiveRespectSafeArea,
+                            aspectRatio = aspectRatio,
+                            verticalOffsetNdc = effectiveBurnInConfig.verticalOffsetNdc
                         )
-                        subtitleBitmaps += subtitleBitmap
-                        overlays += BitmapOverlay.createStaticBitmapOverlay(
-                            subtitleBitmap,
-                            subtitleOverlaySettings
-                        )
-                    } else if (cues.size > 1) {
-                        val cueWindows = cues.map { cue ->
-                            val bmp = renderSubtitleBitmap(
-                                dialogue = cue.text,
-                                subtitleStyle = subtitleStyle,
-                                speakerName = if (cue.isNarration) "" else segment.speakerName,
-                                speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
-                                isLandscape = isLandscape,
-                                isNarration = cue.isNarration,
-                                burnInConfig = effectiveBurnInConfig
-                            )
-                            subtitleBitmaps += bmp
-                            Triple(bmp, cue.startMs * 1000L, cue.endMs * 1000L)
+                    )
+                    .setScale(overlayScale, overlayScale)
+                    .build()
+                val coldOpenTitleOverlaySettings = OverlaySettings.Builder()
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setBackgroundFrameAnchor(0f, 0.42f)
+                    .setScale(overlayScale, overlayScale)
+                    .build()
+                val badgeOverlaySettings = OverlaySettings.Builder()
+                    .setOverlayFrameAnchor(-1f, 1f)
+                    .setBackgroundFrameAnchor(-0.92f, 0.92f)
+                    .setScale(overlayScale, overlayScale)
+                    .build()
+                val hookBannerOverlaySettings = OverlaySettings.Builder()
+                    .setOverlayFrameAnchor(0f, -1f)
+                    .setBackgroundFrameAnchor(0f, -0.52f)
+                    .setScale(overlayScale, overlayScale)
+                    .build()
+                val transitionOverlaySettings = OverlaySettings.Builder()
+                    .setScale(40f, 40f)
+                    .build()
+                val (wmOverlayAnchor, wmBgAnchor) = resolveWatermarkAnchors(resolvedWatermarkCorner)
+                val watermarkOverlaySettings = OverlaySettings.Builder()
+                    .setOverlayFrameAnchor(wmOverlayAnchor.first, wmOverlayAnchor.second)
+                    .setBackgroundFrameAnchor(wmBgAnchor.first, wmBgAnchor.second)
+                    .setScale(overlayScale, overlayScale)
+                    .setAlphaScale(resolvedWatermarkOpacity)
+                    .build()
+
+                // 共享单实例叠层位图（在 Dispatchers.Default 渲染，避免在主线程或逐分镜重复分配）
+                val watermarkBitmap = if (hasWatermark) {
+                    trackBitmap(renderWatermarkBitmap(resolvedWatermarkText))
+                } else {
+                    null
+                }
+                var sharedTransparentBitmap: Bitmap? = null
+                fun getSharedTransparentBitmap(): Bitmap {
+                    return sharedTransparentBitmap ?: trackBitmap(
+                        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                            eraseColor(Color.TRANSPARENT)
                         }
+                    ).also { sharedTransparentBitmap = it }
+                }
+                var sharedWipeCurtainBitmap: Bitmap? = null
+                fun getSharedWipeCurtainBitmap(): Bitmap {
+                    return sharedWipeCurtainBitmap ?: trackBitmap(renderWipeCurtainBitmap())
+                        .also { sharedWipeCurtainBitmap = it }
+                }
+                var sharedWhiteSolidBitmap: Bitmap? = null
+                fun getSharedWhiteSolidBitmap(): Bitmap {
+                    return sharedWhiteSolidBitmap ?: trackBitmap(
+                        renderTransitionFlashBitmap(ShotTransitionType.FLASH_WHITE, 255)
+                    ).also { sharedWhiteSolidBitmap = it }
+                }
+                var sharedBlackSolidBitmap: Bitmap? = null
+                fun getSharedBlackSolidBitmap(): Bitmap {
+                    return sharedBlackSolidBitmap ?: trackBitmap(
+                        renderTransitionFlashBitmap(ShotTransitionType.FADE_BLACK, 255)
+                    ).also { sharedBlackSolidBitmap = it }
+                }
+
+                val videoEditedItems = validSegments.mapIndexed { index, segment ->
+                    val rawVideoDurMs = probeResults[index].durationMs
+                    val (trimStartMs, trimEndMs) = trimRanges[index]
+                    val hasEffectiveTrim = trimStartMs > 0L || trimEndMs < rawVideoDurMs
+                    val videoMediaItem = if (hasEffectiveTrim) {
+                        MediaItem.Builder()
+                            .setUri(Uri.fromFile(segment.videoFile))
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(trimStartMs)
+                                    .setEndPositionMs(trimEndMs)
+                                    .build()
+                            )
+                            .build()
+                    } else {
+                        MediaItem.fromUri(Uri.fromFile(segment.videoFile))
+                    }
+                    val itemBuilder = EditedMediaItem.Builder(videoMediaItem)
+                    if (hasAudioTrack) {
+                        itemBuilder.setRemoveAudio(true)
+                    }
+
+                    val videoEffects = mutableListOf<Effect>()
+                    if (shouldClampResolution) {
+                        videoEffects += Presentation.createForWidthAndHeight(
+                            targetWidth,
+                            targetHeight,
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                        )
+                    }
+                    if (shouldClampFps) {
+                        videoEffects += FrameDropEffect.createDefaultFrameDropEffect(
+                            safeExportSpec.recommendedFps.toFloat()
+                        )
+                    }
+                    if (hasFilmColorGrade) {
+                        videoEffects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
+                    }
+
+                    val overlays = mutableListOf<TextureOverlay>()
+                    if (burnSubtitles && (segment.dialogue.isNotBlank() || segment.narration.isNotBlank())) {
+                        val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
+                        val cues = buildSegmentSubtitleCues(
+                            narration = segment.narration,
+                            dialogue = segment.dialogue,
+                            durationMs = segDurationMs
+                        )
+                        if (cues.isNotEmpty()) {
+                            val lazySubtitleOverlay = LazySubtitleBitmapOverlay(
+                                cues = cues,
+                                overlaySettings = subtitleOverlaySettings,
+                                renderCueBitmap = { cue ->
+                                    renderSubtitleBitmap(
+                                        dialogue = cue.text,
+                                        subtitleStyle = subtitleStyle,
+                                        speakerName = if (cue.isNarration) "" else segment.speakerName,
+                                        speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
+                                        isLandscape = isLandscape,
+                                        isNarration = cue.isNarration,
+                                        burnInConfig = effectiveBurnInConfig
+                                    )
+                                }
+                            )
+                            registerOverlayCleanup(lazySubtitleOverlay::recycleCachedBitmap)
+                            overlays += lazySubtitleOverlay
+                        }
+                    }
+                    if (index == 0 && hasEpisodeBadge) {
+                        val badgeBitmap = trackBitmap(renderEpisodeBadgeBitmap(episodeBadgeText.trim()))
+                        overlays += BitmapOverlay.createStaticBitmapOverlay(
+                            badgeBitmap,
+                            badgeOverlaySettings
+                        )
+                    }
+                    if (index == 0 && hasColdOpenTitle) {
+                        val coldOpenBitmap = trackBitmap(
+                            renderColdOpenTitleBitmap(
+                                titleText = resolvedColdOpenTitle,
+                                isLandscape = isLandscape,
+                                customSubtitle = resolvedColdOpenSubtitle
+                            )
+                        )
+                        if (chapterTitleCardConfig != null) {
+                            val transparentCardBitmap = getSharedTransparentBitmap()
+                            overlays += object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                    val alpha = computeChapterCardAlpha(
+                                        presentationTimeUs = presentationTimeUs,
+                                        displayDurationMs = resolvedChapterCardDurationMs
+                                    )
+                                    return if (alpha > 0f) coldOpenBitmap else transparentCardBitmap
+                                }
+
+                                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                    val alpha = computeChapterCardAlpha(
+                                        presentationTimeUs = presentationTimeUs,
+                                        displayDurationMs = resolvedChapterCardDurationMs
+                                    )
+                                    return OverlaySettings.Builder()
+                                        .setOverlayFrameAnchor(0f, 0f)
+                                        .setBackgroundFrameAnchor(0f, 0.42f)
+                                        .setScale(overlayScale, overlayScale)
+                                        .setAlphaScale(alpha)
+                                        .build()
+                                }
+                            }
+                        } else {
+                            overlays += BitmapOverlay.createStaticBitmapOverlay(
+                                coldOpenBitmap,
+                                coldOpenTitleOverlaySettings
+                            )
+                        }
+                    }
+                    if (hasHookBanner && index == validSegments.lastIndex) {
+                        val hookBitmap = trackBitmap(renderHookBannerBitmap(hookBannerText.trim()))
+                        overlays += BitmapOverlay.createStaticBitmapOverlay(
+                            hookBitmap,
+                            hookBannerOverlaySettings
+                        )
+                    }
+                    if (hasCliffhangerEndCard && index == validSegments.lastIndex) {
+                        val lastSegDurUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
+                        val endCardStartUs = (lastSegDurUs - CLIFFHANGER_END_CARD_DURATION_US).coerceAtLeast(0L)
+                        val (endCardWidth, endCardHeight) = resolveEndCardCanvasSize(targetAspectRatio)
+                        val endCardBitmap = trackBitmap(
+                            renderCliffhangerEndCardBitmap(
+                                hookText = hookBannerText.trim(),
+                                width = endCardWidth,
+                                height = endCardHeight
+                            )
+                        )
+                        val transparentBitmap = getSharedTransparentBitmap()
+
+                        val endCardScale = (referenceWidth.toFloat() / endCardWidth.toFloat())
+                            .coerceIn(0.5f, 3.0f)
+                        val endCardOverlaySettings = OverlaySettings.Builder()
+                            .setOverlayFrameAnchor(0f, 0f)
+                            .setBackgroundFrameAnchor(0f, 0f)
+                            .setScale(endCardScale, endCardScale)
+                            .build()
+
                         overlays += object : BitmapOverlay() {
                             override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                val matched = cueWindows.firstOrNull { (_, startUs, endUs) ->
-                                    presentationTimeUs in startUs until endUs
+                                return if (presentationTimeUs >= endCardStartUs) {
+                                    endCardBitmap
+                                } else {
+                                    transparentBitmap
                                 }
-                                return matched?.first ?: cueWindows.last().first
                             }
 
                             override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                return subtitleOverlaySettings
+                                return endCardOverlaySettings
                             }
                         }
                     }
-                }
-                if (index == 0 && hasEpisodeBadge) {
-                    val badgeBitmap = renderEpisodeBadgeBitmap(episodeBadgeText.trim())
-                    subtitleBitmaps += badgeBitmap
-                    overlays += BitmapOverlay.createStaticBitmapOverlay(
-                        badgeBitmap,
-                        badgeOverlaySettings
-                    )
-                }
-                if (index == 0 && hasColdOpenTitle) {
-                    val coldOpenBitmap = renderColdOpenTitleBitmap(
-                        titleText = resolvedColdOpenTitle,
-                        isLandscape = isLandscape,
-                        customSubtitle = resolvedColdOpenSubtitle
-                    )
-                    subtitleBitmaps += coldOpenBitmap
-                    if (chapterTitleCardConfig != null) {
-                        val transparentCardBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
-                            eraseColor(Color.TRANSPARENT)
-                        }
-                        subtitleBitmaps += transparentCardBitmap
+                    val incomingTransition = if (index > 0) {
+                        resolveEffectiveTransitionKind(segment.transitionType, defaultTransitionType)
+                    } else {
+                        ResolvedTransitionKind.CUT
+                    }
+                    val outgoingTransition = if (index < validSegments.lastIndex) {
+                        resolveEffectiveTransitionKind(validSegments[index + 1].transitionType, defaultTransitionType)
+                    } else {
+                        ResolvedTransitionKind.CUT
+                    }
+                    val segDurationUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
+                    val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, segDurationUs / 3L).coerceAtLeast(1L)
+
+                    val hasMotionTransition = incomingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
+                        outgoingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
+                        incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
+                        outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
+                    if (hasMotionTransition) {
+                        videoEffects += createTransitionMatrixTransformation(
+                            clipDurationUs = segDurationUs,
+                            incomingKind = incomingTransition,
+                            outgoingKind = outgoingTransition,
+                            transitionHalfDurationUs = transitionHalfDurUs
+                        )
+                    }
+
+                    val hasWipeCurtain = incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
+                        outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
+                    if (hasWipeCurtain) {
+                        val wipeCurtainBitmap = getSharedWipeCurtainBitmap()
+                        val wipeTransparentBitmap = getSharedTransparentBitmap()
+
                         overlays += object : BitmapOverlay() {
                             override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                                val alpha = computeChapterCardAlpha(
+                                val anchorX = computeWipeCurtainAnchorX(
                                     presentationTimeUs = presentationTimeUs,
-                                    displayDurationMs = resolvedChapterCardDurationMs
+                                    clipDurationUs = segDurationUs,
+                                    incomingKind = incomingTransition,
+                                    outgoingKind = outgoingTransition,
+                                    transitionHalfDurationUs = transitionHalfDurUs
                                 )
-                                return if (alpha > 0f) coldOpenBitmap else transparentCardBitmap
+                                return if (anchorX != null) wipeCurtainBitmap else wipeTransparentBitmap
                             }
 
                             override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                                val alpha = computeChapterCardAlpha(
+                                val anchorX = computeWipeCurtainAnchorX(
                                     presentationTimeUs = presentationTimeUs,
-                                    displayDurationMs = resolvedChapterCardDurationMs
+                                    clipDurationUs = segDurationUs,
+                                    incomingKind = incomingTransition,
+                                    outgoingKind = outgoingTransition,
+                                    transitionHalfDurationUs = transitionHalfDurUs
+                                )
+                                return if (anchorX != null) {
+                                    OverlaySettings.Builder()
+                                        .setOverlayFrameAnchor(0f, 0f)
+                                        .setBackgroundFrameAnchor(anchorX, 0f)
+                                        .setScale(40f, 40f)
+                                        .build()
+                                } else {
+                                    transitionOverlaySettings
+                                }
+                            }
+                        }
+                    }
+
+                    val hasFadeTransition = incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
+                        incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
+                        outgoingTransition == ResolvedTransitionKind.FADE_BLACK ||
+                        outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
+                    if (hasFadeTransition) {
+                        val whiteSolidBitmap = if (
+                            incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
+                            outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
+                        ) {
+                            getSharedWhiteSolidBitmap()
+                        } else {
+                            null
+                        }
+                        val blackSolidBitmap = if (
+                            incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
+                            outgoingTransition == ResolvedTransitionKind.FADE_BLACK
+                        ) {
+                            getSharedBlackSolidBitmap()
+                        } else {
+                            null
+                        }
+                        val transparentBitmap = getSharedTransparentBitmap()
+
+                        overlays += object : BitmapOverlay() {
+                            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                val activeKind = resolveActiveFadeTransitionKind(
+                                    presentationTimeUs = presentationTimeUs,
+                                    clipDurationUs = segDurationUs,
+                                    incomingKind = incomingTransition,
+                                    outgoingKind = outgoingTransition,
+                                    transitionHalfDurationUs = transitionHalfDurUs
+                                )
+                                return when (activeKind) {
+                                    ResolvedTransitionKind.FLASH_WHITE -> whiteSolidBitmap ?: transparentBitmap
+                                    ResolvedTransitionKind.FADE_BLACK -> blackSolidBitmap ?: transparentBitmap
+                                    else -> transparentBitmap
+                                }
+                            }
+
+                            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                val alpha = computeTransitionFadeAlpha(
+                                    presentationTimeUs = presentationTimeUs,
+                                    clipDurationUs = segDurationUs,
+                                    incomingKind = incomingTransition,
+                                    outgoingKind = outgoingTransition,
+                                    transitionHalfDurationUs = transitionHalfDurUs
                                 )
                                 return OverlaySettings.Builder()
-                                    .setOverlayFrameAnchor(0f, 0f)
-                                    .setBackgroundFrameAnchor(0f, 0.42f)
-                                    .setScale(overlayScale, overlayScale)
+                                    .setScale(40f, 40f)
                                     .setAlphaScale(alpha)
                                     .build()
                             }
                         }
-                    } else {
+                    }
+                    if (watermarkBitmap != null) {
                         overlays += BitmapOverlay.createStaticBitmapOverlay(
-                            coldOpenBitmap,
-                            coldOpenTitleOverlaySettings
+                            watermarkBitmap,
+                            watermarkOverlaySettings
                         )
                     }
-                }
-                if (hasHookBanner && index == validSegments.lastIndex) {
-                    val hookBitmap = renderHookBannerBitmap(hookBannerText.trim())
-                    subtitleBitmaps += hookBitmap
-                    overlays += BitmapOverlay.createStaticBitmapOverlay(
-                        hookBitmap,
-                        hookBannerOverlaySettings
-                    )
-                }
-                if (hasCliffhangerEndCard && index == validSegments.lastIndex) {
-                    val lastSegDurUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
-                    val endCardStartUs = (lastSegDurUs - CLIFFHANGER_END_CARD_DURATION_US).coerceAtLeast(0L)
-                    val (endCardWidth, endCardHeight) = resolveEndCardCanvasSize(targetAspectRatio)
-                    val endCardBitmap = renderCliffhangerEndCardBitmap(
-                        hookText = hookBannerText.trim(),
-                        width = endCardWidth,
-                        height = endCardHeight
-                    )
-                    val transparentBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
-                        eraseColor(Color.TRANSPARENT)
+                    if (overlays.isNotEmpty()) {
+                        videoEffects += OverlayEffect(overlays)
                     }
-                    subtitleBitmaps += endCardBitmap
-                    subtitleBitmaps += transparentBitmap
-
-                    val endCardScale = (referenceWidth.toFloat() / endCardWidth.toFloat())
-                        .coerceIn(0.5f, 3.0f)
-                    val endCardOverlaySettings = OverlaySettings.Builder()
-                        .setOverlayFrameAnchor(0f, 0f)
-                        .setBackgroundFrameAnchor(0f, 0f)
-                        .setScale(endCardScale, endCardScale)
-                        .build()
-
-                    overlays += object : BitmapOverlay() {
-                        override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                            return if (presentationTimeUs >= endCardStartUs) {
-                                endCardBitmap
-                            } else {
-                                transparentBitmap
-                            }
-                        }
-
-                        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                            return endCardOverlaySettings
-                        }
+                    if (videoEffects.isNotEmpty()) {
+                        itemBuilder.setEffects(Effects(emptyList(), videoEffects))
                     }
-                }
-                val incomingTransition = if (index > 0) {
-                    resolveEffectiveTransitionKind(segment.transitionType, defaultTransitionType)
-                } else {
-                    ResolvedTransitionKind.CUT
-                }
-                val outgoingTransition = if (index < validSegments.lastIndex) {
-                    resolveEffectiveTransitionKind(validSegments[index + 1].transitionType, defaultTransitionType)
-                } else {
-                    ResolvedTransitionKind.CUT
-                }
-                val segDurationUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
-                val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, segDurationUs / 3L).coerceAtLeast(1L)
-
-                val hasMotionTransition = incomingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
-                    outgoingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
-                    incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
-                    outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
-                if (hasMotionTransition) {
-                    videoEffects += createTransitionMatrixTransformation(
-                        clipDurationUs = segDurationUs,
-                        incomingKind = incomingTransition,
-                        outgoingKind = outgoingTransition,
-                        transitionHalfDurationUs = transitionHalfDurUs
-                    )
+                    itemBuilder.build()
                 }
 
-                val hasWipeCurtain = incomingTransition == ResolvedTransitionKind.WIPE_LEFT ||
-                    outgoingTransition == ResolvedTransitionKind.WIPE_LEFT
-                if (hasWipeCurtain) {
-                    val wipeCurtainBitmap = renderWipeCurtainBitmap()
-                    val wipeTransparentBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
-                        eraseColor(Color.TRANSPARENT)
+                fun buildBookendVideoItem(bookendFile: File, bookendHasAudio: Boolean): EditedMediaItem {
+                    val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(bookendFile)))
+                    // 当存在独立音轨（Sequence 1）时，片头/片尾原声已通过 audioItems 保留并参与混音，
+                    // 因此视频轨移除音频避免重复叠音；无独立音轨时仅对无音轨片头/片尾保持静默，有音轨则直接保留原声。
+                    if (hasAudioTrack || !bookendHasAudio) {
+                        builder.setRemoveAudio(true)
                     }
-                    subtitleBitmaps += wipeCurtainBitmap
-                    subtitleBitmaps += wipeTransparentBitmap
-
-                    overlays += object : BitmapOverlay() {
-                        override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                            val anchorX = computeWipeCurtainAnchorX(
-                                presentationTimeUs = presentationTimeUs,
-                                clipDurationUs = segDurationUs,
-                                incomingKind = incomingTransition,
-                                outgoingKind = outgoingTransition,
-                                transitionHalfDurationUs = transitionHalfDurUs
-                            )
-                            return if (anchorX != null) wipeCurtainBitmap else wipeTransparentBitmap
-                        }
-
-                        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                            val anchorX = computeWipeCurtainAnchorX(
-                                presentationTimeUs = presentationTimeUs,
-                                clipDurationUs = segDurationUs,
-                                incomingKind = incomingTransition,
-                                outgoingKind = outgoingTransition,
-                                transitionHalfDurationUs = transitionHalfDurUs
-                            )
-                            return if (anchorX != null) {
-                                OverlaySettings.Builder()
-                                    .setOverlayFrameAnchor(0f, 0f)
-                                    .setBackgroundFrameAnchor(anchorX, 0f)
-                                    .setScale(40f, 40f)
-                                    .build()
-                            } else {
-                                transitionOverlaySettings
-                            }
-                        }
+                    val effects = mutableListOf<Effect>()
+                    if (shouldClampResolution) {
+                        effects += Presentation.createForWidthAndHeight(
+                            targetWidth,
+                            targetHeight,
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                        )
                     }
-                }
-
-                val hasFadeTransition = incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
-                    incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
-                    outgoingTransition == ResolvedTransitionKind.FADE_BLACK ||
-                    outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
-                if (hasFadeTransition) {
-                    val whiteSolidBitmap = if (
-                        incomingTransition == ResolvedTransitionKind.FLASH_WHITE ||
-                        outgoingTransition == ResolvedTransitionKind.FLASH_WHITE
-                    ) {
-                        renderTransitionFlashBitmap(ShotTransitionType.FLASH_WHITE, 255).also {
-                            subtitleBitmaps += it
-                        }
-                    } else {
-                        null
+                    if (shouldClampFps) {
+                        effects += FrameDropEffect.createDefaultFrameDropEffect(
+                            safeExportSpec.recommendedFps.toFloat()
+                        )
                     }
-                    val blackSolidBitmap = if (
-                        incomingTransition == ResolvedTransitionKind.FADE_BLACK ||
-                        outgoingTransition == ResolvedTransitionKind.FADE_BLACK
-                    ) {
-                        renderTransitionFlashBitmap(ShotTransitionType.FADE_BLACK, 255).also {
-                            subtitleBitmaps += it
-                        }
-                    } else {
-                        null
+                    if (hasFilmColorGrade) {
+                        effects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
                     }
-                    val transparentBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
-                        eraseColor(Color.TRANSPARENT)
-                    }
-                    subtitleBitmaps += transparentBitmap
-
-                    overlays += object : BitmapOverlay() {
-                        override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                            val activeKind = resolveActiveFadeTransitionKind(
-                                presentationTimeUs = presentationTimeUs,
-                                clipDurationUs = segDurationUs,
-                                incomingKind = incomingTransition,
-                                outgoingKind = outgoingTransition,
-                                transitionHalfDurationUs = transitionHalfDurUs
-                            )
-                            return when (activeKind) {
-                                ResolvedTransitionKind.FLASH_WHITE -> whiteSolidBitmap ?: transparentBitmap
-                                ResolvedTransitionKind.FADE_BLACK -> blackSolidBitmap ?: transparentBitmap
-                                else -> transparentBitmap
-                            }
-                        }
-
-                        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                            val alpha = computeTransitionFadeAlpha(
-                                presentationTimeUs = presentationTimeUs,
-                                clipDurationUs = segDurationUs,
-                                incomingKind = incomingTransition,
-                                outgoingKind = outgoingTransition,
-                                transitionHalfDurationUs = transitionHalfDurUs
-                            )
-                            return OverlaySettings.Builder()
-                                .setScale(40f, 40f)
-                                .setAlphaScale(alpha)
-                                .build()
-                        }
-                    }
-                }
-                if (watermarkBitmap != null) {
-                    overlays += BitmapOverlay.createStaticBitmapOverlay(
-                        watermarkBitmap,
-                        watermarkOverlaySettings
-                    )
-                }
-                if (overlays.isNotEmpty()) {
-                    videoEffects += OverlayEffect(overlays)
-                }
-                if (videoEffects.isNotEmpty()) {
-                    itemBuilder.setEffects(Effects(emptyList(), videoEffects))
-                }
-                itemBuilder.build()
-            }
-
-            fun buildBookendVideoItem(bookendFile: File, bookendHasAudio: Boolean): EditedMediaItem {
-                val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(bookendFile)))
-                // 当存在独立音轨（Sequence 1）时，片头/片尾原声已通过 audioItems 保留并参与混音，
-                // 因此视频轨移除音频避免重复叠音；无独立音轨时仅对无音轨片头/片尾保持静默，有音轨则直接保留原声。
-                if (hasAudioTrack || !bookendHasAudio) {
-                    builder.setRemoveAudio(true)
-                }
-                val effects = mutableListOf<Effect>()
-                if (shouldClampResolution) {
-                    effects += Presentation.createForWidthAndHeight(
-                        targetWidth,
-                        targetHeight,
-                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                    )
-                }
-                if (shouldClampFps) {
-                    effects += FrameDropEffect.createDefaultFrameDropEffect(
-                        safeExportSpec.recommendedFps.toFloat()
-                    )
-                }
-                if (hasFilmColorGrade) {
-                    effects += RgbMatrix { _, _ -> buildFilmColorMatrix(filmColorGrade) }
-                }
-                if (watermarkBitmap != null) {
-                    effects += OverlayEffect(
-                        listOf(
-                            BitmapOverlay.createStaticBitmapOverlay(
-                                watermarkBitmap,
-                                watermarkOverlaySettings
+                    if (watermarkBitmap != null) {
+                        effects += OverlayEffect(
+                            listOf(
+                                BitmapOverlay.createStaticBitmapOverlay(
+                                    watermarkBitmap,
+                                    watermarkOverlaySettings
+                                )
                             )
                         )
+                    }
+                    if (effects.isNotEmpty()) {
+                        builder.setEffects(Effects(emptyList(), effects))
+                    }
+                    return builder.build()
+                }
+
+                val allVideoEditedItems = buildList {
+                    if (validIntroVideoFile != null) add(buildBookendVideoItem(validIntroVideoFile, prepared.introHasAudio))
+                    addAll(videoEditedItems)
+                    if (validOutroVideoFile != null) add(buildBookendVideoItem(validOutroVideoFile, prepared.outroHasAudio))
+                }
+
+                val sequences = mutableListOf<EditedMediaItemSequence>()
+                sequences += EditedMediaItemSequence.Builder(allVideoEditedItems).build()
+
+                if (hasAudioTrack && audioEditedItems.isNotEmpty()) {
+                    sequences += EditedMediaItemSequence.Builder(audioEditedItems).build()
+                }
+
+                if (validBgmFile != null) {
+                    val bgmEditedItems = EpisodeAudioMixPipeline.buildBgmEditedMediaItems(
+                        bgmFile = validBgmFile,
+                        bgmDurationMs = bgmDurationMs,
+                        totalVideoDurationMs = totalVideoDurationMs,
+                        bgmVolume = bgmVolume,
+                        segments = validSegments,
+                        effectiveDurationsMs = effectiveDurationsMs,
+                        voiceDurationsMs = prepared.voiceDurationsMs,
+                        introDurationMs = prepared.introDurationMs
                     )
+                    if (bgmEditedItems.isNotEmpty()) {
+                        sequences += EditedMediaItemSequence.Builder(bgmEditedItems).build()
+                    }
                 }
-                if (effects.isNotEmpty()) {
-                    builder.setEffects(Effects(emptyList(), effects))
-                }
-                return builder.build()
-            }
 
-            val allVideoEditedItems = buildList {
-                if (validIntroVideoFile != null) add(buildBookendVideoItem(validIntroVideoFile, prepared.introHasAudio))
-                addAll(videoEditedItems)
-                if (validOutroVideoFile != null) add(buildBookendVideoItem(validOutroVideoFile, prepared.outroHasAudio))
-            }
-
-            val sequences = mutableListOf<EditedMediaItemSequence>()
-            sequences += EditedMediaItemSequence.Builder(allVideoEditedItems).build()
-
-            if (hasAudioTrack && audioEditedItems.isNotEmpty()) {
-                sequences += EditedMediaItemSequence.Builder(audioEditedItems).build()
-            }
-
-            if (validBgmFile != null) {
-                val bgmEditedItems = EpisodeAudioMixPipeline.buildBgmEditedMediaItems(
-                    bgmFile = validBgmFile,
-                    bgmDurationMs = bgmDurationMs,
-                    totalVideoDurationMs = totalVideoDurationMs,
-                    bgmVolume = bgmVolume,
-                    segments = validSegments,
-                    effectiveDurationsMs = effectiveDurationsMs,
-                    voiceDurationsMs = prepared.voiceDurationsMs,
-                    introDurationMs = prepared.introDurationMs
+                val masterEffects = Effects(
+                    listOf(TruePeakLimiterAudioProcessor(ceilingDbtp = -1.0f)),
+                    emptyList()
                 )
-                if (bgmEditedItems.isNotEmpty()) {
-                    sequences += EditedMediaItemSequence.Builder(bgmEditedItems).build()
-                }
-            }
-
-            val masterEffects = Effects(
-                listOf(TruePeakLimiterAudioProcessor(ceilingDbtp = -1.0f)),
-                emptyList()
-            )
-            composition = Composition.Builder(sequences)
-                .setEffects(masterEffects)
-                .build()
-        } catch (t: Throwable) {
-            cleanupResources(deleteWorkingOutput = true)
-            throw t
-        }
-
-        val timeoutMs = (totalVideoDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
-        val resultFile = withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine<File> { cont ->
-                val handler = Handler(Looper.getMainLooper())
-                val progressHolder = ProgressHolder()
-                val settled = AtomicBoolean(false)
-                lateinit var transformer: Transformer
-                lateinit var listener: Transformer.Listener
-
-                val progressPoller = object : Runnable {
-                    override fun run() {
-                        if (!cont.isActive || settled.get()) return
-                        val state = runCatching { transformer.getProgress(progressHolder) }
-                            .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(progressHolder.progress.coerceIn(5, 99))
-                        }
-                        handler.postDelayed(this, 250L)
-                    }
-                }
-
-                fun finalizeOnMain(deleteWorkingOutput: Boolean) {
-                    handler.removeCallbacks(progressPoller)
-                    runCatching { transformer.removeListener(listener) }
-                    cleanupResources(deleteWorkingOutput = deleteWorkingOutput)
-                }
-
-                listener = object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        if (!settled.compareAndSet(false, true)) return
-                        finalizeOnMain(deleteWorkingOutput = false)
-                        try {
-                            check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
-                                "视频合成输出文件缺失或为空: ${workingOutputFile.absolutePath}"
-                            }
-                            if (outputFile.exists()) {
-                                outputFile.delete()
-                            }
-                            if (!workingOutputFile.renameTo(outputFile)) {
-                                workingOutputFile.copyTo(outputFile, overwrite = true)
-                                runCatching { workingOutputFile.delete() }
-                            }
-                            onProgress(100)
-                            if (cont.isActive) cont.resume(outputFile)
-                        } catch (e: CancellationException) {
-                            runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
-                            if (cont.isActive) cont.cancel(e)
-                            throw e
-                        } catch (e: Exception) {
-                            runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
-                            if (cont.isActive) cont.resumeWithException(e)
-                        }
-                    }
-
-                    override fun onError(
-                        composition: Composition,
-                        exportResult: ExportResult,
-                        exportException: ExportException
-                    ) {
-                        if (!settled.compareAndSet(false, true)) return
-                        finalizeOnMain(deleteWorkingOutput = true)
-                        if (cont.isActive) cont.resumeWithException(exportException)
-                    }
-                }
-
-                transformer = Transformer.Builder(context)
-                    .setLooper(Looper.getMainLooper())
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
-                    .setEncoderFactory(
-                        DefaultEncoderFactory.Builder(context)
-                            .setEnableFallback(true)
-                            .build()
-                    )
-                    .addListener(listener)
+                Composition.Builder(sequences)
+                    .setEffects(masterEffects)
                     .build()
+            }
+            timeoutMs = (totalVideoDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
+            withContext(Dispatchers.Main) {
+                withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine<File> { cont ->
+                        val handler = Handler(Looper.getMainLooper())
+                        val progressHolder = ProgressHolder()
+                        val settled = AtomicBoolean(false)
+                        lateinit var transformer: Transformer
+                        lateinit var listener: Transformer.Listener
 
-                cont.invokeOnCancellation {
-                    if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
-                    handler.removeCallbacks(progressPoller)
-                    val cancelAction = Runnable {
-                        runCatching { transformer.removeListener(listener) }
-                        runCatching { transformer.cancel() }
-                        cleanupResources(deleteWorkingOutput = true)
-                    }
-                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                        cancelAction.run()
-                    } else {
-                        handler.post(cancelAction)
+                        val progressPoller = object : Runnable {
+                            override fun run() {
+                                if (!cont.isActive || settled.get()) return
+                                val state = runCatching { transformer.getProgress(progressHolder) }
+                                    .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                    onProgress(progressHolder.progress.coerceIn(5, 99))
+                                }
+                                handler.postDelayed(this, 250L)
+                            }
+                        }
+
+                        fun finalizeOnMain(
+                            deleteWorkingOutput: Boolean,
+                            runOverlayCleanups: Boolean = false
+                        ) {
+                            handler.removeCallbacks(progressPoller)
+                            runCatching { transformer.removeListener(listener) }
+                            cleanupResources(
+                                deleteWorkingOutput = deleteWorkingOutput,
+                                recycleBitmaps = true,
+                                runOverlayCleanups = runOverlayCleanups
+                            )
+                        }
+
+                        listener = object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                if (!settled.compareAndSet(false, true)) return
+                                finalizeOnMain(deleteWorkingOutput = false)
+                                if (cont.isActive) cont.resume(workingOutputFile)
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException
+                            ) {
+                                if (!settled.compareAndSet(false, true)) return
+                                finalizeOnMain(deleteWorkingOutput = true)
+                                if (cont.isActive) cont.resumeWithException(exportException)
+                            }
+                        }
+
+                        transformer = Transformer.Builder(context)
+                            .setLooper(Looper.getMainLooper())
+                            .setVideoMimeType(MimeTypes.VIDEO_H264)
+                            .setEncoderFactory(
+                                DefaultEncoderFactory.Builder(context)
+                                    .setEnableFallback(true)
+                                    .build()
+                            )
+                            .addListener(listener)
+                            .build()
+
+                        transformerHandoff.set(true)
+                        cont.invokeOnCancellation {
+                            if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
+                            handler.removeCallbacks(progressPoller)
+                            val cancelAction = Runnable {
+                                runCatching { transformer.removeListener(listener) }
+                                val cancelledCleanly = runCatching { transformer.cancel() }.isSuccess
+                                cleanupResources(
+                                    deleteWorkingOutput = true,
+                                    recycleBitmaps = cancelledCleanly,
+                                    runOverlayCleanups = false
+                                )
+                            }
+                            if (Looper.myLooper() == Looper.getMainLooper()) {
+                                cancelAction.run()
+                            } else {
+                                handler.post(cancelAction)
+                            }
+                        }
+
+                        if (!cont.isActive || settled.get()) return@suspendCancellableCoroutine
+                        try {
+                            transformer.start(composition, workingOutputFile.absolutePath)
+                            handler.postDelayed(progressPoller, 200L)
+                        } catch (t: Throwable) {
+                            if (settled.compareAndSet(false, true)) {
+                                finalizeOnMain(deleteWorkingOutput = true, runOverlayCleanups = true)
+                            }
+                            if (cont.isActive) cont.resumeWithException(t)
+                        }
                     }
                 }
-
-                try {
-                    transformer.start(composition, workingOutputFile.absolutePath)
-                    handler.postDelayed(progressPoller, 200L)
-                } catch (t: Throwable) {
-                    if (settled.compareAndSet(false, true)) {
-                        finalizeOnMain(deleteWorkingOutput = true)
-                    }
-                    if (cont.isActive) cont.resumeWithException(t)
-                }
+            }
+        } finally {
+            // 仅当尚未移交 Transformer 生命周期时在此兜底回收；
+            // 移交后由 onCompleted/onError/cancelAction 负责回收，LazySubtitleBitmapOverlay.release() 负责其缓存位图。
+            if (!transformerHandoff.get()) {
+                cleanupResources(
+                    deleteWorkingOutput = true,
+                    recycleBitmaps = true,
+                    runOverlayCleanups = true
+                )
             }
         }
 
-        val completedFile = resultFile
+        val completedWorkingFile = resultWorkingFile
             ?: throw IllegalStateException("视频合成超时（超过 ${timeoutMs / 1000L} 秒）")
+        val completedFile = withContext(Dispatchers.IO) {
+            finalizeOutputFile(
+                workingOutputFile = completedWorkingFile,
+                outputFile = outputFile,
+                missingErrorPrefix = "视频合成输出文件缺失或为空"
+            )
+        }
+        onProgress(100)
         if (reuseCachedIfUnchanged && renderFingerprint != null) {
             withContext(Dispatchers.IO) {
                 RenderFingerprintCache.recordRenderedOutput(renderFingerprint, completedFile)
             }
         }
-        completedFile
+        return completedFile
     }
 
     private fun probeMediaInfo(file: File, fallbackMs: Long): MediaProbeInfo {
@@ -1389,32 +1417,48 @@ class EpisodeMediaComposer(private val context: Context) {
                 val (srcWidth, srcHeight, srcDurationMs, sampleFrame) = withContext(Dispatchers.IO) {
                     probeSourceVideoForReframe(sourceFile, extractFrame = (mode == ReframeMode.BLUR_PILLARBOX))
                 }
-                val pillarboxBitmap = if (mode == ReframeMode.BLUR_PILLARBOX) {
-                    val fitted = computeFittedVideoRect(srcWidth, srcHeight, safeTargetWidth, safeTargetHeight)
-                    val needsBackdrop = fitted.left > 1f || fitted.top > 1f ||
-                        fitted.right < safeTargetWidth - 1f || fitted.bottom < safeTargetHeight - 1f
-                    if (needsBackdrop) {
-                        renderBlurPillarboxOverlayBitmap(
-                            sourceFrame = sampleFrame,
-                            targetWidth = safeTargetWidth,
-                            targetHeight = safeTargetHeight,
-                            sourceWidth = srcWidth,
-                            sourceHeight = srcHeight
-                        )
-                    } else {
-                        null
+                val pillarboxBitmap = withContext(Dispatchers.Default) {
+                    try {
+                        if (mode == ReframeMode.BLUR_PILLARBOX) {
+                            val fitted = computeFittedVideoRect(srcWidth, srcHeight, safeTargetWidth, safeTargetHeight)
+                            val needsBackdrop = fitted.left > 1f || fitted.top > 1f ||
+                                fitted.right < safeTargetWidth - 1f || fitted.bottom < safeTargetHeight - 1f
+                            if (needsBackdrop) {
+                                renderBlurPillarboxOverlayBitmap(
+                                    sourceFrame = sampleFrame,
+                                    targetWidth = safeTargetWidth,
+                                    targetHeight = safeTargetHeight,
+                                    sourceWidth = srcWidth,
+                                    sourceHeight = srcHeight
+                                )
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    } finally {
+                        if (sampleFrame != null && !sampleFrame.isRecycled) {
+                            runCatching { sampleFrame.recycle() }
+                        }
                     }
-                } else {
-                    null
-                }
-                if (sampleFrame != null && !sampleFrame.isRecycled) {
-                    runCatching { sampleFrame.recycle() }
                 }
 
                 val workingOutputFile = File(
                     targetDir,
                     ".tmp_reframe_${System.nanoTime()}_${outputFile.name}"
                 )
+                val pillarboxRecycled = AtomicBoolean(false)
+                fun recyclePillarboxBitmap() {
+                    if (pillarboxBitmap != null && pillarboxRecycled.compareAndSet(false, true)) {
+                        runCatching {
+                            if (!pillarboxBitmap.isRecycled) {
+                                pillarboxBitmap.recycle()
+                            }
+                        }
+                    }
+                }
+                val transformerHandoff = AtomicBoolean(false)
                 try {
                     val videoEffects = buildReframeVideoEffects(
                         sourceWidth = srcWidth,
@@ -1432,7 +1476,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     val composition = Composition.Builder(listOf(sequence)).build()
 
                     val timeoutMs = (srcDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
-                    val reframed = withContext(Dispatchers.Main) {
+                    val reframedWorking = withContext(Dispatchers.Main) {
                         withTimeoutOrNull(timeoutMs) {
                             suspendCancellableCoroutine<File> { cont ->
                                 val handler = Handler(Looper.getMainLooper())
@@ -1462,27 +1506,8 @@ class EpisodeMediaComposer(private val context: Context) {
                                         if (!settled.compareAndSet(false, true)) return
                                         handler.removeCallbacks(progressPoller)
                                         runCatching { transformer.removeListener(listener) }
-                                        try {
-                                            check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
-                                                "跨画幅重构图输出文件缺失或为空: ${workingOutputFile.absolutePath}"
-                                            }
-                                            if (outputFile.exists()) {
-                                                outputFile.delete()
-                                            }
-                                            if (!workingOutputFile.renameTo(outputFile)) {
-                                                workingOutputFile.copyTo(outputFile, overwrite = true)
-                                                cleanupWorking()
-                                            }
-                                            onProgress(100)
-                                            if (cont.isActive) cont.resume(outputFile)
-                                        } catch (e: CancellationException) {
-                                            cleanupWorking()
-                                            if (cont.isActive) cont.cancel(e)
-                                            throw e
-                                        } catch (e: Exception) {
-                                            cleanupWorking()
-                                            if (cont.isActive) cont.resumeWithException(e)
-                                        }
+                                        recyclePillarboxBitmap()
+                                        if (cont.isActive) cont.resume(workingOutputFile)
                                     }
 
                                     override fun onError(
@@ -1494,6 +1519,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                         handler.removeCallbacks(progressPoller)
                                         runCatching { transformer.removeListener(listener) }
                                         cleanupWorking()
+                                        recyclePillarboxBitmap()
                                         if (cont.isActive) cont.resumeWithException(exportException)
                                     }
                                 }
@@ -1509,13 +1535,17 @@ class EpisodeMediaComposer(private val context: Context) {
                                     .addListener(listener)
                                     .build()
 
+                                transformerHandoff.set(true)
                                 cont.invokeOnCancellation {
                                     if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
                                     handler.removeCallbacks(progressPoller)
                                     val cancelAction = Runnable {
                                         runCatching { transformer.removeListener(listener) }
-                                        runCatching { transformer.cancel() }
+                                        val cancelledCleanly = runCatching { transformer.cancel() }.isSuccess
                                         cleanupWorking()
+                                        if (cancelledCleanly) {
+                                            recyclePillarboxBitmap()
+                                        }
                                     }
                                     if (Looper.myLooper() == Looper.getMainLooper()) {
                                         cancelAction.run()
@@ -1524,6 +1554,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                     }
                                 }
 
+                                if (!cont.isActive || settled.get()) return@suspendCancellableCoroutine
                                 try {
                                     transformer.start(composition, workingOutputFile.absolutePath)
                                     handler.postDelayed(progressPoller, 250L)
@@ -1532,6 +1563,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                         handler.removeCallbacks(progressPoller)
                                         runCatching { transformer.removeListener(listener) }
                                         cleanupWorking()
+                                        recyclePillarboxBitmap()
                                     }
                                     if (cont.isActive) cont.resumeWithException(t)
                                 }
@@ -1539,12 +1571,22 @@ class EpisodeMediaComposer(private val context: Context) {
                         }
                     } ?: throw IllegalStateException("跨画幅重构图超时（超过 ${timeoutMs / 1000L} 秒）")
 
+                    val reframed = withContext(Dispatchers.IO) {
+                        finalizeOutputFile(
+                            workingOutputFile = reframedWorking,
+                            outputFile = outputFile,
+                            missingErrorPrefix = "跨画幅重构图输出文件缺失或为空"
+                        )
+                    }
+                    onProgress(100)
                     Result.success(reframed)
                 } finally {
-                    if (pillarboxBitmap != null && !pillarboxBitmap.isRecycled) {
-                        runCatching { pillarboxBitmap.recycle() }
+                    // 仅当尚未移交 Transformer 生命周期时在此兜底回收；
+                    // 移交后由 onCompleted/onError/cancelAction(主线程 cancel 之后) 负责回收，避免 GL 纹理上传期间提前 recycle。
+                    if (!transformerHandoff.get()) {
+                        recyclePillarboxBitmap()
+                        runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                     }
-                    runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                 }
             }
         }
@@ -1887,6 +1929,55 @@ class EpisodeMediaComposer(private val context: Context) {
     internal fun renderWipeCurtainBitmap(): Bitmap =
         EpisodeSubtitleWatermarkRenderer.renderWipeCurtainBitmap()
 
+    @OptIn(UnstableApi::class)
+    private class LazySubtitleBitmapOverlay(
+        private val cues: List<TimedSubtitleCue>,
+        private val overlaySettings: OverlaySettings,
+        private val renderCueBitmap: (TimedSubtitleCue) -> Bitmap
+    ) : BitmapOverlay() {
+        private val lock = Any()
+        private var currentCueIndex: Int = -1
+        private var currentBitmap: Bitmap? = null
+
+        override fun getBitmap(presentationTimeUs: Long): Bitmap {
+            val targetIndex = resolveSubtitleCueIndex(cues, presentationTimeUs)
+            synchronized(lock) {
+                val existing = currentBitmap
+                if (targetIndex == currentCueIndex && existing != null && !existing.isRecycled) {
+                    return existing
+                }
+                val rendered = renderCueBitmap(cues[targetIndex])
+                if (existing != null && existing !== rendered && !existing.isRecycled) {
+                    runCatching { existing.recycle() }
+                }
+                currentCueIndex = targetIndex
+                currentBitmap = rendered
+                return rendered
+            }
+        }
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = overlaySettings
+
+        override fun release() {
+            try {
+                super.release()
+            } finally {
+                recycleCachedBitmap()
+            }
+        }
+
+        fun recycleCachedBitmap() {
+            synchronized(lock) {
+                val existing = currentBitmap
+                currentBitmap = null
+                currentCueIndex = -1
+                if (existing != null && !existing.isRecycled) {
+                    runCatching { existing.recycle() }
+                }
+            }
+        }
+    }
+
     companion object {
         private const val SUBTITLE_CANVAS_WIDTH = EpisodeSubtitleWatermarkRenderer.SUBTITLE_CANVAS_WIDTH
         private const val LANDSCAPE_SUBTITLE_CANVAS_WIDTH = EpisodeSubtitleWatermarkRenderer.LANDSCAPE_SUBTITLE_CANVAS_WIDTH
@@ -1906,5 +1997,54 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val MIN_TRIM_DURATION_MS = 200L
         private const val MIN_EXPORT_TIMEOUT_MS = 180_000L
         private const val MAX_EXPORT_TIMEOUT_MS = 900_000L
+
+        internal fun resolveSubtitleCueIndex(
+            cues: List<TimedSubtitleCue>,
+            presentationTimeUs: Long
+        ): Int {
+            if (cues.size <= 1) return 0
+            for (i in cues.indices) {
+                val startUs = cues[i].startMs * 1000L
+                val endUs = cues[i].endMs * 1000L
+                if (presentationTimeUs in startUs until endUs) {
+                    return i
+                }
+            }
+            val firstStartUs = cues.first().startMs * 1000L
+            return if (presentationTimeUs < firstStartUs) 0 else cues.lastIndex
+        }
+
+        internal fun finalizeOutputFile(
+            workingOutputFile: File,
+            outputFile: File,
+            missingErrorPrefix: String = "输出文件缺失或为空",
+            renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+        ): File {
+            try {
+                check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
+                    "$missingErrorPrefix: ${workingOutputFile.absolutePath}"
+                }
+                val sameFile = runCatching {
+                    workingOutputFile.canonicalFile == outputFile.canonicalFile
+                }.getOrDefault(false)
+                if (!sameFile) {
+                    outputFile.parentFile?.mkdirs()
+                    if (outputFile.exists()) {
+                        outputFile.delete()
+                    }
+                    if (!renameAction(workingOutputFile, outputFile)) {
+                        workingOutputFile.copyTo(outputFile, overwrite = true)
+                        runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                    }
+                }
+                return outputFile
+            } catch (e: CancellationException) {
+                runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                throw e
+            } catch (t: Throwable) {
+                runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
+                throw t
+            }
+        }
     }
 }

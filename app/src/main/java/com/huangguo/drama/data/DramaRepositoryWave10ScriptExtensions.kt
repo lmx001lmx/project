@@ -129,7 +129,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
         .toSet()
 
     // 修复前先保存章节版本快照，支持一键回滚
-    runCatching {
+    runWave10Catching {
         saveEpisodeSnapshot(
             projectId = episode.projectId,
             episodeId = cleanEpisodeId,
@@ -147,7 +147,8 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
         missingDialogues = fidelity.missingDialogues,
         characters = characters,
         scenes = scenes,
-        lockedShotIds = lockedShotIds
+        lockedShotIds = lockedShotIds,
+        budgetGate = { est, label -> assertWithinBudget(episode.projectId, est, label) }
     )
     if (patches.isEmpty()) return@runWave10Catching 0
 
@@ -280,7 +281,7 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
     )
 
     if (preview.updatedShots.isNotEmpty() || existingShots.isNotEmpty()) {
-        runCatching {
+        runWave10Catching {
             saveEpisodeSnapshot(
                 projectId = cleanProjectId,
                 episodeId = cleanEpisodeId,

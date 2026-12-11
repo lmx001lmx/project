@@ -49,7 +49,7 @@ class MiniMaxHailuoAdapter(
 
         val resp = support.postJson(endpoint, body, authHeaders(config))
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
         val parsed = resp.parsedJson
             ?: throw AdapterException(resp.code, "海螺返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
@@ -79,7 +79,7 @@ class MiniMaxHailuoAdapter(
         }
         val resp = support.get(url, authHeaders(config))
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
         val parsed = resp.parsedJson
             ?: throw AdapterException(resp.code, "海螺状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
@@ -104,7 +104,7 @@ class MiniMaxHailuoAdapter(
                         authHeaders(config)
                     )
                     if (!fileResp.isSuccessful) {
-                        throw AdapterException(fileResp.code, support.extractErrorMessage(fileResp), fileResp.body)
+                        throw AdapterException(fileResp.code, support.extractErrorMessage(fileResp), fileResp.body, retryAfterMs = fileResp.retryAfterMs)
                     }
                     val fileParsed = fileResp.parsedJson
                         ?: throw AdapterException(

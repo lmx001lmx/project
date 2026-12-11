@@ -94,7 +94,7 @@ class CustomRestVideoAdapter(
         val body = cleanRenderedBody(renderedBody)
         val resp = support.postJson(url, body, buildHeaders(config))
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
         val parsed = resp.parsedJson
             ?: throw AdapterException(resp.code, "自定义接口返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
@@ -136,7 +136,7 @@ class CustomRestVideoAdapter(
         }
         val resp = support.get(url, buildHeaders(config))
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
         val parsed = resp.parsedJson
             ?: throw AdapterException(resp.code, "自定义接口状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)

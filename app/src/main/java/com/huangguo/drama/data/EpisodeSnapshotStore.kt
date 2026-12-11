@@ -4,10 +4,9 @@ import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -166,19 +165,17 @@ class EpisodeSnapshotStore(
         require(maxSnapshotsPerEpisode > 0) { "maxSnapshotsPerEpisode must be positive" }
     }
 
-    private val mutex = Mutex()
-
     suspend fun saveSnapshot(
         projectId: String,
         episodeId: String,
         label: String,
         shots: List<StoryboardShot>
     ): EpisodeSnapshot = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val normalizedProjectId = projectId.trim()
-            val normalizedEpisodeId = episodeId.trim()
-            val normalizedLabel = label.trim().ifEmpty { "分镜快照" }
-            val file = snapshotFileFor(normalizedEpisodeId)
+        val normalizedProjectId = projectId.trim()
+        val normalizedEpisodeId = episodeId.trim()
+        val normalizedLabel = label.trim().ifEmpty { "分镜快照" }
+        val file = snapshotFileFor(normalizedEpisodeId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
             val existing = readSnapshotsLocked(file)
 
             val now = System.currentTimeMillis()
@@ -206,34 +203,34 @@ class EpisodeSnapshotStore(
     }
 
     suspend fun listSnapshots(episodeId: String): List<EpisodeSnapshot> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val file = snapshotFileFor(episodeId.trim())
+        val file = snapshotFileFor(episodeId.trim())
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
             readSnapshotsLocked(file).sortedByDescending { it.createdAt }
         }
     }
 
     suspend fun getSnapshot(episodeId: String, snapshotId: String): EpisodeSnapshot? = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val file = snapshotFileFor(episodeId.trim())
+        val file = snapshotFileFor(episodeId.trim())
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
             readSnapshotsLocked(file).firstOrNull { it.id == snapshotId }
         }
     }
 
     suspend fun restoreShots(episodeId: String, snapshotId: String): List<StoryboardShot>? = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val file = snapshotFileFor(episodeId.trim())
+        val file = snapshotFileFor(episodeId.trim())
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
             val snapshot = readSnapshotsLocked(file).firstOrNull { it.id == snapshotId }
-                ?: return@withLock null
+                ?: return@withCanonicalPathLock null
             snapshot.shots.map { it.toStoryboardShot() }
         }
     }
 
     suspend fun deleteSnapshot(episodeId: String, snapshotId: String): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val file = snapshotFileFor(episodeId.trim())
+        val file = snapshotFileFor(episodeId.trim())
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
             val existing = readSnapshotsLocked(file)
             val remaining = existing.filterNot { it.id == snapshotId }
-            if (remaining.size == existing.size) return@withLock false
+            if (remaining.size == existing.size) return@withCanonicalPathLock false
 
             if (remaining.isEmpty()) {
                 deleteFileQuietlyLocked(file)
@@ -246,8 +243,8 @@ class EpisodeSnapshotStore(
 
     suspend fun deleteSnapshotsForEpisode(episodeId: String) {
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val file = snapshotFileFor(episodeId.trim())
+            val file = snapshotFileFor(episodeId.trim())
+            ProjectSidecarRegistry.withCanonicalPathLock(file) {
                 deleteFileQuietlyLocked(file)
             }
         }
@@ -255,19 +252,19 @@ class EpisodeSnapshotStore(
 
     suspend fun deleteSnapshotsForProject(projectId: String) {
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val normalizedProjectId = projectId.trim()
-                if (!storageDir.exists() || !storageDir.isDirectory) return@withLock
+            val normalizedProjectId = projectId.trim()
+            if (!storageDir.exists() || !storageDir.isDirectory) return@withContext
 
-                val files = storageDir.listFiles { candidate ->
-                    candidate.isFile &&
-                        candidate.name.startsWith(FILE_PREFIX) &&
-                        candidate.name.endsWith(FILE_SUFFIX)
-                } ?: return@withLock
+            val files = storageDir.listFiles { candidate ->
+                candidate.isFile &&
+                    candidate.name.startsWith(FILE_PREFIX) &&
+                    candidate.name.endsWith(FILE_SUFFIX)
+            } ?: return@withContext
 
-                for (file in files) {
+            for (file in files) {
+                ProjectSidecarRegistry.withCanonicalPathLock(file) {
                     val existing = readSnapshotsLocked(file)
-                    if (existing.isEmpty()) continue
+                    if (existing.isEmpty()) return@withCanonicalPathLock
                     val remaining = existing.filterNot { it.projectId == normalizedProjectId }
                     if (remaining.size != existing.size) {
                         if (remaining.isEmpty()) {
@@ -300,7 +297,7 @@ class EpisodeSnapshotStore(
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmpFile = File(parent ?: File("."), "${targetFile.name}.tmp")
+        val tmpFile = File(parent ?: File("."), "${targetFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
         val encodedBytes = encodeSnapshotsJson(snapshots).toByteArray(Charsets.UTF_8)
         try {
             FileOutputStream(tmpFile).use { fos ->

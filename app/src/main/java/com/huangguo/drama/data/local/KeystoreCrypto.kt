@@ -47,6 +47,7 @@ data class DecryptResult(
 interface SecretCipher {
     fun encrypt(plainText: String): String
     fun decrypt(cipherText: String): String
+    fun resetKeyAlias(): Boolean = false
 
     fun decryptWithStatus(cipherText: String): DecryptResult {
         if (cipherText.isBlank()) return DecryptResult(DecryptStatus.EMPTY)
@@ -73,7 +74,8 @@ interface SecretCipher {
 
 class AndroidKeystoreCipher(
     private val keyAlias: String = "huangguo_drama_api_keys_v1",
-    private val allowPlaintextFallback: Boolean = isRobolectricTestEnv()
+    private val allowPlaintextFallback: Boolean = isRobolectricTestEnv(),
+    private val allowAutoKeyRegeneration: Boolean = false
 ) : SecretCipher {
 
     private val keyLock = Any()
@@ -83,18 +85,28 @@ class AndroidKeystoreCipher(
         val primaryAttempt = runCatching { encryptWithKeystore(plainText, forceRegenerateKey = false) }
         if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
 
-        // If KeyStore entry was corrupted/invalidated (e.g., lock screen/backup restore), try one clean reset
-        val retryAttempt = runCatching { encryptWithKeystore(plainText, forceRegenerateKey = true) }
-        if (retryAttempt.isSuccess) return retryAttempt.getOrThrow()
+        // Never silently regenerate the shared KeyStore alias while degraded unless explicitly opted in;
+        // silent alias regeneration wipes all other configs encrypted under the same key alias.
+        val retryAttempt = if (allowAutoKeyRegeneration) {
+            runCatching { encryptWithKeystore(plainText, forceRegenerateKey = true) }
+        } else {
+            null
+        }
+        if (retryAttempt != null && retryAttempt.isSuccess) return retryAttempt.getOrThrow()
 
-        val err = retryAttempt.exceptionOrNull() ?: primaryAttempt.exceptionOrNull()
+        val err = retryAttempt?.exceptionOrNull() ?: primaryAttempt.exceptionOrNull()
         return if (allowPlaintextFallback) {
             // Fallback strictly for headless JVM/Robolectric unit test environments without AndroidKeyStore
             PREFIX_PLAIN + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         } else {
-            throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝明文落盘", err)
+            throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝自动重建共享密钥或明文落盘", err)
         }
     }
+
+    override fun resetKeyAlias(): Boolean = runCatching {
+        regenerateKey()
+        true
+    }.getOrDefault(false)
 
     override fun decrypt(cipherText: String): String = decryptWithStatus(cipherText).plainText
 
@@ -194,8 +206,7 @@ class AndroidKeystoreCipher(
     private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val existing = runCatching { keyStore.getKey(keyAlias, null) as? SecretKey }.getOrNull()
-        if (existing != null) return existing
-        generateKeyLocked()
+        existing ?: generateKeyLocked()
     }
 
     private fun regenerateKey(): SecretKey = synchronized(keyLock) {

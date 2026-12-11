@@ -350,6 +350,8 @@ class CloudTtsService(
                 usedRemote = usedRemote,
                 cacheHit = true
             )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }.getOrNull()
     }
 
@@ -380,6 +382,8 @@ class CloudTtsService(
                 }
             }
             pruneTtsCacheLocked(cacheDir, protectedFile = targetFile)
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }
     }
 
@@ -914,31 +918,34 @@ class CloudTtsService(
 
         val audioBytes = httpSupport.executeCancellable(request) { response ->
             val rawBody = response.body?.string().orEmpty()
+            val safeRawBody = redactSensitiveText(rawBody)
             if (!response.isSuccessful) {
                 throw AdapterException(
                     httpCode = response.code,
-                    message = "MiniMax TTS 请求失败 HTTP ${response.code}: ${rawBody.take(240)}",
-                    rawBody = rawBody
+                    message = "MiniMax TTS 请求失败 HTTP ${response.code}: ${safeRawBody.take(240)}",
+                    rawBody = safeRawBody
                 )
             }
             val parsed = JsonPathExtractor.parseOrNull(rawBody)
                 ?: throw AdapterException(
                     httpCode = response.code,
-                    message = "MiniMax TTS 返回非合法 JSON: ${rawBody.take(240)}",
-                    rawBody = rawBody
+                    message = "MiniMax TTS 返回非合法 JSON: ${safeRawBody.take(240)}",
+                    rawBody = safeRawBody
                 )
             val statusCode = JsonPathExtractor.extractString(parsed, "base_resp.status_code").toIntOrNull()
             if (statusCode != 0) {
-                val errMsg = JsonPathExtractor.firstNonBlank(
-                    parsed,
-                    "base_resp.status_msg",
-                    "error.message",
-                    "message"
-                ).ifBlank { rawBody.take(240) }
+                val errMsg = redactSensitiveText(
+                    JsonPathExtractor.firstNonBlank(
+                        parsed,
+                        "base_resp.status_msg",
+                        "error.message",
+                        "message"
+                    ).ifBlank { safeRawBody.take(240) }
+                )
                 throw AdapterException(
                     httpCode = response.code,
-                    message = "MiniMax TTS 业务错误 (status_code=${statusCode ?: "missing"}): $errMsg",
-                    rawBody = rawBody
+                    message = "MiniMax TTS 业务错误 (status_code=${statusCode ?: "missing"}): ${errMsg.take(240)}",
+                    rawBody = safeRawBody
                 )
             }
             val audioHex = JsonPathExtractor.extractString(parsed, "data.audio").trim()
@@ -946,10 +953,10 @@ class CloudTtsService(
                 throw AdapterException(
                     httpCode = response.code,
                     message = "MiniMax TTS 未返回音频数据 (data.audio 为空)",
-                    rawBody = rawBody
+                    rawBody = safeRawBody
                 )
             }
-            decodeHexAudio(audioHex, response.code, rawBody)
+            decodeHexAudio(audioHex, response.code, safeRawBody)
         }
 
         val outFile = writeAudioAtomically(outputBaseName, "mp3") { tmpFile ->
@@ -1058,11 +1065,11 @@ class CloudTtsService(
 
         httpSupport.executeCancellable(request) { response ->
             if (!response.isSuccessful) {
-                val errBody = response.body?.string().orEmpty()
+                val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
                 throw AdapterException(
                     httpCode = response.code,
-                    message = "CosyVoice TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
-                    rawBody = errBody
+                    message = "CosyVoice TTS 请求失败 HTTP ${response.code}: ${safeErrBody.take(240)}",
+                    rawBody = safeErrBody
                 )
             }
             val body = response.body
@@ -1088,11 +1095,12 @@ class CloudTtsService(
                     rawBytes.firstOrNull { !it.toInt().toChar().isWhitespace() } == '{'.code.toByte()
                 if (looksLikeJson) {
                     val rawText = rawBytes.toString(Charsets.UTF_8)
+                    val safeRawText = redactSensitiveText(rawText)
                     val parsed = JsonPathExtractor.parseOrNull(rawText)
                         ?: throw AdapterException(
                             httpCode = response.code,
-                            message = "CosyVoice TTS 返回非合法 JSON: ${rawText.take(240)}",
-                            rawBody = rawText
+                            message = "CosyVoice TTS 返回非合法 JSON: ${safeRawText.take(240)}",
+                            rawBody = safeRawText
                         )
                     val resolvedUrl = JsonPathExtractor.firstNonBlank(
                         parsed,
@@ -1101,17 +1109,19 @@ class CloudTtsService(
                         "data.url"
                     )
                     if (resolvedUrl.isBlank()) {
-                        val errMsg = JsonPathExtractor.firstNonBlank(
-                            parsed,
-                            "message",
-                            "output.message",
-                            "code",
-                            "error.message"
-                        ).ifBlank { rawText.take(240) }
+                        val errMsg = redactSensitiveText(
+                            JsonPathExtractor.firstNonBlank(
+                                parsed,
+                                "message",
+                                "output.message",
+                                "code",
+                                "error.message"
+                            ).ifBlank { safeRawText.take(240) }
+                        )
                         throw AdapterException(
                             httpCode = response.code,
-                            message = "CosyVoice TTS 未返回音频地址: $errMsg",
-                            rawBody = rawText
+                            message = "CosyVoice TTS 未返回音频地址: ${errMsg.take(240)}",
+                            rawBody = safeRawText
                         )
                     }
                     downloadUrl = resolvedUrl
@@ -1148,22 +1158,22 @@ class CloudTtsService(
 
         return httpSupport.executeCancellable(request) { response ->
             if (!response.isSuccessful) {
-                val errBody = response.body?.string().orEmpty()
+                val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
                 throw AdapterException(
                     httpCode = response.code,
-                    message = "TTS 请求失败 HTTP ${response.code}: ${errBody.take(240)}",
-                    rawBody = errBody
+                    message = "TTS 请求失败 HTTP ${response.code}: ${safeErrBody.take(240)}",
+                    rawBody = safeErrBody
                 )
             }
             val body = response.body
                 ?: throw AdapterException(response.code, "TTS 响应体为空")
             val contentType = response.header("Content-Type").orEmpty()
             if (contentType.contains("json", ignoreCase = true)) {
-                val errBody = body.string()
+                val safeErrBody = redactSensitiveText(body.string())
                 throw AdapterException(
                     httpCode = response.code,
-                    message = "TTS 返回 JSON 错误而非音频流: ${errBody.take(240)}",
-                    rawBody = errBody
+                    message = "TTS 返回 JSON 错误而非音频流: ${safeErrBody.take(240)}",
+                    rawBody = safeErrBody
                 )
             }
             writeAudioAtomically(outputBaseName, extension) { tmpFile ->
@@ -1187,11 +1197,11 @@ class CloudTtsService(
             .build()
         return httpSupport.executeCancellable(downloadRequest) { response ->
             if (!response.isSuccessful) {
-                val errBody = response.body?.string().orEmpty()
+                val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
                 throw AdapterException(
                     httpCode = response.code,
-                    message = "TTS 音频下载失败 HTTP ${response.code}: ${errBody.take(240)}",
-                    rawBody = errBody
+                    message = "TTS 音频下载失败 HTTP ${response.code}: ${safeErrBody.take(240)}",
+                    rawBody = safeErrBody
                 )
             }
             val body = response.body

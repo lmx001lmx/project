@@ -1,8 +1,11 @@
 package com.huangguo.drama
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -11,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,6 +96,7 @@ import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.models.ModelHubAndProfileScreen
+import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
 import com.huangguo.drama.ui.queue.GenerationQueueScreen
 import com.huangguo.drama.ui.queue.QueueTaskItem
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -115,13 +120,31 @@ import java.util.UUID
 class MainActivity : ComponentActivity() {
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
 
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            // Non-intrusive session check: no blocking fallback UI if denied.
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
-        extractExternalImportUri(intent)?.let { pendingExternalUri = it }
+        requestNotificationPermissionIfNeeded()
+        val restoredPendingUri = savedInstanceState?.getString(STATE_PENDING_EXTERNAL_URI)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+        if (restoredPendingUri != null) {
+            pendingExternalUri = restoredPendingUri
+        }
+        if (shouldProcessExternalImportIntent(intent, isRestoredInstance = savedInstanceState != null)) {
+            extractExternalImportUri(intent)?.let { uri ->
+                pendingExternalUri = uri
+                markExternalImportIntentConsumed(intent)
+                setIntent(intent)
+            }
+        }
         val app = application as HuangguoApp
         setContent {
             HuangguoTheme {
@@ -129,7 +152,13 @@ class MainActivity : ComponentActivity() {
                     repository = app.repository,
                     onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
                     pendingExternalUri = pendingExternalUri,
-                    onExternalUriConsumed = { pendingExternalUri = null },
+                    onExternalUriConsumed = { consumedUri ->
+                        pendingExternalUri = resolvePendingExternalUriAfterConsumed(
+                            currentPendingUri = pendingExternalUri,
+                            consumedUri = consumedUri
+                        )
+                        markExternalImportIntentConsumed(intent)
+                    },
                     onRenderingActiveChanged = { rendering ->
                         if (rendering) {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -142,11 +171,75 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingExternalUri?.let { uri ->
+            outState.putString(STATE_PENDING_EXTERNAL_URI, uri.toString())
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractExternalImportUri(intent)?.let { pendingExternalUri = it }
+        if (shouldProcessExternalImportIntent(intent, isRestoredInstance = false)) {
+            extractExternalImportUri(intent)?.let { uri ->
+                pendingExternalUri = uri
+                markExternalImportIntentConsumed(intent)
+                setIntent(intent)
+            }
+        }
     }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        if (shouldRequestNotificationPermission(
+                sdkInt = Build.VERSION.SDK_INT,
+                isAlreadyGranted = granted,
+                alreadyRequestedInSession = notificationPermissionRequestedInSession
+            )
+        ) {
+            notificationPermissionRequestedInSession = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    companion object {
+        internal const val STATE_PENDING_EXTERNAL_URI = "huangguo.state.PENDING_EXTERNAL_URI"
+        private var notificationPermissionRequestedInSession = false
+    }
+}
+
+internal fun resolvePendingExternalUriAfterConsumed(
+    currentPendingUri: Uri?,
+    consumedUri: Uri
+): Uri? = if (currentPendingUri == consumedUri) null else currentPendingUri
+
+internal inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+}
+
+internal fun shouldRequestNotificationPermission(
+    sdkInt: Int,
+    isAlreadyGranted: Boolean,
+    alreadyRequestedInSession: Boolean
+): Boolean {
+    if (sdkInt < Build.VERSION_CODES.TIRAMISU) return false
+    if (isAlreadyGranted) return false
+    if (alreadyRequestedInSession) return false
+    return true
 }
 
 internal enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
@@ -291,7 +384,7 @@ fun HuangguoRootApp(
     repository: DramaRepository,
     onSpeakDialogue: (String) -> Unit,
     pendingExternalUri: Uri? = null,
-    onExternalUriConsumed: () -> Unit = {},
+    onExternalUriConsumed: (Uri) -> Unit = {},
     onRenderingActiveChanged: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
@@ -319,14 +412,14 @@ fun HuangguoRootApp(
 
     LaunchedEffect(context) {
         while (true) {
-            backgroundDeviceState = runCatching { BackgroundDeviceProbe.read(context) }
+            backgroundDeviceState = runCatchingCancellable { BackgroundDeviceProbe.read(context) }
                 .getOrDefault(BackgroundDeviceState.UNKNOWN)
             delay(5_000L)
         }
     }
 
     val batchWorkInfos by remember(context) {
-        runCatching {
+        runCatchingCancellable {
             WorkManager.getInstance(context)
                 .getWorkInfosByTagFlow(BatchGenerationWorker::class.java.name)
         }.getOrElse { flowOf(emptyList()) }
@@ -361,11 +454,22 @@ fun HuangguoRootApp(
     val undoRedoManager = remember { StoryboardUndoRedoManager() }
     var selectedPublishPlatform by remember { mutableStateOf(PublishPlatformPreset.BILIBILI_1080P) }
     var templateRefreshTick by remember { mutableIntStateOf(0) }
-    val availableStyleTemplates = remember(context, templateRefreshTick) {
-        (ProjectTemplateManager.builtInTemplates() +
-            ProjectTemplateManager.listSavedTemplates(File(context.filesDir, "templates")))
-            .distinctBy { it.templateId }
-            .map { it.templateId to it.name }
+    var availableStyleTemplates by remember {
+        mutableStateOf(
+            ProjectTemplateManager.builtInTemplates().map { it.templateId to it.name }
+        )
+    }
+    LaunchedEffect(context, templateRefreshTick) {
+        availableStyleTemplates = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                (ProjectTemplateManager.builtInTemplates() +
+                    ProjectTemplateManager.listSavedTemplates(File(context.filesDir, "templates")))
+                    .distinctBy { it.templateId }
+                    .map { it.templateId to it.name }
+            }.getOrElse {
+                ProjectTemplateManager.builtInTemplates().map { it.templateId to it.name }
+            }
+        }
     }
 
     LaunchedEffect(pendingExternalUri) {
@@ -385,7 +489,7 @@ fun HuangguoRootApp(
                 externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
             }
         } finally {
-            onExternalUriConsumed()
+            onExternalUriConsumed(uri)
         }
     }
 
@@ -419,14 +523,14 @@ fun HuangguoRootApp(
         ) {
             composable(TopTab.WORKBENCH.route) {
                 var lifecycleRecords by remember {
-                    mutableStateOf<Map<String, ProjectLifecycleRecord>>(
-                        runCatching { repository.projectLifecycleStore(context.filesDir).loadAll() }.getOrElse { emptyMap() }
-                    )
+                    mutableStateOf<Map<String, ProjectLifecycleRecord>>(emptyMap())
                 }
-                fun refreshLifecycleRecords() {
-                    lifecycleRecords = runCatching {
-                        repository.projectLifecycleStore(context.filesDir).loadAll()
-                    }.getOrElse { emptyMap() }
+                LaunchedEffect(context) {
+                    lifecycleRecords = withContext(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            repository.projectLifecycleStore(context.filesDir).loadAll()
+                        }.getOrElse { emptyMap() }
+                    }
                 }
                 WorkbenchProjectsScreen(
                     projects = projects,
@@ -531,8 +635,10 @@ fun HuangguoRootApp(
                                 isCreatingProject = true
                                 try {
                                     val templatesDir = File(context.filesDir, "templates")
-                                    val allTemplates = ProjectTemplateManager.builtInTemplates() +
-                                        ProjectTemplateManager.listSavedTemplates(templatesDir)
+                                    val allTemplates = withContext(Dispatchers.IO) {
+                                        ProjectTemplateManager.builtInTemplates() +
+                                            ProjectTemplateManager.listSavedTemplates(templatesDir)
+                                    }
                                     val matchedTemplate = allTemplates.firstOrNull { it.templateId == templateId }
                                         ?: ProjectTemplateManager.builtInTemplates().first()
                                     val created = repository.createProjectFromStyleTemplate(
@@ -553,45 +659,95 @@ fun HuangguoRootApp(
                     },
                     lifecycleRecords = lifecycleRecords,
                     onTogglePinProject = { projectId, pinned ->
-                        runCatching { repository.projectLifecycleStore(context.filesDir).setPinned(projectId, pinned) }
-                        refreshLifecycleRecords()
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    val store = repository.projectLifecycleStore(context.filesDir)
+                                    store.setPinned(projectId, pinned)
+                                    store.loadAll()
+                                }.getOrNull()
+                            }
+                            if (updated != null) lifecycleRecords = updated
+                        }
                     },
                     onToggleArchiveProject = { projectId, archived ->
-                        runCatching { repository.projectLifecycleStore(context.filesDir).setArchived(projectId, archived) }
-                        refreshLifecycleRecords()
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    val store = repository.projectLifecycleStore(context.filesDir)
+                                    store.setArchived(projectId, archived)
+                                    store.loadAll()
+                                }.getOrNull()
+                            }
+                            if (updated != null) lifecycleRecords = updated
+                        }
                     },
                     onSoftDeleteProject = { projectId ->
-                        runCatching { repository.projectLifecycleStore(context.filesDir).softDeleteProject(projectId) }
-                        refreshLifecycleRecords()
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    val store = repository.projectLifecycleStore(context.filesDir)
+                                    store.softDeleteProject(projectId)
+                                    store.loadAll()
+                                }.getOrNull()
+                            }
+                            if (updated != null) lifecycleRecords = updated
+                        }
                     },
                     onRestoreProject = { projectId ->
-                        runCatching { repository.projectLifecycleStore(context.filesDir).restoreProject(projectId) }
-                        refreshLifecycleRecords()
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    val store = repository.projectLifecycleStore(context.filesDir)
+                                    store.restoreProject(projectId)
+                                    store.loadAll()
+                                }.getOrNull()
+                            }
+                            if (updated != null) lifecycleRecords = updated
+                        }
                     },
                     onPurgeTrashedProject = { projectId ->
                         scope.launch {
-                            runCatching { repository.deleteProject(projectId) }
-                            runCatching { repository.projectLifecycleStore(context.filesDir).purgeRecord(projectId) }
-                            refreshLifecycleRecords()
+                            runCatchingCancellable { repository.deleteProject(projectId) }
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    val store = repository.projectLifecycleStore(context.filesDir)
+                                    store.purgeRecord(projectId)
+                                    store.loadAll()
+                                }.getOrNull()
+                            }
+                            if (updated != null) lifecycleRecords = updated
                         }
                     },
                     onUpdateProjectTags = { projectId, tags ->
-                        runCatching { repository.projectLifecycleStore(context.filesDir).setTags(projectId, tags) }
-                        refreshLifecycleRecords()
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    val store = repository.projectLifecycleStore(context.filesDir)
+                                    store.setTags(projectId, tags)
+                                    store.loadAll()
+                                }.getOrNull()
+                            }
+                            if (updated != null) lifecycleRecords = updated
+                        }
                     }
                 )
             }
 
             composable(TopTab.QUEUE.route) {
-                var checkpointItems by remember(batchWorkInfos.map { it.id to it.state }) {
-                    mutableStateOf(loadWorkerCheckpointUiItems(context))
+                val workStatesKey = remember(batchWorkInfos) { batchWorkInfos.map { it.id to it.state } }
+                var checkpointItems by remember { mutableStateOf<List<BatchCheckpointUiItem>>(emptyList()) }
+                LaunchedEffect(context, workStatesKey) {
+                    checkpointItems = withContext(Dispatchers.IO) {
+                        runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrElse { emptyList() }
+                    }
                 }
                 GenerationQueueScreen(
                     activeTasks = queueTasks,
                     taskLogs = taskLogs,
                     projects = projects,
                     onCancelTask = { taskId ->
-                        runCatching {
+                        runCatchingCancellable {
                             WorkManager.getInstance(context).cancelWorkById(UUID.fromString(taskId))
                         }
                     },
@@ -670,31 +826,46 @@ fun HuangguoRootApp(
                         }
                         val fallbackSpec = matchedWork?.let { BackgroundJobSpec.fromTags(it.tags) }
                         val resolvedWorkName = fallbackSpec?.workName?.ifBlank { targetKey } ?: targetKey
-                        runCatching {
-                            BatchGenerationScheduler.pauseWork(
-                                context = context,
-                                workName = resolvedWorkName,
-                                fallbackSpec = fallbackSpec
-                            )
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    BatchGenerationScheduler.pauseWork(
+                                        context = context,
+                                        workName = resolvedWorkName,
+                                        fallbackSpec = fallbackSpec
+                                    )
+                                }
+                                runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+                            }
+                            if (updated != null) checkpointItems = updated
+                            backgroundNotice = "已暂停后台任务并保存断点：$resolvedWorkName"
                         }
-                        checkpointItems = loadWorkerCheckpointUiItems(context)
-                        backgroundNotice = "已暂停后台任务并保存断点：$resolvedWorkName"
                     },
                     onResumeCheckpoint = { item ->
-                        runCatching {
-                            BatchGenerationScheduler.resumeWork(
-                                context = context,
-                                workName = item.workName,
-                                policy = backgroundPolicy
-                            )
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable {
+                                    BatchGenerationScheduler.resumeWork(
+                                        context = context,
+                                        workName = item.workName,
+                                        policy = backgroundPolicy
+                                    )
+                                }
+                                runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+                            }
+                            if (updated != null) checkpointItems = updated
+                            backgroundNotice = "已从断点恢复后台任务：${item.workName}"
                         }
-                        checkpointItems = loadWorkerCheckpointUiItems(context)
-                        backgroundNotice = "已从断点恢复后台任务：${item.workName}"
                     },
                     onDiscardCheckpoint = { workName ->
-                        discardWorkerCheckpoint(context, workName)
-                        checkpointItems = loadWorkerCheckpointUiItems(context)
-                        backgroundNotice = "已丢弃后台断点：$workName"
+                        scope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                runCatchingCancellable { discardWorkerCheckpoint(context, workName) }
+                                runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+                            }
+                            if (updated != null) checkpointItems = updated
+                            backgroundNotice = "已丢弃后台断点：$workName"
+                        }
                     }
                 )
             }
@@ -724,8 +895,11 @@ fun HuangguoRootApp(
             }
 
             composable(TopTab.MODELS.route) {
-                var lastCrashLog by remember(context) {
-                    mutableStateOf(runCatching { HuangguoApp.readLastCrashLog(context) }.getOrDefault(""))
+                var lastCrashLog by remember(context) { mutableStateOf("") }
+                LaunchedEffect(context) {
+                    lastCrashLog = withContext(Dispatchers.IO) {
+                        runCatchingCancellable { HuangguoApp.readLastCrashLog(context) }.getOrDefault("")
+                    }
                 }
                 var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
                 var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
@@ -755,7 +929,7 @@ fun HuangguoRootApp(
                         encryptedBackupState = encryptedBackupState.copy(isImporting = true, isError = false, statusMessage = null)
                         val result = try {
                             withContext(Dispatchers.IO) {
-                                runCatching {
+                                runCatchingCancellable {
                                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                                         ?: throw IllegalStateException("无法读取所选的 .hgcfg 备份文件")
                                     require(bytes.isNotEmpty()) { "所选 .hgcfg 备份文件为空" }
@@ -785,16 +959,16 @@ fun HuangguoRootApp(
                 }
                 var providerHealthStatuses by remember {
                     mutableStateOf<List<ProviderHealthStatus>>(
-                        runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+                        runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
                     )
                 }
                 LaunchedEffect(taskLogs.size) {
-                    modelCallStats = runCatching { repository.summarizeModelCallLogs() }.getOrNull()
-                    ledgerSummary = runCatching { repository.summarizeActualCostLedger() }.getOrNull()
-                    providerHealthStatuses = runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+                    modelCallStats = runCatchingCancellable { repository.summarizeModelCallLogs() }.getOrNull()
+                    ledgerSummary = runCatchingCancellable { repository.summarizeActualCostLedger() }.getOrNull()
+                    providerHealthStatuses = runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
                 }
                 LaunchedEffect(Unit) {
-                    maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(2)
+                    maxVideoConcurrency = runCatchingCancellable { repository.getMaxVideoConcurrency() }.getOrDefault(2)
                 }
                 val preflightProject = projects.firstOrNull()
                 var preflightEpisodes by remember(preflightProject?.id) { mutableStateOf<List<com.huangguo.drama.domain.model.Episode>>(emptyList()) }
@@ -802,9 +976,9 @@ fun HuangguoRootApp(
                 var preflightContinuityWarnings by remember(preflightProject?.id) { mutableStateOf<List<String>>(emptyList()) }
                 LaunchedEffect(preflightProject?.id) {
                     val pid = preflightProject?.id ?: return@LaunchedEffect
-                    preflightEpisodes = runCatching { repository.observeEpisodes(pid).first() }.getOrElse { emptyList() }
-                    preflightShots = runCatching { repository.observeProjectShots(pid).first() }.getOrElse { emptyList() }
-                    preflightContinuityWarnings = runCatching {
+                    preflightEpisodes = runCatchingCancellable { repository.observeEpisodes(pid).first() }.getOrElse { emptyList() }
+                    preflightShots = runCatchingCancellable { repository.observeProjectShots(pid).first() }.getOrElse { emptyList() }
+                    preflightContinuityWarnings = runCatchingCancellable {
                         repository.continuityStore(context.filesDir)
                             .detectContinuityWarnings(pid, preflightEpisodes.map { it.toEntity() })
                             .map { "${it.title}：${it.detail}" }
@@ -842,8 +1016,10 @@ fun HuangguoRootApp(
                     onCleanupOrphanedTempFiles = { repository.cleanupOrphanedTempFiles() },
                     lastCrashLog = lastCrashLog,
                     onClearCrashLog = {
-                        runCatching { HuangguoApp.clearLastCrashLog(context) }
                         lastCrashLog = ""
+                        scope.launch(Dispatchers.IO) {
+                            runCatchingCancellable { HuangguoApp.clearLastCrashLog(context) }
+                        }
                     },
                     onProbeVideoConnectivity = { repository.probeVideoConnectivity() },
                     onProbeLipSyncConnectivity = { repository.probeLipSyncConnectivity() },
@@ -851,11 +1027,11 @@ fun HuangguoRootApp(
                     maxVideoConcurrency = maxVideoConcurrency,
                     onSaveMaxVideoConcurrency = { limit ->
                         repository.setMaxVideoConcurrency(limit)
-                        maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(limit)
+                        maxVideoConcurrency = runCatchingCancellable { repository.getMaxVideoConcurrency() }.getOrDefault(limit)
                     },
                     onApplyProfilePreset = { preset ->
                         repository.applyProductionProfilePreset(preset).also {
-                            maxVideoConcurrency = runCatching { repository.getMaxVideoConcurrency() }.getOrDefault(maxVideoConcurrency)
+                            maxVideoConcurrency = runCatchingCancellable { repository.getMaxVideoConcurrency() }.getOrDefault(maxVideoConcurrency)
                         }
                     },
                     onExportSanitizedConfig = {
@@ -874,8 +1050,8 @@ fun HuangguoRootApp(
                     onClearLedger = { repository.clearActualCostLedger() },
                     providerHealthStatuses = providerHealthStatuses,
                     onResetProviderCircuit = { providerId ->
-                        runCatching { repository.resetVideoProviderCircuit(providerId) }
-                        providerHealthStatuses = runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
+                        runCatchingCancellable { repository.resetVideoProviderCircuit(providerId) }
+                        providerHealthStatuses = runCatchingCancellable { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
                     },
                     activeProject = preflightProject,
                     activeEpisodes = preflightEpisodes,
@@ -885,7 +1061,7 @@ fun HuangguoRootApp(
                     onSaveAudioHostConfig = { cfg ->
                         scope.launch {
                             withContext(Dispatchers.IO) {
-                                runCatching { repository.saveAudioHostConfig(cfg) }
+                                runCatchingCancellable { repository.saveAudioHostConfig(cfg) }
                             }
                         }
                     },
@@ -893,7 +1069,7 @@ fun HuangguoRootApp(
                     onSaveCostGovernanceConfig = { cfg ->
                         scope.launch {
                             withContext(Dispatchers.IO) {
-                                runCatching { repository.saveCostGovernanceConfig(cfg) }
+                                runCatchingCancellable { repository.saveCostGovernanceConfig(cfg) }
                             }
                         }
                     },
@@ -903,7 +1079,7 @@ fun HuangguoRootApp(
                             encryptedBackupState = encryptedBackupState.copy(isExporting = true, isError = false, statusMessage = null)
                             val result = try {
                                 withContext(Dispatchers.IO) {
-                                    runCatching {
+                                    runCatchingCancellable {
                                         val bytes = wave8ConfigStore.exportEncryptedConfigBytes(String(passphrase)).getOrThrow()
                                         val outDir = File(context.filesDir, "exports").apply { mkdirs() }
                                         val outFile = File(outDir, "config_backup_${System.currentTimeMillis()}.hgcfg")
@@ -945,7 +1121,7 @@ fun HuangguoRootApp(
                         scope.launch {
                             storageDiagnosticsState = storageDiagnosticsState.copy(isScanningStorage = true, isError = false)
                             val report = withContext(Dispatchers.IO) {
-                                runCatching { repository.inspectOrphanedStorage(includeCacheDir = true) }
+                                runCatchingCancellable { repository.inspectOrphanedStorage(includeCacheDir = true) }
                             }
                             storageDiagnosticsState = report.fold(
                                 onSuccess = { r ->
@@ -974,7 +1150,7 @@ fun HuangguoRootApp(
                             storageDiagnosticsState = cleaned.fold(
                                 onSuccess = { res ->
                                     val refreshed = withContext(Dispatchers.IO) {
-                                        runCatching { repository.inspectOrphanedStorage(includeCacheDir = true) }.getOrNull()
+                                        runCatchingCancellable { repository.inspectOrphanedStorage(includeCacheDir = true) }.getOrNull()
                                     }
                                     storageDiagnosticsState.copy(
                                         isCleaningStorage = false,
@@ -997,7 +1173,7 @@ fun HuangguoRootApp(
                         scope.launch {
                             storageDiagnosticsState = storageDiagnosticsState.copy(isExportingDiagnostics = true, isError = false)
                             val res = withContext(Dispatchers.IO) {
-                                runCatching {
+                                runCatchingCancellable {
                                     DiagnosticBundleExporter.exportDiagnosticBundle(
                                         context = context,
                                         configStore = wave8ConfigStore,

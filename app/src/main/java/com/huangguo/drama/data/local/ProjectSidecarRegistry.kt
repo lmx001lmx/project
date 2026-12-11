@@ -4,7 +4,9 @@ import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.ProjectLifecycleStore
 import com.huangguo.drama.data.ProjectModelRoutingStore
 import com.huangguo.drama.data.PromptPresetStore
+import com.huangguo.drama.data.ShotReviewNote
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
@@ -12,6 +14,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Ownership scope of a local sidecar store.
@@ -66,7 +69,8 @@ data class SidecarPurgeReport(
     val deletedCount: Int,
     val freedBytes: Long,
     val deletedPaths: List<String> = emptyList(),
-    val errors: List<String> = emptyList()
+    val errors: List<String> = emptyList(),
+    val prunedSharedRecordCount: Int = 0
 ) {
     val hasErrors: Boolean
         get() = errors.isNotEmpty()
@@ -138,11 +142,27 @@ object ProjectSidecarRegistry {
     private const val DATASTORE_SUBDIR = "datastore"
 
     private val ARC_SAFE_TOKEN_REGEX = Regex("[^a-zA-Z0-9._-]")
+    private val canonicalPathLocks = ConcurrentHashMap<String, Any>()
+
+    internal fun lockForPath(file: File): Any {
+        val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        return canonicalPathLocks.computeIfAbsent(key) { Any() }
+    }
+
+    internal inline fun <T> withCanonicalPathLock(file: File, block: () -> T): T =
+        synchronized(lockForPath(file)) { block() }
     private val WINDOWS_DRIVE_PREFIX_REGEX = Regex("^[A-Za-z]:")
 
     private val auditJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
+    }
+
+    private val prettySidecarJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = true
+        prettyPrint = true
     }
 
     @Serializable
@@ -384,10 +404,22 @@ object ProjectSidecarRegistry {
     }
 
     /**
-     * Safely deletes all cascade-deletable project-scoped sidecar files for [projectId],
-     * returning deleted file count, freed bytes, and any errors encountered.
+     * Safely deletes all cascade-deletable project-scoped sidecar files for [projectId] and
+     * prunes project-owned entries from shared multi-project sidecar stores.
      */
-    fun purgeProjectSidecars(baseDir: File, projectId: String): SidecarPurgeReport {
+    fun purgeProjectSidecars(baseDir: File, projectId: String): SidecarPurgeReport =
+        purgeProjectSidecars(baseDir = baseDir, projectId = projectId, shotIds = emptyList())
+
+    /**
+     * Safely deletes all cascade-deletable project-scoped sidecar files for [projectId] and
+     * prunes project-owned records from all shared multi-project sidecar stores
+     * (`ProjectLifecycleStore`, `ShotReviewNoteStore`, and `ShotSfxMixStore` via [shotIds]).
+     */
+    fun purgeProjectSidecars(
+        baseDir: File,
+        projectId: String,
+        shotIds: Collection<String>
+    ): SidecarPurgeReport {
         val cleanProjectId = projectId.trim()
         if (cleanProjectId.isEmpty()) {
             return SidecarPurgeReport(
@@ -431,12 +463,68 @@ object ProjectSidecarRegistry {
             }
         }
 
+        var prunedSharedRecordCount = 0
+
+        // Prune shared multi-project ProjectLifecycleStore record for this project
+        val lifecycleFile = File(baseDir, ProjectLifecycleStore.DEFAULT_FILE_NAME)
+        withCanonicalPathLock(lifecycleFile) {
+            if (lifecycleFile.exists() && lifecycleFile.isFile) {
+                val canonicalLifecycle = runCatching { lifecycleFile.canonicalFile }.getOrNull()
+                if (canonicalLifecycle != null && isWithinDirectory(canonicalBase, canonicalLifecycle)) {
+                    runCatching {
+                        if (ProjectLifecycleStore(lifecycleFile).purgeRecord(cleanProjectId)) {
+                            prunedSharedRecordCount++
+                        }
+                    }.onFailure { err ->
+                        errors += "Failed to prune ${lifecycleFile.name}: ${err.message}"
+                    }
+                }
+            }
+        }
+
+        // Prune shared multi-project ShotReviewNoteStore records for this project
+        val reviewNotesFile = File(baseDir, "shot_review_notes.json")
+        withCanonicalPathLock(reviewNotesFile) {
+            if (reviewNotesFile.exists() && reviewNotesFile.isFile) {
+                val canonicalNotes = runCatching { reviewNotesFile.canonicalFile }.getOrNull()
+                if (canonicalNotes != null && isWithinDirectory(canonicalBase, canonicalNotes)) {
+                    runCatching {
+                        prunedSharedRecordCount += pruneShotReviewNotesForProject(reviewNotesFile, cleanProjectId)
+                    }.onFailure { err ->
+                        errors += "Failed to prune ${reviewNotesFile.name}: ${err.message}"
+                    }
+                }
+            }
+        }
+
+        // Prune shared multi-project ShotSfxMixStore records for the project's shots
+        val normalizedShotIds = shotIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (normalizedShotIds.isNotEmpty()) {
+            val sfxMixFile = File(baseDir, ShotSfxMixStore.DEFAULT_FILE_NAME)
+            withCanonicalPathLock(sfxMixFile) {
+                if (sfxMixFile.exists() && sfxMixFile.isFile) {
+                    val canonicalSfx = runCatching { sfxMixFile.canonicalFile }.getOrNull()
+                    if (canonicalSfx != null && isWithinDirectory(canonicalBase, canonicalSfx)) {
+                        runCatching {
+                            prunedSharedRecordCount += ShotSfxMixStore(baseDir).removeShots(normalizedShotIds)
+                        }.onFailure { err ->
+                            errors += "Failed to prune ${sfxMixFile.name}: ${err.message}"
+                        }
+                    }
+                }
+            }
+        }
+
         return SidecarPurgeReport(
             projectId = cleanProjectId,
             deletedCount = deletedCount,
             freedBytes = freedBytes,
             deletedPaths = deletedPaths,
-            errors = errors
+            errors = errors,
+            prunedSharedRecordCount = prunedSharedRecordCount
         )
     }
 
@@ -739,6 +827,27 @@ object ProjectSidecarRegistry {
         if (name.endsWith(".tmp")) return false
         return name.startsWith(descriptor.filePrefix) && name.endsWith(descriptor.fileSuffix)
     }
+
+    private fun pruneShotReviewNotesForProject(file: File, cleanProjectId: String): Int =
+        withCanonicalPathLock(file) {
+            if (!file.exists() || !file.isFile) return@withCanonicalPathLock 0
+            val raw = file.readText(Charsets.UTF_8).trim()
+            if (raw.isEmpty()) return@withCanonicalPathLock 0
+            val existing = auditJson.decodeFromString(
+                ListSerializer(ShotReviewNote.serializer()),
+                raw
+            )
+            val retained = existing.filterNot { it.projectId.trim() == cleanProjectId }
+            val removedCount = existing.size - retained.size
+            if (removedCount > 0) {
+                val encoded = prettySidecarJson.encodeToString(
+                    ListSerializer(ShotReviewNote.serializer()),
+                    retained
+                )
+                writeBytesAtomically(file, encoded.toByteArray(Charsets.UTF_8))
+            }
+            removedCount
+        }
 
     private fun extractEpisodeSnapshotProjectIds(file: File): Set<String> {
         if (!file.exists() || !file.isFile) return emptySet()

@@ -75,7 +75,9 @@ import com.huangguo.drama.media.DeviceCodecReport
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -423,9 +425,13 @@ fun ModelHubAndProfileScreen(
                         DeviceCodecDiagnosticsCard(
                             report = deviceCodecReport,
                             onRunProbe = {
-                                val probed = DeviceCodecDiagnostics.probeDeviceCodecs()
-                                deviceCodecReport = probed
-                                testNotice = "本机编解码体检完成：${probed.summaryText}"
+                                scope.launch {
+                                    val probed = withContext(Dispatchers.Default) {
+                                        DeviceCodecDiagnostics.probeDeviceCodecs()
+                                    }
+                                    deviceCodecReport = probed
+                                    testNotice = "本机编解码体检完成：${probed.summaryText}"
+                                }
                             }
                         )
                     }

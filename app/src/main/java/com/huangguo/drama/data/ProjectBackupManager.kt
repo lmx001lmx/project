@@ -25,6 +25,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -63,7 +66,10 @@ data class SidecarExportBundle(
     val characterVoiceSpeedsJson: String? = null,
     val episodeSnapshotsJson: String? = null,
     val modelRoutingJson: String? = null,
-    val lifecycleRecordJson: String? = null
+    val lifecycleRecordJson: String? = null,
+    val characterVariantsJson: String? = null,
+    val projectArcJson: String? = null,
+    val shotSfxMixJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -82,7 +88,10 @@ data class SidecarExportBundle(
             characterVoiceSpeedsJson.isNullOrBlank() &&
             episodeSnapshotsJson.isNullOrBlank() &&
             modelRoutingJson.isNullOrBlank() &&
-            lifecycleRecordJson.isNullOrBlank()
+            lifecycleRecordJson.isNullOrBlank() &&
+            characterVariantsJson.isNullOrBlank() &&
+            projectArcJson.isNullOrBlank() &&
+            shotSfxMixJson.isNullOrBlank()
 }
 
 /**
@@ -111,7 +120,10 @@ data class SidecarRestorePayload(
     val characterVoiceSpeedsJson: String? = null,
     val episodeSnapshotsJson: String? = null,
     val modelRoutingJson: String? = null,
-    val lifecycleRecordJson: String? = null
+    val lifecycleRecordJson: String? = null,
+    val characterVariantsJson: String? = null,
+    val projectArcJson: String? = null,
+    val shotSfxMixJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -133,7 +145,10 @@ data class SidecarRestorePayload(
             characterVoiceSpeedsJson.isNullOrBlank() &&
             episodeSnapshotsJson.isNullOrBlank() &&
             modelRoutingJson.isNullOrBlank() &&
-            lifecycleRecordJson.isNullOrBlank()
+            lifecycleRecordJson.isNullOrBlank() &&
+            characterVariantsJson.isNullOrBlank() &&
+            projectArcJson.isNullOrBlank() &&
+            shotSfxMixJson.isNullOrBlank()
 }
 
 @Serializable
@@ -161,7 +176,10 @@ data class PortableArchiveSidecarManifest(
     val episodeSnapshotsEntryPath: String? = null,
     val entrySha256: Map<String, String> = emptyMap(),
     val modelRoutingJson: String? = null,
-    val lifecycleRecordJson: String? = null
+    val lifecycleRecordJson: String? = null,
+    val characterVariantsEntryPath: String? = null,
+    val projectArcEntryPath: String? = null,
+    val shotSfxMixEntryPath: String? = null
 )
 
 @Serializable
@@ -217,6 +235,9 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY = "sidecar/episode_snapshots.json"
     private const val ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY = "sidecar/model_routing.json"
     private const val ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY = "sidecar/project_lifecycle.json"
+    private const val ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY = "sidecar/character_variants.json"
+    private const val ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY = "sidecar/project_arcs.json"
+    private const val ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY = "sidecar/shot_sfx_mix.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
 
     private val backupJson = Json {
@@ -241,7 +262,8 @@ object ProjectBackupManager {
         val newProjectId: String,
         val characterIdMap: Map<String, String>,
         val episodeIdMap: Map<String, String>,
-        val shotIdMap: Map<String, String>
+        val shotIdMap: Map<String, String>,
+        val sceneIdMap: Map<String, String> = emptyMap()
     )
 
     fun exportProjectBackup(
@@ -370,6 +392,27 @@ object ProjectBackupManager {
         outputZipFile: File,
         sidecar: SidecarExportBundle? = null,
         takes: List<ShotTake> = emptyList()
+    ): File = exportPortableArchiveZipInternal(
+        project = project,
+        characters = characters,
+        scenes = scenes,
+        episodes = episodes,
+        shots = shots,
+        outputZipFile = outputZipFile,
+        sidecar = sidecar,
+        takes = takes
+    )
+
+    internal fun exportPortableArchiveZipInternal(
+        project: DramaProject,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        episodes: List<Episode>,
+        shots: List<StoryboardShot>,
+        outputZipFile: File,
+        sidecar: SidecarExportBundle? = null,
+        takes: List<ShotTake> = emptyList(),
+        outputStreamFactory: (File) -> OutputStream = { FileOutputStream(it) }
     ): File {
         outputZipFile.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
@@ -497,6 +540,9 @@ object ProjectBackupManager {
         var episodeSnapshotsEntryPath: String? = null
         var modelRoutingEntryPath: String? = null
         var lifecycleRecordEntryPath: String? = null
+        var characterVariantsEntryPath: String? = null
+        var projectArcEntryPath: String? = null
+        var shotSfxMixEntryPath: String? = null
 
         if (sidecar != null && !sidecar.isEmpty()) {
             // 1. Glossary JSON + intro/outro video assets
@@ -663,6 +709,31 @@ object ProjectBackupManager {
                 lifecycleRecordEntryPath = ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY
                 sidecarTextEntriesToPack[ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY] = rawLifecycleRecord
             }
+
+            // 18. Character visual variants JSON (character_variants.json)
+            val rawCharacterVariants = sidecar.characterVariantsJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawCharacterVariants != null) {
+                val rewrittenVariants = rewriteCharacterVariantsForExport(
+                    rawVariantsJson = rawCharacterVariants,
+                    packAsset = { path, prefix -> packLocalAsset(path, prefix) }
+                )
+                characterVariantsEntryPath = ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY] = rewrittenVariants
+            }
+
+            // 19. Project story arcs JSON (project_arcs.json)
+            val rawProjectArc = sidecar.projectArcJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawProjectArc != null) {
+                projectArcEntryPath = ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY] = rawProjectArc
+            }
+
+            // 20. Shot SFX mix JSON (shot_sfx_mix.json)
+            val rawShotSfxMix = sidecar.shotSfxMixJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawShotSfxMix != null) {
+                shotSfxMixEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY] = rawShotSfxMix
+            }
         }
 
         val sidecarManifest = PortableArchiveSidecarManifest(
@@ -687,7 +758,10 @@ object ProjectBackupManager {
             characterVoiceSpeedsEntryPath = characterVoiceSpeedsEntryPath,
             episodeSnapshotsEntryPath = episodeSnapshotsEntryPath,
             modelRoutingJson = modelRoutingEntryPath,
-            lifecycleRecordJson = lifecycleRecordEntryPath
+            lifecycleRecordJson = lifecycleRecordEntryPath,
+            characterVariantsEntryPath = characterVariantsEntryPath,
+            projectArcEntryPath = projectArcEntryPath,
+            shotSfxMixEntryPath = shotSfxMixEntryPath
         )
 
         val normalizedProject = project.copy(
@@ -709,10 +783,15 @@ object ProjectBackupManager {
             takes = rewrittenTakes
         )
 
-        val tempZipFile = File(outputZipFile.parentFile ?: File("."), "${outputZipFile.name}.tmp")
+        val tempZipFile = File(
+            outputZipFile.parentFile ?: File("."),
+            ".${outputZipFile.name}.${UUID.randomUUID().toString().take(8)}.tmp"
+        )
+        var backupZipFile: File? = null
+        var touchedOutputZip = false
         try {
             val entrySha256 = LinkedHashMap<String, String>()
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZipFile))).use { zos ->
+            ZipOutputStream(BufferedOutputStream(outputStreamFactory(tempZipFile))).use { zos ->
                 val jsonBytes = backupJson.encodeToString(payload).toByteArray(Charsets.UTF_8)
                 zos.putNextEntry(ZipEntry(ARCHIVE_JSON_ENTRY))
                 zos.write(jsonBytes)
@@ -754,18 +833,81 @@ object ProjectBackupManager {
                 zos.write(manifestBytes)
                 zos.closeEntry()
             }
-            if (outputZipFile.exists()) {
-                outputZipFile.delete()
+            val movedAtomically = try {
+                Files.move(
+                    tempZipFile.toPath(),
+                    outputZipFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+                true
+            } catch (_: AtomicMoveNotSupportedException) {
+                false
+            } catch (_: UnsupportedOperationException) {
+                false
             }
-            if (!tempZipFile.renameTo(outputZipFile)) {
-                tempZipFile.copyTo(outputZipFile, overwrite = true)
-                tempZipFile.delete()
+            if (!movedAtomically) {
+                if (outputZipFile.exists()) {
+                    val siblingBackup = File(
+                        outputZipFile.parentFile ?: File("."),
+                        ".${outputZipFile.name}.${UUID.randomUUID().toString().take(8)}.bak"
+                    )
+                    Files.move(
+                        outputZipFile.toPath(),
+                        siblingBackup.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                    backupZipFile = siblingBackup
+                }
+                touchedOutputZip = true
+                val movedFallback = try {
+                    Files.move(
+                        tempZipFile.toPath(),
+                        outputZipFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                    true
+                } catch (_: IOException) {
+                    false
+                }
+                if (!movedFallback) {
+                    tempZipFile.copyTo(outputZipFile, overwrite = true)
+                    runCatching { tempZipFile.delete() }
+                }
+                backupZipFile?.let { bak ->
+                    runCatching { if (bak.exists()) bak.delete() }
+                    backupZipFile = null
+                }
             }
         } catch (e: CancellationException) {
             runCatching { if (tempZipFile.exists()) tempZipFile.delete() }
+            val bak = backupZipFile
+            if (bak != null && bak.exists()) {
+                runCatching {
+                    Files.move(
+                        bak.toPath(),
+                        outputZipFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } else if (touchedOutputZip) {
+                runCatching { if (outputZipFile.exists()) outputZipFile.delete() }
+            }
             throw e
         } catch (t: Throwable) {
             runCatching { if (tempZipFile.exists()) tempZipFile.delete() }
+            val bak = backupZipFile
+            if (bak != null && bak.exists()) {
+                runCatching {
+                    Files.move(
+                        bak.toPath(),
+                        outputZipFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } else if (touchedOutputZip) {
+                runCatching { if (outputZipFile.exists()) outputZipFile.delete() }
+            }
             throw t
         }
 
@@ -841,6 +983,9 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
                             val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(zis, entry, normalizedName)
@@ -1230,7 +1375,8 @@ object ProjectBackupManager {
                     newProjectId = remapResult.newProjectId,
                     characterIdMap = remapResult.characterIdMap,
                     episodeIdMap = remapResult.episodeIdMap,
-                    shotIdMap = remapResult.shotIdMap
+                    shotIdMap = remapResult.shotIdMap,
+                    sceneIdMap = remapResult.sceneIdMap
                 )
             }
 
@@ -1273,6 +1419,48 @@ object ProjectBackupManager {
                 )
             }
 
+            val rawCharacterVariantsText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.characterVariantsEntryPath,
+                defaultEntryPath = ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY
+            )
+            val restoredCharacterVariantsJson = rawCharacterVariantsText?.let { rawText ->
+                remapCharacterVariantsJson(
+                    rawVariantsJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId,
+                    characterIdMap = remapResult.characterIdMap,
+                    episodeIdMap = remapResult.episodeIdMap,
+                    shotIdMap = remapResult.shotIdMap,
+                    restoreAsset = { path -> restoreAssetPath(path) }
+                )
+            }
+
+            val rawProjectArcText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.projectArcEntryPath,
+                defaultEntryPath = ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY
+            )
+            val restoredProjectArcJson = rawProjectArcText?.let { rawText ->
+                remapProjectArcJson(
+                    rawArcJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId,
+                    episodeIdMap = remapResult.episodeIdMap
+                )
+            }
+
+            val rawShotSfxMixText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.shotSfxMixEntryPath,
+                defaultEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
+            )
+            val restoredShotSfxMixJson = rawShotSfxMixText?.let { rawText ->
+                remapShotSfxMixJson(
+                    rawSfxMixJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId,
+                    shotIdMap = remapResult.shotIdMap
+                )
+            }
+
             SidecarRestorePayload(
                 archiveVersion = effectiveArchiveVersion,
                 glossaryJson = restoredGlossary,
@@ -1294,7 +1482,10 @@ object ProjectBackupManager {
                 characterVoiceSpeedsJson = restoredCharacterVoiceSpeedsJson,
                 episodeSnapshotsJson = restoredEpisodeSnapshotsJson,
                 modelRoutingJson = restoredModelRoutingJson,
-                lifecycleRecordJson = restoredLifecycleRecordJson
+                lifecycleRecordJson = restoredLifecycleRecordJson,
+                characterVariantsJson = restoredCharacterVariantsJson,
+                projectArcJson = restoredProjectArcJson,
+                shotSfxMixJson = restoredShotSfxMixJson
             )
         }
 
@@ -1432,7 +1623,8 @@ object ProjectBackupManager {
             newProjectId = newProjectId,
             characterIdMap = characterIdMap,
             episodeIdMap = episodeIdMap,
-            shotIdMap = shotIdMap
+            shotIdMap = shotIdMap,
+            sceneIdMap = sceneIdMap
         )
     }
 
@@ -1792,7 +1984,8 @@ object ProjectBackupManager {
         newProjectId: String,
         characterIdMap: Map<String, String>,
         episodeIdMap: Map<String, String>,
-        shotIdMap: Map<String, String>
+        shotIdMap: Map<String, String>,
+        sceneIdMap: Map<String, String> = emptyMap()
     ): String? {
         val trimmed = rawSnapshotsJson.trim()
         if (trimmed.isEmpty()) return null
@@ -1803,16 +1996,68 @@ object ProjectBackupManager {
         } catch (_: Throwable) {
             return trimmed
         }
-        val remapped = remapJsonElementIds(
+        val remappedBase = remapJsonElementIds(
             element = element,
             oldProjectId = oldProjectId,
             newProjectId = newProjectId,
             characterIdMap = characterIdMap,
             episodeIdMap = episodeIdMap,
             shotIdMap = shotIdMap,
-            remapMapKeys = true
+            remapMapKeys = true,
+            sceneIdMap = sceneIdMap
         )
-        return backupJson.encodeToString(JsonElement.serializer(), remapped)
+        val fallbackShotIds = LinkedHashMap<String, String>()
+        fun remapSnapshotObject(snapshotObj: JsonObject): JsonObject = buildJsonObject {
+            for ((key, value) in snapshotObj) {
+                when (key) {
+                    "id" -> put(key, JsonPrimitive(newId("snap")))
+                    "shots" -> {
+                        val arr = value as? JsonArray
+                        if (arr != null) {
+                            put(
+                                key,
+                                JsonArray(arr.map { shotElem ->
+                                    val shotObj = shotElem as? JsonObject ?: return@map shotElem
+                                    buildJsonObject {
+                                        for ((shotKey, shotVal) in shotObj) {
+                                            if (shotKey == "id") {
+                                                val p = shotVal as? JsonPrimitive
+                                                val oldShotId = if (p != null && p.isString) p.content.trim() else ""
+                                                val mappedShotId = if (oldShotId.isNotEmpty()) {
+                                                    shotIdMap[oldShotId]
+                                                        ?: fallbackShotIds.getOrPut(oldShotId) { newId("shot") }
+                                                } else {
+                                                    newId("shot")
+                                                }
+                                                put(shotKey, JsonPrimitive(mappedShotId))
+                                            } else {
+                                                put(shotKey, shotVal)
+                                            }
+                                        }
+                                    }
+                                })
+                            )
+                        } else {
+                            put(key, value)
+                        }
+                    }
+                    else -> put(key, value)
+                }
+            }
+        }
+        val finalRemapped = when (remappedBase) {
+            is JsonArray -> JsonArray(remappedBase.map { item ->
+                val obj = item as? JsonObject
+                if (obj != null && obj.containsKey("shots")) remapSnapshotObject(obj) else item
+            })
+            is JsonObject -> if (remappedBase.containsKey("shots")) {
+                remapSnapshotObject(remappedBase)
+            } else {
+                remappedBase
+            }
+            else -> remappedBase
+        }
+        return backupJson.encodeToString(JsonElement.serializer(), finalRemapped)
     }
 
     private fun remapProjectScopedSidecarJson(
@@ -1841,6 +2086,143 @@ object ProjectBackupManager {
         return backupJson.encodeToString(JsonElement.serializer(), remapped)
     }
 
+    private fun rewriteCharacterVariantsForExport(
+        rawVariantsJson: String,
+        packAsset: (rawPath: String, prefix: String) -> String
+    ): String {
+        val element = try {
+            backupJson.parseToJsonElement(rawVariantsJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return rawVariantsJson
+        }
+        var variantIndex = 0
+        fun rewriteElement(el: JsonElement): JsonElement = when (el) {
+            is JsonObject -> {
+                val idVal = (el["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+                val variantTag = sanitizeFileSegment(idVal).ifBlank { "v${variantIndex++}" }
+                buildJsonObject {
+                    for ((key, value) in el) {
+                        if (key == "localImagePath") {
+                            val primitive = value as? JsonPrimitive
+                            val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                            val packed = strVal?.takeIf { it.isNotBlank() }?.let {
+                                packAsset(it, "char_variant_$variantTag")
+                            }
+                            put(key, if (packed != null) JsonPrimitive(packed) else value)
+                        } else {
+                            put(key, rewriteElement(value))
+                        }
+                    }
+                }
+            }
+            is JsonArray -> JsonArray(el.map { rewriteElement(it) })
+            else -> el
+        }
+        return backupJson.encodeToString(JsonElement.serializer(), rewriteElement(element))
+    }
+
+    private fun remapCharacterVariantsJson(
+        rawVariantsJson: String,
+        oldProjectId: String,
+        newProjectId: String,
+        characterIdMap: Map<String, String>,
+        episodeIdMap: Map<String, String>,
+        shotIdMap: Map<String, String>,
+        restoreAsset: (String) -> String = { it }
+    ): String? {
+        val trimmed = rawVariantsJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val remapped = remapJsonElementIds(
+            element = element,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = characterIdMap,
+            episodeIdMap = episodeIdMap,
+            shotIdMap = shotIdMap,
+            remapMapKeys = true
+        )
+        fun restoreLocalImagePaths(el: JsonElement): JsonElement = when (el) {
+            is JsonObject -> buildJsonObject {
+                for ((key, value) in el) {
+                    if (key == "localImagePath") {
+                        val primitive = value as? JsonPrimitive
+                        val strVal = if (primitive != null && primitive.isString) primitive.content else null
+                        val restored = strVal?.takeIf { it.isNotBlank() }?.let { restoreAsset(it) }
+                        put(key, if (restored != null) JsonPrimitive(restored) else value)
+                    } else {
+                        put(key, restoreLocalImagePaths(value))
+                    }
+                }
+            }
+            is JsonArray -> JsonArray(el.map { restoreLocalImagePaths(it) })
+            else -> el
+        }
+        return backupJson.encodeToString(JsonElement.serializer(), restoreLocalImagePaths(remapped))
+    }
+
+    private fun remapProjectArcJson(
+        rawArcJson: String,
+        oldProjectId: String,
+        newProjectId: String,
+        episodeIdMap: Map<String, String>
+    ): String? {
+        val trimmed = rawArcJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val remapped = remapJsonElementIds(
+            element = element,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = emptyMap(),
+            episodeIdMap = episodeIdMap,
+            shotIdMap = emptyMap(),
+            remapMapKeys = true
+        )
+        return backupJson.encodeToString(JsonElement.serializer(), remapped)
+    }
+
+    private fun remapShotSfxMixJson(
+        rawSfxMixJson: String,
+        oldProjectId: String,
+        newProjectId: String,
+        shotIdMap: Map<String, String>
+    ): String? {
+        val trimmed = rawSfxMixJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val remapped = remapJsonElementIds(
+            element = element,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = emptyMap(),
+            episodeIdMap = emptyMap(),
+            shotIdMap = shotIdMap,
+            remapMapKeys = true
+        )
+        return backupJson.encodeToString(JsonElement.serializer(), remapped)
+    }
+
     private fun remapJsonElementIds(
         element: JsonElement,
         oldProjectId: String,
@@ -1848,7 +2230,8 @@ object ProjectBackupManager {
         characterIdMap: Map<String, String>,
         episodeIdMap: Map<String, String>,
         shotIdMap: Map<String, String>,
-        remapMapKeys: Boolean
+        remapMapKeys: Boolean,
+        sceneIdMap: Map<String, String> = emptyMap()
     ): JsonElement = when (element) {
         is JsonObject -> buildJsonObject {
             for ((rawKey, value) in element) {
@@ -1857,6 +2240,7 @@ object ProjectBackupManager {
                         ?: characterIdMap[rawKey.trim()]
                         ?: episodeIdMap[rawKey]
                         ?: shotIdMap[rawKey]
+                        ?: sceneIdMap[rawKey]
                         ?: if (rawKey == oldProjectId && oldProjectId.isNotBlank()) newProjectId else rawKey
                 } else {
                     rawKey
@@ -1886,9 +2270,39 @@ object ProjectBackupManager {
                             value
                         }
                     }
+                    "sceneId" -> {
+                        val mapped = strVal?.trim()?.let { sceneIdMap[it] }
+                        if (mapped != null) JsonPrimitive(mapped) else value
+                    }
                     "shotId" -> {
                         val mapped = strVal?.trim()?.let { shotIdMap[it] }
                         if (mapped != null) JsonPrimitive(mapped) else value
+                    }
+                    "boundShotIds" -> {
+                        val arr = value as? JsonArray
+                        if (arr != null && shotIdMap.isNotEmpty()) {
+                            JsonArray(arr.map { item ->
+                                val p = item as? JsonPrimitive
+                                val s = if (p != null && p.isString) p.content.trim() else null
+                                val mapped = s?.let { shotIdMap[it] }
+                                if (mapped != null) JsonPrimitive(mapped) else item
+                            })
+                        } else {
+                            value
+                        }
+                    }
+                    "episodeIds" -> {
+                        val arr = value as? JsonArray
+                        if (arr != null && episodeIdMap.isNotEmpty()) {
+                            JsonArray(arr.map { item ->
+                                val p = item as? JsonPrimitive
+                                val s = if (p != null && p.isString) p.content.trim() else null
+                                val mapped = s?.let { episodeIdMap[it] }
+                                if (mapped != null) JsonPrimitive(mapped) else item
+                            })
+                        } else {
+                            value
+                        }
                     }
                     else -> remapJsonElementIds(
                         element = value,
@@ -1897,7 +2311,8 @@ object ProjectBackupManager {
                         characterIdMap = characterIdMap,
                         episodeIdMap = episodeIdMap,
                         shotIdMap = shotIdMap,
-                        remapMapKeys = remapMapKeys
+                        remapMapKeys = remapMapKeys,
+                        sceneIdMap = sceneIdMap
                     )
                 }
                 put(mappedKey, updatedValue)
@@ -1912,7 +2327,8 @@ object ProjectBackupManager {
                     characterIdMap = characterIdMap,
                     episodeIdMap = episodeIdMap,
                     shotIdMap = shotIdMap,
-                    remapMapKeys = remapMapKeys
+                    remapMapKeys = remapMapKeys,
+                    sceneIdMap = sceneIdMap
                 )
             }
         )

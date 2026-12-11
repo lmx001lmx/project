@@ -41,7 +41,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
 
@@ -55,6 +59,127 @@ data class ShotPromptContext(
 )
 
 class BudgetExceededException(message: String) : IllegalStateException(message)
+
+data class BudgetReservation(
+    val id: String,
+    val ledgerKey: String,
+    val projectId: String,
+    val amountCny: Double,
+    val label: String,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * 统一的 `actual_cost_ledger.jsonl` 并发互斥锁与在途预算预留协调器。
+ * 统一 VideoGenerationCoordinator 与 DramaRepositoryMediaDomain 的账本读写/清理锁，
+ * 并通过原子化“校验+在途预留”消除并发预算硬熔断 TOCTOU 竞态。
+ */
+object BudgetLedgerCoordinator {
+    val ledgerMutex: Mutex = Mutex()
+
+    private object LockHeldKey : CoroutineContext.Key<LockHeldElement>
+    private class LockHeldElement : AbstractCoroutineContextElement(LockHeldKey)
+
+    private val activeReservations = LinkedHashMap<String, BudgetReservation>()
+    private val ledgerVersions = ConcurrentHashMap<String, AtomicLong>()
+
+    fun ledgerKey(file: File): String = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+    fun currentLedgerVersion(file: File): Long = ledgerVersions[ledgerKey(file)]?.get() ?: 0L
+
+    fun bumpLedgerVersion(file: File): Long =
+        ledgerVersions.computeIfAbsent(ledgerKey(file)) { AtomicLong(0L) }.incrementAndGet()
+
+    suspend fun <T> withLedgerLock(block: suspend () -> T): T {
+        if (coroutineContext[LockHeldKey] != null) {
+            return block()
+        }
+        return ledgerMutex.withLock {
+            withContext(LockHeldElement()) {
+                block()
+            }
+        }
+    }
+
+    fun inFlightMonthlyCny(ledgerFile: File): Double {
+        val key = ledgerKey(ledgerFile)
+        return activeReservations.values.sumOf { reservation ->
+            if (reservation.ledgerKey == key && reservation.amountCny.isFinite() && reservation.amountCny > 0.0) {
+                reservation.amountCny
+            } else {
+                0.0
+            }
+        }
+    }
+
+    fun inFlightProjectCny(ledgerFile: File, projectId: String): Double {
+        val cleanProjectId = projectId.trim()
+        if (cleanProjectId.isEmpty()) return 0.0
+        val key = ledgerKey(ledgerFile)
+        return activeReservations.values.sumOf { reservation ->
+            if (reservation.ledgerKey == key &&
+                reservation.projectId == cleanProjectId &&
+                reservation.amountCny.isFinite() &&
+                reservation.amountCny > 0.0
+            ) {
+                reservation.amountCny
+            } else {
+                0.0
+            }
+        }
+    }
+
+    suspend fun reserveBudget(
+        ledgerFile: File,
+        projectId: String,
+        estimatedCostCny: Double,
+        label: String,
+        checkBudget: suspend () -> Unit
+    ): BudgetReservation = withLedgerLock {
+        checkBudget()
+        val safeAmount = if (estimatedCostCny.isFinite() && estimatedCostCny > 0.0) {
+            estimatedCostCny
+        } else {
+            0.0
+        }
+        val reservation = BudgetReservation(
+            id = UUID.randomUUID().toString(),
+            ledgerKey = ledgerKey(ledgerFile),
+            projectId = projectId.trim(),
+            amountCny = safeAmount,
+            label = label
+        )
+        if (safeAmount > 0.0) {
+            activeReservations[reservation.id] = reservation
+        }
+        reservation
+    }
+
+    suspend fun releaseReservation(reservationId: String) {
+        if (reservationId.isBlank()) return
+        withLedgerLock {
+            activeReservations.remove(reservationId)
+        }
+    }
+
+    internal fun settleReservationLocked(ledgerFile: File, reservationId: String?) {
+        if (!reservationId.isNullOrBlank()) {
+            activeReservations.remove(reservationId)
+        }
+        bumpLedgerVersion(ledgerFile)
+    }
+
+    internal suspend fun clearAllReservationsForTest(ledgerFile: File? = null) {
+        withLedgerLock {
+            if (ledgerFile == null) {
+                activeReservations.clear()
+            } else {
+                val key = ledgerKey(ledgerFile)
+                activeReservations.entries.removeAll { it.value.ledgerKey == key }
+            }
+        }
+    }
+}
 
 class VideoGenerationCoordinator(
     private val dao: DramaDao,
@@ -173,14 +298,14 @@ class VideoGenerationCoordinator(
 
     private val concurrencyGate = DynamicConcurrencyGate(DEFAULT_MAX_CONCURRENCY)
 
-    private val downloadClient: OkHttpClient by lazy {
+    internal val downloadClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .readTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
             .build()
     }
 
     private val costLedgerFile = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
-    private val costLedgerMutex = Mutex()
     private val costLedgerJson = Json { encodeDefaults = true }
 
     fun setMaxConcurrency(limit: Int) {
@@ -337,7 +462,7 @@ class VideoGenerationCoordinator(
                 throw e
             } catch (e: BudgetExceededException) {
                 circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
-                val msg = e.message ?: "已超出项目预算上限，停止提交云端视频任务"
+                val msg = sanitizeErrorMessage(e.message ?: "已超出项目预算上限，停止提交云端视频任务")
                 val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                 val failed = latestShot.copy(
                     status = ShotStatus.FAILED,
@@ -404,7 +529,7 @@ class VideoGenerationCoordinator(
                         throw ce
                     } catch (e: BudgetExceededException) {
                         circuitBreaker.releaseHalfOpenProbe(fallbackConfig.providerType.id)
-                        val budgetMsg = e.message ?: "已超出项目预算上限，停止提交云端视频任务"
+                        val budgetMsg = sanitizeErrorMessage(e.message ?: "已超出项目预算上限，停止提交云端视频任务")
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val failed = latestShot.copy(
                             status = ShotStatus.FAILED,
@@ -418,7 +543,7 @@ class VideoGenerationCoordinator(
                     } catch (fallbackError: Exception) {
                         val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
                         val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
-                        val fbMsg = fallbackError.message ?: "备用引擎视频生成异常"
+                        val fbMsg = sanitizeErrorMessage(fallbackError.message ?: "备用引擎视频生成异常")
                         recordFatalCircuitFailureIfNeeded(fallbackConfig, fallbackError)
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val failed = latestShot.copy(
@@ -464,7 +589,7 @@ class VideoGenerationCoordinator(
                         throw ce
                     } catch (e: BudgetExceededException) {
                         circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
-                        val budgetMsg = e.message ?: "已超出项目预算上限，停止提交云端视频任务"
+                        val budgetMsg = sanitizeErrorMessage(e.message ?: "已超出项目预算上限，停止提交云端视频任务")
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val failed = latestShot.copy(
                             status = ShotStatus.FAILED,
@@ -478,7 +603,7 @@ class VideoGenerationCoordinator(
                     } catch (retryError: Exception) {
                         val retryHttpCode = (retryError as? AdapterException)?.httpCode ?: 0
                         val retryRaw = (retryError as? AdapterException)?.rawBody.orEmpty()
-                        val retryMsg = retryError.message ?: "同引擎质检重试失败"
+                        val retryMsg = sanitizeErrorMessage(retryError.message ?: "同引擎质检重试失败")
                         recordFatalCircuitFailureIfNeeded(activeConfig, retryError)
                         val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
                         val failed = latestShot.copy(
@@ -497,7 +622,7 @@ class VideoGenerationCoordinator(
                 val failed = latestShot.copy(
                     status = ShotStatus.FAILED,
                     progressPercent = 0,
-                    errorMessage = msg,
+                    errorMessage = sanitizeErrorMessage(msg),
                     updatedAt = System.currentTimeMillis()
                 )
                 dao.upsertShot(failed.toEntity())
@@ -729,7 +854,7 @@ class VideoGenerationCoordinator(
         if (circuitBreaker.isFatalCircuitFailure(httpCode, errorMsg)) {
             circuitBreaker.recordFatalFailure(
                 providerId = config.providerType.id,
-                reason = errorMsg.ifBlank { error.javaClass.simpleName }
+                reason = sanitizeErrorMessage(errorMsg.ifBlank { error.javaClass.simpleName })
             )
         } else {
             circuitBreaker.releaseHalfOpenProbe(config.providerType.id)
@@ -825,40 +950,64 @@ class VideoGenerationCoordinator(
                     pollEndpointHint = shot.remotePollEndpoint
                 )
             } else {
-                shotBudgetGuard?.invoke(
-                    project.id,
-                    config.providerType,
-                    shot.durationSeconds.coerceAtLeast(1)
-                )
-                val sub = executeWithRateLimitRetry(
-                    providerName = config.providerType.displayName,
-                    shotId = shotId,
-                    action = "SUBMIT",
-                    onAttemptSuccess = { attempt, acceptedSubmission ->
-                        recordActualCost(
-                            shot = shot,
-                            config = config,
-                            action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
-                            attempt = attempt,
-                            outcome = "SUCCEEDED",
-                            httpCode = 200,
-                            taskId = acceptedSubmission.taskId
-                        )
-                    },
-                    onAttemptFailure = { attempt, error ->
-                        val rateLimited = isRateLimitOrTransientOverload(error)
-                        recordActualCost(
-                            shot = shot,
-                            config = config,
-                            action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
-                            attempt = attempt,
-                            outcome = if (rateLimited) "RATE_LIMITED" else "FAILED",
-                            httpCode = (error as? AdapterException)?.httpCode ?: 0,
-                            errorMessage = error.message.orEmpty()
+                val estimatedCost = shotCostCny(config.providerType, shot.durationSeconds)
+                val guard = shotBudgetGuard
+                var budgetReservation: BudgetReservation? = if (guard != null) {
+                    BudgetLedgerCoordinator.reserveBudget(
+                        ledgerFile = costLedgerFile,
+                        projectId = project.id,
+                        estimatedCostCny = estimatedCost,
+                        label = "视频生成(${config.providerType.shortBadge})"
+                    ) {
+                        guard.invoke(
+                            project.id,
+                            config.providerType,
+                            shot.durationSeconds.coerceAtLeast(1)
                         )
                     }
-                ) {
-                    adapter.submitTask(config, request)
+                } else {
+                    null
+                }
+                val sub = try {
+                    executeWithRateLimitRetry(
+                        providerName = config.providerType.displayName,
+                        shotId = shotId,
+                        action = "SUBMIT",
+                        onAttemptSuccess = { attempt, acceptedSubmission ->
+                            recordActualCost(
+                                shot = shot,
+                                config = config,
+                                action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
+                                attempt = attempt,
+                                outcome = "SUCCEEDED",
+                                httpCode = 200,
+                                taskId = acceptedSubmission.taskId,
+                                reservationIdToSettle = budgetReservation?.id
+                            )
+                        },
+                        onAttemptFailure = { attempt, error ->
+                            val rateLimited = isRateLimitOrTransientOverload(error)
+                            recordActualCost(
+                                shot = shot,
+                                config = config,
+                                action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
+                                attempt = attempt,
+                                outcome = if (rateLimited) "RATE_LIMITED" else "FAILED",
+                                httpCode = (error as? AdapterException)?.httpCode ?: 0,
+                                errorMessage = error.message.orEmpty()
+                            )
+                        }
+                    ) {
+                        adapter.submitTask(config, request)
+                    }
+                } finally {
+                    val toRelease = budgetReservation
+                    budgetReservation = null
+                    if (toRelease != null) {
+                        withContext(NonCancellable) {
+                            BudgetLedgerCoordinator.releaseReservation(toRelease.id)
+                        }
+                    }
                 }
                 logEvent(
                     providerName = config.providerType.displayName,
@@ -882,7 +1031,7 @@ class VideoGenerationCoordinator(
 
             var finalVideoUrl = submission.immediateVideoUrl
             if (finalVideoUrl.isBlank()) {
-                val maxAttempts = config.maxPollAttempts.coerceAtLeast(1)
+                val maxAttempts = config.maxPollAttempts.coerceIn(1, MAX_POLL_ATTEMPTS)
                 var attempt = 0
                 while (attempt < maxAttempts) {
                     coroutineContext.ensureActive()
@@ -927,7 +1076,7 @@ class VideoGenerationCoordinator(
                             )
                             dao.upsertShot(current.toEntity())
                             if (attempt < maxAttempts) {
-                                delay(config.pollIntervalMs.coerceAtLeast(800L))
+                                delay(config.pollIntervalMs.coerceIn(MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS))
                             }
                         }
                     }
@@ -1121,8 +1270,8 @@ class VideoGenerationCoordinator(
                 action = action,
                 httpCode = httpCode,
                 success = success,
-                message = SecretRedactor.redact(message),
-                rawSnippet = SecretRedactor.redact(rawSnippet).take(500)
+                message = redactSensitiveText(message),
+                rawSnippet = redactSensitiveText(rawSnippet).take(500)
             ).toEntity()
         )
     }
@@ -1156,7 +1305,8 @@ class VideoGenerationCoordinator(
         outcome: String,
         httpCode: Int = 0,
         taskId: String = "",
-        errorMessage: String = ""
+        errorMessage: String = "",
+        reservationIdToSettle: String? = null
     ) {
         val succeeded = outcome == "SUCCEEDED"
         val entry = ActualCostLedgerEntry(
@@ -1173,15 +1323,19 @@ class VideoGenerationCoordinator(
             outcome = outcome,
             httpCode = httpCode,
             taskId = taskId,
-            errorMessage = SecretRedactor.redact(errorMessage).take(240),
-            costBasis = if (succeeded) "provider_rate_estimate" else "rejected_before_task_acceptance"
+            errorMessage = sanitizeErrorMessage(errorMessage).take(240),
+            costBasis = if (succeeded) "provider_rate_estimate" else "rejected_before_task_acceptance",
+            stage = "VIDEO",
+            projectId = shot.projectId,
+            episodeId = shot.episodeId
         )
         try {
-            costLedgerMutex.withLock {
+            BudgetLedgerCoordinator.withLedgerLock {
                 withContext(Dispatchers.IO) {
                     costLedgerFile.parentFile?.mkdirs()
                     costLedgerFile.appendText(costLedgerJson.encodeToString(entry) + "\n")
                 }
+                BudgetLedgerCoordinator.settleReservationLocked(costLedgerFile, reservationIdToSettle)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1265,5 +1419,40 @@ class VideoGenerationCoordinator(
         private const val RATE_LIMIT_JITTER_RATIO = 0.25
         private const val MIN_RATE_LIMIT_JITTER_MS = 50L
         private const val MAX_RATE_LIMIT_JITTER_MS = 1_000L
+        internal const val MAX_POLL_ATTEMPTS = 120
+        internal const val MIN_POLL_INTERVAL_MS = 800L
+        internal const val MAX_POLL_INTERVAL_MS = 30_000L
+
+        private const val REDACTED = "[REDACTED]"
+        private val AUTH_HEADER_REGEX = Regex(
+            """(?i)\b(Authorization|X-Api-Key|Api-Key|X-Auth-Token)\s*:\s*([^\r\n,;"]+)"""
+        )
+        private val BEARER_TOKEN_REGEX = Regex(
+            """(?i)\b(Bearer)\s+([A-Za-z0-9._~+/:=-]{4,})"""
+        )
+        private val KEY_SCHEME_REGEX = Regex(
+            """\b(Key)\s+([A-Za-z0-9._~+/:=-]{4,})"""
+        )
+        private val INLINE_SECRET_KV_REGEX = Regex(
+            """(?i)\b((?:api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token|secret|token)\s*=\s*)([^\s&;,"'\]\)]+)"""
+        )
+
+        internal fun sanitizeErrorMessage(raw: String): String {
+            if (raw.isEmpty()) return raw
+            var sanitized = SecretRedactor.redact(raw)
+            sanitized = AUTH_HEADER_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]}: $REDACTED"
+            }
+            sanitized = BEARER_TOKEN_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]} $REDACTED"
+            }
+            sanitized = KEY_SCHEME_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]} $REDACTED"
+            }
+            sanitized = INLINE_SECRET_KV_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]}$REDACTED"
+            }
+            return sanitized
+        }
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1160,7 +1161,18 @@ internal fun AssembleWave8AdvancedExportSection(
             }
         }
 
-        val recentWave8File = lastWave8ExportFile?.takeIf { it.exists() && it.isFile }
+        var recentWave8FileState by remember(lastWave8ExportFile?.absolutePath) { mutableStateOf<File?>(null) }
+        LaunchedEffect(lastWave8ExportFile?.absolutePath) {
+            val candidate = lastWave8ExportFile
+            recentWave8FileState = if (candidate == null) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    candidate.takeIf { it.exists() && it.isFile }
+                }
+            }
+        }
+        val recentWave8File = recentWave8FileState
         if (recentWave8File != null) {
             Column(
                 modifier = Modifier

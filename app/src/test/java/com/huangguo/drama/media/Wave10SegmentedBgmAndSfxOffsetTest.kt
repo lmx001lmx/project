@@ -26,6 +26,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -104,7 +105,7 @@ class Wave10SegmentedBgmAndSfxOffsetTest {
                     }
                 }
             }
-            latch.await()
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
         } finally {
             pool.shutdownNow()
         }

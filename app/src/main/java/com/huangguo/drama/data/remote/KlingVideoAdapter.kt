@@ -108,7 +108,7 @@ class KlingVideoAdapter(
 
         val resp = support.postJson(endpoint, body, authHeaders(config))
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
         val parsed = resp.parsedJson
             ?: throw AdapterException(resp.code, "可灵返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)
@@ -137,7 +137,7 @@ class KlingVideoAdapter(
         }
         val resp = support.get(url, authHeaders(config))
         if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
         val parsed = resp.parsedJson
             ?: throw AdapterException(resp.code, "可灵状态查询返回空响应或非合法 JSON: ${resp.body.take(200)}", resp.body)

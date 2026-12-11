@@ -507,39 +507,45 @@ class ImageGenerationService(
         val submitResp = try {
             support.postJson(submitEndpoint, body, submitHeaders)
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "通义万相文生图接口地址无效: ${e.message ?: submitEndpoint}")
+            throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
         }
         if (!submitResp.isSuccessful) {
-            throw AdapterException(submitResp.code, support.extractErrorMessage(submitResp), submitResp.body)
+            throw AdapterException(
+                submitResp.code,
+                support.extractErrorMessage(submitResp),
+                redactSensitiveText(submitResp.body),
+                retryAfterMs = submitResp.retryAfterMs
+            )
         }
 
         val submitJson = submitResp.parsedJson as? JsonObject
-            ?: throw AdapterException(submitResp.code, "通义万相文生图提交返回非 JSON 对象响应", submitResp.body)
+            ?: throw AdapterException(submitResp.code, "通义万相文生图提交返回非 JSON 对象响应", redactSensitiveText(submitResp.body))
         val taskId = JsonPathExtractor.firstNonBlank(submitJson, "output.task_id", "task_id")
         if (taskId.isBlank()) {
-            throw AdapterException(submitResp.code, "通义万相文生图返回缺少 output.task_id", submitResp.body)
+            throw AdapterException(submitResp.code, "通义万相文生图返回缺少 output.task_id", redactSensitiveText(submitResp.body))
         }
 
         val pollUrl = "$root/api/v1/tasks/$taskId"
         val pollHeaders = mapOf("Authorization" to authHeader)
         repeat(MAX_DASH_POLL_ATTEMPTS) { attempt ->
-            val pollResp = try {
-                support.get(pollUrl, pollHeaders)
-            } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "通义万相文生图轮询地址无效: ${e.message ?: pollUrl}")
-            }
+            val pollResp = getDashScopePollWithRateLimitRetry(pollUrl, pollHeaders)
             if (!pollResp.isSuccessful) {
-                throw AdapterException(pollResp.code, support.extractErrorMessage(pollResp), pollResp.body)
+                throw AdapterException(
+                    pollResp.code,
+                    support.extractErrorMessage(pollResp),
+                    redactSensitiveText(pollResp.body),
+                    retryAfterMs = pollResp.retryAfterMs
+                )
             }
             val pollJson = pollResp.parsedJson as? JsonObject
-                ?: throw AdapterException(pollResp.code, "通义万相文生图状态查询返回非 JSON 对象响应", pollResp.body)
+                ?: throw AdapterException(pollResp.code, "通义万相文生图状态查询返回非 JSON 对象响应", redactSensitiveText(pollResp.body))
             val status = JsonPathExtractor.firstNonBlank(
                 pollJson,
                 "output.task_status",
                 "task_status"
             ).trim().uppercase()
             if (status.isBlank()) {
-                throw AdapterException(pollResp.code, "通义万相文生图状态查询返回缺少 output.task_status", pollResp.body)
+                throw AdapterException(pollResp.code, "通义万相文生图状态查询返回缺少 output.task_status", redactSensitiveText(pollResp.body))
             }
 
             when (status) {
@@ -553,7 +559,7 @@ class ImageGenerationService(
                         throw AdapterException(
                             pollResp.code,
                             "通义万相任务已完成但缺少 output.results[0].url",
-                            pollResp.body
+                            redactSensitiveText(pollResp.body)
                         )
                     }
                     downloadImageToFile(imageUrl, outputFile)
@@ -565,12 +571,14 @@ class ImageGenerationService(
                 }
 
                 "FAILED", "CANCELED", "CANCELLED", "UNKNOWN" -> {
-                    val errMsg = JsonPathExtractor.firstNonBlank(
-                        pollJson,
-                        "output.message",
-                        "message"
-                    ).ifBlank { "通义万相文生图任务失败 ($status)" }
-                    throw AdapterException(pollResp.code, errMsg, pollResp.body)
+                    val errMsg = redactSensitiveText(
+                        JsonPathExtractor.firstNonBlank(
+                            pollJson,
+                            "output.message",
+                            "message"
+                        ).ifBlank { "通义万相文生图任务失败 ($status)" }
+                    )
+                    throw AdapterException(pollResp.code, errMsg, redactSensitiveText(pollResp.body))
                 }
 
                 else -> {
@@ -582,6 +590,33 @@ class ImageGenerationService(
         }
 
         throw AdapterException(408, "通义万相文生图轮询超时 (taskId=$taskId)")
+    }
+
+    private suspend fun getDashScopePollWithRateLimitRetry(
+        pollUrl: String,
+        pollHeaders: Map<String, String>
+    ): HttpCallResult {
+        var rateLimitRetries = 0
+        while (true) {
+            if (!coroutineContext.isActive) {
+                throw CancellationException("DashScope image poll cancelled")
+            }
+            val resp = try {
+                support.get(pollUrl, pollHeaders)
+            } catch (e: IllegalArgumentException) {
+                throw AdapterException(0, "通义万相文生图轮询地址无效: ${redactSensitiveText(e.message ?: pollUrl)}")
+            }
+            if (resp.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+                rateLimitRetries++
+                val backoffMs = resp.retryAfterMs
+                    ?.coerceIn(HttpAdapterSupport.MIN_RETRY_AFTER_MS, HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+                    ?: (DASH_POLL_INTERVAL_MS * (1L shl (rateLimitRetries - 1).coerceIn(0, 4)))
+                        .coerceAtMost(HttpAdapterSupport.MAX_RETRY_AFTER_MS)
+                delay(backoffMs)
+                continue
+            }
+            return resp
+        }
     }
 
     private suspend fun downloadImageToFile(url: String, outputFile: File) = withContext(Dispatchers.IO) {
@@ -1092,6 +1127,7 @@ class ImageGenerationService(
         private const val MAX_TURNAROUND_STORY_BIBLE_CHARS = 180
         private const val DASH_POLL_INTERVAL_MS = 1500L
         private const val MAX_DASH_POLL_ATTEMPTS = 45
+        private const val MAX_RATE_LIMIT_RETRIES = 3
     }
 }
 
@@ -1154,7 +1190,7 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: uploadUrl)}")
         }
 
         try {
@@ -1162,8 +1198,8 @@ class ImageHostUploader(
                 if (!resp.isSuccessful) {
                     throw AdapterException(
                         resp.code,
-                        "音频托管上传失败 HTTP ${resp.code}: ${raw.take(240)}",
-                        raw
+                        "音频托管上传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
+                        redactSensitiveText(raw)
                     )
                 }
                 if (raw.isBlank()) {
@@ -1173,8 +1209,8 @@ class ImageHostUploader(
                 if (parsed !is JsonObject && parsed !is JsonArray) {
                     throw AdapterException(
                         resp.code,
-                        "音频托管上传返回非 JSON 响应: ${raw.take(240)}",
-                        raw
+                        "音频托管上传返回非 JSON 响应: ${redactSensitiveText(raw).take(240)}",
+                        redactSensitiveText(raw)
                     )
                 }
                 val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
@@ -1189,8 +1225,8 @@ class ImageHostUploader(
                 if (!isValidPublicHttpUrl(publicUrl)) {
                     throw AdapterException(
                         resp.code,
-                        "音频托管响应返回的公网 URL 非法: ${publicUrl.take(240)}",
-                        raw
+                        "音频托管响应返回的公网 URL 非法: ${redactSensitiveText(publicUrl).take(240)}",
+                        redactSensitiveText(raw)
                     )
                 }
                 publicUrl
@@ -1250,15 +1286,15 @@ class ImageHostUploader(
                 .post(multipartBody)
                 .build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址无效: ${redactSensitiveText(e.message ?: uploadUrl)}")
         }
 
         return executeUploadCall(request) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
-                    "免配置图床上传失败 HTTP ${resp.code}: ${raw.take(240)}",
-                    raw
+                    "免配置图床上传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
+                    redactSensitiveText(raw)
                 )
             }
             val publicUrl = raw.trim()
@@ -1268,8 +1304,8 @@ class ImageHostUploader(
             if (!isValidPublicHttpUrl(publicUrl)) {
                 throw AdapterException(
                     resp.code,
-                    "免配置图床返回非法 URL: ${raw.take(240)}",
-                    raw
+                    "免配置图床返回非法 URL: ${redactSensitiveText(raw).take(240)}",
+                    redactSensitiveText(raw)
                 )
             }
             publicUrl
@@ -1304,15 +1340,15 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: uploadUrl)}")
         }
 
         return executeUploadCall(request) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
-                    "预签名直传失败 HTTP ${resp.code}: ${raw.take(240)}",
-                    raw
+                    "预签名直传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
+                    redactSensitiveText(raw)
                 )
             }
             overrideUrl.ifBlank { uploadUrl.substringBefore("?") }
@@ -1351,15 +1387,15 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${e.message ?: uploadUrl}")
+            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: uploadUrl)}")
         }
 
         return executeUploadCall(request) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
-                    "图床上传失败 HTTP ${resp.code}: ${raw.take(240)}",
-                    raw
+                    "图床上传失败 HTTP ${resp.code}: ${redactSensitiveText(raw).take(240)}",
+                    redactSensitiveText(raw)
                 )
             }
             if (raw.isBlank()) {
@@ -1369,8 +1405,8 @@ class ImageHostUploader(
             if (parsed !is JsonObject && parsed !is JsonArray) {
                 throw AdapterException(
                     resp.code,
-                    "图床上传返回非 JSON 响应: ${raw.take(240)}",
-                    raw
+                    "图床上传返回非 JSON 响应: ${redactSensitiveText(raw).take(240)}",
+                    redactSensitiveText(raw)
                 )
             }
             val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
@@ -1385,8 +1421,8 @@ class ImageHostUploader(
             if (!isValidPublicHttpUrl(publicUrl)) {
                 throw AdapterException(
                     resp.code,
-                    "图床响应返回的公网 URL 非法: ${publicUrl.take(240)}",
-                    raw
+                    "图床响应返回的公网 URL 非法: ${redactSensitiveText(publicUrl).take(240)}",
+                    redactSensitiveText(raw)
                 )
             }
             publicUrl

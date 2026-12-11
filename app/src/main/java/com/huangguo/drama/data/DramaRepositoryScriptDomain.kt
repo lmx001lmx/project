@@ -210,7 +210,8 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         shotsPerEpisode = safeShotsPerEp,
         defaultProviderId = project.defaultProviderId,
         llmConfig = llmCfg,
-        storyMemorySummary = memorySummary
+        storyMemorySummary = memorySummary,
+        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
     )
 
     val charNameToId = mutableMapOf<String, String>()
@@ -325,7 +326,8 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         previousEpisodes = previousEpisodes,
         characters = characters,
         scenes = scenes,
-        previousLastShot = previousLastShot
+        previousLastShot = previousLastShot,
+        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
     )
     val maxExistingNumber = previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0
     val rawEpisodes = listOf(continuation.episode)
@@ -380,7 +382,8 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
         novelText = cleanNovel,
         targetEpisodeCount = safeTargetCount,
         characters = existingChars,
-        scenes = existingScenes
+        scenes = existingScenes,
+        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
     )
     require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何剧集" }
 
@@ -551,7 +554,8 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
         existingCharacters = existingChars,
         existingScenes = existingScenes,
         previousChapterSummary = previousSummary,
-        targetShotCount = targetShotCount.coerceIn(4, 30)
+        targetShotCount = targetShotCount.coerceIn(4, 30),
+        budgetGate = { est, label -> assertWithinBudget(project.id, est, label) }
     )
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
@@ -684,9 +688,10 @@ internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
             .distinctBy { it.id }
             .sortedBy { it.episodeNumber }
     } else {
+        val shotsByEpisodeId = dao.getProjectShots(projectId).groupBy { it.episodeId }
         val unadaptedWithText = allEpisodes.filter { ep ->
             val hasText = ep.sourceNovelText.isNotBlank() || ep.synopsis.isNotBlank()
-            hasText && dao.getEpisodeShots(ep.id).isEmpty()
+            hasText && shotsByEpisodeId[ep.id].isNullOrEmpty()
         }
         unadaptedWithText.ifEmpty { allEpisodes }
     }
@@ -740,7 +745,8 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         config = llmConfig,
         title = project.title,
         genre = project.genre,
-        sampledNovelText = combinedText
+        sampledNovelText = combinedText,
+        budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
     )
     val bibleErr = bibleResult.exceptionOrNull()
     if (bibleErr is CancellationException) throw bibleErr
@@ -978,7 +984,8 @@ internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
             chapterText = scriptText,
             existingCharacters = characters,
             existingScenes = scenes,
-            targetShotCount = shots.size.coerceIn(1, 20)
+            targetShotCount = shots.size.coerceIn(1, 20),
+            budgetGate = { est, label -> assertWithinBudget(project.id, est, label) }
         )
         val generatedPrompts = bundle.shots.map { it.visualPrompt.trim() }
         if (generatedPrompts.isEmpty()) {
@@ -1063,7 +1070,7 @@ internal suspend fun DramaRepository.persistParsedNovelAsProject(
         .orEmpty()
         .ifBlank { "基于《$resolvedTitle》原著章节改编（共${parsed.chapters.size}章）" }
 
-    val activeProvider = runCatching { configStore.activeProviderIdFlow.first() }
+    val activeProvider = runSuspendCatching { configStore.activeProviderIdFlow.first() }
         .getOrDefault(VideoProviderType.LOCAL_DEMO.id)
     val created = createProject(
         title = resolvedTitle,

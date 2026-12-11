@@ -3,6 +3,9 @@ package com.huangguo.drama.data
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
+import com.huangguo.drama.data.local.ProjectSidecarRegistry
+import com.huangguo.drama.data.local.ShotTakeEntity
+import com.huangguo.drama.data.local.StoryboardShotEntity
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -34,6 +37,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.ShotPromptContext
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
@@ -105,8 +109,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.min
@@ -213,12 +221,12 @@ data class DialogueTurn(
 
 internal class ActualCostLedgerWriter(
     private val ledgerFile: File,
-    private val mutex: Mutex,
+    private val mutex: Mutex = BudgetLedgerCoordinator.ledgerMutex,
     private val json: Json
 ) {
     suspend fun append(entry: ActualCostLedgerEntry) {
         try {
-            mutex.withLock {
+            val writeAndBump: suspend () -> Unit = {
                 withContext(Dispatchers.IO) {
                     ledgerFile.parentFile?.mkdirs()
                     ledgerFile.appendText(
@@ -226,6 +234,12 @@ internal class ActualCostLedgerWriter(
                         Charsets.UTF_8
                     )
                 }
+                BudgetLedgerCoordinator.bumpLedgerVersion(ledgerFile)
+            }
+            if (mutex === BudgetLedgerCoordinator.ledgerMutex) {
+                BudgetLedgerCoordinator.withLedgerLock(writeAndBump)
+            } else {
+                mutex.withLock { writeAndBump() }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -272,7 +286,7 @@ class DramaRepository(
     internal val lockedShotsMutex = Mutex()
     internal val shotTakesRootDir: File = File(exportsDir.parentFile ?: exportsDir, "shot_takes")
     internal val glossaryMutex = Mutex()
-    internal val costLedgerMutex = Mutex()
+    internal val costLedgerMutex: Mutex = BudgetLedgerCoordinator.ledgerMutex
     private val lastActiveEpisodesFile: File = File(exportsDir.parentFile ?: exportsDir, "last_active_episodes.json")
     private val lastActiveEpisodesLock = Any()
     internal val sidecarRootDir: File = exportsDir.parentFile ?: exportsDir
@@ -339,6 +353,13 @@ class DramaRepository(
                     stageLabel = "视频生成(${providerType.shortBadge})"
                 )
             }
+        }
+        scriptGenerator.defaultBudgetGate = { est, label ->
+            assertWithinBudget(
+                projectId = "",
+                estimatedNextCostCny = est,
+                stageLabel = label
+            )
         }
     }
 
@@ -624,8 +645,24 @@ class DramaRepository(
             }
         }
 
+        val projectShotIds = projectShots.map { it.id }
+        val sidecarRoots = buildList {
+            add(sidecarRootDir)
+            appContext?.filesDir?.let { add(it) }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
         val deletedPaths = withContext(Dispatchers.IO) {
             val removed = mutableSetOf<String>()
+            sidecarRoots.forEach { rootDir ->
+                val purgeReport = ProjectSidecarRegistry.purgeProjectSidecars(
+                    baseDir = rootDir,
+                    projectId = projectId,
+                    shotIds = projectShotIds
+                )
+                purgeReport.deletedPaths.forEach { relPath ->
+                    removed.add(File(rootDir, relPath).absolutePath)
+                }
+            }
             pathsToDelete.forEach { path ->
                 runCatching { File(path).delete() }
                 removed.add(path)
@@ -670,12 +707,37 @@ class DramaRepository(
         if (episodeId.isBlank()) return
         val episode = dao.getEpisode(episodeId) ?: return
         val episodeShots = dao.getEpisodeShots(episodeId)
-        val episodeTakes = episodeShots.flatMap { dao.getShotTakes(it.id) }
+        val episodeShotIds = episodeShots.mapTo(HashSet(episodeShots.size)) { it.id }
+        val episodeTakes = if (episodeShotIds.isEmpty()) {
+            emptyList()
+        } else {
+            dao.getProjectTakes(episode.projectId).filter { it.shotId in episodeShotIds }
+        }
         val publishedTheaterEpId = "te_user_$episodeId"
         val publishedTheaterEp = dao.getTheaterEpisode(publishedTheaterEpId)
 
+        deleteEpisodeWithPrefetched(
+            episodeId = episodeId,
+            projectId = episode.projectId,
+            exportedVideoPath = episode.exportedVideoPath,
+            episodeShots = episodeShots,
+            episodeTakes = episodeTakes,
+            publishedTheaterEpId = publishedTheaterEpId,
+            publishedTheaterVideoUri = publishedTheaterEp?.videoUri
+        )
+    }
+
+    private suspend fun deleteEpisodeWithPrefetched(
+        episodeId: String,
+        projectId: String,
+        exportedVideoPath: String,
+        episodeShots: List<StoryboardShotEntity>,
+        episodeTakes: List<ShotTakeEntity>,
+        publishedTheaterEpId: String,
+        publishedTheaterVideoUri: String?
+    ) {
         val pathsToDelete = buildSet {
-            if (episode.exportedVideoPath.isNotBlank()) add(episode.exportedVideoPath)
+            if (exportedVideoPath.isNotBlank()) add(exportedVideoPath)
             episodeShots.forEach { shot ->
                 listOf(shot.localVideoPath, shot.keyframeLocalPath, shot.localAudioPath, shot.lipSyncedVideoPath)
                     .filter { it.isNotBlank() }
@@ -684,8 +746,8 @@ class DramaRepository(
             episodeTakes.forEach { take ->
                 if (take.localVideoPath.isNotBlank()) add(take.localVideoPath)
             }
-            if (publishedTheaterEp != null && publishedTheaterEp.videoUri.startsWith("/")) {
-                add(publishedTheaterEp.videoUri)
+            if (!publishedTheaterVideoUri.isNullOrBlank() && publishedTheaterVideoUri.startsWith("/")) {
+                add(publishedTheaterVideoUri)
             }
         }
 
@@ -694,7 +756,7 @@ class DramaRepository(
         shotReviewNoteStore.deleteNotesForEpisode(episodeId)
         episodeSnapshotStore.deleteSnapshotsForEpisode(episodeId)
         removeLockedShotIds(episodeShots.map { it.id }.toSet())
-        removeLastActiveEpisodeIfMatches(episode.projectId, episodeId)
+        removeLastActiveEpisodeIfMatches(projectId, episodeId)
 
         val deletedPaths = withContext(Dispatchers.IO) {
             val removed = mutableSetOf<String>()
@@ -2067,11 +2129,25 @@ class DramaRepository(
         val toDelete = allEpisodes.filter { it.id in targetSet }
         if (toDelete.isEmpty()) return@runSuspendCatching 0
 
+        val shotsByEpisodeId = dao.getProjectShots(projectId).groupBy { it.episodeId }
+        val takesByShotId = dao.getProjectTakes(projectId).groupBy { it.shotId }
+        val publishedById = dao.getTheaterEpisodesByDrama("user_drama_$projectId").associateBy { it.id }
         val shotIdsToCleanTakes = toDelete.flatMap { ep ->
-            dao.getEpisodeShots(ep.id).map { it.id }
+            shotsByEpisodeId[ep.id].orEmpty().map { it.id }
         }
         for (ep in toDelete) {
-            deleteEpisode(ep.id)
+            val epShots = shotsByEpisodeId[ep.id].orEmpty()
+            val epTakes = epShots.flatMap { shot -> takesByShotId[shot.id].orEmpty() }
+            val publishedTheaterEpId = "te_user_${ep.id}"
+            deleteEpisodeWithPrefetched(
+                episodeId = ep.id,
+                projectId = ep.projectId,
+                exportedVideoPath = ep.exportedVideoPath,
+                episodeShots = epShots,
+                episodeTakes = epTakes,
+                publishedTheaterEpId = publishedTheaterEpId,
+                publishedTheaterVideoUri = publishedById[publishedTheaterEpId]?.videoUri
+            )
         }
         if (shotIdsToCleanTakes.isNotEmpty()) {
             withContext(Dispatchers.IO) {
@@ -2323,7 +2399,7 @@ class DramaRepository(
     // region 后台约束策略
 
     suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy =
-        runCatching { configStore.getBackgroundWorkPolicy() }
+        runSuspendCatching { configStore.getBackgroundWorkPolicy() }
             .getOrDefault(BackgroundWorkPolicy.SAFE_DEFAULT)
 
     suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) {
@@ -2516,16 +2592,11 @@ class DramaRepository(
             source.inputStream().use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     input.copyTo(output)
-                    output.fd.sync()
+                    output.flush()
+                    runCatching { output.fd.sync() }
                 }
             }
-            if (target.exists()) {
-                target.delete()
-            }
-            if (!tmpFile.renameTo(target)) {
-                tmpFile.copyTo(target, overwrite = true)
-                tmpFile.delete()
-            }
+            replaceFileAtomically(tmpFile, target)
             return target
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
@@ -2541,19 +2612,78 @@ class DramaRepository(
         try {
             FileOutputStream(tmpFile).use { fos ->
                 fos.write(content.toByteArray(Charsets.UTF_8))
-                fos.fd.sync()
+                fos.flush()
+                runCatching { fos.fd.sync() }
             }
-            if (target.exists()) {
-                target.delete()
-            }
-            if (!tmpFile.renameTo(target)) {
-                tmpFile.copyTo(target, overwrite = true)
-                tmpFile.delete()
-            }
+            replaceFileAtomically(tmpFile, target)
             return target
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
             throw t
+        }
+    }
+
+    internal fun replaceFileAtomically(tmpFile: File, target: File) {
+        try {
+            Files.move(
+                tmpFile.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall through to backup-rename with rollback
+        } catch (_: UnsupportedOperationException) {
+            // Fall through to backup-rename with rollback
+        }
+
+        val backupFile = File(target.parentFile ?: exportsDir, ".bak_${System.nanoTime()}_${target.name}")
+        var movedTargetToBackup = false
+        if (target.exists()) {
+            try {
+                Files.move(
+                    target.toPath(),
+                    backupFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: UnsupportedOperationException) {
+                if (!target.renameTo(backupFile)) {
+                    throw IOException("Failed to back up existing target file: ${target.absolutePath}")
+                }
+            }
+            movedTargetToBackup = true
+        }
+
+        try {
+            try {
+                Files.move(
+                    tmpFile.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: UnsupportedOperationException) {
+                if (!tmpFile.renameTo(target)) {
+                    throw IOException("Failed to move temp file into target: ${target.absolutePath}")
+                }
+            }
+        } catch (t: Throwable) {
+            if (movedTargetToBackup && backupFile.exists()) {
+                runCatching {
+                    Files.move(
+                        backupFile.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }.onFailure {
+                    runCatching { backupFile.renameTo(target) }
+                }
+            }
+            throw t
+        }
+
+        if (movedTargetToBackup && backupFile.exists()) {
+            runCatching { backupFile.delete() }
         }
     }
 

@@ -130,6 +130,10 @@ private data class FidelityDialoguePatchEnvelope(
 class LlmScriptGenerator(
     private val support: HttpAdapterSupport
 ) {
+    var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+
+    private fun estimateLlmCallCostCny(payloadChars: Int): Double =
+        ((payloadChars.coerceAtLeast(0) / 1000.0) * 0.015).coerceAtLeast(0.02)
     @OptIn(ExperimentalSerializationApi::class)
     internal val lenientJson = Json {
         ignoreUnknownKeys = true
@@ -149,7 +153,8 @@ class LlmScriptGenerator(
         shotsPerEpisode: Int,
         defaultProviderId: String,
         llmConfig: LlmModelConfig,
-        storyMemorySummary: String = ""
+        storyMemorySummary: String = "",
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): ScriptGenerationOutput {
         if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
             return buildStructuredOfflineScript(
@@ -287,6 +292,10 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
+            (budgetGate ?: defaultBudgetGate)?.invoke(
+                estimateLlmCallCostCny(body.length),
+                "编剧脚本生成(${llmConfig.modelName.ifBlank { "deepseek-chat" }})"
+            )
             val resp = support.postJson(
                 url = endpoint,
                 bodyJson = body,
@@ -322,6 +331,8 @@ class LlmScriptGenerator(
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            throw be
         } catch (err: Exception) {
             buildStructuredOfflineScript(
                 projectId = projectId,
@@ -343,7 +354,8 @@ class LlmScriptGenerator(
         previousEpisodes: List<Episode>,
         characters: List<CharacterAsset>,
         scenes: List<SceneAsset>,
-        previousLastShot: StoryboardShot? = null
+        previousLastShot: StoryboardShot? = null,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): GeneratedScriptResult {
         val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0).coerceAtLeast(0) + 1
         val sortedPrev = previousEpisodes.sortedBy { it.episodeNumber }
@@ -501,6 +513,10 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
+            (budgetGate ?: defaultBudgetGate)?.invoke(
+                estimateLlmCallCostCny(body.length),
+                "连载续写(${config.modelName.ifBlank { "deepseek-chat" }})"
+            )
             val resp = support.postJson(
                 url = endpoint,
                 bodyJson = body,
@@ -571,6 +587,8 @@ class LlmScriptGenerator(
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            throw be
         } catch (err: Exception) {
             buildOfflineEpisodeContinuation(
                 project = project,
@@ -591,7 +609,8 @@ class LlmScriptGenerator(
         novelText: String,
         targetEpisodeCount: Int = 3,
         characters: List<CharacterAsset> = emptyList(),
-        scenes: List<SceneAsset> = emptyList()
+        scenes: List<SceneAsset> = emptyList(),
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): List<GeneratedScriptResult> {
         val trimmedNovel = novelText.trim()
         if (trimmedNovel.isEmpty()) {
@@ -730,6 +749,10 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
+            (budgetGate ?: defaultBudgetGate)?.invoke(
+                estimateLlmCallCostCny(body.length),
+                "长文本智能拆集(${config.modelName.ifBlank { "deepseek-chat" }})"
+            )
             val resp = support.postJson(
                 url = endpoint,
                 bodyJson = body,
@@ -835,6 +858,8 @@ class LlmScriptGenerator(
             results
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            throw be
         } catch (err: Exception) {
             buildOfflineSplitEpisodes(
                 project = project,
@@ -856,7 +881,8 @@ class LlmScriptGenerator(
         existingCharacters: List<CharacterAsset> = emptyList(),
         existingScenes: List<SceneAsset> = emptyList(),
         previousChapterSummary: String = "",
-        targetShotCount: Int = 8
+        targetShotCount: Int = 8,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): GeneratedScriptBundle {
         val trimmedChapter = chapterText.trim()
         if (trimmedChapter.isEmpty()) {
@@ -879,7 +905,8 @@ class LlmScriptGenerator(
                     existingCharacters = existingCharacters,
                     existingScenes = existingScenes,
                     previousChapterSummary = previousChapterSummary,
-                    targetShotCount = safeShotCount
+                    targetShotCount = safeShotCount,
+                    budgetGate = budgetGate
                 )
             }
         }
@@ -908,10 +935,13 @@ class LlmScriptGenerator(
                 existingCharacters = existingCharacters,
                 existingScenes = existingScenes,
                 previousChapterSummary = previousChapterSummary,
-                targetShotCount = safeShotCount
+                targetShotCount = safeShotCount,
+                budgetGate = budgetGate
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            throw be
         } catch (err: Exception) {
             buildFaithfulOfflineChapterBundle(
                 project = project,
@@ -1020,7 +1050,8 @@ class LlmScriptGenerator(
         existingCharacters: List<CharacterAsset>,
         existingScenes: List<SceneAsset>,
         previousChapterSummary: String,
-        targetShotCount: Int
+        targetShotCount: Int,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): GeneratedScriptBundle {
         val perChunkShotCount = ((targetShotCount + chunks.size - 1) / chunks.size).coerceIn(2, 12)
         val hasRemoteConfig = config.apiKey.isNotBlank() && config.baseUrl.isNotBlank()
@@ -1073,12 +1104,15 @@ class LlmScriptGenerator(
                         existingCharacters = accumulatedCharacters,
                         existingScenes = accumulatedScenes,
                         previousChapterSummary = chunkContext,
-                        targetShotCount = perChunkShotCount
+                        targetShotCount = perChunkShotCount,
+                        budgetGate = budgetGate
                     )
                     anyRemoteUsed = true
                     remoteResult
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (be: BudgetExceededException) {
+                    throw be
                 } catch (err: Exception) {
                     fallbackCount++
                     buildFaithfulOfflineChapterBundle(
@@ -1196,7 +1230,8 @@ class LlmScriptGenerator(
         existingCharacters: List<CharacterAsset>,
         existingScenes: List<SceneAsset>,
         previousChapterSummary: String,
-        targetShotCount: Int
+        targetShotCount: Int,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): GeneratedScriptBundle {
         val base = support.normalizeBaseUrl(config.baseUrl)
         val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
@@ -1329,6 +1364,10 @@ class LlmScriptGenerator(
             })
         }.toString()
 
+        (budgetGate ?: defaultBudgetGate)?.invoke(
+            estimateLlmCallCostCny(body.length),
+            "原著章节忠实改编(${config.modelName.ifBlank { "deepseek-chat" }})"
+        )
         val resp = support.postJson(
             url = endpoint,
             bodyJson = body,
@@ -2064,7 +2103,8 @@ class LlmScriptGenerator(
         config: LlmModelConfig,
         title: String,
         genre: DramaGenre,
-        sampledNovelText: String
+        sampledNovelText: String,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): Result<String> {
         val trimmedSample = sampledNovelText.trim()
         if (config.apiKey.isBlank() || config.baseUrl.isBlank() || trimmedSample.isEmpty()) {
@@ -2118,6 +2158,10 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
+            (budgetGate ?: defaultBudgetGate)?.invoke(
+                estimateLlmCallCostCny(body.length),
+                "故事圣经提炼(${config.modelName.ifBlank { "deepseek-chat" }})"
+            )
             val resp = support.postJson(
                 url = endpoint,
                 bodyJson = body,
@@ -2142,6 +2186,8 @@ class LlmScriptGenerator(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            Result.failure(be)
         } catch (_: Exception) {
             Result.success(buildLocalStoryBible(title, genre, trimmedSample))
         }
@@ -2768,7 +2814,8 @@ class LlmScriptGenerator(
         missingDialogues: List<String>,
         characters: List<CharacterAsset>,
         scenes: List<SceneAsset>,
-        lockedShotIds: Set<String> = emptySet()
+        lockedShotIds: Set<String> = emptySet(),
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): List<FidelityDialoguePatch> {
         val cleanMissing = missingDialogues
             .map { it.trim() }
@@ -2862,6 +2909,10 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
+            (budgetGate ?: defaultBudgetGate)?.invoke(
+                estimateLlmCallCostCny(body.length),
+                "原著对白忠实度修复(${config.modelName.ifBlank { "deepseek-chat" }})"
+            )
             val resp = support.postJson(
                 url = endpoint,
                 bodyJson = body,
@@ -2918,6 +2969,8 @@ class LlmScriptGenerator(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (be: BudgetExceededException) {
+            throw be
         } catch (_: Exception) {
             buildDeterministicFidelityPatches(
                 episode = episode,

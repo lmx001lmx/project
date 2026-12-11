@@ -1,0 +1,253 @@
+package com.huangguo.drama
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import com.huangguo.drama.data.ContinuityCategory
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.ui.workbench.ContinuityCategoryUi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class Wave12LifecycleAndImportTest {
+
+    // --- ExternalImportCoordinator: URI extraction & duplicate-intent rotation guard ---
+
+    @Test
+    fun extractExternalImportUri_handlesViewSendAndUnsupportedActions() {
+        val sampleUri = Uri.parse("content://com.example.provider/novels/chapter1.txt")
+
+        val viewIntent = Intent(Intent.ACTION_VIEW, sampleUri)
+        assertEquals(sampleUri, extractExternalImportUri(viewIntent))
+
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            putExtra(Intent.EXTRA_STREAM, sampleUri)
+        }
+        assertEquals(sampleUri, extractExternalImportUri(sendIntent))
+
+        val mainIntent = Intent(Intent.ACTION_MAIN)
+        assertNull(extractExternalImportUri(mainIntent))
+        assertNull(extractExternalImportUri(null))
+    }
+
+    @Test
+    fun duplicateIntentGuard_blocksRestoredInstanceAndConsumedIntent() {
+        val sampleUri = Uri.parse("content://com.example.provider/novels/book.epub")
+        val viewIntent = Intent(Intent.ACTION_VIEW, sampleUri)
+
+        assertTrue(shouldProcessExternalImportIntent(viewIntent, isRestoredInstance = false))
+        assertFalse(shouldProcessExternalImportIntent(viewIntent, isRestoredInstance = true))
+
+        markExternalImportIntentConsumed(viewIntent)
+
+        assertFalse(shouldProcessExternalImportIntent(viewIntent, isRestoredInstance = false))
+        assertTrue(viewIntent.getBooleanExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, false))
+        assertEquals(Intent.ACTION_MAIN, viewIntent.action)
+        assertNull(viewIntent.data)
+        assertNull(extractExternalImportUri(viewIntent))
+    }
+
+    @Test
+    fun duplicateIntentGuard_clearsActionSendStreamExtra() {
+        val sampleUri = Uri.parse("content://com.example.provider/exports/project.zip")
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            putExtra(Intent.EXTRA_STREAM, sampleUri)
+        }
+
+        assertTrue(shouldProcessExternalImportIntent(sendIntent, isRestoredInstance = false))
+        markExternalImportIntentConsumed(sendIntent)
+
+        assertFalse(shouldProcessExternalImportIntent(sendIntent, isRestoredInstance = false))
+        assertFalse(sendIntent.hasExtra(Intent.EXTRA_STREAM))
+        assertNull(extractExternalImportUri(sendIntent))
+    }
+
+    @Test
+    fun resolveExternalImportExtension_prefersKnownExtensionAndFallsBackToMimeType() {
+        assertEquals("txt", resolveExternalImportExtension("novel.TXT", null))
+        assertEquals("epub", resolveExternalImportExtension("book.epub", "application/zip"))
+        assertEquals("docx", resolveExternalImportExtension("script.docx", "application/octet-stream"))
+        assertEquals("md", resolveExternalImportExtension("outline.md", null))
+        assertEquals("markdown", resolveExternalImportExtension("outline.markdown", null))
+        assertEquals("zip", resolveExternalImportExtension("backup.zip", null))
+
+        // MIME fallback when display name lacks a known extension
+        assertEquals("zip", resolveExternalImportExtension("attachment", "application/zip"))
+        assertEquals("epub", resolveExternalImportExtension("attachment", "application/epub+zip"))
+        assertEquals(
+            "docx",
+            resolveExternalImportExtension(
+                "attachment",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        )
+        assertEquals("md", resolveExternalImportExtension("attachment", "text/markdown"))
+        assertEquals("txt", resolveExternalImportExtension("attachment", "text/plain; charset=utf-8"))
+        assertEquals("pdf", resolveExternalImportExtension("unsupported.pdf", "application/pdf"))
+    }
+
+    @Test
+    fun resolveExternalImportTitle_trimsExtensionAndUsesFallbackWhenBlank() {
+        assertEquals("战神归来", resolveExternalImportTitle("  战神归来.txt "))
+        assertEquals("my.novel.v2", resolveExternalImportTitle("my.novel.v2.epub"))
+        assertEquals("外部导入项目", resolveExternalImportTitle("   "))
+        assertEquals("外部导入项目", resolveExternalImportTitle(".txt"))
+        assertEquals("自定义默认", resolveExternalImportTitle("", fallback = "自定义默认"))
+    }
+
+    // --- MainActivity: POST_NOTIFICATIONS runtime permission gate & route builders ---
+
+    @Test
+    fun shouldRequestNotificationPermission_respectsApiLevelGrantAndSessionOnce() {
+        assertFalse(
+            shouldRequestNotificationPermission(
+                sdkInt = Build.VERSION_CODES.S_V2,
+                isAlreadyGranted = false,
+                alreadyRequestedInSession = false
+            )
+        )
+        assertFalse(
+            shouldRequestNotificationPermission(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isAlreadyGranted = true,
+                alreadyRequestedInSession = false
+            )
+        )
+        assertFalse(
+            shouldRequestNotificationPermission(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isAlreadyGranted = false,
+                alreadyRequestedInSession = true
+            )
+        )
+        assertTrue(
+            shouldRequestNotificationPermission(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isAlreadyGranted = false,
+                alreadyRequestedInSession = false
+            )
+        )
+    }
+
+    @Test
+    fun routeBuilders_encodeIdsAndOptionalEpisodeQuery() {
+        assertEquals("studio/proj_123", buildStudioRoute("  proj_123  "))
+        assertEquals("player/drama_1", buildPlayerRoute("drama_1"))
+        assertEquals("player/drama_1", buildPlayerRoute("drama_1", episodeNumber = 0))
+        assertEquals("player/drama_1?episode=3", buildPlayerRoute("drama_1", episodeNumber = 3))
+    }
+
+    // --- StudioRouteHost: pure route/state helpers ---
+
+    @Test
+    fun continuityCategoryMapping_roundTripsBetweenDomainAndUi() {
+        assertEquals(ContinuityCategoryUi.COSTUME, mapContinuityCategoryToUi(ContinuityCategory.COSTUME))
+        assertEquals(ContinuityCategoryUi.INJURY, mapContinuityCategoryToUi(ContinuityCategory.INJURY_MAKEUP))
+        assertEquals(ContinuityCategoryUi.PROP, mapContinuityCategoryToUi(ContinuityCategory.PROP))
+        assertEquals(ContinuityCategoryUi.WEATHER, mapContinuityCategoryToUi(ContinuityCategory.WEATHER_TIME))
+        assertEquals(ContinuityCategoryUi.OTHER, mapContinuityCategoryToUi(ContinuityCategory.LOCATION_STATE))
+        assertEquals(ContinuityCategoryUi.OTHER, mapContinuityCategoryToUi(ContinuityCategory.AGE_STAGE))
+
+        assertEquals(ContinuityCategory.COSTUME, mapContinuityCategoryFromUi(ContinuityCategoryUi.COSTUME))
+        assertEquals(ContinuityCategory.INJURY_MAKEUP, mapContinuityCategoryFromUi(ContinuityCategoryUi.INJURY))
+        assertEquals(ContinuityCategory.PROP, mapContinuityCategoryFromUi(ContinuityCategoryUi.PROP))
+        assertEquals(ContinuityCategory.WEATHER_TIME, mapContinuityCategoryFromUi(ContinuityCategoryUi.WEATHER))
+        assertEquals(ContinuityCategory.LOCATION_STATE, mapContinuityCategoryFromUi(ContinuityCategoryUi.OTHER))
+    }
+
+    @Test
+    fun studioRouteHostPureHelpers_resolveUndoEpisodeCameraSpecAndEmptyMessage() {
+        val episodes = listOf(
+            Episode(id = "ep_1", projectId = "p1", episodeNumber = 1, title = "第1集", synopsis = "开篇"),
+            Episode(id = "ep_2", projectId = "p1", episodeNumber = 2, title = "第2集", synopsis = "高潮")
+        )
+        assertEquals("ep_2", resolveActiveEpisodeIdForUndo("ep_2", episodes))
+        assertEquals("ep_1", resolveActiveEpisodeIdForUndo("   ", episodes))
+        assertEquals("", resolveActiveEpisodeIdForUndo("", emptyList()))
+
+        assertEquals("35mm · 黄金时刻逆光", formatPromptPresetCameraSpec(" 35mm ", " 黄金时刻逆光 "))
+        assertEquals("50mm", formatPromptPresetCameraSpec("50mm", "  "))
+        assertEquals("", formatPromptPresetCameraSpec("", ""))
+
+        assertEquals("项目参数缺失", resolveStudioEmptyStateMessage("   "))
+        assertEquals("正在加载项目或项目不存在", resolveStudioEmptyStateMessage("proj_42"))
+    }
+
+    // --- runCatchingCancellable: rethrows CancellationException, catches normal exceptions ---
+
+    @Test
+    fun runCatchingCancellable_catchesNormalExceptionAndReturnsSuccessValue() {
+        val ok = runCatchingCancellable { 42 }
+        assertTrue(ok.isSuccess)
+        assertEquals(42, ok.getOrNull())
+
+        val failed = runCatchingCancellable<Int> {
+            throw IllegalStateException("expected failure")
+        }
+        assertTrue(failed.isFailure)
+        assertTrue(failed.exceptionOrNull() is IllegalStateException)
+        assertEquals("expected failure", failed.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun runCatchingCancellable_rethrowsCancellationExceptionInCoroutine() = runTest {
+        try {
+            runCatchingCancellable {
+                throw CancellationException("job cancelled")
+            }
+            fail("Expected CancellationException to be rethrown")
+        } catch (e: CancellationException) {
+            assertEquals("job cancelled", e.message)
+        }
+    }
+
+    // --- MainActivity: onExternalUriConsumed(consumedUri) matching semantics ---
+
+    @Test
+    fun resolvePendingExternalUriAfterConsumed_onlyClearsWhenMatchingAndPreservesNewerUri() {
+        val uri1 = Uri.parse("content://com.example.provider/novels/first.txt")
+        val uri2 = Uri.parse("content://com.example.provider/novels/second.epub")
+
+        // Matching URI is cleared
+        assertNull(
+            resolvePendingExternalUriAfterConsumed(
+                currentPendingUri = uri1,
+                consumedUri = uri1
+            )
+        )
+
+        // Newer uri2 arriving mid-import must NOT be clobbered when uri1 finishes/cancels
+        assertEquals(
+            uri2,
+            resolvePendingExternalUriAfterConsumed(
+                currentPendingUri = uri2,
+                consumedUri = uri1
+            )
+        )
+
+        // Clearing uri2 once uri2 itself is consumed
+        assertNull(
+            resolvePendingExternalUriAfterConsumed(
+                currentPendingUri = uri2,
+                consumedUri = uri2
+            )
+        )
+
+        // Null pending URI remains null
+        assertNull(
+            resolvePendingExternalUriAfterConsumed(
+                currentPendingUri = null,
+                consumedUri = uri1
+            )
+        )
+    }
+}

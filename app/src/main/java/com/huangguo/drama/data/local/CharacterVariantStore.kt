@@ -75,8 +75,6 @@ class CharacterVariantStore(private val rootDir: File) {
     private val storeDir: File =
         if (rootDir.name == DEFAULT_SUBDIR) rootDir else File(rootDir, DEFAULT_SUBDIR)
 
-    private val lock = Any()
-
     fun getStoreDir(): File = storeDir
 
     fun storeFileFor(projectId: String): File =
@@ -85,20 +83,23 @@ class CharacterVariantStore(private val rootDir: File) {
     fun listVariants(
         projectId: String,
         characterId: String? = null
-    ): List<CharacterVisualVariant> = synchronized(lock) {
+    ): List<CharacterVisualVariant> {
         val normalizedProjectId = projectId.trim()
-        if (normalizedProjectId.isEmpty()) return@synchronized emptyList()
-        val all = readVariantsLocked(storeFileFor(normalizedProjectId))
-        val normalizedCharId = characterId?.trim().orEmpty()
-        val filtered = if (normalizedCharId.isEmpty()) {
-            all
-        } else {
-            all.filter { it.characterId.trim() == normalizedCharId }
+        if (normalizedProjectId.isEmpty()) return emptyList()
+        val file = storeFileFor(normalizedProjectId)
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val all = readVariantsLocked(file)
+            val normalizedCharId = characterId?.trim().orEmpty()
+            val filtered = if (normalizedCharId.isEmpty()) {
+                all
+            } else {
+                all.filter { it.characterId.trim() == normalizedCharId }
+            }
+            sortVariants(filtered)
         }
-        sortVariants(filtered)
     }
 
-    fun upsertVariant(variant: CharacterVisualVariant): List<CharacterVisualVariant> = synchronized(lock) {
+    fun upsertVariant(variant: CharacterVisualVariant): List<CharacterVisualVariant> {
         val normalizedProjectId = variant.projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val normalizedCharacterId = variant.characterId.trim()
@@ -129,36 +130,42 @@ class CharacterVariantStore(private val rootDir: File) {
         )
 
         val file = storeFileFor(normalizedProjectId)
-        val existing = readVariantsLocked(file)
-        val updated = sortVariants(existing.filterNot { it.id == normalizedId } + normalizedVariant)
-        writeVariantsAtomicallyLocked(file, normalizedProjectId, updated)
-        updated
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val existing = readVariantsLocked(file)
+            val updated = sortVariants(existing.filterNot { it.id == normalizedId } + normalizedVariant)
+            writeVariantsAtomicallyLocked(file, normalizedProjectId, updated)
+            updated
+        }
     }
 
-    fun deleteVariant(projectId: String, variantId: String): List<CharacterVisualVariant> = synchronized(lock) {
+    fun deleteVariant(projectId: String, variantId: String): List<CharacterVisualVariant> {
         val normalizedProjectId = projectId.trim()
         val normalizedVariantId = variantId.trim()
         if (normalizedProjectId.isEmpty() || normalizedVariantId.isEmpty()) {
-            return@synchronized emptyList()
+            return emptyList()
         }
         val file = storeFileFor(normalizedProjectId)
-        val existing = readVariantsLocked(file)
-        val remaining = sortVariants(existing.filterNot { it.id == normalizedVariantId })
-        if (remaining.size != existing.size) {
-            writeVariantsAtomicallyLocked(file, normalizedProjectId, remaining)
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val existing = readVariantsLocked(file)
+            val remaining = sortVariants(existing.filterNot { it.id == normalizedVariantId })
+            if (remaining.size != existing.size) {
+                writeVariantsAtomicallyLocked(file, normalizedProjectId, remaining)
+            }
+            remaining
         }
-        remaining
     }
 
-    fun deleteProjectVariants(projectId: String): Boolean = synchronized(lock) {
+    fun deleteProjectVariants(projectId: String): Boolean {
         val normalizedProjectId = projectId.trim()
-        if (normalizedProjectId.isEmpty()) return@synchronized false
+        if (normalizedProjectId.isEmpty()) return false
         val file = storeFileFor(normalizedProjectId)
-        val tmpFile = File(file.parentFile ?: storeDir, "${file.name}.tmp")
-        if (tmpFile.exists()) {
-            tmpFile.delete()
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val tmpFile = File(file.parentFile ?: storeDir, "${file.name}.tmp")
+            if (tmpFile.exists()) {
+                tmpFile.delete()
+            }
+            if (file.exists()) file.delete() else false
         }
-        if (file.exists()) file.delete() else false
     }
 
     /**
@@ -296,7 +303,7 @@ class CharacterVariantStore(private val rootDir: File) {
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmpFile = File(parent ?: storeDir, "${targetFile.name}.tmp")
+        val tmpFile = File(parent ?: storeDir, "${targetFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
         val payload = CharacterVariantFilePayload(
             version = SCHEMA_VERSION,
             projectId = projectId,

@@ -6,13 +6,17 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import com.huangguo.drama.data.DramaRepository
-import kotlinx.coroutines.CancellationException
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.VideoAspectRatio
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+
+internal const val EXTRA_EXTERNAL_IMPORT_CONSUMED = "com.huangguo.drama.EXTRA_EXTERNAL_IMPORT_CONSUMED"
+
+private val SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS = setOf("txt", "epub", "docx", "md", "markdown", "zip")
 
 internal fun extractExternalImportUri(intent: Intent?): Uri? {
     if (intent == null) return null
@@ -30,8 +34,46 @@ internal fun extractExternalImportUri(intent: Intent?): Uri? {
     }
 }
 
+internal fun shouldProcessExternalImportIntent(
+    intent: Intent?,
+    isRestoredInstance: Boolean
+): Boolean {
+    if (isRestoredInstance || intent == null) return false
+    if (intent.getBooleanExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, false)) return false
+    return extractExternalImportUri(intent) != null
+}
+
+internal fun markExternalImportIntentConsumed(intent: Intent?) {
+    if (intent == null) return
+    intent.putExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, true)
+    intent.action = Intent.ACTION_MAIN
+    intent.data = null
+    intent.removeExtra(Intent.EXTRA_STREAM)
+}
+
+internal fun resolveExternalImportExtension(displayName: String, mimeType: String?): String {
+    val normalizedMime = mimeType.orEmpty().lowercase()
+    val rawExt = displayName.substringAfterLast('.', "").trim().lowercase()
+    return when {
+        rawExt in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS -> rawExt
+        normalizedMime.contains("zip") && !normalizedMime.contains("epub") -> "zip"
+        normalizedMime.contains("epub") -> "epub"
+        normalizedMime.contains("wordprocessingml") -> "docx"
+        normalizedMime.contains("markdown") -> "md"
+        normalizedMime.contains("text/plain") -> "txt"
+        else -> rawExt
+    }
+}
+
+internal fun resolveExternalImportTitle(
+    displayName: String,
+    fallback: String = "外部导入项目"
+): String {
+    return displayName.substringBeforeLast('.').trim().ifBlank { fallback }
+}
+
 internal fun resolveUriDisplayName(context: Context, uri: Uri): String {
-    val queried = runCatching {
+    val queried = runCatchingCancellable {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
@@ -50,7 +92,7 @@ internal suspend fun importNovelFileCreatingProject(
     narratorVoiceId: String,
     providerId: String
 ): Result<DramaProject> {
-    return runCatching {
+    return runCatchingCancellable {
         val safeTitle = defaultTitle.trim().ifBlank { file.nameWithoutExtension.ifBlank { "导入小说项目" } }
         val created = repository.createProject(
             title = safeTitle,
@@ -71,7 +113,7 @@ internal suspend fun importNovelFileCreatingProject(
         }
         val importRes = repository.importNovelFile(created.id, file)
         if (importRes.isFailure) {
-            runCatching { repository.deleteProject(created.id) }
+            runCatchingCancellable { repository.deleteProject(created.id) }
             throw importRes.exceptionOrNull() ?: IllegalStateException("小说解析失败")
         }
         val book = importRes.getOrThrow()
@@ -91,18 +133,9 @@ internal suspend fun importExternalUri(
     activeProviderId: String
 ): Result<DramaProject> {
     val displayName = resolveUriDisplayName(context, uri)
-    val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
-    val rawExt = displayName.substringAfterLast('.', "").lowercase()
-    val ext = when {
-        rawExt in setOf("txt", "epub", "docx", "md", "markdown", "zip") -> rawExt
-        mimeType.contains("zip") && !mimeType.contains("epub") -> "zip"
-        mimeType.contains("epub") -> "epub"
-        mimeType.contains("wordprocessingml") -> "docx"
-        mimeType.contains("markdown") -> "md"
-        mimeType.contains("text/plain") -> "txt"
-        else -> rawExt
-    }
-    val defaultTitle = displayName.substringBeforeLast('.').trim().ifBlank { "外部导入项目" }
+    val mimeType = runCatchingCancellable { context.contentResolver.getType(uri) }.getOrNull()
+    val ext = resolveExternalImportExtension(displayName, mimeType)
+    val defaultTitle = resolveExternalImportTitle(displayName)
     var tempFile: File? = null
     return try {
         when (ext) {
@@ -110,12 +143,13 @@ internal suspend fun importExternalUri(
                 val cached = File(context.cacheDir, "ext_import_${System.currentTimeMillis()}.zip")
                 tempFile = cached
                 val copied = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
+                    val ok = context.contentResolver.openInputStream(uri)?.use { input ->
                         cached.outputStream().use { output -> input.copyTo(output) }
                         true
                     } ?: false
+                    ok && cached.exists() && cached.length() > 0L
                 }
-                if (!copied || !cached.exists() || cached.length() == 0L) {
+                if (!copied) {
                     Result.failure(IllegalStateException("无法读取外部工程包 (.zip)"))
                 } else {
                     repository.importPortableProjectZip(cached)
@@ -151,12 +185,13 @@ internal suspend fun importExternalUri(
                 val cached = File(context.cacheDir, "ext_novel_${System.currentTimeMillis()}.$ext")
                 tempFile = cached
                 val copied = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
+                    val ok = context.contentResolver.openInputStream(uri)?.use { input ->
                         cached.outputStream().use { output -> input.copyTo(output) }
                         true
                     } ?: false
+                    ok && cached.exists() && cached.length() > 0L
                 }
-                if (!copied || !cached.exists() || cached.length() == 0L) {
+                if (!copied) {
                     Result.failure(IllegalStateException("无法读取外部小说文件 (.$ext)"))
                 } else {
                     importNovelFileCreatingProject(
@@ -177,6 +212,6 @@ internal suspend fun importExternalUri(
     } catch (e: Exception) {
         Result.failure(e)
     } finally {
-        tempFile?.let { runCatching { it.delete() } }
+        tempFile?.let { runCatchingCancellable { it.delete() } }
     }
 }

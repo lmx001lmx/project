@@ -59,8 +59,9 @@ class LocalDramaVideoSynthesizer {
         val safeHeight = (resolvedHeight.coerceAtLeast(16) and 1.inv())
         val safeFps = fps.coerceIn(1, 60)
 
-        outputFile.parentFile?.mkdirs()
-        if (outputFile.exists()) outputFile.delete()
+        val parentDir = outputFile.parentFile
+        parentDir?.mkdirs()
+        val tempOutputFile = File(parentDir ?: File("."), ".${outputFile.name}.${System.nanoTime()}.tmp.mp4")
 
         var codec: MediaCodec? = null
         var codecStarted = false
@@ -118,7 +119,7 @@ class LocalDramaVideoSynthesizer {
             val yuvBuffer = ByteArray(stride * sliceHeight * 3 / 2)
             var tightYuvBuffer: ByteArray? = null
 
-            val outputMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outputMuxer = MediaMuxer(tempOutputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = outputMuxer
             val bufferInfo = MediaCodec.BufferInfo()
             val totalFrames = (durationSeconds.coerceIn(2, 10)) * safeFps
@@ -289,6 +290,15 @@ class LocalDramaVideoSynthesizer {
             check(muxerStarted) { "本地视频合成失败：编码器未输出有效视频轨" }
             outputMuxer.stop()
             muxerStarted = false
+            runCatching { outputMuxer.release() }
+            muxer = null
+            check(tempOutputFile.exists() && tempOutputFile.length() > 0L) {
+                "本地视频合成失败：临时输出文件为空"
+            }
+            if (!tempOutputFile.renameTo(outputFile)) {
+                tempOutputFile.copyTo(outputFile, overwrite = true)
+                runCatching { tempOutputFile.delete() }
+            }
             completedSuccessfully = true
         } finally {
             bitmap?.let { bmp ->
@@ -305,8 +315,8 @@ class LocalDramaVideoSynthesizer {
                 runCatching { muxer?.stop() }
             }
             runCatching { muxer?.release() }
-            if (!completedSuccessfully) {
-                runCatching { if (outputFile.exists()) outputFile.delete() }
+            if (!completedSuccessfully || tempOutputFile.exists()) {
+                runCatching { if (tempOutputFile.exists()) tempOutputFile.delete() }
             }
         }
         outputFile

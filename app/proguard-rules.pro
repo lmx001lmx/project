@@ -42,6 +42,9 @@
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao interface * { *; }
 -keep @androidx.room.Dao class * { *; }
+-keepclassmembers class com.huangguo.drama.data.local.*_Impl {
+    androidx.room.RoomDatabase __db;
+}
 -dontwarn androidx.room.paging.**
 
 # =========================================================
@@ -78,13 +81,17 @@
 -keep class com.huangguo.drama.work.** { *; }
 
 # =========================================================
-# DramaRepository Reflective / Internal Members (Wave-7/8 Extensions)
+# DramaRepository Reflective / Internal Members (Wave-7/8/10 Extensions)
 # =========================================================
 -keepclassmembers class com.huangguo.drama.data.DramaRepository {
     android.content.Context appContext;
     com.huangguo.drama.media.EpisodeMediaComposer mediaComposer;
+    com.huangguo.drama.data.remote.LlmScriptGenerator scriptGenerator;
+    com.huangguo.drama.data.remote.LlmScriptGenerator llmScriptGenerator;
     java.io.File exportsDir;
     java.io.File audioDir;
     java.io.File shotsDir;
+    java.io.File keyframesDir;
+    java.io.File theaterCacheDir;
     java.io.File sidecarRootDir;
 }

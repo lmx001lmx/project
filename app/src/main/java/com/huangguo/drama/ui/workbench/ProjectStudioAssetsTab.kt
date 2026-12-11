@@ -404,18 +404,48 @@ internal fun ProjectStudioAssetsTabHost(
                         val res = onAuditionCharacterVoice(charId, "")
                         session.statusBanner = res.fold(
                             onSuccess = { audioFile ->
-                                runCatching {
-                                    session.activeVoicePlayer?.release()
-                                    session.activeVoicePlayer = MediaPlayer().apply {
-                                        setDataSource(audioFile.absolutePath)
-                                        setOnCompletionListener { mp ->
-                                            runCatching { mp.release() }
-                                            if (session.activeVoicePlayer === mp) {
+                                val previousPlayer = session.activeVoicePlayer
+                                session.activeVoicePlayer = null
+                                if (previousPlayer != null) {
+                                    runCatching { previousPlayer.setOnPreparedListener(null) }
+                                    runCatching { previousPlayer.setOnCompletionListener(null) }
+                                    runCatching { previousPlayer.setOnErrorListener(null) }
+                                    runCatching { previousPlayer.release() }
+                                }
+                                val mp = MediaPlayer()
+                                session.activeVoicePlayer = mp
+                                try {
+                                    mp.setDataSource(audioFile.absolutePath)
+                                    mp.setOnPreparedListener { player ->
+                                        if (session.activeVoicePlayer !== player) {
+                                            runCatching { player.release() }
+                                            return@setOnPreparedListener
+                                        }
+                                        runCatching { player.start() }.onFailure {
+                                            runCatching { player.release() }
+                                            if (session.activeVoicePlayer === player) {
                                                 session.activeVoicePlayer = null
                                             }
                                         }
-                                        prepare()
-                                        start()
+                                    }
+                                    mp.setOnCompletionListener { player ->
+                                        runCatching { player.release() }
+                                        if (session.activeVoicePlayer === player) {
+                                            session.activeVoicePlayer = null
+                                        }
+                                    }
+                                    mp.setOnErrorListener { player, _, _ ->
+                                        runCatching { player.release() }
+                                        if (session.activeVoicePlayer === player) {
+                                            session.activeVoicePlayer = null
+                                        }
+                                        true
+                                    }
+                                    mp.prepareAsync()
+                                } catch (_: Exception) {
+                                    runCatching { mp.release() }
+                                    if (session.activeVoicePlayer === mp) {
+                                        session.activeVoicePlayer = null
                                     }
                                 }
                                 "已生成角色「$charName」声纹试听"

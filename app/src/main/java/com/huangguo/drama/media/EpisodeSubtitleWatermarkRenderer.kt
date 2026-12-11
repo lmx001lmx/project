@@ -1120,12 +1120,22 @@ internal object EpisodeSubtitleWatermarkRenderer {
         return bitmap
     }
 
-    internal fun computeFittedVideoRect(
+    internal data class FittedVideoBounds(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    ) {
+        val width: Float get() = right - left
+        val height: Float get() = bottom - top
+    }
+
+    internal fun computeFittedVideoBounds(
         sourceWidth: Int,
         sourceHeight: Int,
         targetWidth: Int,
         targetHeight: Int
-    ): RectF {
+    ): FittedVideoBounds {
         val safeSrcW = sourceWidth.coerceAtLeast(1).toFloat()
         val safeSrcH = sourceHeight.coerceAtLeast(1).toFloat()
         val safeDstW = targetWidth.coerceAtLeast(1).toFloat()
@@ -1135,7 +1145,22 @@ internal object EpisodeSubtitleWatermarkRenderer {
         val fittedH = safeSrcH * scale
         val left = (safeDstW - fittedW) / 2f
         val top = (safeDstH - fittedH) / 2f
-        return RectF(left, top, left + fittedW, top + fittedH)
+        return FittedVideoBounds(left = left, top = top, right = left + fittedW, bottom = top + fittedH)
+    }
+
+    internal fun computeFittedVideoRect(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ): RectF {
+        val bounds = computeFittedVideoBounds(
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight
+        )
+        return RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
     }
 
     internal fun renderBlurPillarboxOverlayBitmap(

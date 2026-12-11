@@ -71,6 +71,7 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
@@ -91,20 +92,23 @@ internal suspend fun executeProjectBackupImport(
     uri: Uri,
     importer: suspend (File) -> Result<DramaProject>
 ): String {
-    val tempFile = File(context.cacheDir, "project_backup_import_${System.currentTimeMillis()}.json")
+    var tempFile: File? = null
     return try {
-        val copied = withContext(Dispatchers.IO) {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output ->
+        val stagedFile = withContext(Dispatchers.IO) {
+            val file = File(context.cacheDir, "project_backup_import_${System.currentTimeMillis()}.json")
+            tempFile = file
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                file.outputStream().use { output ->
                     input.copyTo(output)
                 }
                 true
             } ?: false
+            if (copied && file.exists() && file.length() > 0L) file else null
         }
-        if (!copied || !tempFile.exists() || tempFile.length() == 0L) {
+        if (stagedFile == null) {
             "导入失败：无法读取所选备份文件"
         } else {
-            importer(tempFile).fold(
+            importer(stagedFile).fold(
                 onSuccess = { imported -> "已成功导入项目备份：${imported.title}" },
                 onFailure = { err -> "导入项目备份失败：${err.message ?: "JSON 格式无效"}" }
             )
@@ -114,7 +118,11 @@ internal suspend fun executeProjectBackupImport(
     } catch (e: Exception) {
         "导入项目备份异常：${e.message ?: "未知错误"}"
     } finally {
-        runCatching { tempFile.delete() }
+        tempFile?.let { file ->
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { file.delete() }
+            }
+        }
     }
 }
 
@@ -123,20 +131,23 @@ internal suspend fun executePortableZipImport(
     uri: Uri,
     importer: suspend (File) -> Result<DramaProject>
 ): String {
-    val tempFile = File(context.cacheDir, "portable_project_import_${System.currentTimeMillis()}.zip")
+    var tempFile: File? = null
     return try {
-        val copied = withContext(Dispatchers.IO) {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output ->
+        val stagedFile = withContext(Dispatchers.IO) {
+            val file = File(context.cacheDir, "portable_project_import_${System.currentTimeMillis()}.zip")
+            tempFile = file
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                file.outputStream().use { output ->
                     input.copyTo(output)
                 }
                 true
             } ?: false
+            if (copied && file.exists() && file.length() > 0L) file else null
         }
-        if (!copied || !tempFile.exists() || tempFile.length() == 0L) {
+        if (stagedFile == null) {
             "导入失败：无法读取所选工程包 (.zip)"
         } else {
-            importer(tempFile).fold(
+            importer(stagedFile).fold(
                 onSuccess = { imported -> "已成功导入工程包：${imported.title}" },
                 onFailure = { err -> "导入工程包失败：${err.message ?: "ZIP 格式或内容无效"}" }
             )
@@ -146,7 +157,11 @@ internal suspend fun executePortableZipImport(
     } catch (e: Exception) {
         "导入工程包异常：${e.message ?: "未知错误"}"
     } finally {
-        runCatching { tempFile.delete() }
+        tempFile?.let { file ->
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { file.delete() }
+            }
+        }
     }
 }
 
@@ -167,27 +182,30 @@ internal suspend fun executeNovelFileImport(
                 if (onImportNovelDocx == null) {
                     Result.failure(IllegalStateException("当前环境暂未接入 .docx 小说导入服务"))
                 } else {
-                    val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.docx")
-                    tempFile = cached
-                    val copied = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
+                    val stagedFile = withContext(Dispatchers.IO) {
+                        val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.docx")
+                        tempFile = cached
+                        val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                             cached.outputStream().buffered().use { out ->
                                 input.copyTo(out)
                             }
                             true
                         } ?: false
+                        if (copied && cached.exists() && cached.length() > 0L) cached else null
                     }
-                    if (!copied || !cached.exists() || cached.length() == 0L) {
+                    if (stagedFile == null) {
                         Result.failure(IllegalStateException("无法读取所选 .docx 文件"))
                     } else {
-                        cached.inputStream().buffered().use { stream ->
-                            onImportNovelDocx(
-                                stream,
-                                defaultTitle,
-                                DramaGenre.GOD_OF_WAR,
-                                VideoAspectRatio.LANDSCAPE_16_9.ratio,
-                                "zh_male_narrator_warm"
-                            )
+                        withContext(Dispatchers.IO) {
+                            stagedFile.inputStream().buffered().use { stream ->
+                                onImportNovelDocx(
+                                    stream,
+                                    defaultTitle,
+                                    DramaGenre.GOD_OF_WAR,
+                                    VideoAspectRatio.LANDSCAPE_16_9.ratio,
+                                    "zh_male_narrator_warm"
+                                )
+                            }
                         }
                     }
                 }
@@ -216,19 +234,20 @@ internal suspend fun executeNovelFileImport(
                 when {
                     onImportNovelFileAsProject != null -> {
                         val resolvedExt = ext.ifBlank { "txt" }
-                        val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.$resolvedExt")
-                        tempFile = cached
-                        val copied = withContext(Dispatchers.IO) {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
+                        val stagedFile = withContext(Dispatchers.IO) {
+                            val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.$resolvedExt")
+                            tempFile = cached
+                            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                                 cached.outputStream().use { output -> input.copyTo(output) }
                                 true
                             } ?: false
+                            if (copied && cached.exists() && cached.length() > 0L) cached else null
                         }
-                        if (!copied || !cached.exists() || cached.length() == 0L) {
+                        if (stagedFile == null) {
                             Result.failure(IllegalStateException("无法读取所选小说文件"))
                         } else {
                             onImportNovelFileAsProject(
-                                cached,
+                                stagedFile,
                                 defaultTitle,
                                 DramaGenre.GOD_OF_WAR,
                                 VideoAspectRatio.LANDSCAPE_16_9.ratio,
@@ -266,7 +285,11 @@ internal suspend fun executeNovelFileImport(
     } catch (e: Exception) {
         "导入小说异常：${e.message ?: "未知错误"}"
     } finally {
-        tempFile?.let { runCatching { it.delete() } }
+        tempFile?.let { file ->
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { file.delete() }
+            }
+        }
     }
 }
 

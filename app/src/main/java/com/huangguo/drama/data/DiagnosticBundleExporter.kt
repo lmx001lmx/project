@@ -19,6 +19,7 @@ import kotlinx.serialization.json.Json
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,7 +96,7 @@ object DiagnosticBundleExporter {
     const val CRASH_LOGS_DIR_NAME = "crash_logs"
     const val DIAGNOSTICS_DIR_NAME = "diagnostics"
     private const val MAX_ROLLING_CRASH_FILES = 10
-    private const val MAX_SINGLE_LOG_CHARS = 256 * 1024
+    internal const val MAX_SINGLE_LOG_CHARS = 256 * 1024
     private const val MAX_FAILED_TASK_LOGS = 200
 
     private val prettyJson = Json {
@@ -245,19 +246,30 @@ object DiagnosticBundleExporter {
             val manifestJson = prettyJson.encodeToString(manifest)
 
             val includedEntries = mutableListOf<String>()
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                writeZipTextEntry(zos, "manifest.json", manifestJson, includedEntries)
-                writeZipTextEntry(zos, "codec_diagnostics.json", codecJson, includedEntries)
-                writeZipTextEntry(zos, "config_summary_sanitized.json", sanitizedConfigJson, includedEntries)
-                writeZipTextEntry(zos, "failed_task_logs.json", failedTasksJson, includedEntries)
+            val tmpZipFile = File(outputDir, ".${zipFile.name}.${System.nanoTime()}.tmp")
+            try {
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZipFile))).use { zos ->
+                    writeZipTextEntry(zos, "manifest.json", manifestJson, includedEntries)
+                    writeZipTextEntry(zos, "codec_diagnostics.json", codecJson, includedEntries)
+                    writeZipTextEntry(zos, "config_summary_sanitized.json", sanitizedConfigJson, includedEntries)
+                    writeZipTextEntry(zos, "failed_task_logs.json", failedTasksJson, includedEntries)
 
-                if (crashFiles.isEmpty()) {
-                    writeZipTextEntry(zos, "crash_logs/README.txt", "暂无本地崩溃日志。\n", includedEntries)
-                } else {
-                    for ((entryName, file) in crashFiles) {
-                        val content = readBoundedText(file)
-                        writeZipTextEntry(zos, entryName, sanitizeText(content), includedEntries)
+                    if (crashFiles.isEmpty()) {
+                        writeZipTextEntry(zos, "crash_logs/README.txt", "暂无本地崩溃日志。\n", includedEntries)
+                    } else {
+                        for ((entryName, file) in crashFiles) {
+                            val content = readBoundedText(file)
+                            writeZipTextEntry(zos, entryName, sanitizeText(content), includedEntries)
+                        }
                     }
+                }
+                if (!tmpZipFile.renameTo(zipFile)) {
+                    tmpZipFile.copyTo(zipFile, overwrite = true)
+                    runCatching { tmpZipFile.delete() }
+                }
+            } finally {
+                if (tmpZipFile.exists()) {
+                    runCatching { tmpZipFile.delete() }
                 }
             }
 
@@ -300,14 +312,40 @@ object DiagnosticBundleExporter {
         return result
     }
 
-    private fun readBoundedText(file: File): String {
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
-        return if (text.length > MAX_SINGLE_LOG_CHARS) {
-            "...[truncated ${text.length - MAX_SINGLE_LOG_CHARS} chars]...\n" +
-                text.takeLast(MAX_SINGLE_LOG_CHARS)
-        } else {
-            text
-        }
+    internal fun readBoundedText(file: File, maxChars: Int = MAX_SINGLE_LOG_CHARS): String {
+        if (maxChars <= 0) return ""
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val fileLength = raf.length()
+                if (fileLength <= 0L) return@use ""
+                val maxReadBytes = maxChars.toLong() * 4L
+                val startOffset = (fileLength - maxReadBytes).coerceAtLeast(0L)
+                val bytesToRead = (fileLength - startOffset).toInt()
+                val buffer = ByteArray(bytesToRead)
+                raf.seek(startOffset)
+                raf.readFully(buffer)
+
+                var startIdx = 0
+                if (startOffset > 0L) {
+                    while (startIdx < buffer.size && startIdx < 4 && (buffer[startIdx].toInt() and 0xC0) == 0x80) {
+                        startIdx++
+                    }
+                }
+                val decoded = String(buffer, startIdx, buffer.size - startIdx, Charsets.UTF_8)
+                when {
+                    startOffset > 0L -> {
+                        val tail = if (decoded.length > maxChars) decoded.takeLast(maxChars) else decoded
+                        val skippedBytes = startOffset + startIdx
+                        "...[truncated $skippedBytes bytes]...\n$tail"
+                    }
+                    decoded.length > maxChars -> {
+                        "...[truncated ${decoded.length - maxChars} chars]...\n" +
+                            decoded.takeLast(maxChars)
+                    }
+                    else -> decoded
+                }
+            }
+        }.getOrDefault("")
     }
 
     private fun writeZipTextEntry(

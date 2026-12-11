@@ -166,7 +166,8 @@ object ExportDeliveryHelper {
             "源文件不存在或为空: ${sourceFile.absolutePath}"
         }
         val resolver = context.contentResolver
-        val outStream = resolver.openOutputStream(targetUri, "w")
+        val outStream = resolver.openOutputStream(targetUri, "wt")
+            ?: resolver.openOutputStream(targetUri, "w")
             ?: resolver.openOutputStream(targetUri)
             ?: error("无法打开目标 Uri 输出流: $targetUri")
 

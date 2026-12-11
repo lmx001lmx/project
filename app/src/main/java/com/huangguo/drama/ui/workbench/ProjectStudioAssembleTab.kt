@@ -34,6 +34,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +81,57 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+internal data class AssembleMediaReadinessSnapshot(
+    val readyClipShotIds: Set<String> = emptySet(),
+    val audioReadyCount: Int = 0
+)
+
+internal data class AssembleExportArtifactsSnapshot(
+    val hasExportedMp4: Boolean = false,
+    val hasExportedSrt: Boolean = false,
+    val hasCoverPoster: Boolean = false,
+    val hasJianyingZip: Boolean = false
+)
+
+internal fun computeAssembleMediaReadiness(
+    shots: List<StoryboardShot>,
+    fileExists: (String) -> Boolean = { path -> File(path).exists() }
+): AssembleMediaReadinessSnapshot {
+    val readyIds = LinkedHashSet<String>()
+    var audioCount = 0
+    for (shot in shots) {
+        if (shot.status == ShotStatus.COMPLETED &&
+            shot.localVideoPath.isNotBlank() &&
+            fileExists(shot.localVideoPath)
+        ) {
+            readyIds.add(shot.id)
+        }
+        if (shot.localAudioPath.isNotBlank() && fileExists(shot.localAudioPath)) {
+            audioCount++
+        }
+    }
+    return AssembleMediaReadinessSnapshot(
+        readyClipShotIds = readyIds,
+        audioReadyCount = audioCount
+    )
+}
+
+internal fun computeAssembleExportArtifactsSnapshot(
+    exportedVideoPath: String,
+    lastExportedSrtFile: File?,
+    lastCoverPosterFile: File?,
+    lastJianyingZipFile: File?,
+    fileNonEmptyExists: (File) -> Boolean = { f -> f.exists() && f.length() > 0L }
+): AssembleExportArtifactsSnapshot {
+    val exportedMp4 = exportedVideoPath.takeIf { it.isNotBlank() }?.let { File(it) }
+    return AssembleExportArtifactsSnapshot(
+        hasExportedMp4 = exportedMp4 != null && fileNonEmptyExists(exportedMp4),
+        hasExportedSrt = lastExportedSrtFile != null && fileNonEmptyExists(lastExportedSrtFile),
+        hasCoverPoster = lastCoverPosterFile != null && fileNonEmptyExists(lastCoverPosterFile),
+        hasJianyingZip = lastJianyingZipFile != null && fileNonEmptyExists(lastJianyingZipFile)
+    )
+}
 
 @Composable
 internal fun ProjectStudioAssembleTabHost(
@@ -139,10 +192,76 @@ internal fun ProjectStudioAssembleTabHost(
     onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
     onUpdateEpisodeDefaultTransition: (suspend (episodeId: String, transitionType: String) -> Unit)? = null,
     onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
-    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null
+    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null,
+    finishingState: AssembleFinishingUiState? = null,
+    onFinishingStateChange: ((AssembleFinishingUiState) -> Unit)? = null
 ) {
     val clipboardManager = LocalClipboardManager.current
-    var activeExportJob by remember { mutableStateOf<Job?>(null) }
+    val effectiveFinishingState: AssembleFinishingUiState
+    val updateFinishingState: (AssembleFinishingUiState) -> Unit
+    if (finishingState != null) {
+        effectiveFinishingState = finishingState
+        updateFinishingState = onFinishingStateChange ?: {}
+    } else {
+        val currentEpForDefaults = episodes.firstOrNull { it.id == selectedEpisodeId }
+        var localFinishingState by rememberSaveable(
+            project.id,
+            selectedEpisodeId,
+            stateSaver = AssembleFinishingUiStateSaver
+        ) {
+            mutableStateOf(
+                AssembleFinishingUiState.defaultFor(
+                    projectTitle = project.title,
+                    projectAspectRatio = project.aspectRatio,
+                    episodeCount = episodes.size,
+                    episodeBurnSubtitles = currentEpForDefaults?.burnSubtitles ?: true
+                )
+            )
+        }
+        var syncedDefaultCoverSubtitle by remember(project.id, selectedEpisodeId) {
+            mutableStateOf("共 ${episodes.size} 章完整合集")
+        }
+        var syncedEpisodeBurnSubtitles by remember(project.id, selectedEpisodeId) {
+            mutableStateOf(currentEpForDefaults?.burnSubtitles)
+        }
+        LaunchedEffect(project.id, selectedEpisodeId, episodes.size, currentEpForDefaults?.burnSubtitles) {
+            val targetSubtitle = "共 ${episodes.size} 章完整合集"
+            val currentState = localFinishingState
+            var updated = currentState
+            if (episodes.isNotEmpty() &&
+                (currentState.customCoverSubtitle == syncedDefaultCoverSubtitle ||
+                    currentState.customCoverSubtitle == "共 0 章完整合集" ||
+                    currentState.customCoverSubtitle.isBlank()) &&
+                currentState.customCoverSubtitle != targetSubtitle
+            ) {
+                updated = updated.copy(customCoverSubtitle = targetSubtitle)
+            }
+            if (episodes.isNotEmpty()) {
+                syncedDefaultCoverSubtitle = targetSubtitle
+            }
+            val epBurn = currentEpForDefaults?.burnSubtitles
+            if (epBurn != null) {
+                val prevSynced = syncedEpisodeBurnSubtitles
+                val isUneditedBurn = (prevSynced == null && currentState.burnSubtitles) ||
+                    (prevSynced != null && currentState.burnSubtitles == prevSynced)
+                if (isUneditedBurn && currentState.burnSubtitles != epBurn) {
+                    updated = updated.copy(burnSubtitles = epBurn)
+                }
+                syncedEpisodeBurnSubtitles = epBurn
+            }
+            if (updated != currentState) {
+                localFinishingState = updated
+            }
+        }
+        effectiveFinishingState = localFinishingState
+        updateFinishingState = { updated ->
+            if (onFinishingStateChange != null) {
+                onFinishingStateChange(updated)
+            } else {
+                localFinishingState = updated
+            }
+        }
+    }
     AssembleAndPublishTab(
         projectTitle = project.title,
         projectAspectRatio = project.aspectRatio,
@@ -209,7 +328,7 @@ internal fun ProjectStudioAssembleTabHost(
             } else if (episodeIds.isEmpty()) {
                 session.statusBanner = "暂无已成片章节可供合片导出"
             } else if (!session.isMergingLongFilm && !session.isAssembling) {
-                activeExportJob = scope.launch {
+                val exportJob = scope.launch {
                     session.isMergingLongFilm = true
                     onRenderingActiveChanged?.invoke(true)
                     session.statusBanner = "正在合并 ${episodeIds.size} 个已成片章节为完整长视频..."
@@ -231,9 +350,10 @@ internal fun ProjectStudioAssembleTabHost(
                     } finally {
                         session.isMergingLongFilm = false
                         onRenderingActiveChanged?.invoke(false)
-                        activeExportJob = null
+                        session.exportJobTracker.clearIfSame(coroutineContext[Job])
                     }
                 }
+                session.exportJobTracker.track(exportJob)
             }
         },
         isBuildingChapterTimestamps = session.isBuildingChapterTimestamps,
@@ -318,15 +438,14 @@ internal fun ProjectStudioAssembleTabHost(
             session.previewBgmPath = bgmPath
             session.previewBgmVolume = bgmVolume
         },
-        hasActiveExportJob = activeExportJob?.isActive == true,
+        hasActiveExportJob = session.exportJobTracker.hasActiveJob,
         onCancelExport = {
-            activeExportJob?.cancel()
-            activeExportJob = null
+            session.exportJobTracker.cancelActive()
             session.statusBanner = "正在取消导出任务..."
         },
         onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged ->
             if (!session.isAssembling && !session.isMergingLongFilm) {
-                activeExportJob = scope.launch {
+                val exportJob = scope.launch {
                     session.isAssembling = true
                     onRenderingActiveChanged?.invoke(true)
                     session.mergeProgress = 0
@@ -406,9 +525,10 @@ internal fun ProjectStudioAssembleTabHost(
                         session.isAssembling = false
                         onRenderingActiveChanged?.invoke(false)
                         session.mergeProgress = 0
-                        activeExportJob = null
+                        session.exportJobTracker.clearIfSame(coroutineContext[Job])
                     }
                 }
+                session.exportJobTracker.track(exportJob)
             }
         },
         lastExportedSrtFile = episodeState.lastExportedSrtFile,
@@ -1286,7 +1406,9 @@ internal fun ProjectStudioAssembleTabHost(
                 }
             }
         },
-        onFinishingConfigChanged = onFinishingConfigChanged
+        onFinishingConfigChanged = onFinishingConfigChanged,
+        finishingState = effectiveFinishingState,
+        onFinishingStateChange = updateFinishingState
     )
 }
 
@@ -1404,41 +1526,75 @@ private fun AssembleAndPublishTab(
     onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
     onUpdateEpisodeDefaultTransition: ((episodeId: String, transitionType: String) -> Unit)? = null,
     onGenerateCoverPosterWithAspect: ((episodeId: String, preset: CoverAspectPreset) -> Unit)? = null,
-    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null
+    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null,
+    finishingState: AssembleFinishingUiState = AssembleFinishingUiState.defaultFor(
+        projectTitle = projectTitle,
+        projectAspectRatio = projectAspectRatio,
+        episodeCount = episodes.size,
+        episodeBurnSubtitles = episodes.firstOrNull { it.id == selectedEpisodeId }?.burnSubtitles ?: true
+    ),
+    onFinishingStateChange: (AssembleFinishingUiState) -> Unit = {}
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
-    val readyClips = shots.filter { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() && File(it.localVideoPath).exists() }
-    val audioReadyCount = shots.count { it.localAudioPath.isNotBlank() && File(it.localAudioPath).exists() }
-    var burnSubtitles by remember(currentEp?.id) { mutableStateOf(currentEp?.burnSubtitles ?: true) }
-    var enableSuspenseEndCard by remember(currentEp?.id) { mutableStateOf(true) }
-    var enableChapterTitleCard by remember(currentEp?.id) { mutableStateOf(true) }
-    var selectedColorGrade by remember(currentEp?.id) { mutableStateOf(FilmColorGrade.NATURAL) }
-    var selectedQualityPreset by remember(currentEp?.id) { mutableStateOf(ExportQualityPreset.CINEMA_1080P) }
-    var selectedReframeMode by remember(currentEp?.id) { mutableStateOf(ReframeMode.CENTER_CROP) }
-    var watermarkText by remember(currentEp?.id) { mutableStateOf("") }
-    var reuseCachedIfUnchanged by remember(currentEp?.id) { mutableStateOf(true) }
-    var showImportSrtPanel by remember(currentEp?.id) { mutableStateOf(false) }
-    var importSrtDraft by remember(currentEp?.id) { mutableStateOf("") }
-    var showCustomCoverPanel by remember(projectTitle) { mutableStateOf(false) }
-    var showBatchArchiveDialog by remember(projectTitle) { mutableStateOf(false) }
-    var customCoverTitle by remember(projectTitle) { mutableStateOf(projectTitle) }
-    var customCoverSubtitle by remember(projectTitle, episodes.size) { mutableStateOf("共 ${episodes.size} 章完整合集") }
-    var customCoverBadge by remember(projectTitle) { mutableStateOf("影视级合集") }
+    var mediaReadiness by remember(currentEp?.id) { mutableStateOf(AssembleMediaReadinessSnapshot()) }
+    LaunchedEffect(currentEp?.id, shots) {
+        mediaReadiness = withContext(Dispatchers.IO) {
+            computeAssembleMediaReadiness(shots)
+        }
+    }
+    val readyClips = remember(shots, mediaReadiness.readyClipShotIds) {
+        shots.filter { it.id in mediaReadiness.readyClipShotIds }
+    }
+    val audioReadyCount = mediaReadiness.audioReadyCount
+    var exportArtifacts by remember(currentEp?.id) { mutableStateOf(AssembleExportArtifactsSnapshot()) }
+    LaunchedEffect(
+        currentEp?.id,
+        currentEp?.exportedVideoPath,
+        lastExportedSrtFile?.absolutePath,
+        lastCoverPosterFile?.absolutePath,
+        lastJianyingZipFile?.absolutePath,
+        isMerging,
+        isExportingSrt,
+        isGeneratingCover,
+        isExportingZip
+    ) {
+        exportArtifacts = withContext(Dispatchers.IO) {
+            computeAssembleExportArtifactsSnapshot(
+                exportedVideoPath = currentEp?.exportedVideoPath.orEmpty(),
+                lastExportedSrtFile = lastExportedSrtFile,
+                lastCoverPosterFile = lastCoverPosterFile,
+                lastJianyingZipFile = lastJianyingZipFile
+            )
+        }
+    }
+    val burnSubtitles = finishingState.burnSubtitles
+    val enableSuspenseEndCard = finishingState.enableSuspenseEndCard
+    val enableChapterTitleCard = finishingState.enableChapterTitleCard
+    val selectedColorGrade = finishingState.selectedColorGrade
+    val selectedQualityPreset = finishingState.selectedQualityPreset
+    val selectedReframeMode = finishingState.selectedReframeMode
+    val watermarkText = finishingState.watermarkText
+    val reuseCachedIfUnchanged = finishingState.reuseCachedIfUnchanged
+    val showImportSrtPanel = finishingState.showImportSrtPanel
+    val importSrtDraft = finishingState.importSrtDraft
+    val showCustomCoverPanel = finishingState.showCustomCoverPanel
+    val showBatchArchiveDialog = finishingState.showBatchArchiveDialog
+    val customCoverTitle = finishingState.customCoverTitle
+    val customCoverSubtitle = finishingState.customCoverSubtitle
+    val customCoverBadge = finishingState.customCoverBadge
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
-    var selectedBgmPreset by remember(currentEp?.id) { mutableStateOf<BgmMoodPreset?>(null) }
-    var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
+    val selectedBgmPreset = finishingState.selectedBgmPreset
+    val bgmVolume = finishingState.bgmVolume
     var selectedTimelineShotId by remember(currentEp?.id) { mutableStateOf(shots.firstOrNull()?.id) }
     var previewPositionMs by remember(currentEp?.id) { mutableLongStateOf(0L) }
     var inlineSeekRequest by remember(currentEp?.id) { mutableStateOf<Pair<Long, Long>?>(null) }
     var inlineSeekToken by remember(currentEp?.id) { mutableLongStateOf(0L) }
-    var showFinishingControls by remember(currentEp?.id) { mutableStateOf(false) }
-    var subtitleBurnInConfig by remember(currentEp?.id) { mutableStateOf(SubtitleBurnInConfig()) }
-    var selectedTransitionPreset by remember(currentEp?.id) { mutableStateOf(TransitionDurationPreset.STANDARD) }
-    var episodeDefaultTransition by remember(currentEp?.id) { mutableStateOf("cut") }
-    var watermarkCorner by remember(currentEp?.id) { mutableStateOf(WatermarkCorner.BOTTOM_RIGHT) }
-    var selectedCoverAspect by remember(currentEp?.id, projectAspectRatio) {
-        mutableStateOf(CoverAspectPreset.fromRatio(projectAspectRatio))
-    }
+    val showFinishingControls = finishingState.showFinishingControls
+    val subtitleBurnInConfig = finishingState.subtitleBurnInConfig
+    val selectedTransitionPreset = finishingState.selectedTransitionPreset
+    val episodeDefaultTransition = finishingState.episodeDefaultTransition
+    val watermarkCorner = finishingState.watermarkCorner
+    val selectedCoverAspect = finishingState.selectedCoverAspect
     LaunchedEffect(
         subtitleBurnInConfig,
         selectedTransitionPreset,
@@ -1481,14 +1637,17 @@ private fun AssembleAndPublishTab(
                 ""
             }
         }
-        selectedBgmFile = runCatching {
-            path.takeIf { it.isNotBlank() }
-                ?.let(::File)
-                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-        }.getOrNull()
+        selectedBgmFile = withContext(Dispatchers.IO) {
+            runCatching {
+                path.takeIf { it.isNotBlank() }
+                    ?.let(::File)
+                    ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            }.getOrNull()
+        }
     }
     var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     var isGeneratingBgm by remember(currentEp?.id) { mutableStateOf(false) }
+    val latestFinishingState by rememberUpdatedState(finishingState)
     val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !isCopyingBgm) {
             scope.launch {
@@ -1525,7 +1684,7 @@ private fun AssembleAndPublishTab(
                     }
                     if (copied != null) {
                         selectedBgmFile = copied
-                        selectedBgmPreset = null
+                        onFinishingStateChange(latestFinishingState.copy(selectedBgmPreset = null))
                         val episodeId = currentEp?.id
                         if (!episodeId.isNullOrBlank()) {
                             try {
@@ -1560,8 +1719,7 @@ private fun AssembleAndPublishTab(
                     }.getOrNull()
                 }
                 if (!text.isNullOrBlank()) {
-                    importSrtDraft = text
-                    showImportSrtPanel = true
+                    onFinishingStateChange(latestFinishingState.copy(importSrtDraft = text, showImportSrtPanel = true))
                     onStatusMessage("已读取 SRT 文件（${text.length} 字符），点击「确认导入精修 SRT」回填分镜")
                 } else {
                     onStatusMessage("读取 SRT 文件失败或内容为空")
@@ -1706,14 +1864,14 @@ private fun AssembleAndPublishTab(
                                 label = preset.label,
                                 selected = selectedQualityPreset == preset
                             ) {
-                                selectedQualityPreset = preset
+                                onFinishingStateChange(finishingState.copy(selectedQualityPreset = preset))
                                 onStatusMessage("导出画质已切换：${preset.label}")
                             }
                         }
                     }
                     OutlinedTextField(
                         value = watermarkText,
-                        onValueChange = { watermarkText = it },
+                        onValueChange = { onFinishingStateChange(finishingState.copy(watermarkText = it)) },
                         label = { Text("角落水印文案（选填，如 @工作室名）") },
                         singleLine = true,
                         colors = studioFieldColors(),
@@ -1726,7 +1884,7 @@ private fun AssembleAndPublishTab(
                         ChipButton(
                             label = if (burnSubtitles) "烧录黄果描边字幕：开" else "烧录黄果描边字幕：关",
                             selected = burnSubtitles
-                        ) { burnSubtitles = !burnSubtitles }
+                        ) { onFinishingStateChange(finishingState.copy(burnSubtitles = !burnSubtitles)) }
                         val activeSubtitlePreset = SubtitleStylePreset.fromId(currentEp.subtitleStyleId)
                         SubtitleStylePreset.entries.forEach { preset ->
                             ChipButton(
@@ -1740,9 +1898,10 @@ private fun AssembleAndPublishTab(
                             label = if (enableChapterTitleCard) "章节片头卡：开" else "章节片头卡：关",
                             selected = enableChapterTitleCard
                         ) {
-                            enableChapterTitleCard = !enableChapterTitleCard
+                            val next = !enableChapterTitleCard
+                            onFinishingStateChange(finishingState.copy(enableChapterTitleCard = next))
                             onStatusMessage(
-                                if (enableChapterTitleCard) "已开启章节片头卡（片头自动叠加章名标题卡）"
+                                if (next) "已开启章节片头卡（片头自动叠加章名标题卡）"
                                 else "已关闭章节片头卡"
                             )
                         }
@@ -1750,9 +1909,10 @@ private fun AssembleAndPublishTab(
                             label = if (enableSuspenseEndCard) "片尾悬念尾卡：开" else "片尾悬念尾卡：关",
                             selected = enableSuspenseEndCard
                         ) {
-                            enableSuspenseEndCard = !enableSuspenseEndCard
+                            val next = !enableSuspenseEndCard
+                            onFinishingStateChange(finishingState.copy(enableSuspenseEndCard = next))
                             onStatusMessage(
-                                if (enableSuspenseEndCard) "已开启片尾悬念尾卡（成片末尾自动叠加下集悬念卡）"
+                                if (next) "已开启片尾悬念尾卡（成片末尾自动叠加下集悬念卡）"
                                 else "已关闭片尾悬念尾卡"
                             )
                         }
@@ -1762,8 +1922,9 @@ private fun AssembleAndPublishTab(
                         ) {
                             val grades = FilmColorGrade.entries
                             val nextIdx = (grades.indexOf(selectedColorGrade) + 1) % grades.size
-                            selectedColorGrade = grades[nextIdx]
-                            onStatusMessage("胶片调色已切换：${selectedColorGrade.label}")
+                            val nextGrade = grades[nextIdx]
+                            onFinishingStateChange(finishingState.copy(selectedColorGrade = nextGrade))
+                            onStatusMessage("胶片调色已切换：${nextGrade.label}")
                         }
                         ChipButton(
                             label = when {
@@ -1787,8 +1948,8 @@ private fun AssembleAndPublishTab(
                         val exportedMp4File = currentEp.exportedVideoPath
                             .takeIf { it.isNotBlank() }
                             ?.let { File(it) }
-                        val hasExportedMp4 = exportedMp4File != null && exportedMp4File.exists() && exportedMp4File.length() > 0L
-                        val hasExportedSrt = lastExportedSrtFile != null && lastExportedSrtFile.exists() && lastExportedSrtFile.length() > 0L
+                        val hasExportedMp4 = exportArtifacts.hasExportedMp4
+                        val hasExportedSrt = exportArtifacts.hasExportedSrt
                         ChipButton(
                             label = "分享成片 MP4",
                             selected = hasExportedMp4
@@ -1833,8 +1994,8 @@ private fun AssembleAndPublishTab(
                                 onStatusMessage = onStatusMessage
                             )
                         }
-                        val hasCoverPoster = lastCoverPosterFile != null && lastCoverPosterFile.exists() && lastCoverPosterFile.length() > 0L
-                        val hasJianyingZip = lastJianyingZipFile != null && lastJianyingZipFile.exists() && lastJianyingZipFile.length() > 0L
+                        val hasCoverPoster = exportArtifacts.hasCoverPoster
+                        val hasJianyingZip = exportArtifacts.hasJianyingZip
                         ChipButton(
                             label = if (isGeneratingCover) "生成海报中..." else "生成 9:16 封面海报",
                             selected = false,
@@ -1924,13 +2085,13 @@ private fun AssembleAndPublishTab(
                         isExportingWebVtt = isExportingWebVtt,
                         onExportWebVtt = onExportWebVtt,
                         showImportSrtPanel = showImportSrtPanel,
-                        onToggleImportSrtPanel = { showImportSrtPanel = !showImportSrtPanel },
+                        onToggleImportSrtPanel = { onFinishingStateChange(finishingState.copy(showImportSrtPanel = !showImportSrtPanel)) },
                         importSrtDraft = importSrtDraft,
-                        onImportSrtDraftChange = { importSrtDraft = it },
+                        onImportSrtDraftChange = { onFinishingStateChange(finishingState.copy(importSrtDraft = it)) },
                         isImportingEditedSrt = isImportingEditedSrt,
                         onPickSrtFile = { srtFilePicker.launch(arrayOf("application/x-subrip", "text/plain", "*/*")) },
                         onConfirmImportSrt = { epId, content ->
-                            showImportSrtPanel = false
+                            onFinishingStateChange(finishingState.copy(showImportSrtPanel = false))
                             onImportEditedSrt(epId, content)
                         },
                         isExportingStoryboardHtml = isExportingStoryboardHtml,
@@ -1938,16 +2099,16 @@ private fun AssembleAndPublishTab(
                         isExportingMultiJianying = isExportingMultiJianying,
                         onExportMultiChapterJianying = onExportMultiChapterJianying,
                         showCustomCoverPanel = showCustomCoverPanel,
-                        onToggleCustomCoverPanel = { showCustomCoverPanel = !showCustomCoverPanel },
+                        onToggleCustomCoverPanel = { onFinishingStateChange(finishingState.copy(showCustomCoverPanel = !showCustomCoverPanel)) },
                         customCoverTitle = customCoverTitle,
-                        onCustomCoverTitleChange = { customCoverTitle = it },
+                        onCustomCoverTitleChange = { onFinishingStateChange(finishingState.copy(customCoverTitle = it)) },
                         customCoverSubtitle = customCoverSubtitle,
-                        onCustomCoverSubtitleChange = { customCoverSubtitle = it },
+                        onCustomCoverSubtitleChange = { onFinishingStateChange(finishingState.copy(customCoverSubtitle = it)) },
                         customCoverBadge = customCoverBadge,
-                        onCustomCoverBadgeChange = { customCoverBadge = it },
+                        onCustomCoverBadgeChange = { onFinishingStateChange(finishingState.copy(customCoverBadge = it)) },
                         isGeneratingCustomCover = isGeneratingCustomCover,
                         onConfirmGenerateCustomCover = { title, subtitle, badge ->
-                            showCustomCoverPanel = false
+                            onFinishingStateChange(finishingState.copy(showCustomCoverPanel = false))
                             onGenerateCustomLongFilmCover(title, subtitle, badge)
                         },
                         isBuildingPublishKit = isBuildingPublishKit,
@@ -1964,9 +2125,9 @@ private fun AssembleAndPublishTab(
                         onGeneratingBgmChange = { isGeneratingBgm = it },
                         onBgmSelected = { file, preset ->
                             selectedBgmFile = file
-                            selectedBgmPreset = preset
+                            onFinishingStateChange(finishingState.copy(selectedBgmPreset = preset))
                         },
-                        onBgmVolumeChange = { bgmVolume = it },
+                        onBgmVolumeChange = { onFinishingStateChange(finishingState.copy(bgmVolume = it)) },
                         onGenerateBuiltInBgm = onGenerateBuiltInBgm,
                         onUpdateEpisodeBgmPath = onUpdateEpisodeBgmPath,
                         onStatusMessage = onStatusMessage
@@ -2018,9 +2179,10 @@ private fun AssembleAndPublishTab(
                                 RoundedCornerShape(12.dp)
                             )
                             .clickable {
-                                reuseCachedIfUnchanged = !reuseCachedIfUnchanged
+                                val next = !reuseCachedIfUnchanged
+                                onFinishingStateChange(finishingState.copy(reuseCachedIfUnchanged = next))
                                 onStatusMessage(
-                                    if (reuseCachedIfUnchanged) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
+                                    if (next) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
                                 )
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2046,9 +2208,10 @@ private fun AssembleAndPublishTab(
                             label = if (reuseCachedIfUnchanged) "已开启" else "已关闭",
                             selected = reuseCachedIfUnchanged
                         ) {
-                            reuseCachedIfUnchanged = !reuseCachedIfUnchanged
+                            val next = !reuseCachedIfUnchanged
+                            onFinishingStateChange(finishingState.copy(reuseCachedIfUnchanged = next))
                             onStatusMessage(
-                                if (reuseCachedIfUnchanged) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
+                                if (next) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
                             )
                         }
                     }
@@ -2113,7 +2276,7 @@ private fun AssembleAndPublishTab(
                         Text("时间轴连播预演", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
 
-                    if (currentEp.exportedVideoPath.isNotBlank() && File(currentEp.exportedVideoPath).exists()) {
+                    if (exportArtifacts.hasExportedMp4 && currentEp.exportedVideoPath.isNotBlank()) {
                         Text(
                             text = "已导出成片：${File(currentEp.exportedVideoPath).name}",
                             color = HuangguoColors.EmeraldDone,
@@ -2138,7 +2301,7 @@ private fun AssembleAndPublishTab(
             item(key = "advanced_post_production_disclosure_${currentEp.id}") {
                 AssembleAdvancedPostProductionDisclosureCard(
                     expanded = showFinishingControls,
-                    onToggleExpanded = { showFinishingControls = !showFinishingControls },
+                    onToggleExpanded = { onFinishingStateChange(finishingState.copy(showFinishingControls = !showFinishingControls)) },
                     currentEp = currentEp,
                     projectAspectRatio = projectAspectRatio,
                     episodes = episodes,
@@ -2149,20 +2312,20 @@ private fun AssembleAndPublishTab(
                     isMergingLongFilm = isMergingLongFilm,
                     isGeneratingCover = isGeneratingCover,
                     subtitleBurnInConfig = subtitleBurnInConfig,
-                    onSubtitleBurnInConfigChange = { subtitleBurnInConfig = it },
+                    onSubtitleBurnInConfigChange = { onFinishingStateChange(finishingState.copy(subtitleBurnInConfig = it)) },
                     selectedTransitionPreset = selectedTransitionPreset,
-                    onTransitionPresetChange = { selectedTransitionPreset = it },
+                    onTransitionPresetChange = { onFinishingStateChange(finishingState.copy(selectedTransitionPreset = it)) },
                     episodeDefaultTransition = episodeDefaultTransition,
-                    onEpisodeDefaultTransitionChange = { episodeDefaultTransition = it },
+                    onEpisodeDefaultTransitionChange = { onFinishingStateChange(finishingState.copy(episodeDefaultTransition = it)) },
                     onUpdateEpisodeDefaultTransition = onUpdateEpisodeDefaultTransition,
                     watermarkCorner = watermarkCorner,
-                    onWatermarkCornerChange = { watermarkCorner = it },
+                    onWatermarkCornerChange = { onFinishingStateChange(finishingState.copy(watermarkCorner = it)) },
                     selectedCoverAspect = selectedCoverAspect,
-                    onCoverAspectChange = { selectedCoverAspect = it },
+                    onCoverAspectChange = { onFinishingStateChange(finishingState.copy(selectedCoverAspect = it)) },
                     onGenerateCoverPosterWithAspect = onGenerateCoverPosterWithAspect,
                     onGenerateCoverPoster = onGenerateCoverPoster,
                     selectedReframeMode = selectedReframeMode,
-                    onReframeModeChange = { selectedReframeMode = it },
+                    onReframeModeChange = { onFinishingStateChange(finishingState.copy(selectedReframeMode = it)) },
                     onReframeEpisodeVideo = onReframeEpisodeVideo,
                     onReframeEpisodeVideoWithMode = onReframeEpisodeVideoWithMode,
                     lastWave8ExportFile = lastWave8ExportFile,
@@ -2171,7 +2334,7 @@ private fun AssembleAndPublishTab(
                     onEnqueueBackgroundAssemble = onEnqueueBackgroundAssemble,
                     onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
                     showBatchArchiveDialog = showBatchArchiveDialog,
-                    onOpenBatchArchiveDialog = { showBatchArchiveDialog = true },
+                    onOpenBatchArchiveDialog = { onFinishingStateChange(finishingState.copy(showBatchArchiveDialog = true)) },
                     isExportingStoryboardPdf = isExportingStoryboardPdf,
                     onExportStoryboardPdf = onExportStoryboardPdf,
                     proExportStatus = proExportStatus,
@@ -2201,7 +2364,7 @@ private fun AssembleAndPublishTab(
         AssembleBatchArchiveDialog(
             projectTitle = projectTitle,
             episodes = episodes,
-            onDismiss = { showBatchArchiveDialog = false },
+            onDismiss = { onFinishingStateChange(finishingState.copy(showBatchArchiveDialog = false)) },
             onConfirmBatchArchive = onBatchAssembleAndArchiveEpisodes,
             onStatusMessage = onStatusMessage
         )

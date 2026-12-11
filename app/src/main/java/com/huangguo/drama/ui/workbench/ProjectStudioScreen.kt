@@ -44,6 +44,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,10 +92,16 @@ import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.media.ReframeMode
 import com.huangguo.drama.media.FilmColorGrade
+import com.huangguo.drama.media.CoverAspectPreset
 import com.huangguo.drama.media.PublishPlatformPreset
+import com.huangguo.drama.media.SubtitleBurnInConfig
+import com.huangguo.drama.media.TransitionDurationPreset
+import com.huangguo.drama.media.WatermarkConfig
+import com.huangguo.drama.media.WatermarkCorner
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -169,6 +177,151 @@ data class ProjectStudioWave3Actions(
     val nextRedoLabel: String? = null,
     val onDeleteCustomPreset: (suspend (presetId: String) -> Result<Boolean>)? = null,
     val onExportProjectFcpXml: (suspend (projectId: String) -> Result<String>)? = null
+)
+
+internal class StudioExportJobTracker {
+    var activeJob by mutableStateOf<Job?>(null)
+        private set
+
+    val hasActiveJob: Boolean
+        get() = activeJob?.isActive == true
+
+    fun track(job: Job) {
+        activeJob = job
+    }
+
+    fun clearIfSame(job: Job?) {
+        if (job == null || activeJob === job) {
+            activeJob = null
+        }
+    }
+
+    fun cancelActive(): Boolean {
+        val current = activeJob
+        activeJob = null
+        if (current != null && current.isActive) {
+            current.cancel()
+            return true
+        }
+        return false
+    }
+}
+
+internal data class AssembleFinishingUiState(
+    val burnSubtitles: Boolean = true,
+    val enableSuspenseEndCard: Boolean = true,
+    val enableChapterTitleCard: Boolean = true,
+    val selectedColorGrade: FilmColorGrade = FilmColorGrade.NATURAL,
+    val selectedQualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
+    val selectedReframeMode: ReframeMode = ReframeMode.CENTER_CROP,
+    val watermarkText: String = "",
+    val reuseCachedIfUnchanged: Boolean = true,
+    val showImportSrtPanel: Boolean = false,
+    val importSrtDraft: String = "",
+    val showCustomCoverPanel: Boolean = false,
+    val showBatchArchiveDialog: Boolean = false,
+    val customCoverTitle: String = "",
+    val customCoverSubtitle: String = "",
+    val customCoverBadge: String = "影视级合集",
+    val selectedBgmPreset: BgmMoodPreset? = null,
+    val bgmVolume: Float = 0.30f,
+    val showFinishingControls: Boolean = false,
+    val subtitleBurnInConfig: SubtitleBurnInConfig = SubtitleBurnInConfig(),
+    val selectedTransitionPreset: TransitionDurationPreset = TransitionDurationPreset.STANDARD,
+    val episodeDefaultTransition: String = "cut",
+    val watermarkCorner: WatermarkCorner = WatermarkCorner.BOTTOM_RIGHT,
+    val selectedCoverAspect: CoverAspectPreset = CoverAspectPreset.LANDSCAPE_16_9
+) {
+    fun toPersistableList(): List<Any?> = listOf(
+        burnSubtitles,
+        enableSuspenseEndCard,
+        enableChapterTitleCard,
+        selectedColorGrade.name,
+        selectedQualityPreset.name,
+        selectedReframeMode.name,
+        watermarkText,
+        reuseCachedIfUnchanged,
+        showImportSrtPanel,
+        importSrtDraft,
+        showCustomCoverPanel,
+        showBatchArchiveDialog,
+        customCoverTitle,
+        customCoverSubtitle,
+        customCoverBadge,
+        selectedBgmPreset?.name.orEmpty(),
+        bgmVolume,
+        showFinishingControls,
+        subtitleBurnInConfig.fontScale,
+        subtitleBurnInConfig.strokeWidthScale,
+        subtitleBurnInConfig.respectVerticalSafeArea,
+        subtitleBurnInConfig.showSpeakerBadge,
+        subtitleBurnInConfig.verticalOffsetNdc,
+        selectedTransitionPreset.name,
+        episodeDefaultTransition,
+        watermarkCorner.name,
+        selectedCoverAspect.name
+    )
+
+    companion object {
+        fun defaultFor(
+            projectTitle: String,
+            projectAspectRatio: String,
+            episodeCount: Int,
+            episodeBurnSubtitles: Boolean = true
+        ): AssembleFinishingUiState = AssembleFinishingUiState(
+            burnSubtitles = episodeBurnSubtitles,
+            customCoverTitle = projectTitle,
+            customCoverSubtitle = "共 ${episodeCount} 章完整合集",
+            selectedCoverAspect = CoverAspectPreset.fromRatio(projectAspectRatio)
+        )
+
+        fun fromPersistableList(saved: List<Any?>): AssembleFinishingUiState {
+            if (saved.size < 27) return AssembleFinishingUiState()
+            val colorGradeName = saved[3] as? String
+            val qualityName = saved[4] as? String
+            val reframeName = saved[5] as? String
+            val bgmPresetName = (saved[15] as? String).orEmpty()
+            val transitionPresetName = saved[23] as? String
+            val watermarkCornerName = saved[25] as? String
+            val coverAspectName = saved[26] as? String
+            return AssembleFinishingUiState(
+                burnSubtitles = saved[0] as? Boolean ?: true,
+                enableSuspenseEndCard = saved[1] as? Boolean ?: true,
+                enableChapterTitleCard = saved[2] as? Boolean ?: true,
+                selectedColorGrade = FilmColorGrade.entries.firstOrNull { it.name == colorGradeName } ?: FilmColorGrade.NATURAL,
+                selectedQualityPreset = ExportQualityPreset.entries.firstOrNull { it.name == qualityName } ?: ExportQualityPreset.CINEMA_1080P,
+                selectedReframeMode = ReframeMode.entries.firstOrNull { it.name == reframeName } ?: ReframeMode.CENTER_CROP,
+                watermarkText = saved[6] as? String ?: "",
+                reuseCachedIfUnchanged = saved[7] as? Boolean ?: true,
+                showImportSrtPanel = saved[8] as? Boolean ?: false,
+                importSrtDraft = saved[9] as? String ?: "",
+                showCustomCoverPanel = saved[10] as? Boolean ?: false,
+                showBatchArchiveDialog = saved[11] as? Boolean ?: false,
+                customCoverTitle = saved[12] as? String ?: "",
+                customCoverSubtitle = saved[13] as? String ?: "",
+                customCoverBadge = saved[14] as? String ?: "影视级合集",
+                selectedBgmPreset = BgmMoodPreset.entries.firstOrNull { it.name == bgmPresetName },
+                bgmVolume = (saved[16] as? Float ?: 0.30f).coerceIn(0f, 1f),
+                showFinishingControls = saved[17] as? Boolean ?: false,
+                subtitleBurnInConfig = SubtitleBurnInConfig(
+                    fontScale = saved[18] as? Float ?: 1.0f,
+                    strokeWidthScale = saved[19] as? Float ?: 1.0f,
+                    respectVerticalSafeArea = saved[20] as? Boolean ?: true,
+                    showSpeakerBadge = saved[21] as? Boolean ?: true,
+                    verticalOffsetNdc = saved[22] as? Float ?: 0f
+                ).normalized(),
+                selectedTransitionPreset = TransitionDurationPreset.entries.firstOrNull { it.name == transitionPresetName } ?: TransitionDurationPreset.STANDARD,
+                episodeDefaultTransition = saved[24] as? String ?: "cut",
+                watermarkCorner = WatermarkCorner.entries.firstOrNull { it.name == watermarkCornerName } ?: WatermarkCorner.BOTTOM_RIGHT,
+                selectedCoverAspect = CoverAspectPreset.entries.firstOrNull { it.name == coverAspectName } ?: CoverAspectPreset.LANDSCAPE_16_9
+            )
+        }
+    }
+}
+
+internal val AssembleFinishingUiStateSaver: Saver<AssembleFinishingUiState, Any> = listSaver(
+    save = { it.toPersistableList() },
+    restore = { AssembleFinishingUiState.fromPersistableList(it) }
 )
 
 internal class ProjectStudioSessionState {
@@ -254,6 +407,11 @@ internal class ProjectStudioSessionState {
     var isAnalyzingPacing by mutableStateOf(false)
     var lastWave8ExportFile by mutableStateOf<File?>(null)
     var lastWave8ExportLabel by mutableStateOf("")
+    val exportJobTracker = StudioExportJobTracker()
+    var lastFinishingSubtitleConfig by mutableStateOf(SubtitleBurnInConfig())
+    var lastFinishingTransitionPreset by mutableStateOf(TransitionDurationPreset.STANDARD)
+    var lastFinishingWatermarkConfig by mutableStateOf(WatermarkConfig())
+    var lastFinishingCoverAspect by mutableStateOf(CoverAspectPreset.LANDSCAPE_16_9)
 }
 
 internal class ProjectStudioEpisodeState {
@@ -396,7 +554,14 @@ fun ProjectStudioScreen(
     projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
     jumpToEpisodeAndShot: Pair<String, String>? = null,
     onConsumedJumpTarget: () -> Unit = {},
-    onEnqueueBackgroundBatchAdapt: ((projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null
+    onEnqueueBackgroundBatchAdapt: ((projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onUpdateEpisodeDefaultTransition: (suspend (episodeId: String, transitionType: String) -> Unit)? = null,
+    onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
+    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null,
+    onAutoBindMissingCharacters: (() -> Unit)? = null,
+    onRepairMissingDialogues: (() -> Unit)? = null,
+    onImportStoryboardMarkdown: ((String) -> Unit)? = null,
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
@@ -431,6 +596,56 @@ fun ProjectStudioScreen(
 
     val session = remember(project.id) { ProjectStudioSessionState() }
     val episodeState = remember(project.id, selectedEpisodeId) { ProjectStudioEpisodeState() }
+    val currentSelectedEpisode = episodes.firstOrNull { it.id == selectedEpisodeId }
+    var assembleFinishingState by rememberSaveable(
+        project.id,
+        selectedEpisodeId,
+        stateSaver = AssembleFinishingUiStateSaver
+    ) {
+        mutableStateOf(
+            AssembleFinishingUiState.defaultFor(
+                projectTitle = project.title,
+                projectAspectRatio = project.aspectRatio,
+                episodeCount = episodes.size,
+                episodeBurnSubtitles = currentSelectedEpisode?.burnSubtitles ?: true
+            )
+        )
+    }
+    var syncedDefaultCoverSubtitle by remember(project.id, selectedEpisodeId) {
+        mutableStateOf("共 ${episodes.size} 章完整合集")
+    }
+    var syncedEpisodeBurnSubtitles by remember(project.id, selectedEpisodeId) {
+        mutableStateOf(currentSelectedEpisode?.burnSubtitles)
+    }
+    LaunchedEffect(project.id, selectedEpisodeId, episodes.size, currentSelectedEpisode?.burnSubtitles) {
+        val targetSubtitle = "共 ${episodes.size} 章完整合集"
+        val currentState = assembleFinishingState
+        var updated = currentState
+        if (episodes.isNotEmpty() &&
+            (currentState.customCoverSubtitle == syncedDefaultCoverSubtitle ||
+                currentState.customCoverSubtitle == "共 0 章完整合集" ||
+                currentState.customCoverSubtitle.isBlank()) &&
+            currentState.customCoverSubtitle != targetSubtitle
+        ) {
+            updated = updated.copy(customCoverSubtitle = targetSubtitle)
+        }
+        if (episodes.isNotEmpty()) {
+            syncedDefaultCoverSubtitle = targetSubtitle
+        }
+        val epBurn = currentSelectedEpisode?.burnSubtitles
+        if (epBurn != null) {
+            val prevSynced = syncedEpisodeBurnSubtitles
+            val isUneditedBurn = (prevSynced == null && currentState.burnSubtitles) ||
+                (prevSynced != null && currentState.burnSubtitles == prevSynced)
+            if (isUneditedBurn && currentState.burnSubtitles != epBurn) {
+                updated = updated.copy(burnSubtitles = epBurn)
+            }
+            syncedEpisodeBurnSubtitles = epBurn
+        }
+        if (updated != currentState) {
+            assembleFinishingState = updated
+        }
+    }
     BackHandler(enabled = session.previewClips != null) {
         session.previewClips = null
         session.previewBgmPath = ""
@@ -440,6 +655,7 @@ fun ProjectStudioScreen(
         onDispose {
             runCatching { session.activeVoicePlayer?.release() }
             session.activeVoicePlayer = null
+            session.exportJobTracker.clearIfSame(null)
         }
     }
 
@@ -535,7 +751,11 @@ fun ProjectStudioScreen(
                     { episodeIds, targetShotCount ->
                         enqueue(project.id, episodeIds, targetShotCount)
                     }
-                }
+                },
+                onAutoBindMissingCharacters = onAutoBindMissingCharacters,
+                onRepairMissingDialogues = onRepairMissingDialogues,
+                onImportStoryboardMarkdown = onImportStoryboardMarkdown,
+                onMoveEpisode = onMoveEpisode
             )
             1 -> ProjectStudioAssetsTabHost(
                 project = project,
@@ -726,7 +946,29 @@ fun ProjectStudioScreen(
                             }
                             .onFailure { session.statusBanner = "多集批量归档失败：${it.message ?: "未知错误"}" }
                     }
-                }
+                },
+                onUpdateEpisodeDefaultTransition = onUpdateEpisodeDefaultTransition ?: { epId, transitionType ->
+                    allShots
+                        .filter { it.episodeId == epId }
+                        .forEach { shot ->
+                            onUpdateShotSfxTransition(shot.id, shot.sfxCue, transitionType)
+                        }
+                },
+                onGenerateCoverPosterWithAspect = onGenerateCoverPosterWithAspect,
+                onFinishingConfigChanged = { burnInConfig, transitionPreset, watermarkConfig, coverAspect ->
+                    session.lastFinishingSubtitleConfig = burnInConfig
+                    session.lastFinishingTransitionPreset = transitionPreset
+                    session.lastFinishingWatermarkConfig = watermarkConfig
+                    session.lastFinishingCoverAspect = coverAspect
+                    onFinishingConfigChanged?.invoke(
+                        burnInConfig,
+                        transitionPreset,
+                        watermarkConfig,
+                        coverAspect
+                    )
+                },
+                finishingState = assembleFinishingState,
+                onFinishingStateChange = { assembleFinishingState = it }
             )
         }
     }

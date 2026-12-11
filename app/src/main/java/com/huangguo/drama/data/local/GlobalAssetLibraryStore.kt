@@ -73,8 +73,6 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
     private val actorsMediaRoot: File = File(libraryDir, ACTORS_DIR_NAME)
     private val scenesMediaRoot: File = File(libraryDir, SCENES_DIR_NAME)
 
-    private val lock = Any()
-
     fun getLibraryDir(): File = libraryDir
 
     fun getIndexFile(): File = indexFile
@@ -85,7 +83,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
     fun sceneMediaDir(sceneId: String): File =
         File(scenesMediaRoot, toSafeAssetId(sceneId))
 
-    fun saveActor(actor: GlobalActorAsset): GlobalActorAsset = synchronized(lock) {
+    fun saveActor(actor: GlobalActorAsset): GlobalActorAsset = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedName = actor.displayName.trim()
         require(normalizedName.isNotEmpty()) { "演员名称不能为空" }
 
@@ -141,16 +139,16 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         normalizedActor
     }
 
-    fun getActor(actorId: String): GlobalActorAsset? = synchronized(lock) {
+    fun getActor(actorId: String): GlobalActorAsset? = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedId = actorId.trim()
-        if (normalizedId.isEmpty()) return@synchronized null
+        if (normalizedId.isEmpty()) return@withCanonicalPathLock null
         readIndexLocked().actors.firstOrNull { it.id == normalizedId }
     }
 
     fun listActors(
         query: String = "",
         tag: String? = null
-    ): List<GlobalActorAsset> = synchronized(lock) {
+    ): List<GlobalActorAsset> = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedQuery = query.trim().lowercase()
         val normalizedTag = tag?.trim().orEmpty().lowercase()
 
@@ -171,9 +169,9 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         }
     }
 
-    fun deleteActor(actorId: String): Boolean = synchronized(lock) {
+    fun deleteActor(actorId: String): Boolean = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedId = actorId.trim()
-        if (normalizedId.isEmpty()) return@synchronized false
+        if (normalizedId.isEmpty()) return@withCanonicalPathLock false
         val current = readIndexLocked()
         val remaining = current.actors.filterNot { it.id == normalizedId }
         val removed = remaining.size != current.actors.size
@@ -187,7 +185,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         removed
     }
 
-    fun saveScene(scene: GlobalSceneAsset): GlobalSceneAsset = synchronized(lock) {
+    fun saveScene(scene: GlobalSceneAsset): GlobalSceneAsset = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedName = scene.displayName.trim()
         require(normalizedName.isNotEmpty()) { "场景名称不能为空" }
 
@@ -218,16 +216,16 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         normalizedScene
     }
 
-    fun getScene(sceneId: String): GlobalSceneAsset? = synchronized(lock) {
+    fun getScene(sceneId: String): GlobalSceneAsset? = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedId = sceneId.trim()
-        if (normalizedId.isEmpty()) return@synchronized null
+        if (normalizedId.isEmpty()) return@withCanonicalPathLock null
         readIndexLocked().scenes.firstOrNull { it.id == normalizedId }
     }
 
     fun listScenes(
         query: String = "",
         tag: String? = null
-    ): List<GlobalSceneAsset> = synchronized(lock) {
+    ): List<GlobalSceneAsset> = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedQuery = query.trim().lowercase()
         val normalizedTag = tag?.trim().orEmpty().lowercase()
 
@@ -245,9 +243,9 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         }
     }
 
-    fun deleteScene(sceneId: String): Boolean = synchronized(lock) {
+    fun deleteScene(sceneId: String): Boolean = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedId = sceneId.trim()
-        if (normalizedId.isEmpty()) return@synchronized false
+        if (normalizedId.isEmpty()) return@withCanonicalPathLock false
         val current = readIndexLocked()
         val remaining = current.scenes.filterNot { it.id == normalizedId }
         val removed = remaining.size != current.scenes.size
@@ -299,7 +297,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         val ext = sourceFile.extension.trim().lowercase().takeIf { it.isNotEmpty() && it.length <= 10 }
         val targetFileName = if (ext != null) "$baseName.$ext" else baseName
         val targetFile = File(targetDir, targetFileName)
-        val tmpFile = File(targetDir, "$targetFileName.tmp")
+        val tmpFile = File(targetDir, "${targetFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
 
         try {
             sourceFile.inputStream().use { input ->
@@ -345,7 +343,24 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
             if (raw.isEmpty()) return GlobalAssetLibraryIndex()
             json.decodeFromString(GlobalAssetLibraryIndex.serializer(), raw)
         } catch (_: Exception) {
+            backupCorruptIndexLocked()
             GlobalAssetLibraryIndex()
+        }
+    }
+
+    private fun backupCorruptIndexLocked() {
+        runCatching {
+            if (indexFile.exists() && indexFile.isFile && indexFile.length() > 0L) {
+                val parent = indexFile.parentFile ?: libraryDir
+                val timestamp = System.currentTimeMillis()
+                var backupFile = File(parent, "${indexFile.name}.corrupt.$timestamp")
+                var suffix = 1
+                while (backupFile.exists()) {
+                    backupFile = File(parent, "${indexFile.name}.corrupt.$timestamp.$suffix")
+                    suffix++
+                }
+                indexFile.copyTo(backupFile, overwrite = false)
+            }
         }
     }
 
@@ -353,7 +368,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         if (!libraryDir.exists()) {
             libraryDir.mkdirs()
         }
-        val tmpFile = File(libraryDir, "${indexFile.name}.tmp")
+        val tmpFile = File(libraryDir, "${indexFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
         val encoded = json.encodeToString(
             GlobalAssetLibraryIndex.serializer(),
             index.copy(version = SCHEMA_VERSION)

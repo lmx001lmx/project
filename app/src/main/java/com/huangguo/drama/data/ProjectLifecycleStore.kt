@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import android.content.Context
+import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -54,17 +55,15 @@ class ProjectLifecycleStore(storagePath: File) {
             storagePath
         }
 
-    private val lock = Any()
-
     fun getStorageFile(): File = storageFile
 
-    fun loadAll(): Map<String, ProjectLifecycleRecord> = synchronized(lock) {
+    fun loadAll(): Map<String, ProjectLifecycleRecord> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         readAllLocked()
     }
 
-    fun getRecord(projectId: String): ProjectLifecycleRecord? = synchronized(lock) {
+    fun getRecord(projectId: String): ProjectLifecycleRecord? = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return@synchronized null
+        if (cleanId.isEmpty()) return@withCanonicalPathLock null
         readAllLocked()[cleanId]
     }
 
@@ -86,7 +85,7 @@ class ProjectLifecycleStore(storagePath: File) {
     fun softDeleteProject(
         projectId: String,
         nowMs: Long = System.currentTimeMillis()
-    ): ProjectLifecycleRecord = synchronized(lock) {
+    ): ProjectLifecycleRecord = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
         val ts = if (nowMs > 0L) nowMs else System.currentTimeMillis()
@@ -111,13 +110,13 @@ class ProjectLifecycleStore(storagePath: File) {
     fun restoreProject(
         projectId: String,
         nowMs: Long = System.currentTimeMillis()
-    ): ProjectLifecycleRecord? = synchronized(lock) {
+    ): ProjectLifecycleRecord? = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return@synchronized null
+        if (cleanId.isEmpty()) return@withCanonicalPathLock null
         val ts = if (nowMs > 0L) nowMs else System.currentTimeMillis()
 
         val current = readAllLocked().toMutableMap()
-        val existing = current[cleanId] ?: return@synchronized null
+        val existing = current[cleanId] ?: return@withCanonicalPathLock null
         val updated = existing.copy(
             deletedAtMs = null,
             updatedAtMs = ts
@@ -130,7 +129,7 @@ class ProjectLifecycleStore(storagePath: File) {
     /**
      * 列出当前处于回收站中的所有项目 ID。
      */
-    fun listTrashedProjectIds(): Set<String> = synchronized(lock) {
+    fun listTrashedProjectIds(): Set<String> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         readAllLocked()
             .values
             .asSequence()
@@ -146,7 +145,7 @@ class ProjectLifecycleStore(storagePath: File) {
     fun listExpiredTrashProjectIds(
         retentionDays: Int = DEFAULT_RETENTION_DAYS,
         nowMs: Long = System.currentTimeMillis()
-    ): List<String> = synchronized(lock) {
+    ): List<String> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val safeDays = retentionDays.coerceAtLeast(0)
         val cutoffMs = nowMs - safeDays.toLong() * MILLIS_PER_DAY
         readAllLocked()
@@ -168,7 +167,7 @@ class ProjectLifecycleStore(storagePath: File) {
         projectId: String,
         archived: Boolean,
         nowMs: Long = System.currentTimeMillis()
-    ): ProjectLifecycleRecord = synchronized(lock) {
+    ): ProjectLifecycleRecord = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
         val ts = if (nowMs > 0L) nowMs else System.currentTimeMillis()
@@ -186,7 +185,7 @@ class ProjectLifecycleStore(storagePath: File) {
         updated
     }
 
-    fun listArchivedProjectIds(): Set<String> = synchronized(lock) {
+    fun listArchivedProjectIds(): Set<String> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         readAllLocked()
             .values
             .asSequence()
@@ -203,7 +202,7 @@ class ProjectLifecycleStore(storagePath: File) {
         projectId: String,
         pinned: Boolean,
         nowMs: Long = System.currentTimeMillis()
-    ): ProjectLifecycleRecord = synchronized(lock) {
+    ): ProjectLifecycleRecord = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
         val ts = if (nowMs > 0L) nowMs else System.currentTimeMillis()
@@ -221,7 +220,7 @@ class ProjectLifecycleStore(storagePath: File) {
         updated
     }
 
-    fun listPinnedProjectIds(): Set<String> = synchronized(lock) {
+    fun listPinnedProjectIds(): Set<String> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         readAllLocked()
             .values
             .asSequence()
@@ -238,7 +237,7 @@ class ProjectLifecycleStore(storagePath: File) {
         projectId: String,
         tags: List<String>,
         nowMs: Long = System.currentTimeMillis()
-    ): ProjectLifecycleRecord = synchronized(lock) {
+    ): ProjectLifecycleRecord = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
         val ts = if (nowMs > 0L) nowMs else System.currentTimeMillis()
@@ -264,9 +263,9 @@ class ProjectLifecycleStore(storagePath: File) {
 
     fun getTags(projectId: String): List<String> = getRecord(projectId)?.tags.orEmpty()
 
-    fun findProjectIdsByTag(tag: String): Set<String> = synchronized(lock) {
+    fun findProjectIdsByTag(tag: String): Set<String> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val target = tag.trim()
-        if (target.isEmpty()) return@synchronized emptySet()
+        if (target.isEmpty()) return@withCanonicalPathLock emptySet()
         readAllLocked()
             .values
             .asSequence()
@@ -278,9 +277,9 @@ class ProjectLifecycleStore(storagePath: File) {
     /**
      * 彻底移除指定项目的生命周期侧车记录（用于从回收站永久删除后清理）。
      */
-    fun purgeRecord(projectId: String): Boolean = synchronized(lock) {
+    fun purgeRecord(projectId: String): Boolean = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return@synchronized false
+        if (cleanId.isEmpty()) return@withCanonicalPathLock false
         val current = readAllLocked().toMutableMap()
         val removed = current.remove(cleanId) != null
         if (removed) {

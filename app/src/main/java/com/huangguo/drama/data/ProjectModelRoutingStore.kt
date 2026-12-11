@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import android.content.Context
+import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -52,8 +53,6 @@ class ProjectModelRoutingStore(baseDir: File) {
     private val routingDir: File =
         if (baseDir.name == DEFAULT_SUBDIR) baseDir else File(baseDir, DEFAULT_SUBDIR)
 
-    private val lock = Any()
-
     fun getRoutingDir(): File = routingDir
 
     fun routingFileFor(projectId: String): File {
@@ -64,10 +63,13 @@ class ProjectModelRoutingStore(baseDir: File) {
     /**
      * 读取指定项目的路由覆盖；若尚未配置或文件损坏则返回 `null`。
      */
-    fun getRouting(projectId: String): ProjectModelRoutingConfig? = synchronized(lock) {
+    fun getRouting(projectId: String): ProjectModelRoutingConfig? {
         val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return@synchronized null
-        readFileLocked(routingFileFor(cleanId))
+        if (cleanId.isEmpty()) return null
+        val file = routingFileFor(cleanId)
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            readFileLocked(file)
+        }
     }
 
     /**
@@ -84,7 +86,7 @@ class ProjectModelRoutingStore(baseDir: File) {
     fun saveRouting(
         config: ProjectModelRoutingConfig,
         nowMs: Long = System.currentTimeMillis()
-    ): ProjectModelRoutingConfig = synchronized(lock) {
+    ): ProjectModelRoutingConfig {
         val cleanId = config.projectId.trim()
         require(cleanId.isNotEmpty()) { "项目 ID 不能为空" }
 
@@ -101,41 +103,47 @@ class ProjectModelRoutingStore(baseDir: File) {
         )
 
         val targetFile = routingFileFor(cleanId)
-        if (!normalized.hasAnyOverride()) {
-            if (targetFile.exists()) {
-                runCatching { targetFile.delete() }
+        return ProjectSidecarRegistry.withCanonicalPathLock(targetFile) {
+            if (!normalized.hasAnyOverride()) {
+                if (targetFile.exists()) {
+                    runCatching { targetFile.delete() }
+                }
+                return@withCanonicalPathLock normalized
             }
-            return@synchronized normalized
-        }
 
-        writeAtomicallyLocked(targetFile, normalized)
-        normalized
+            writeAtomicallyLocked(targetFile, normalized)
+            normalized
+        }
     }
 
     /**
      * 清除指定项目的路由覆盖配置（回退至全局默认配置）。
      */
-    fun clearRouting(projectId: String): Boolean = synchronized(lock) {
+    fun clearRouting(projectId: String): Boolean {
         val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return@synchronized false
+        if (cleanId.isEmpty()) return false
         val file = routingFileFor(cleanId)
-        if (!file.exists()) return@synchronized false
-        runCatching { file.delete() }.getOrDefault(false)
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            if (!file.exists()) return@withCanonicalPathLock false
+            runCatching { file.delete() }.getOrDefault(false)
+        }
     }
 
     /**
      * 列出当前目录下所有有效的项目级路由覆盖配置。
      */
-    fun listAllRoutings(): List<ProjectModelRoutingConfig> = synchronized(lock) {
-        if (!routingDir.exists() || !routingDir.isDirectory) return@synchronized emptyList()
+    fun listAllRoutings(): List<ProjectModelRoutingConfig> {
+        if (!routingDir.exists() || !routingDir.isDirectory) return emptyList()
         val files = routingDir.listFiles { file ->
             file.isFile &&
                 file.name.startsWith("routing_") &&
                 file.name.endsWith(".json", ignoreCase = true)
-        } ?: return@synchronized emptyList()
+        } ?: return emptyList()
 
-        files
-            .mapNotNull { readFileLocked(it) }
+        return files
+            .mapNotNull { file ->
+                ProjectSidecarRegistry.withCanonicalPathLock(file) { readFileLocked(file) }
+            }
             .sortedByDescending { it.updatedAtMs }
     }
 

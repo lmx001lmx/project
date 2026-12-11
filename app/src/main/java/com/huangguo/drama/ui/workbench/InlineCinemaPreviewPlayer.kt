@@ -68,12 +68,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ConcatenatingMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.ui.PlayerView
 import com.huangguo.drama.data.ReviewIssueTag
@@ -82,7 +80,9 @@ import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.media.resolveVoiceDuckedBgmGain
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -133,7 +133,21 @@ fun InlineCinemaPreviewPlayer(
     val videoFile = remember(trimmedPath) {
         trimmedPath.takeIf { it.isNotEmpty() }?.let { File(it) }
     }
-    val hasValidVideo = videoFile != null && videoFile.exists() && videoFile.isFile && videoFile.length() > 0L
+    var videoFileState by remember(trimmedPath) {
+        mutableStateOf(CachedPreviewFileState(exists = false, sizeBytes = 0L))
+    }
+    LaunchedEffect(trimmedPath) {
+        videoFileState = if (videoFile == null) {
+            CachedPreviewFileState(exists = false, sizeBytes = 0L)
+        } else {
+            withContext(Dispatchers.IO) {
+                val valid = videoFile.exists() && videoFile.isFile
+                val sizeBytes = if (valid) videoFile.length() else 0L
+                CachedPreviewFileState(exists = valid && sizeBytes > 0L, sizeBytes = sizeBytes)
+            }
+        }
+    }
+    val hasValidVideo = videoFileState.exists
 
     val viewportModifier = if (resolvedRatio.isLandscape) {
         Modifier
@@ -206,6 +220,7 @@ fun InlineCinemaPreviewPlayer(
             ActiveCinemaPreviewStage(
                 videoPath = trimmedPath,
                 videoFile = videoFile,
+                videoFileSizeBytes = videoFileState.sizeBytes,
                 resolvedRatio = resolvedRatio,
                 viewportModifier = viewportModifier,
                 currentShotId = currentShotId,
@@ -244,7 +259,16 @@ fun InlineCinemaPreviewPlaylist(
     onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
+    var validClips by remember(clips) { mutableStateOf<List<PreviewClip>>(emptyList()) }
+    LaunchedEffect(clips) {
+        validClips = if (clips.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) {
+                clips.filter { it.hasPlayableVideo() }
+            }
+        }
+    }
     if (validClips.isEmpty()) {
         InlineCinemaPreviewPlayer(
             videoPath = "",
@@ -288,10 +312,12 @@ fun InlineCinemaPreviewPlaylist(
     var lastReportedGlobalPosMs by remember(validClips) { mutableLongStateOf(-1L) }
 
     val player = remember(validClips) {
-        runCatching {
-            val factory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
-            val sources = validClips.map { clip ->
-                val videoSource = factory.createMediaSource(buildPreviewVideoItem(clip))
+        var createdPlayer: ExoPlayer? = null
+        try {
+            val factory: MediaSource.Factory = DefaultMediaSourceFactory(context)
+            val sources = validClips.mapNotNull { clip ->
+                val videoItem = buildPreviewVideoItem(clip) ?: return@mapNotNull null
+                val videoSource = factory.createMediaSource(videoItem)
                 val audioSource = buildPreviewAudioSource(factory, clip)
                 if (audioSource != null) {
                     MergingMediaSource(true, videoSource, audioSource)
@@ -299,32 +325,45 @@ fun InlineCinemaPreviewPlaylist(
                     videoSource
                 }
             }
-            ExoPlayer.Builder(context).build().apply {
+            if (sources.isEmpty()) return@remember null
+            ExoPlayer.Builder(context).build().also { createdPlayer = it }.apply {
                 setMediaSources(sources)
                 repeatMode = Player.REPEAT_MODE_ALL
                 prepare()
                 playWhenReady = false
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            runCatching { createdPlayer?.release() }
+            null
+        }
     }
 
     val trimmedBgmPath = bgmPath.trim()
-    val bgmFile = remember(trimmedBgmPath) {
-        trimmedBgmPath.takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    var bgmFile by remember(trimmedBgmPath) { mutableStateOf<File?>(null) }
+    LaunchedEffect(trimmedBgmPath) {
+        bgmFile = if (trimmedBgmPath.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                File(trimmedBgmPath).takeIf { it.exists() && it.isFile && it.length() > 0L }
+            }
+        }
     }
-    val bgmPlayer = remember(validClips, trimmedBgmPath) {
+    val bgmPlayer = remember(validClips, bgmFile) {
         val file = bgmFile ?: return@remember null
-        runCatching {
-            ExoPlayer.Builder(context).build().apply {
+        var createdPlayer: ExoPlayer? = null
+        try {
+            ExoPlayer.Builder(context).build().also { createdPlayer = it }.apply {
                 setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = resolvePreviewBgmGain(bgmVolume, hasVoice = false)
                 prepare()
                 playWhenReady = false
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            runCatching { createdPlayer?.release() }
+            null
+        }
     }
 
     DisposableEffect(validClips, player) {
@@ -349,6 +388,11 @@ fun InlineCinemaPreviewPlaylist(
 
             override fun onPlayerError(error: PlaybackException) {
                 playerFallback = true
+                isPlaying = false
+                runCatching {
+                    player?.stop()
+                    player?.clearMediaItems()
+                }
             }
         }
         runCatching { player?.addListener(listener) }
@@ -441,9 +485,23 @@ fun InlineCinemaPreviewPlaylist(
         }
     }
 
-    val currentClip = validClips[currentClipIndex]
-    val currentVoiceTiming = remember(validClips, currentClipIndex) {
-        resolvePreviewAudioTiming(currentClip)
+    val safeClipIndex = currentClipIndex.coerceIn(0, validClips.lastIndex)
+    val currentClip = validClips[safeClipIndex]
+    var currentVoiceTiming by remember(validClips, safeClipIndex) {
+        mutableStateOf(
+            PreviewAudioTiming(
+                hasVoiceAudio = false,
+                leadingSilenceMs = 0L,
+                trailingSilenceMs = 0L,
+                audioStartMs = 0L,
+                audioEndMs = 0L
+            )
+        )
+    }
+    LaunchedEffect(currentClip) {
+        currentVoiceTiming = withContext(Dispatchers.IO) {
+            resolvePreviewAudioTiming(currentClip)
+        }
     }
     LaunchedEffect(bgmPlayer, bgmVolume, currentVoiceTiming, playerFallback) {
         val targetGain = resolvePreviewBgmGain(bgmVolume, currentVoiceTiming.hasVoiceAudio)
@@ -477,7 +535,7 @@ fun InlineCinemaPreviewPlaylist(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "镜头 ${currentClipIndex + 1}/${validClips.size}",
+                text = "镜头 ${safeClipIndex + 1}/${validClips.size}",
                 color = HuangguoColors.MangoGold,
                 fontSize = 11.sp
             )
@@ -527,7 +585,7 @@ fun InlineCinemaPreviewPlaylist(
                         modifier = Modifier.fillMaxSize()
                     )
                     if (subtitlesEnabled) {
-                        PreviewSubtitleOverlay(clip = validClips[currentClipIndex])
+                        PreviewSubtitleOverlay(clip = validClips[safeClipIndex])
                     }
                 }
             }
@@ -752,7 +810,7 @@ fun InlineCinemaPreviewPlaylist(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$title · 镜头 ${currentClipIndex + 1}/${validClips.size}",
+                        text = "$title · 镜头 ${safeClipIndex + 1}/${validClips.size}",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -794,7 +852,7 @@ fun InlineCinemaPreviewPlaylist(
                         modifier = Modifier.fillMaxSize()
                     )
                     if (subtitlesEnabled) {
-                        PreviewSubtitleOverlay(clip = validClips[currentClipIndex])
+                        PreviewSubtitleOverlay(clip = validClips[safeClipIndex])
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1000,8 +1058,83 @@ internal fun formatPreviewBgmPercent(volume: Float): String {
     return String.format(Locale.US, "%.0f%%", volume.coerceIn(0f, 1f) * 100f)
 }
 
-private fun buildPreviewVideoItem(clip: PreviewClip): MediaItem {
-    val builder = MediaItem.Builder().setUri(Uri.fromFile(clip.videoFile!!))
+private data class CachedPreviewFileState(
+    val exists: Boolean,
+    val sizeBytes: Long
+)
+
+internal enum class PreviewAudioSourceStrategy {
+    NONE,
+    SINGLE_SILENCE,
+    SINGLE_AUDIO_CLIP
+}
+
+internal data class PreviewAudioSourcePlan(
+    val strategy: PreviewAudioSourceStrategy,
+    val periodCount: Int,
+    val silenceDurationMs: Long = 0L,
+    val audioStartMs: Long = 0L,
+    val audioEndMs: Long = 0L,
+    val droppedLeadingSilenceMs: Long = 0L
+)
+
+/**
+ * 为 [MergingMediaSource] 生成严格单周期（periodCount <= 1）的音频源方案。
+ *
+ * ExoPlayer/Media3 的 [MergingMediaSource] 要求所有子源周期数完全一致；
+ * 视频源为单周期媒体源（通过 [DefaultMediaSourceFactory] 支持裁剪），若音频侧传入多周期 `ConcatenatingMediaSource`
+ * 会抛出 `IllegalMergeException(REASON_PERIOD_COUNT_MISMATCH)`。
+ * 当配音短于视频时，单周期音频播完后由合并源自然保持静音；正偏移不再拼接前导静音周期。
+ */
+internal fun resolveSinglePeriodPreviewAudioPlan(clip: PreviewClip): PreviewAudioSourcePlan {
+    if (!clip.hasPlayableAudio() || clip.audioFile == null) {
+        return PreviewAudioSourcePlan(
+            strategy = PreviewAudioSourceStrategy.NONE,
+            periodCount = 0
+        )
+    }
+    val timing = resolvePreviewAudioTiming(clip)
+    if (timing.hasVoiceAudio) {
+        val resolvedAudioEndMs = if (timing.leadingSilenceMs > 0L && timing.audioStartMs == 0L) {
+            val clipDurationMs = resolvePreviewClipDurationMs(clip)
+            if (clipDurationMs > 0L) {
+                if (clip.audioDurationMs > 0L) {
+                    clipDurationMs.coerceAtMost(clip.audioDurationMs)
+                } else {
+                    clipDurationMs
+                }
+            } else {
+                timing.audioEndMs
+            }
+        } else {
+            timing.audioEndMs
+        }
+        return PreviewAudioSourcePlan(
+            strategy = PreviewAudioSourceStrategy.SINGLE_AUDIO_CLIP,
+            periodCount = 1,
+            audioStartMs = timing.audioStartMs,
+            audioEndMs = resolvedAudioEndMs,
+            droppedLeadingSilenceMs = timing.leadingSilenceMs
+        )
+    }
+    val silenceMs = (timing.leadingSilenceMs + timing.trailingSilenceMs).coerceAtLeast(0L)
+    return if (silenceMs > 0L) {
+        PreviewAudioSourcePlan(
+            strategy = PreviewAudioSourceStrategy.SINGLE_SILENCE,
+            periodCount = 1,
+            silenceDurationMs = silenceMs
+        )
+    } else {
+        PreviewAudioSourcePlan(
+            strategy = PreviewAudioSourceStrategy.NONE,
+            periodCount = 0
+        )
+    }
+}
+
+private fun buildPreviewVideoItem(clip: PreviewClip): MediaItem? {
+    val videoFile = clip.videoFile ?: return null
+    val builder = MediaItem.Builder().setUri(Uri.fromFile(videoFile))
     if (clip.trimStartMs > 0L || clip.trimEndMs > 0L) {
         builder.setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder()
@@ -1015,13 +1148,18 @@ private fun buildPreviewVideoItem(clip: PreviewClip): MediaItem {
     return builder.build()
 }
 
-private fun buildPreviewAudioItem(clip: PreviewClip, timing: PreviewAudioTiming): MediaItem {
-    val builder = MediaItem.Builder().setUri(Uri.fromFile(clip.audioFile!!))
-    if (timing.audioStartMs > 0L || timing.audioEndMs > timing.audioStartMs) {
+private fun buildPreviewAudioItem(
+    clip: PreviewClip,
+    audioStartMs: Long,
+    audioEndMs: Long
+): MediaItem? {
+    val audioFile = clip.audioFile ?: return null
+    val builder = MediaItem.Builder().setUri(Uri.fromFile(audioFile))
+    if (audioStartMs > 0L || audioEndMs > audioStartMs) {
         builder.setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(timing.audioStartMs)
-                .apply { if (timing.audioEndMs > timing.audioStartMs) setEndPositionMs(timing.audioEndMs) }
+                .setStartPositionMs(audioStartMs)
+                .apply { if (audioEndMs > audioStartMs) setEndPositionMs(audioEndMs) }
                 .build()
         )
     }
@@ -1029,31 +1167,19 @@ private fun buildPreviewAudioItem(clip: PreviewClip, timing: PreviewAudioTiming)
 }
 
 private fun buildPreviewAudioSource(
-    factory: ProgressiveMediaSource.Factory,
+    factory: MediaSource.Factory,
     clip: PreviewClip
 ): MediaSource? {
-    val timing = resolvePreviewAudioTiming(clip)
-    val audioSource = if (timing.hasVoiceAudio) {
-        factory.createMediaSource(buildPreviewAudioItem(clip, timing))
-    } else {
-        null
-    }
-    if (timing.leadingSilenceMs <= 0L && timing.trailingSilenceMs <= 0L) {
-        return audioSource
-    }
-
-    val sequence = mutableListOf<MediaSource>()
-    if (timing.leadingSilenceMs > 0L) {
-        sequence += SilenceMediaSource(timing.leadingSilenceMs * 1000L)
-    }
-    audioSource?.let(sequence::add)
-    if (timing.trailingSilenceMs > 0L) {
-        sequence += SilenceMediaSource(timing.trailingSilenceMs * 1000L)
-    }
-    return when (sequence.size) {
-        0 -> null
-        1 -> sequence.single()
-        else -> ConcatenatingMediaSource(*sequence.toTypedArray())
+    val plan = resolveSinglePeriodPreviewAudioPlan(clip)
+    return when (plan.strategy) {
+        PreviewAudioSourceStrategy.NONE -> null
+        PreviewAudioSourceStrategy.SINGLE_SILENCE -> {
+            SilenceMediaSource(plan.silenceDurationMs * 1000L)
+        }
+        PreviewAudioSourceStrategy.SINGLE_AUDIO_CLIP -> {
+            val audioItem = buildPreviewAudioItem(clip, plan.audioStartMs, plan.audioEndMs) ?: return null
+            factory.createMediaSource(audioItem)
+        }
     }
 }
 
@@ -1165,6 +1291,7 @@ private fun PlaceholderPreviewStage(
 private fun ActiveCinemaPreviewStage(
     videoPath: String,
     videoFile: File,
+    videoFileSizeBytes: Long = 0L,
     resolvedRatio: VideoAspectRatio,
     viewportModifier: Modifier,
     currentShotId: String = "",
@@ -1195,17 +1322,21 @@ private fun ActiveCinemaPreviewStage(
     var isFullscreen by remember(videoPath) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoPath) {
-        runCatching {
-            ExoPlayer.Builder(context).build().apply {
+        var createdPlayer: ExoPlayer? = null
+        try {
+            ExoPlayer.Builder(context).build().also { createdPlayer = it }.apply {
                 setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
                 repeatMode = Player.REPEAT_MODE_ONE
                 prepare()
                 playWhenReady = false
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            runCatching { createdPlayer?.release() }
+            null
+        }
     }
 
-    DisposableEffect(videoPath) {
+    DisposableEffect(videoPath, exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (!playerFallback && exoPlayer?.playbackState == Player.STATE_READY) {
@@ -1224,6 +1355,11 @@ private fun ActiveCinemaPreviewStage(
 
             override fun onPlayerError(error: PlaybackException) {
                 playerFallback = true
+                isPlaying = false
+                runCatching {
+                    exoPlayer?.stop()
+                    exoPlayer?.clearMediaItems()
+                }
             }
         }
         runCatching { exoPlayer?.addListener(listener) }
@@ -1314,7 +1450,7 @@ private fun ActiveCinemaPreviewStage(
             if (useStaticFallback) {
                 StaticReadyPreviewFallback(
                     fileName = videoFile.name,
-                    fileSizeLabel = formatCompactFileSize(videoFile.length()),
+                    fileSizeLabel = formatCompactFileSize(videoFileSizeBytes),
                     aspectRatioLabel = resolvedRatio.ratio,
                     isPlaying = isPlaying
                 )
@@ -1556,7 +1692,7 @@ private fun ActiveCinemaPreviewStage(
             Spacer(modifier = Modifier.width(6.dp))
 
             Text(
-                text = formatCompactFileSize(videoFile.length()),
+                text = formatCompactFileSize(videoFileSizeBytes),
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1
@@ -2091,8 +2227,14 @@ internal fun resolveSourceFrameTimestampMs(
     currentPositionMs: Long
 ): Long = trimStartMs.coerceAtLeast(0L) + currentPositionMs.coerceAtLeast(0L)
 
-private fun formatAbLoopLabel(state: AbLoopState): String = when {
-    state.isActive -> "A-B ${formatPlayerTimeMmSs(state.loopStartMs!!)}-${formatPlayerTimeMmSs(state.loopEndMs!!)}"
-    state.hasOnlyStart -> "A:${formatPlayerTimeMmSs(state.loopStartMs!!)} · 设B"
-    else -> "A-B"
+private fun formatAbLoopLabel(state: AbLoopState): String {
+    val start = state.loopStartMs
+    val end = state.loopEndMs
+    return when {
+        start != null && end != null && end > start ->
+            "A-B ${formatPlayerTimeMmSs(start)}-${formatPlayerTimeMmSs(end)}"
+        start != null ->
+            "A:${formatPlayerTimeMmSs(start)} · 设B"
+        else -> "A-B"
+    }
 }

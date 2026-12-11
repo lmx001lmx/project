@@ -1,5 +1,13 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.data.local.CharacterVariantStore
+import com.huangguo.drama.data.local.CharacterVisualVariant
+import com.huangguo.drama.data.local.ProjectArcConfig
+import com.huangguo.drama.data.local.ProjectArcStore
+import com.huangguo.drama.data.local.ProjectSidecarRegistry
+import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
+import com.huangguo.drama.data.local.ShotSfxMixSpec
+import com.huangguo.drama.data.local.ShotSfxMixStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import kotlinx.serialization.encodeToString
@@ -303,6 +311,7 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
     val shots = dao.getProjectShots(projectId)
         .map { it.toDomain() }
         .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
+    val takes = dao.getProjectTakes(projectId).map { it.toDomain() }
 
     val projectEpisodeIds = episodes.map { it.id }.toSet()
     val projectShotIds = shots.map { it.id }.toSet()
@@ -407,6 +416,61 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             .takeIf { it.isNotEmpty() }
             ?.let { runCatching { repoJson.encodeToString(it) }.getOrNull() }
 
+        val allEpisodeSnapshots = buildList {
+            for (episode in episodes) {
+                addAll(episodeSnapshotStore.listSnapshots(episode.id))
+            }
+        }
+        val episodeSnapshotsJson = allEpisodeSnapshots
+            .takeIf { it.isNotEmpty() }
+            ?.let { EpisodeSnapshotStore.encodeSnapshotsJson(it) }
+
+        val modelRoutingJson = runCatching {
+            projectModelRoutingStore.getRouting(projectId)
+                ?.takeIf { it.hasAnyOverride() }
+                ?.let { repoJson.encodeToString(it) }
+        }.getOrNull()
+
+        val sidecarCandidateDirs = listOf(sidecarRootDir, primarySidecarStoreDir())
+            .distinctBy { it.absolutePath }
+
+        val lifecycleRecordJson = runCatching {
+            sidecarCandidateDirs
+                .firstNotNullOfOrNull { dir -> ProjectLifecycleStore.inDirectory(dir).getRecord(projectId) }
+                ?.let { repoJson.encodeToString(it) }
+        }.getOrNull()
+
+        val characterVariantsJson = runCatching {
+            val mergedVariants = LinkedHashMap<String, CharacterVisualVariant>()
+            sidecarCandidateDirs.forEach { dir ->
+                CharacterVariantStore(dir).listVariants(projectId).forEach { variant ->
+                    mergedVariants.putIfAbsent(variant.id, variant)
+                }
+            }
+            mergedVariants.values.toList()
+                .takeIf { it.isNotEmpty() }
+                ?.let { repoJson.encodeToString(it) }
+        }.getOrNull()
+
+        val projectArcJson = runCatching {
+            sidecarCandidateDirs
+                .map { dir -> ProjectArcStore(dir).getArcConfig(projectId) }
+                .firstOrNull { it.arcs.isNotEmpty() }
+                ?.let { repoJson.encodeToString(it) }
+        }.getOrNull()
+
+        val shotSfxMixJson = runCatching {
+            val mergedSpecs = LinkedHashMap<String, ShotSfxMixSpec>()
+            sidecarCandidateDirs.forEach { dir ->
+                ShotSfxMixStore(dir).getAllSpecs()
+                    .filterKeys { it in projectShotIds }
+                    .forEach { (shotId, spec) -> mergedSpecs.putIfAbsent(shotId, spec) }
+            }
+            mergedSpecs
+                .takeIf { it.isNotEmpty() }
+                ?.let { repoJson.encodeToString(it) }
+        }.getOrNull()
+
         SidecarExportBundle(
             glossaryJson = glossaryJson,
             lockedShotIds = lockedShotIds,
@@ -419,7 +483,13 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             promptPresetsJson = promptPresetsJson,
             continuityLedgerJson = continuityLedgerJson,
             styleControlsJson = styleControlsJson,
-            characterVoiceSpeedsJson = characterVoiceSpeedsJson
+            characterVoiceSpeedsJson = characterVoiceSpeedsJson,
+            episodeSnapshotsJson = episodeSnapshotsJson,
+            modelRoutingJson = modelRoutingJson,
+            lifecycleRecordJson = lifecycleRecordJson,
+            characterVariantsJson = characterVariantsJson,
+            projectArcJson = projectArcJson,
+            shotSfxMixJson = shotSfxMixJson
         )
     }
 
@@ -431,7 +501,8 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             episodes = episodes,
             shots = shots,
             outputZipFile = outputZipFile,
-            sidecar = sidecarBundle
+            sidecar = sidecarBundle,
+            takes = takes
         )
     }
 }
@@ -473,8 +544,25 @@ internal suspend fun DramaRepository.importPortableProjectArchiveImpl(zipFile: F
         }
         imported.project
     } catch (t: Throwable) {
-        withContext(NonCancellable) {
+        withContext(NonCancellable + Dispatchers.IO) {
             runCatching { dao.deleteProjectCascadeAll(imported.project.id, emptyList()) }
+            runCatching {
+                if (assetsTargetDir.exists()) {
+                    assetsTargetDir.deleteRecursively()
+                }
+            }
+            val sidecarRoots = listOf(sidecarRootDir, primarySidecarStoreDir())
+                .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+            val importedShotIds = imported.shots.map { it.id }
+            sidecarRoots.forEach { rootDir ->
+                runCatching {
+                    ProjectSidecarRegistry.purgeProjectSidecars(
+                        baseDir = rootDir,
+                        projectId = imported.project.id,
+                        shotIds = importedShotIds
+                    )
+                }
+            }
         }
         throw t
     }
@@ -639,7 +727,7 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
     if (validLedgerLines.isNotEmpty()) {
-        costLedgerMutex.withLock {
+        BudgetLedgerCoordinator.withLedgerLock {
             withContext(Dispatchers.IO) {
                 costLedgerFile.parentFile?.let { parent ->
                     if (!parent.exists()) parent.mkdirs()
@@ -657,6 +745,7 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
                     builder.append(line).append('\n')
                 }
                 atomicWriteText(costLedgerFile, builder.toString())
+                BudgetLedgerCoordinator.bumpLedgerVersion(costLedgerFile)
             }
         }
     }
@@ -711,7 +800,7 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
     if (rawContinuity != null) {
         withContext(Dispatchers.IO) {
             runCatching {
-                ContinuityStateStore(primarySidecarStoreDir()).importJson(newProjectId, rawContinuity)
+                continuityStateStore.importJson(newProjectId, rawContinuity)
             }
         }
     }
@@ -753,6 +842,180 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
             decoded?.forEach { (charId, speed) ->
                 if (charId.isNotBlank()) {
                     updateCharacterVoiceSpeed(charId, speed)
+                }
+            }
+        }
+
+    // 13. Restore imported episode snapshots
+    sidecar.episodeSnapshotsJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawSnapshots ->
+            val snapshots = EpisodeSnapshotStore.parseSnapshotsJson(rawSnapshots)
+                .sortedBy { it.createdAt }
+            for (snapshot in snapshots) {
+                val targetEpisodeId = snapshot.episodeId.trim()
+                if (targetEpisodeId.isEmpty()) continue
+                try {
+                    episodeSnapshotStore.saveSnapshot(
+                        projectId = newProjectId,
+                        episodeId = targetEpisodeId,
+                        label = snapshot.label,
+                        shots = snapshot.shots.map { record ->
+                            record.toStoryboardShot().copy(
+                                projectId = newProjectId,
+                                episodeId = targetEpisodeId
+                            )
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Skip malformed snapshot entry without aborting restore
+                }
+            }
+        }
+
+    // 14. Restore imported project model routing overrides
+    sidecar.modelRoutingJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawRouting ->
+            val decoded = try {
+                repoJson.decodeFromString<ProjectModelRoutingConfig>(rawRouting)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (decoded != null && decoded.hasAnyOverride()) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        projectModelRoutingStore.saveRouting(
+                            config = decoded.copy(projectId = newProjectId),
+                            nowMs = decoded.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        )
+                    }
+                }
+            }
+        }
+
+    // 15. Restore imported project lifecycle record
+    sidecar.lifecycleRecordJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawLifecycle ->
+            val decoded = try {
+                repoJson.decodeFromString<ProjectLifecycleRecord>(rawLifecycle)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (decoded != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val lifecycleStore = ProjectLifecycleStore.inDirectory(sidecarRootDir)
+                        val ts = decoded.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        if (decoded.tags.isNotEmpty()) {
+                            lifecycleStore.setTags(newProjectId, decoded.tags, nowMs = ts)
+                        }
+                        if (decoded.isArchived) {
+                            lifecycleStore.setArchived(
+                                projectId = newProjectId,
+                                archived = true,
+                                nowMs = decoded.archivedAtMs?.takeIf { it > 0L } ?: ts
+                            )
+                        }
+                        if (decoded.isPinned && !decoded.isTrashed) {
+                            lifecycleStore.setPinned(
+                                projectId = newProjectId,
+                                pinned = true,
+                                nowMs = decoded.pinnedAtMs?.takeIf { it > 0L } ?: ts
+                            )
+                        }
+                        if (decoded.isTrashed) {
+                            lifecycleStore.softDeleteProject(
+                                projectId = newProjectId,
+                                nowMs = decoded.deletedAtMs?.takeIf { it > 0L } ?: ts
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    // 16. Restore imported character visual variants
+    sidecar.characterVariantsJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawVariants ->
+            val decoded = try {
+                repoJson.decodeFromString<List<CharacterVisualVariant>>(rawVariants)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (!decoded.isNullOrEmpty()) {
+                withContext(Dispatchers.IO) {
+                    val variantStore = CharacterVariantStore(sidecarRootDir)
+                    decoded.forEach { variant ->
+                        if (variant.characterId.isNotBlank() && variant.label.isNotBlank()) {
+                            runCatching {
+                                variantStore.upsertVariant(variant.copy(projectId = newProjectId))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+    // 17. Restore imported project story arcs
+    sidecar.projectArcJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawArcs ->
+            val decoded = try {
+                repoJson.decodeFromString<ProjectArcConfig>(rawArcs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (decoded != null && decoded.arcs.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        ProjectArcStore(sidecarRootDir).saveArcConfig(
+                            decoded.copy(projectId = newProjectId)
+                        )
+                    }
+                }
+            }
+        }
+
+    // 18. Restore imported shot SFX mix specs
+    sidecar.shotSfxMixJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawSfxMix ->
+            val decoded = try {
+                repoJson.decodeFromString<Map<String, ShotSfxMixSpec>>(rawSfxMix)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (!decoded.isNullOrEmpty()) {
+                withContext(Dispatchers.IO) {
+                    val sfxMixStore = ShotSfxMixStore(sidecarRootDir)
+                    decoded.forEach { (shotId, spec) ->
+                        if (shotId.isNotBlank()) {
+                            runCatching {
+                                sfxMixStore.setSpec(shotId, spec)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -906,11 +1169,14 @@ internal suspend fun DramaRepository.mergeChaptersToLongFilmImpl(
             .map { it.toDomain() }
             .associate { it.id to it.name }
 
+        val shotsByEpisodeId = dao.getProjectShots(projectId)
+            .map { it.toDomain() }
+            .groupBy { it.episodeId }
+            .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
+
         val chapterItems = readyChapters.map { (ep, videoFile) ->
             currentCoroutineContext().ensureActive()
-            val shots = dao.getEpisodeShots(ep.id)
-                .map { it.toDomain() }
-                .sortedBy { it.shotIndex }
+            val shots = shotsByEpisodeId[ep.id].orEmpty()
             val durationMs = withContext(Dispatchers.IO) {
                 resolveVideoDurationMs(videoFile, shots)
             }
@@ -964,11 +1230,14 @@ internal suspend fun DramaRepository.buildLongFilmChapterTimestampsImpl(
     }
     require(candidateEpisodes.isNotEmpty()) { "未找到可用于生成时间码目录的章节" }
 
+    val shotsByEpisodeId = dao.getProjectShots(projectId)
+        .map { it.toDomain() }
+        .groupBy { it.episodeId }
+        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
+
     val chapterItems = candidateEpisodes.map { ep ->
         currentCoroutineContext().ensureActive()
-        val shots = dao.getEpisodeShots(ep.id)
-            .map { it.toDomain() }
-            .sortedBy { it.shotIndex }
+        val shots = shotsByEpisodeId[ep.id].orEmpty()
         val durationMs = withContext(Dispatchers.IO) {
             val exportedFile = ep.exportedVideoPath.trim()
                 .takeIf { it.isNotBlank() }
@@ -1016,12 +1285,14 @@ internal suspend fun DramaRepository.exportStoryboardScriptMarkdownImpl(
         if (cleanEpisodeId.isNotEmpty()) "未找到指定章节，无法导出分镜脚本" else "当前项目暂无章节，无法导出分镜脚本"
     }
 
+    val shotsByEpisodeId = dao.getProjectShots(projectId)
+        .map { it.toDomain() }
+        .groupBy { it.episodeId }
+        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
     val episodeShotsMap = linkedMapOf<String, List<StoryboardShot>>()
     for (ep in targetEpisodes) {
         currentCoroutineContext().ensureActive()
-        episodeShotsMap[ep.id] = dao.getEpisodeShots(ep.id)
-            .map { it.toDomain() }
-            .sortedBy { it.shotIndex }
+        episodeShotsMap[ep.id] = shotsByEpisodeId[ep.id].orEmpty()
     }
 
     val markdown = buildString {
@@ -1152,8 +1423,13 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
         }
     }
 
-    val completedShots = completedEpisodes.flatMap { ep ->
-        dao.getEpisodeShots(ep.id).map { it.toDomain() }
+    val completedShots = if (completedEpisodes.isEmpty()) {
+        emptyList()
+    } else {
+        val shotsByEpisodeId = dao.getProjectShots(projectId)
+            .map { it.toDomain() }
+            .groupBy { it.episodeId }
+        completedEpisodes.flatMap { ep -> shotsByEpisodeId[ep.id].orEmpty() }
     }
 
     val deletedRawPaths = mutableSetOf<String>()
@@ -1529,8 +1805,12 @@ internal suspend fun DramaRepository.exportMultiChapterJianyingDraftImpl(
     require(targetEpisodes.isNotEmpty()) { "未找到指定的可导出章节" }
 
     val characters = dao.getCharacters(projectId).map { it.toDomain() }
+    val shotsByEpisodeId = dao.getProjectShots(projectId)
+        .map { it.toDomain() }
+        .groupBy { it.episodeId }
+        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
     val chapters = targetEpisodes.map { ep ->
-        val shots = dao.getEpisodeShots(ep.id).map { it.toDomain() }.sortedBy { it.shotIndex }
+        val shots = shotsByEpisodeId[ep.id].orEmpty()
         ep to shots
     }
 
@@ -1604,10 +1884,15 @@ internal suspend fun DramaRepository.buildPublishMetadataKitImpl(
     val hookSnippet = targetEpisodes.firstNotNullOfOrNull { it.hookEnding.trim().takeIf { h -> h.isNotBlank() } }
         ?: project.logline.take(24)
 
+    val shotsByEpisodeId = dao.getProjectShots(projectId)
+        .map { it.toDomain() }
+        .groupBy { it.episodeId }
+        .mapValues { (_, list) -> list.sortedBy { it.shotIndex } }
+
     var cursorMs = 0L
     val timestampLines = mutableListOf<String>()
     for (ep in targetEpisodes) {
-        val shots = dao.getEpisodeShots(ep.id).map { it.toDomain() }.sortedBy { it.shotIndex }
+        val shots = shotsByEpisodeId[ep.id].orEmpty()
         val epLabel = ep.title.trim().ifBlank { "第${ep.episodeNumber}章" }
         timestampLines.add("${formatMediaTimestamp(cursorMs)} 第${ep.episodeNumber}章 $epLabel")
         val epDurationMs = withContext(Dispatchers.IO) {

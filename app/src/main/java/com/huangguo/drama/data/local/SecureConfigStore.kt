@@ -260,6 +260,7 @@ class SecureConfigStore(
      */
     suspend fun resetCorruptedEncryptedConfigs(): Int {
         var cleared = 0
+        var remainingHealthy = 0
         appContext.modelConfigDataStore.edit { prefs ->
             for (key in encryptedPreferenceKeys) {
                 val raw = prefs[key]
@@ -268,11 +269,22 @@ class SecureConfigStore(
                     if (result.isKeystoreFailure) {
                         prefs.remove(key)
                         cleared++
+                    } else {
+                        remainingHealthy++
                     }
                 }
             }
         }
+        if (cleared > 0 && remainingHealthy == 0) {
+            cipher.resetKeyAlias()
+        }
         return cleared
+    }
+
+    internal suspend fun clearAllForTest() {
+        appContext.modelConfigDataStore.edit { prefs ->
+            prefs.clear()
+        }
     }
 
     suspend fun getVideoConfigs(): List<VideoModelConfig> = videoConfigsFlow.first()
@@ -289,21 +301,63 @@ class SecureConfigStore(
         saveProviderConfigInternal(updated, allowOverwriteInvalidated = false)
     }
 
+    private fun ensureKeystoreHealthyForWrite(
+        prefs: Preferences,
+        targetKey: Preferences.Key<String>,
+        allowOverwriteInvalidated: Boolean
+    ) {
+        if (allowOverwriteInvalidated) return
+        val targetRaw = prefs[targetKey]
+        if (!targetRaw.isNullOrBlank()) {
+            val targetResult = cipher.decryptWithStatus(targetRaw)
+            if (targetResult.isKeystoreFailure) {
+                throw KeystoreInvalidatedException(
+                    message = "检测到 Keystore 密钥失效或密文异常（${targetResult.status}），已阻止保存以防止静默覆盖旧密钥配置；请先通过 .hgcfg 备份恢复或显式重置。",
+                    affectedKey = targetKey.name
+                )
+            }
+        }
+        for (key in encryptedPreferenceKeys) {
+            if (key == targetKey) continue
+            val raw = prefs[key]
+            if (!raw.isNullOrBlank()) {
+                val result = cipher.decryptWithStatus(raw)
+                if (result.isKeystoreFailure) {
+                    throw KeystoreInvalidatedException(
+                        message = "检测到加密配置（${key.name}）存在 Keystore 密钥失效或密文异常（${result.status}），已阻止写入 ${targetKey.name} 以防止触发共享密钥重置并覆盖旧配置；请先通过 .hgcfg 备份恢复或显式重置。",
+                        affectedKey = key.name
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend inline fun <reified T> saveEncryptedConfigInternal(
+        key: Preferences.Key<String>,
+        value: T,
+        allowOverwriteInvalidated: Boolean = false
+    ) {
+        appContext.modelConfigDataStore.edit { prefs ->
+            ensureKeystoreHealthyForWrite(
+                prefs = prefs,
+                targetKey = key,
+                allowOverwriteInvalidated = allowOverwriteInvalidated
+            )
+            prefs[key] = cipher.encrypt(json.encodeToString(value))
+        }
+    }
+
     private suspend fun saveProviderConfigInternal(
         updated: VideoModelConfig,
         allowOverwriteInvalidated: Boolean
     ) {
         appContext.modelConfigDataStore.edit { prefs ->
+            ensureKeystoreHealthyForWrite(
+                prefs = prefs,
+                targetKey = videoConfigsKey,
+                allowOverwriteInvalidated = allowOverwriteInvalidated
+            )
             val existingRaw = prefs[videoConfigsKey]
-            if (!allowOverwriteInvalidated && !existingRaw.isNullOrBlank()) {
-                val decryptResult = cipher.decryptWithStatus(existingRaw)
-                if (decryptResult.isKeystoreFailure) {
-                    throw KeystoreInvalidatedException(
-                        message = "检测到 Keystore 密钥失效或密文异常（${decryptResult.status}），已阻止保存以防止静默覆盖旧密钥配置；请先通过 .hgcfg 备份恢复或显式重置。",
-                        affectedKey = videoConfigsKey.name
-                    )
-                }
-            }
             val current = decodeVideoConfigs(existingRaw).toMutableList()
             val idx = current.indexOfFirst { it.providerType == updated.providerType }
             if (idx >= 0) {
@@ -327,65 +381,43 @@ class SecureConfigStore(
     suspend fun getLlmConfig(): LlmModelConfig = llmConfigFlow.first()
 
     suspend fun saveLlmConfig(config: LlmModelConfig) {
-        val payload = cipher.encrypt(json.encodeToString(config))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[llmConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(llmConfigKey, config, allowOverwriteInvalidated = false)
     }
 
     suspend fun getImageConfig(): ImageModelConfig = imageConfigFlow.first()
 
     suspend fun saveImageConfig(config: ImageModelConfig) {
-        val payload = cipher.encrypt(json.encodeToString(config))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[imageConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(imageConfigKey, config, allowOverwriteInvalidated = false)
     }
 
     suspend fun getTtsConfig(): TtsModelConfig = ttsConfigFlow.first()
 
     suspend fun saveTtsConfig(config: TtsModelConfig) {
-        val payload = cipher.encrypt(json.encodeToString(config))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[ttsConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(ttsConfigKey, config, allowOverwriteInvalidated = false)
     }
 
     suspend fun getLipSyncConfig(): LipSyncModelConfig = lipSyncConfigFlow.first()
 
     suspend fun saveLipSyncConfig(config: LipSyncModelConfig) {
-        val payload = cipher.encrypt(json.encodeToString(config))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[lipSyncConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(lipSyncConfigKey, config, allowOverwriteInvalidated = false)
     }
 
     suspend fun getImageHostConfig(): ImageHostConfig = imageHostConfigFlow.first()
 
     suspend fun saveImageHostConfig(config: ImageHostConfig) {
-        val payload = cipher.encrypt(json.encodeToString(config))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[imageHostConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(imageHostConfigKey, config, allowOverwriteInvalidated = false)
     }
 
     suspend fun getAudioHostConfig(): AudioHostConfig = audioHostConfigFlow.first()
 
     suspend fun saveAudioHostConfig(config: AudioHostConfig) {
-        val payload = cipher.encrypt(json.encodeToString(config))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[audioHostConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(audioHostConfigKey, config, allowOverwriteInvalidated = false)
     }
 
     suspend fun getCostGovernanceConfig(): CostGovernanceConfig = costGovernanceConfigFlow.first()
 
     suspend fun saveCostGovernanceConfig(config: CostGovernanceConfig) {
-        val safe = config.sanitized()
-        val payload = cipher.encrypt(json.encodeToString(safe))
-        appContext.modelConfigDataStore.edit { prefs ->
-            prefs[costGovernanceConfigKey] = payload
-        }
+        saveEncryptedConfigInternal(costGovernanceConfigKey, config.sanitized(), allowOverwriteInvalidated = false)
     }
 
     suspend fun saveMaxVideoConcurrency(limit: Int) {
@@ -505,6 +537,46 @@ class SecureConfigStore(
             }
 
             val bundle = json.decodeFromString<ExportedConfigBundle>(trimmed)
+            if (allowOverwriteInvalidated) {
+                val importedKeys = buildSet {
+                    if (bundle.videoConfigs.isNotEmpty()) add(videoConfigsKey)
+                    if (bundle.llmConfig != null) add(llmConfigKey)
+                    if (bundle.imageConfig != null) add(imageConfigKey)
+                    if (bundle.ttsConfig != null) add(ttsConfigKey)
+                    if (bundle.lipSyncConfig != null) add(lipSyncConfigKey)
+                    if (bundle.imageHostConfig != null) add(imageHostConfigKey)
+                    if (bundle.audioHostConfig != null) add(audioHostConfigKey)
+                    if (bundle.costGovernanceConfig != null) add(costGovernanceConfigKey)
+                }
+                var shouldResetKeyAlias = false
+                appContext.modelConfigDataStore.edit { prefs ->
+                    val health = evaluateHealth(prefs)
+                    if (health.status == ConfigHealthStatus.KEYSTORE_INVALIDATED) {
+                        val unreadableKeys = mutableListOf<Preferences.Key<String>>()
+                        var remainingHealthy = 0
+                        for (key in encryptedPreferenceKeys) {
+                            val raw = prefs[key]
+                            if (!raw.isNullOrBlank()) {
+                                val result = cipher.decryptWithStatus(raw)
+                                if (result.isKeystoreFailure) {
+                                    unreadableKeys += key
+                                } else {
+                                    remainingHealthy++
+                                }
+                            }
+                        }
+                        if (unreadableKeys.isNotEmpty() && remainingHealthy == 0) {
+                            unreadableKeys
+                                .filter { it !in importedKeys }
+                                .forEach { prefs.remove(it) }
+                            shouldResetKeyAlias = true
+                        }
+                    }
+                }
+                if (shouldResetKeyAlias) {
+                    cipher.resetKeyAlias()
+                }
+            }
             var updatedCount = 0
 
             if (bundle.videoConfigs.isNotEmpty()) {
@@ -522,47 +594,73 @@ class SecureConfigStore(
 
             bundle.llmConfig?.let { imported ->
                 val existing = getLlmConfig()
-                saveLlmConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                saveEncryptedConfigInternal(
+                    key = llmConfigKey,
+                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
+                )
                 updatedCount++
             }
 
             bundle.imageConfig?.let { imported ->
                 val existing = getImageConfig()
-                saveImageConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                saveEncryptedConfigInternal(
+                    key = imageConfigKey,
+                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
+                )
                 updatedCount++
             }
 
             bundle.ttsConfig?.let { imported ->
                 val existing = getTtsConfig()
-                saveTtsConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                saveEncryptedConfigInternal(
+                    key = ttsConfigKey,
+                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
+                )
                 updatedCount++
             }
 
             bundle.lipSyncConfig?.let { imported ->
                 val existing = getLipSyncConfig()
-                saveLipSyncConfig(
-                    imported.copy(
+                saveEncryptedConfigInternal(
+                    key = lipSyncConfigKey,
+                    value = imported.copy(
                         apiKey = imported.apiKey.ifBlank { existing.apiKey },
                         secondaryKey = imported.secondaryKey.ifBlank { existing.secondaryKey }
-                    )
+                    ),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
                 updatedCount++
             }
 
             bundle.imageHostConfig?.let { imported ->
                 val existing = getImageHostConfig()
-                saveImageHostConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                saveEncryptedConfigInternal(
+                    key = imageHostConfigKey,
+                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
+                )
                 updatedCount++
             }
 
             bundle.audioHostConfig?.let { imported ->
                 val existing = getAudioHostConfig()
-                saveAudioHostConfig(imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }))
+                saveEncryptedConfigInternal(
+                    key = audioHostConfigKey,
+                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
+                )
                 updatedCount++
             }
 
             bundle.costGovernanceConfig?.let { imported ->
-                saveCostGovernanceConfig(imported.sanitized())
+                saveEncryptedConfigInternal(
+                    key = costGovernanceConfigKey,
+                    value = imported.sanitized(),
+                    allowOverwriteInvalidated = allowOverwriteInvalidated
+                )
                 updatedCount++
             }
 

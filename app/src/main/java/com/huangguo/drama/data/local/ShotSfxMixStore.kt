@@ -9,6 +9,7 @@ import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 @Serializable
 data class ShotSfxMixSpec(
@@ -30,20 +31,18 @@ class ShotSfxMixStore(sidecarRootDir: File) {
             File(sidecarRootDir, DEFAULT_FILE_NAME)
         }
 
-    private val lock = Any()
-
     fun getStorageFile(): File = storageFile
 
-    fun getSpec(shotId: String): ShotSfxMixSpec = synchronized(lock) {
+    fun getSpec(shotId: String): ShotSfxMixSpec = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = shotId.trim()
-        if (cleanId.isEmpty()) return@synchronized ShotSfxMixSpec()
+        if (cleanId.isEmpty()) return@withCanonicalPathLock ShotSfxMixSpec()
         readMapLocked()[cleanId] ?: ShotSfxMixSpec()
     }
 
-    fun setSpec(shotId: String, spec: ShotSfxMixSpec): ShotSfxMixSpec = synchronized(lock) {
+    fun setSpec(shotId: String, spec: ShotSfxMixSpec): ShotSfxMixSpec = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         val cleanId = shotId.trim()
         val normalized = normalizeSpec(spec)
-        if (cleanId.isEmpty()) return@synchronized normalized
+        if (cleanId.isEmpty()) return@withCanonicalPathLock normalized
 
         val current = readMapLocked().toMutableMap()
         current[cleanId] = normalized
@@ -51,13 +50,13 @@ class ShotSfxMixStore(sidecarRootDir: File) {
         normalized
     }
 
-    fun removeShots(shotIds: Collection<String>): Int = synchronized(lock) {
-        if (shotIds.isEmpty()) return@synchronized 0
+    fun removeShots(shotIds: Collection<String>): Int = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
+        if (shotIds.isEmpty()) return@withCanonicalPathLock 0
         val targets = shotIds.asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
-        if (targets.isEmpty()) return@synchronized 0
+        if (targets.isEmpty()) return@withCanonicalPathLock 0
 
         val current = readMapLocked().toMutableMap()
         var removed = 0
@@ -72,7 +71,7 @@ class ShotSfxMixStore(sidecarRootDir: File) {
         removed
     }
 
-    fun getAllSpecs(): Map<String, ShotSfxMixSpec> = synchronized(lock) {
+    fun getAllSpecs(): Map<String, ShotSfxMixSpec> = ProjectSidecarRegistry.withCanonicalPathLock(storageFile) {
         readMapLocked().toMap()
     }
 
@@ -100,7 +99,7 @@ class ShotSfxMixStore(sidecarRootDir: File) {
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmpFile = File(parent ?: File("."), ".${storageFile.name}.${System.nanoTime()}.tmp")
+        val tmpFile = File(parent ?: File("."), ".${storageFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
         val encodedBytes = storeJson.encodeToString(mapSerializer, specs).toByteArray(Charsets.UTF_8)
         try {
             FileOutputStream(tmpFile).use { fos ->

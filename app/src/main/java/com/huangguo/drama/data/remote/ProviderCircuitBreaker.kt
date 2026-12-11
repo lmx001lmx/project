@@ -156,7 +156,7 @@ class ProviderCircuitBreaker(
                 entry.openUntilMs = 0L
             }
             entry.consecutiveFailures += 1
-            entry.lastError = reason.trim().take(MAX_ERROR_LENGTH)
+            entry.lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
             entry.halfOpenProbeInFlight = false
             entry.halfOpenProbeStartedAtMs = 0L
             if (entry.state == CircuitState.HALF_OPEN || entry.consecutiveFailures >= effectiveFailureThreshold) {
@@ -257,7 +257,7 @@ class ProviderCircuitBreaker(
                             state = CircuitState.OPEN,
                             consecutiveFailures = item.consecutiveFailures.coerceAtLeast(1),
                             openUntilMs = item.openUntilMs,
-                            lastError = item.lastError.trim().take(MAX_ERROR_LENGTH),
+                            lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH),
                             halfOpenProbeInFlight = false,
                             halfOpenProbeStartedAtMs = 0L
                         )
@@ -268,7 +268,7 @@ class ProviderCircuitBreaker(
                         state = CircuitState.HALF_OPEN,
                         consecutiveFailures = item.consecutiveFailures.coerceAtLeast(1),
                         openUntilMs = 0L,
-                        lastError = item.lastError.trim().take(MAX_ERROR_LENGTH),
+                        lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH),
                         halfOpenProbeInFlight = false,
                         halfOpenProbeStartedAtMs = 0L
                     )
@@ -279,7 +279,7 @@ class ProviderCircuitBreaker(
                             state = CircuitState.CLOSED,
                             consecutiveFailures = item.consecutiveFailures,
                             openUntilMs = 0L,
-                            lastError = item.lastError.trim().take(MAX_ERROR_LENGTH),
+                            lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH),
                             halfOpenProbeInFlight = false,
                             halfOpenProbeStartedAtMs = 0L
                         )
@@ -302,7 +302,7 @@ class ProviderCircuitBreaker(
                             state = CircuitState.OPEN.name,
                             consecutiveFailures = entry.consecutiveFailures,
                             openUntilMs = entry.openUntilMs,
-                            lastError = entry.lastError
+                            lastError = redactSensitiveText(entry.lastError).trim().take(MAX_ERROR_LENGTH)
                         )
                     }
                 }
@@ -312,7 +312,7 @@ class ProviderCircuitBreaker(
                         state = CircuitState.HALF_OPEN.name,
                         consecutiveFailures = entry.consecutiveFailures,
                         openUntilMs = 0L,
-                        lastError = entry.lastError
+                        lastError = redactSensitiveText(entry.lastError).trim().take(MAX_ERROR_LENGTH)
                     )
                 }
                 CircuitState.CLOSED -> {
@@ -324,7 +324,7 @@ class ProviderCircuitBreaker(
                             state = CircuitState.CLOSED.name,
                             consecutiveFailures = entry.consecutiveFailures,
                             openUntilMs = 0L,
-                            lastError = entry.lastError
+                            lastError = redactSensitiveText(entry.lastError).trim().take(MAX_ERROR_LENGTH)
                         )
                     }
                 }
@@ -398,4 +398,47 @@ class ProviderCircuitBreaker(
 
         val shared: ProviderCircuitBreaker = ProviderCircuitBreaker()
     }
+}
+
+private const val REDACTED_PLACEHOLDER = "[REDACTED]"
+
+private val OKHTTP_HEADER_VALUE_REGEX = Regex(
+    """(?i)\b(in\s+(?:Authorization|Proxy-Authorization|X-Api-Key|Api-Key|X-Auth-Token|[^\s]*key[^\s]*|[^\s]*token[^\s]*|[^\s]*auth[^\s]*)\s+value\s*:\s*)(.+)""",
+    RegexOption.DOT_MATCHES_ALL
+)
+
+private val AUTH_HEADER_REGEX = Regex(
+    """(?i)\b(Authorization|Proxy-Authorization|X-Api-Key|Api-Key|X-Auth-Token)\s*[:=]\s*(?:(Bearer|Key|Basic|Token)\s+)?([^\r\n,;]+)"""
+)
+
+private val KEY_SCHEME_REGEX = Regex(
+    """(?i)\b(Key)\s+((?=[A-Za-z0-9._~+/=:-]*[0-9_:/+=.-])[A-Za-z0-9._~+/=:-]{6,})"""
+)
+
+private val KV_SECRET_REGEX = Regex(
+    """(?i)\b((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|token)\s*=\s*)([^\s&;,'"]+)"""
+)
+
+internal fun redactSensitiveText(raw: String): String {
+    if (raw.isEmpty()) return raw
+    var result = SecretRedactor.redact(raw)
+    result = OKHTTP_HEADER_VALUE_REGEX.replace(result) { match ->
+        "${match.groupValues[1]}$REDACTED_PLACEHOLDER"
+    }
+    result = AUTH_HEADER_REGEX.replace(result) { match ->
+        val headerName = match.groupValues[1]
+        val scheme = match.groupValues[2]
+        if (scheme.isNotEmpty()) {
+            "$headerName: $scheme $REDACTED_PLACEHOLDER"
+        } else {
+            "$headerName: $REDACTED_PLACEHOLDER"
+        }
+    }
+    result = KEY_SCHEME_REGEX.replace(result) { match ->
+        "${match.groupValues[1]} $REDACTED_PLACEHOLDER"
+    }
+    result = KV_SECRET_REGEX.replace(result) { match ->
+        "${match.groupValues[1]}$REDACTED_PLACEHOLDER"
+    }
+    return result
 }

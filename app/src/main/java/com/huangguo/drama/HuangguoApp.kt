@@ -84,6 +84,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
             .build()
         val httpSupport = HttpAdapterSupport(okHttpClient)
 
@@ -224,12 +225,13 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         private const val REDACTED_PLACEHOLDER = "***REDACTED***"
 
         private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}""")
+        private val AUTH_KEY_HEADER_REGEX = Regex("""(?i)\b(Authorization\s*:\s*Key\s+)\S+""")
         private val SK_KEY_REGEX = Regex("""\bsk-[A-Za-z0-9_-]{6,}""")
         private val JSON_SECRET_REGEX = Regex(
-            """(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|signature|authorization)"\s*:\s*")([^"\r\n]+)(")"""
+            """(?i)("(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature|authorization)"\s*:\s*")([^"\r\n]+)(")"""
         )
         private val KV_SECRET_REGEX = Regex(
-            """(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|signature)(\s*[:=]\s*)([^\s,&;'"\r\n]+)"""
+            """(?i)\b(x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|api[_-]?secret|client[_-]?secret|signature)(\s*[:=]\s*)([^\s,&;'"\r\n#]+)"""
         )
         private val CRASH_LOG_NAME_REGEX = Regex("""^crash_(\d+)\.log$""")
 
@@ -241,6 +243,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             if (raw.isEmpty()) return raw
             return raw
                 .let { BEARER_TOKEN_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
+                .let { AUTH_KEY_HEADER_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER") }
                 .let { SK_KEY_REGEX.replace(it, "sk-$REDACTED_PLACEHOLDER") }
                 .let { JSON_SECRET_REGEX.replace(it, "$1$REDACTED_PLACEHOLDER$3") }
                 .let { KV_SECRET_REGEX.replace(it, "$1$2$REDACTED_PLACEHOLDER") }
