@@ -347,14 +347,14 @@ class StudioMegaClosureUiTest {
 
         // Glossary card
         scrollLazyListToText("读音词典 & 全局负向词")
-        composeRule.onNodeWithText("展开配置").performClick()
+        composeRule.onNodeWithText("展开配置").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-            .onFirst()
-            .performTouchInput { swipeUp() }
-        composeRule.waitForIdle()
-        scrollLazyListToText("保存词典与负向词")
-        composeRule.onNodeWithText("保存词典与负向词").performScrollTo().performClick()
+        val verticalList = composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst()
+        repeat(3) {
+            verticalList.performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText("保存词典与负向词").performClick()
         composeRule.waitForIdle()
         assertEquals("崇楼", savedGlossary?.pronunciationMap?.get("重楼"))
         assertEquals("anime, cartoon", savedGlossary?.customNegativePrompt)
