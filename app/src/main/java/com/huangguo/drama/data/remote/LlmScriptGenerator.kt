@@ -2316,7 +2316,7 @@ class LlmScriptGenerator(
             .toList()
         val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
         if (preferredFenced != null) {
-            if (JsonPathExtractor.parseOrNull(preferredFenced) != null) {
+            if (isValidStrictJson(preferredFenced)) {
                 return preferredFenced
             }
             repairTruncatedJson(preferredFenced)?.let { return it }
@@ -2336,15 +2336,15 @@ class LlmScriptGenerator(
             .filter { it >= 0 }
             .sorted()
 
-        // 1. Prefer a complete, balanced JSON container starting from the earliest valid '{' or '['
+        // 1. Prefer a complete, balanced, strictly valid JSON container (ignores prose tags like [编剧提示])
         for (startIdx in startIndices) {
             val balanced = extractBalancedJsonFrom(candidateSource, startIdx)
-            if (balanced != null && JsonPathExtractor.parseOrNull(balanced) != null) {
+            if (balanced != null && isValidStrictJson(balanced)) {
                 return balanced
             }
         }
 
-        // 2. Repair truncated mid-stream JSON by closing open containers (dropping incomplete trailing tokens if needed)
+        // 2. Repair truncated mid-stream JSON by backtracking to completed container boundaries ('}' / ']')
         for (startIdx in startIndices) {
             val repaired = repairTruncatedJson(candidateSource.substring(startIdx))
             if (repaired != null) {
@@ -2403,16 +2403,17 @@ class LlmScriptGenerator(
         return null
     }
 
+    private fun isValidStrictJson(candidate: String): Boolean {
+        if (candidate.isBlank()) return false
+        return runCatching { Json.parseToJsonElement(candidate) }.isSuccess
+    }
+
     private fun repairTruncatedJson(truncated: String): String? {
         val clean = truncated.trim()
         if (clean.isEmpty() || (clean[0] != '{' && clean[0] != '[')) return null
 
-        // First try closing directly at the current end
-        closeOpenJsonPrefix(clean)?.let { candidate ->
-            if (JsonPathExtractor.parseOrNull(candidate) != null) return candidate
-        }
-
-        // Collect structural boundary cut points outside strings and backtrack right-to-left
+        // Collect completed container boundaries ('}' / ']') outside strings so we salvage only
+        // complete objects/arrays and never fabricate half-truncated string values or empty stubs.
         val cutPoints = mutableListOf<Int>()
         var inString = false
         var escaped = false
@@ -2425,13 +2426,12 @@ class LlmScriptGenerator(
                     escaped = true
                 } else if (ch == '"') {
                     inString = false
-                    cutPoints.add(i + 1)
                 }
                 continue
             }
             when (ch) {
                 '"' -> inString = true
-                ',', '}', ']' -> cutPoints.add(if (ch == ',') i else i + 1)
+                '}', ']' -> cutPoints.add(i + 1)
             }
         }
 
@@ -2440,10 +2440,10 @@ class LlmScriptGenerator(
         for (idx in cutPoints.size - 1 downTo 0) {
             if (steps++ >= maxBacktrackSteps) break
             val cutPos = cutPoints[idx]
-            if (cutPos <= 1 || cutPos >= clean.length) continue
+            if (cutPos <= 1 || cutPos > clean.length) continue
             val prefix = clean.substring(0, cutPos)
             val candidate = closeOpenJsonPrefix(prefix) ?: continue
-            if (JsonPathExtractor.parseOrNull(candidate) != null) {
+            if (isValidStrictJson(candidate)) {
                 return candidate
             }
         }

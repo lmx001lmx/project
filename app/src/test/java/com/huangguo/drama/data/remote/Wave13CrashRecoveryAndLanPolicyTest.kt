@@ -159,6 +159,7 @@ class Wave13CrashRecoveryAndLanPolicyTest {
             shotIndex = 1,
             visualPrompt = "霓虹雨夜追逐",
             dialogue = "",
+            providerId = VideoProviderType.SEEDANCE.id,
             status = ShotStatus.DOWNLOADING,
             progressPercent = 92,
             remoteTaskId = "task_existing_001",
@@ -261,6 +262,7 @@ class Wave13CrashRecoveryAndLanPolicyTest {
             shotIndex = 1,
             visualPrompt = "敏感提示词测试",
             dialogue = "",
+            providerId = VideoProviderType.SEEDANCE.id,
             status = ShotStatus.DRAFT
         )
         db.dramaDao().upsertProject(project.toEntity())
@@ -347,6 +349,7 @@ class Wave13CrashRecoveryAndLanPolicyTest {
             shotIndex = 1,
             visualPrompt = "城楼雨战",
             dialogue = "",
+            providerId = VideoProviderType.SEEDANCE.id,
             status = ShotStatus.DRAFT
         )
         db.dramaDao().upsertProject(project.toEntity())

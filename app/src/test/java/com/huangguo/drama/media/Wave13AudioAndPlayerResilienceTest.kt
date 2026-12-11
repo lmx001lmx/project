@@ -189,12 +189,13 @@ class Wave13AudioAndPlayerResilienceTest {
 
         val entries = buildPreviewClipTimelineEntries(clips)
         assertEquals(3, entries.size)
+        // Clip 1 has durationMs = 3_000L and trimStartMs = 200L -> effective 2_800L
         assertEquals(0L, entries[0].startOffsetMs)
-        assertEquals(3_000L, entries[0].endOffsetMs)
-        assertEquals(3_000L, entries[1].startOffsetMs)
-        assertEquals(7_000L, entries[1].endOffsetMs)
-        assertEquals(7_000L, entries[2].startOffsetMs)
-        assertEquals(12_000L, entries[2].endOffsetMs)
+        assertEquals(2_800L, entries[0].endOffsetMs)
+        assertEquals(2_800L, entries[1].startOffsetMs)
+        assertEquals(6_800L, entries[1].endOffsetMs)
+        assertEquals(6_800L, entries[2].startOffsetMs)
+        assertEquals(11_800L, entries[2].endOffsetMs)
 
         // Start of episode -> shot-1
         val atStart = resolveActiveShotFromTimelineEntries(entries, episodePositionMs = 0L)
@@ -203,18 +204,18 @@ class Wave13AudioAndPlayerResilienceTest {
         assertEquals(0L, atStart.shotStartOffsetMs)
         assertEquals(200L, atStart.shotTrimStartMs)
 
-        // Exact boundary 3000ms -> shot-2
-        val atBoundary = resolveActiveShotFromTimelineEntries(entries, episodePositionMs = 3_000L)
+        // Exact boundary 2800ms -> shot-2
+        val atBoundary = resolveActiveShotFromTimelineEntries(entries, episodePositionMs = 2_800L)
         assertEquals("shot-2", atBoundary.shotId)
         assertEquals("第二镜旁白", atBoundary.subtitleText)
-        assertEquals(3_000L, atBoundary.shotStartOffsetMs)
+        assertEquals(2_800L, atBoundary.shotStartOffsetMs)
         assertEquals(500L, atBoundary.shotTrimStartMs)
 
         // Inside shot-3
         val inThird = resolveActiveShotFromTimelineEntries(entries, episodePositionMs = 9_500L)
         assertEquals("shot-3", inThird.shotId)
         assertEquals("尾声", inThird.subtitleText)
-        assertEquals(7_000L, inThird.shotStartOffsetMs)
+        assertEquals(6_800L, inThird.shotStartOffsetMs)
 
         // Beyond total duration -> clamps to last shot
         val pastEnd = resolveActiveShotFromTimelineEntries(entries, episodePositionMs = 99_000L)

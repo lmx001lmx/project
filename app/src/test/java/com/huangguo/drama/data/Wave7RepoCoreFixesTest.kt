@@ -43,6 +43,7 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.BuiltInSfxSynthesizer
+import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.media.FilmColorGrade
@@ -537,7 +538,9 @@ class Wave7RepoCoreFixesTest {
             filmColorGrade = FilmColorGrade.NATURAL,
             aspectRatio = project.aspectRatio,
             watermarkText = "",
-            qualityPreset = ExportQualityPreset.CINEMA_1080P
+            qualityPreset = ExportQualityPreset.CINEMA_1080P,
+            watermarkSignature = EpisodeMediaComposer.buildWatermarkSignature(watermarkText = ""),
+            chapterCardSignature = EpisodeMediaComposer.buildChapterCardSignature(titleText = project.title)
         )
         val cachedMp4 = File(fx.exportsDir, "episode_${ep.id}_cached_prev.mp4").apply {
             writeBytes(ByteArray(256) { 11 })
