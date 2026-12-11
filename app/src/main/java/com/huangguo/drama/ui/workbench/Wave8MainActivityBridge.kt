@@ -1,0 +1,303 @@
+package com.huangguo.drama.ui.workbench
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ProjectModelRoutingConfig
+import com.huangguo.drama.data.ShotAudioImportKind
+import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.data.applySingleShotRewrite
+import com.huangguo.drama.data.batchArchiveAssembledEpisodes
+import com.huangguo.drama.data.batchDeleteShots
+import com.huangguo.drama.data.batchSetShotsLocked
+import com.huangguo.drama.data.batchUpdateShotsDuration
+import com.huangguo.drama.data.batchUpdateShotsProvider
+import com.huangguo.drama.data.exportEpisodeFcpXmlZip
+import com.huangguo.drama.data.importCustomAudioForShot
+import com.huangguo.drama.data.mergeAdjacentStoryboardShots
+import com.huangguo.drama.data.projectModelRoutingStore
+import com.huangguo.drama.data.reframeEpisodeVideo
+import com.huangguo.drama.data.reorderStoryboardShot
+import com.huangguo.drama.data.rollbackLipSyncToOriginal
+import com.huangguo.drama.data.splitStoryboardShot
+import com.huangguo.drama.data.remote.ShotRewriteContext
+import com.huangguo.drama.data.remote.ShotRewriteProposal
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.LlmModelConfig
+import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
+import com.huangguo.drama.work.BackgroundWorkPolicy
+import com.huangguo.drama.work.BatchGenerationScheduler
+import com.huangguo.drama.work.WorkerCheckpointStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 构建 Wave-8 工作室动作桥接包。
+ * 抽离为独立顶层函数，避免 `MainActivity` 字节码膨胀触发 `MethodTooLargeException`。
+ */
+internal fun buildStudioWave8Actions(
+    context: Context,
+    repo: DramaRepository,
+    allShotsProvider: () -> List<StoryboardShot>,
+    onOpenGlobalSearch: () -> Unit,
+    onOpenSingleShotRewrite: (String) -> Unit,
+    onOpenProjectModelRouting: (String) -> Unit,
+    backgroundPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy()
+): StudioWave8Actions = StudioWave8Actions(
+    onSplitShot = { shotId ->
+        withContext(Dispatchers.IO) { repo.splitStoryboardShot(shotId) }
+    },
+    onMergeWithNextShot = { firstShotId, secondShotId ->
+        withContext(Dispatchers.IO) { repo.mergeAdjacentStoryboardShots(firstShotId, secondShotId) }
+    },
+    onMoveShot = { episodeId, shotId, targetIndex ->
+        withContext(Dispatchers.IO) {
+            val episodeShots = allShotsProvider()
+                .filter { it.episodeId == episodeId }
+                .sortedBy { it.shotIndex }
+            val fromIndex = episodeShots.indexOfFirst { it.id == shotId }
+            if (fromIndex < 0) {
+                Result.failure(IllegalArgumentException("未找到分镜：$shotId"))
+            } else {
+                repo.reorderStoryboardShot(episodeId, fromIndex, targetIndex).map { Unit }
+            }
+        }
+    },
+    onBatchLockShots = { shotIds, locked ->
+        withContext(Dispatchers.IO) {
+            runCatching { repo.batchSetShotsLocked(shotIds, locked) }
+        }
+    },
+    onBatchChangeProvider = { episodeId, shotIds, providerId, modelName ->
+        withContext(Dispatchers.IO) {
+            runCatching { repo.batchUpdateShotsProvider(episodeId, shotIds, providerId, modelName) }
+        }
+    },
+    onBatchChangeDuration = { episodeId, shotIds, durationSeconds ->
+        withContext(Dispatchers.IO) {
+            runCatching { repo.batchUpdateShotsDuration(episodeId, shotIds, durationSeconds) }
+        }
+    },
+    onBatchDeleteShots = { episodeId, shotIds ->
+        withContext(Dispatchers.IO) {
+            runCatching { repo.batchDeleteShots(episodeId, shotIds) }
+        }
+    },
+    onRollbackLipSync = { shotId ->
+        withContext(Dispatchers.IO) { repo.rollbackLipSyncToOriginal(shotId) }
+    },
+    onImportShotAudio = { shotId, audioFile ->
+        withContext(Dispatchers.IO) {
+            repo.importCustomAudioForShot(shotId, audioFile, ShotAudioImportKind.VOICEOVER).mapCatching {
+                allShotsProvider().firstOrNull { it.id == shotId }
+                    ?: throw IllegalStateException("导入音频成功但未找到更新后的分镜")
+            }
+        }
+    },
+    onOpenGlobalSearch = onOpenGlobalSearch,
+    onOpenSingleShotRewrite = onOpenSingleShotRewrite,
+    onOpenProjectModelRouting = onOpenProjectModelRouting,
+    onReframeEpisodeVideo = { episodeId, targetWidth, targetHeight, mode, horizontalOffsetFraction ->
+        withContext(Dispatchers.IO) {
+            val aspect = if (targetHeight > targetWidth) "9:16" else "16:9"
+            repo.reframeEpisodeVideo(
+                episodeId = episodeId,
+                targetAspectRatio = aspect,
+                mode = mode,
+                horizontalOffsetFraction = horizontalOffsetFraction
+            )
+        }
+    },
+    onExportFcpXmlZip = { episodeId ->
+        withContext(Dispatchers.IO) { repo.exportEpisodeFcpXmlZip(episodeId) }
+    },
+    onEnqueueBackgroundAssemble = { episodeId, burnSubtitles ->
+        BatchGenerationScheduler.enqueueAssembleEpisode(
+            context = context,
+            episodeId = episodeId,
+            burnSubtitles = burnSubtitles,
+            policy = backgroundPolicy
+        )
+    },
+    onEnqueueBackgroundMergeLongFilm = { projectId, episodeIds ->
+        BatchGenerationScheduler.enqueueMergeLongFilm(
+            context = context,
+            projectId = projectId,
+            episodeIds = episodeIds,
+            policy = backgroundPolicy
+        )
+    },
+    onBatchArchiveEpisodes = { projectId, episodeIds, _ ->
+        withContext(Dispatchers.IO) {
+            val outDir = File(context.filesDir, "exports/batch_archive_${System.currentTimeMillis()}")
+            repo.batchArchiveAssembledEpisodes(projectId, episodeIds, outDir).map { report ->
+                File(report.archiveZipPath.ifBlank { report.outputDirPath })
+            }
+        }
+    }
+)
+
+/**
+ * 读取本地 WorkManager 断点记录并映射为队列 UI 展示模型。
+ */
+internal fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpointUiItem> {
+    val store = WorkerCheckpointStore(context)
+    return runCatching {
+        store.listAll().map { cp ->
+            val total = cp.episodeIds.size.coerceAtLeast(if (cp.episodeId.isNotBlank()) 1 else 0)
+            BatchCheckpointUiItem(
+                workName = cp.workName,
+                mode = cp.mode,
+                title = cp.lastStage.ifBlank { cp.workName },
+                projectId = cp.projectId,
+                episodeId = cp.episodeId,
+                completedCount = cp.completedEpisodeIds.size,
+                totalCount = total,
+                progressPercent = cp.progressPercent,
+                lastStage = cp.lastStage,
+                paused = cp.paused,
+                updatedAtMs = cp.updatedAtMs
+            )
+        }
+    }.getOrElse { emptyList() }
+}
+
+/**
+ * 删除指定后台任务的本地断点记录。
+ */
+internal fun discardWorkerCheckpoint(context: Context, workName: String) {
+    val store = WorkerCheckpointStore(context)
+    runCatching { store.delete(workName) }
+}
+
+/**
+ * 统一承载 Wave-8 工作室三大弹窗：全剧全局搜索、单镜 AI 精修、单项目级模型路由覆写。
+ */
+@Composable
+internal fun Wave8StudioModalHost(
+    context: Context,
+    repo: DramaRepository,
+    scope: CoroutineScope,
+    project: DramaProject,
+    episodes: List<Episode>,
+    allShots: List<StoryboardShot>,
+    characters: List<CharacterAsset>,
+    scenes: List<SceneAsset>,
+    llmConfig: LlmModelConfig,
+    globalDefaultVideoProviderId: String,
+    globalDefaultImageModel: String,
+    showGlobalSearch: Boolean,
+    onDismissGlobalSearch: () -> Unit,
+    onJumpToEpisodeShot: (episodeId: String, shotId: String) -> Unit,
+    rewriteTargetShotId: String?,
+    onDismissSingleShotRewrite: () -> Unit,
+    showModelRouting: Boolean,
+    projectRoutingConfig: ProjectModelRoutingConfig,
+    onProjectRoutingUpdated: (ProjectModelRoutingConfig) -> Unit,
+    onDismissModelRouting: () -> Unit,
+    reviewNotesByShotId: Map<String, List<ShotReviewNote>> = emptyMap(),
+    onMessage: (String) -> Unit = {}
+) {
+    if (showGlobalSearch) {
+        val shotsByEp = allShots.groupBy { it.episodeId }
+        val charNames = characters.associate { it.id to it.name }
+        val sceneNames = scenes.associate { it.id to it.name }
+        val reviewNoteTextByShotId = reviewNotesByShotId
+            .mapValues { (_, notes) ->
+                notes.mapNotNull { note ->
+                    val comment = note.comment.trim()
+                    if (comment.isEmpty()) null else comment
+                }.joinToString("；")
+            }
+            .filterValues { it.isNotEmpty() }
+        ProjectGlobalSearchDialog(
+            episodes = episodes,
+            shotsByEpisodeId = shotsByEp,
+            reviewNotesByShotId = reviewNoteTextByShotId,
+            characterNamesById = charNames,
+            sceneNamesById = sceneNames,
+            onDismiss = onDismissGlobalSearch,
+            onSelectHit = { epId, shotId ->
+                onDismissGlobalSearch()
+                onJumpToEpisodeShot(epId, shotId)
+            }
+        )
+    }
+
+    val targetShot = rewriteTargetShotId?.let { id -> allShots.firstOrNull { it.id == id } }
+    if (targetShot != null) {
+        val ep = episodes.firstOrNull { it.id == targetShot.episodeId }
+        val epShots = allShots.filter { it.episodeId == targetShot.episodeId }.sortedBy { it.shotIndex }
+        val idx = epShots.indexOfFirst { it.id == targetShot.id }
+        val rewriteContext = ShotRewriteContext(
+            projectTitle = project.title,
+            episodeTitle = ep?.title.orEmpty(),
+            previousShot = epShots.getOrNull(idx - 1),
+            currentShot = targetShot,
+            nextShot = epShots.getOrNull(idx + 1),
+            characterNotes = characters.take(6).joinToString("；") { "${it.name}：${it.appearancePrompt.take(40)}" }
+        )
+        SingleShotRewriteDialog(
+            context = rewriteContext,
+            llmConfig = llmConfig,
+            onApplyProposal = { proposal: ShotRewriteProposal ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        repo.applySingleShotRewrite(
+                            shotId = targetShot.id,
+                            visualPrompt = proposal.visualPrompt,
+                            cameraMovement = proposal.cameraMovement,
+                            dialogue = proposal.dialogue
+                        )
+                    }
+                    result
+                        .onSuccess {
+                            onDismissSingleShotRewrite()
+                            onMessage("已应用第 ${targetShot.shotIndex} 镜 AI 改写")
+                        }
+                        .onFailure { error ->
+                            onMessage(error.message?.takeIf { it.isNotBlank() } ?: "应用分镜改写失败")
+                        }
+                }
+            },
+            onDismiss = onDismissSingleShotRewrite
+        )
+    }
+
+    if (showModelRouting) {
+        ProjectModelRoutingDialog(
+            projectTitle = project.title,
+            currentConfig = projectRoutingConfig,
+            globalDefaultVideoProviderId = globalDefaultVideoProviderId,
+            globalDefaultLlmModel = llmConfig.modelName,
+            globalDefaultImageModel = globalDefaultImageModel,
+            onSaveRouting = { updated ->
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        repo.projectModelRoutingStore(context.filesDir)
+                            .saveRouting(updated.copy(projectId = project.id))
+                    }
+                    onProjectRoutingUpdated(saved)
+                    onDismissModelRouting()
+                }
+            },
+            onClearRouting = {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        repo.projectModelRoutingStore(context.filesDir).clearRouting(project.id)
+                    }
+                    onProjectRoutingUpdated(ProjectModelRoutingConfig(projectId = project.id))
+                    onDismissModelRouting()
+                }
+            },
+            onDismiss = onDismissModelRouting
+        )
+    }
+}

@@ -65,7 +65,12 @@ object RenderFingerprintCache {
         qualityPreset: ExportQualityPreset = ExportQualityPreset.CINEMA_1080P,
         introVideoFile: File? = null,
         outroVideoFile: File? = null,
-        pipelineVersion: Int = RENDER_PIPELINE_VERSION
+        pipelineVersion: Int = RENDER_PIPELINE_VERSION,
+        subtitleBurnInConfig: SubtitleBurnInConfig = SubtitleBurnInConfig(),
+        defaultTransitionType: String = "cut",
+        transitionDurationPresetId: String = TransitionDurationPreset.STANDARD.id,
+        watermarkSignature: String = "",
+        chapterCardSignature: String = ""
     ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val hasher = CanonicalHasher(digest)
@@ -89,6 +94,16 @@ object RenderFingerprintCache {
         hasher.field("qualityPreset", qualityPreset.id)
         hasher.fileField("introVideoFile", introVideoFile)
         hasher.fileField("outroVideoFile", outroVideoFile)
+        val safeBurnIn = subtitleBurnInConfig.normalized()
+        hasher.field("burnIn.fontScaleBits", safeBurnIn.fontScale.toRawBits().toString())
+        hasher.field("burnIn.strokeWidthScaleBits", safeBurnIn.strokeWidthScale.toRawBits().toString())
+        hasher.field("burnIn.respectVerticalSafeArea", safeBurnIn.respectVerticalSafeArea.toString())
+        hasher.field("burnIn.showSpeakerBadge", safeBurnIn.showSpeakerBadge.toString())
+        hasher.field("burnIn.verticalOffsetNdcBits", safeBurnIn.verticalOffsetNdc.toRawBits().toString())
+        hasher.field("defaultTransitionType", defaultTransitionType.trim().lowercase())
+        hasher.field("transitionDurationPresetId", transitionDurationPresetId.trim().lowercase())
+        hasher.field("watermarkSignature", watermarkSignature)
+        hasher.field("chapterCardSignature", chapterCardSignature)
 
         hasher.field("segmentCount", segments.size.toString())
         segments.forEachIndexed { index, segment ->
@@ -106,6 +121,9 @@ object RenderFingerprintCache {
             hasher.field("$prefix.audioOffsetMs", segment.audioOffsetMs.toString())
             hasher.field("$prefix.speakerName", segment.speakerName)
             hasher.field("$prefix.speakerColorHex", segment.speakerColorHex.toString())
+            hasher.field("$prefix.sfxOffsetMs", segment.sfxOffsetMs.toString())
+            val safeSfxGain = if (segment.sfxGain.isFinite()) segment.sfxGain else 0.85f
+            hasher.field("$prefix.sfxGainBits", safeSfxGain.toRawBits().toString())
         }
 
         return digest.digest().joinToString(separator = "") { byte ->

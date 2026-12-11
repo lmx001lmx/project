@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -64,7 +65,8 @@ class ImageGenerationService(
         config: ImageModelConfig,
         character: CharacterAsset,
         project: DramaProject,
-        outputFileName: String
+        outputFileName: String,
+        seed: Long? = null
     ): ImageGenerationResult {
         val prompt = buildCharacterPortraitPrompt(character, project)
         val refUrls = listOfNotNull(
@@ -81,7 +83,8 @@ class ImageGenerationService(
             accentColor = character.accentColor,
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
-            aspectRatio = project.aspectRatio
+            aspectRatio = project.aspectRatio,
+            seed = seed
         )
     }
 
@@ -91,7 +94,8 @@ class ImageGenerationService(
         projectStyle: String,
         outputFile: File,
         storyBibleNotes: String = "",
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        seed: Long? = null
     ): Result<File> = try {
         val prompt = buildCharacterTurnaroundPrompt(
             character = character,
@@ -125,13 +129,15 @@ class ImageGenerationService(
                     config = effectiveConfig,
                     prompt = prompt,
                     outputFile = outputFile,
-                    referenceImageUrls = refUrls
+                    referenceImageUrls = refUrls,
+                    seed = seed
                 )
                 ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
                     config = effectiveConfig,
                     prompt = prompt,
                     outputFile = outputFile,
-                    referenceImageUrls = refUrls
+                    referenceImageUrls = refUrls,
+                    seed = seed
                 )
                 ImageProviderType.LOCAL_KEYFRAME -> renderLocalTurnaroundSheet(
                     outputFile = outputFile,
@@ -198,7 +204,8 @@ class ImageGenerationService(
         config: ImageModelConfig,
         scene: SceneAsset,
         project: DramaProject,
-        outputFileName: String
+        outputFileName: String,
+        seed: Long? = null
     ): ImageGenerationResult {
         val prompt = buildSceneConceptArtPrompt(scene, project)
         val refUrls = listOfNotNull(
@@ -215,7 +222,8 @@ class ImageGenerationService(
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
-            aspectRatio = project.aspectRatio
+            aspectRatio = project.aspectRatio,
+            seed = seed
         )
     }
 
@@ -291,7 +299,8 @@ class ImageGenerationService(
         accentColor: Long = 0xFFFFB800,
         secondaryColor: Long = 0xFFEA580C,
         referenceImageUrls: List<String> = emptyList(),
-        aspectRatio: String? = null
+        aspectRatio: String? = null,
+        seed: Long? = null
     ): GeneratedKeyframeResult {
         keyframesDir.mkdirs()
         val safeName = outputName.trim()
@@ -329,13 +338,15 @@ class ImageGenerationService(
                 config = effectiveConfig,
                 prompt = prompt,
                 outputFile = outputFile,
-                referenceImageUrls = validRefUrls
+                referenceImageUrls = validRefUrls,
+                seed = seed
             )
             ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
                 config = effectiveConfig,
                 prompt = prompt,
                 outputFile = outputFile,
-                referenceImageUrls = validRefUrls
+                referenceImageUrls = validRefUrls,
+                seed = seed
             )
             ImageProviderType.LOCAL_KEYFRAME -> {
                 renderLocalKeyframe(
@@ -355,7 +366,8 @@ class ImageGenerationService(
         config: ImageModelConfig,
         prompt: String,
         outputFile: File,
-        referenceImageUrls: List<String> = emptyList()
+        referenceImageUrls: List<String> = emptyList(),
+        seed: Long? = null
     ): GeneratedKeyframeResult {
         val normalizedBase = support.normalizeBaseUrl(
             config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl }
@@ -373,6 +385,9 @@ class ImageGenerationService(
             put("prompt", prompt)
             put("size", size)
             put("n", 1)
+            if (seed != null) {
+                put("seed", seed)
+            }
             if (includeRefs && referenceImageUrls.isNotEmpty()) {
                 put("image", referenceImageUrls.first())
                 put("image_urls", buildJsonArray { referenceImageUrls.forEach { add(it) } })
@@ -455,7 +470,8 @@ class ImageGenerationService(
         config: ImageModelConfig,
         prompt: String,
         outputFile: File,
-        referenceImageUrls: List<String> = emptyList()
+        referenceImageUrls: List<String> = emptyList(),
+        seed: Long? = null
     ): GeneratedKeyframeResult {
         val root = support.stripPathSuffix(
             config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl },
@@ -477,6 +493,9 @@ class ImageGenerationService(
             put("parameters", buildJsonObject {
                 put("size", normalizedSize)
                 put("n", 1)
+                if (seed != null) {
+                    put("seed", seed)
+                }
             })
         }.toString()
 
@@ -1079,6 +1098,107 @@ class ImageGenerationService(
 class ImageHostUploader(
     private val httpClient: OkHttpClient
 ) {
+
+    suspend fun uploadAudio(config: AudioHostConfig, audioFile: File): String = withContext(Dispatchers.IO) {
+        if (!coroutineContext.isActive) {
+            throw CancellationException("Audio upload cancelled")
+        }
+        if (!audioFile.exists() || !audioFile.isFile) {
+            throw AdapterException(0, "待上传音频文件不存在: ${audioFile.absolutePath}")
+        }
+
+        val overrideUrl = config.publicUrlOverride.trim()
+        if (overrideUrl.isNotBlank()) {
+            if (!isValidPublicHttpUrl(overrideUrl)) {
+                throw AdapterException(0, "音频托管公网访问地址覆盖项无效: ${overrideUrl.take(240)}")
+            }
+            return@withContext overrideUrl
+        }
+
+        val uploadUrl = config.uploadUrl.trim()
+        if (uploadUrl.isBlank()) {
+            throw AdapterException(0, "音频托管上传地址未配置")
+        }
+        if (!isValidPublicHttpUrl(uploadUrl)) {
+            throw AdapterException(0, "音频托管上传地址无效: ${uploadUrl.take(240)}")
+        }
+
+        val resolvedMime = when (audioFile.extension.lowercase()) {
+            "wav" -> "audio/wav"
+            "mp3" -> "audio/mpeg"
+            "m4a", "aac" -> "audio/mp4"
+            "ogg" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            else -> "application/octet-stream"
+        }
+        val mediaType = resolvedMime.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val fieldName = config.formFieldName.trim().ifBlank { "file" }
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                fieldName,
+                audioFile.name,
+                audioFile.asRequestBody(mediaType)
+            )
+            .build()
+
+        val request = try {
+            val builder = Request.Builder()
+                .url(uploadUrl)
+                .post(multipartBody)
+            if (config.apiKey.isNotBlank() && config.authHeaderName.isNotBlank()) {
+                builder.header(
+                    config.authHeaderName.trim(),
+                    "${config.authValuePrefix}${config.apiKey.trim()}"
+                )
+            }
+            builder.build()
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）: ${e.message ?: uploadUrl}")
+        }
+
+        try {
+            executeUploadCall(request) { resp, raw ->
+                if (!resp.isSuccessful) {
+                    throw AdapterException(
+                        resp.code,
+                        "音频托管上传失败 HTTP ${resp.code}: ${raw.take(240)}",
+                        raw
+                    )
+                }
+                if (raw.isBlank()) {
+                    throw AdapterException(resp.code, "音频托管上传返回空响应", raw)
+                }
+                val parsed = JsonPathExtractor.parseOrNull(raw)
+                if (parsed !is JsonObject && parsed !is JsonArray) {
+                    throw AdapterException(
+                        resp.code,
+                        "音频托管上传返回非 JSON 响应: ${raw.take(240)}",
+                        raw
+                    )
+                }
+                val jsonPath = config.responseUrlJsonPath.trim().ifBlank { "data.url" }
+                val publicUrl = JsonPathExtractor.extractString(parsed, jsonPath).trim()
+                if (publicUrl.isBlank()) {
+                    throw AdapterException(
+                        resp.code,
+                        "音频托管响应未能按路径 '$jsonPath' 提取公网 URL",
+                        raw
+                    )
+                }
+                if (!isValidPublicHttpUrl(publicUrl)) {
+                    throw AdapterException(
+                        resp.code,
+                        "音频托管响应返回的公网 URL 非法: ${publicUrl.take(240)}",
+                        raw
+                    )
+                }
+                publicUrl
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        }
+    }
 
     suspend fun uploadImage(config: ImageHostConfig, imageFile: File): String {
         val resolvedMime = when (imageFile.extension.lowercase()) {

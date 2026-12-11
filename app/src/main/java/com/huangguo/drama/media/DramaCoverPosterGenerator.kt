@@ -18,9 +18,69 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
+enum class CoverAspectPreset(
+    val ratio: String,
+    val width: Int,
+    val height: Int,
+    val cornerLabel: String
+) {
+    LANDSCAPE_16_9("16:9", 1920, 1080, "AI影视 · 16:9"),
+    PORTRAIT_9_16("9:16", 1080, 1920, "AI短剧 · 9:16"),
+    PORTRAIT_3_4("3:4", 1080, 1440, "AI封面 · 3:4");
+
+    val isLandscape: Boolean get() = width > height
+
+    companion object {
+        fun fromRatio(raw: String?): CoverAspectPreset {
+            val cleaned = raw?.trim().orEmpty()
+            return entries.firstOrNull {
+                it.ratio.equals(cleaned, ignoreCase = true) ||
+                    it.name.equals(cleaned, ignoreCase = true)
+            } ?: if (VideoAspectRatio.fromRatio(cleaned).isLandscape) {
+                LANDSCAPE_16_9
+            } else {
+                PORTRAIT_9_16
+            }
+        }
+    }
+}
+
 object DramaCoverPosterGenerator {
 
     const val UNSET_DIMENSION = Int.MIN_VALUE
+
+    fun generateMultiAspectCoverSet(
+        project: DramaProject,
+        episode: Episode,
+        outputDir: File,
+        backdropImageFile: File? = null,
+        presets: List<CoverAspectPreset> = CoverAspectPreset.entries,
+        customTitle: String = "",
+        customSubtitle: String = "",
+        badgeText: String = "",
+        fileNamePrefix: String = "cover"
+    ): Map<CoverAspectPreset, File> {
+        outputDir.mkdirs()
+        val safePrefix = fileNamePrefix.trim().ifBlank { "cover" }
+        val result = LinkedHashMap<CoverAspectPreset, File>(presets.size)
+        for (preset in presets) {
+            val ratioSlug = preset.ratio.replace(":", "x")
+            val outFile = File(outputDir, "${safePrefix}_${ratioSlug}.png")
+            result[preset] = generateCoverPoster(
+                project = project,
+                episode = episode,
+                outputFile = outFile,
+                backdropImageFile = backdropImageFile,
+                width = preset.width,
+                height = preset.height,
+                aspectRatio = preset.ratio,
+                customTitle = customTitle,
+                customSubtitle = customSubtitle,
+                badgeText = badgeText
+            )
+        }
+        return result
+    }
 
     fun generateCoverPoster(
         project: DramaProject,
@@ -34,15 +94,17 @@ object DramaCoverPosterGenerator {
         customSubtitle: String = "",
         badgeText: String = ""
     ): File {
-        val resolvedAspect = VideoAspectRatio.fromRatio(aspectRatio)
-        val defaultWidth = if (resolvedAspect.isLandscape) 1920 else 1080
-        val defaultHeight = if (resolvedAspect.isLandscape) 1080 else 1920
-        val resolvedWidth = if (width == UNSET_DIMENSION) defaultWidth else width
-        val resolvedHeight = if (height == UNSET_DIMENSION) defaultHeight else height
+        val resolvedPreset = CoverAspectPreset.fromRatio(aspectRatio)
+        val resolvedWidth = if (width == UNSET_DIMENSION) resolvedPreset.width else width
+        val resolvedHeight = if (height == UNSET_DIMENSION) resolvedPreset.height else height
 
         require(resolvedWidth > 0 && resolvedHeight > 0) { "海报尺寸必须为正整数: ${resolvedWidth}x${resolvedHeight}" }
 
-        val isLandscape = resolvedAspect.isLandscape || resolvedWidth > resolvedHeight
+        val isLandscape = resolvedWidth > resolvedHeight
+        val isPortrait34 = !isLandscape && (
+            resolvedPreset == CoverAspectPreset.PORTRAIT_3_4 ||
+                (resolvedHeight.toFloat() / resolvedWidth.toFloat()) <= 1.45f
+        )
         outputFile.parentFile?.mkdirs()
 
         var posterBitmap: Bitmap? = null
@@ -68,9 +130,9 @@ object DramaCoverPosterGenerator {
                 )
             }
 
-            drawSubtleFrameAccents(canvas, resolvedWidth, resolvedHeight, isLandscape)
-            drawTopBadges(canvas, project, episode, resolvedWidth, resolvedHeight, resolvedAspect, isLandscape, badgeText)
-            drawBottomTypographyAndHook(canvas, project, episode, resolvedWidth, resolvedHeight, isLandscape, customTitle, customSubtitle)
+            drawSubtleFrameAccents(canvas, resolvedWidth, resolvedHeight, isLandscape, isPortrait34)
+            drawTopBadges(canvas, project, episode, resolvedWidth, resolvedHeight, resolvedPreset, isLandscape, isPortrait34, badgeText)
+            drawBottomTypographyAndHook(canvas, project, episode, resolvedWidth, resolvedHeight, isLandscape, isPortrait34, customTitle, customSubtitle)
 
             writePngAtomically(bitmap, outputFile)
             return outputFile
@@ -82,6 +144,17 @@ object DramaCoverPosterGenerator {
                 if (!bmp.isRecycled) bmp.recycle()
             }
         }
+    }
+
+    private fun resolvePosterScale(
+        width: Int,
+        height: Int,
+        isLandscape: Boolean,
+        isPortrait34: Boolean
+    ): Float = when {
+        isLandscape -> minOf(width / 1920f, height / 1080f)
+        isPortrait34 -> minOf(width / 1080f, height / 1440f)
+        else -> minOf(width / 1080f, height / 1920f)
     }
 
     private fun decodeBackdropSafely(
@@ -315,13 +388,10 @@ object DramaCoverPosterGenerator {
         canvas: Canvas,
         width: Int,
         height: Int,
-        isLandscape: Boolean = false
+        isLandscape: Boolean = false,
+        isPortrait34: Boolean = false
     ) {
-        val scale = if (isLandscape) {
-            minOf(width / 1920f, height / 1080f)
-        } else {
-            minOf(width / 1080f, height / 1920f)
-        }
+        val scale = resolvePosterScale(width, height, isLandscape, isPortrait34)
         val inset = 28f * scale
         val cornerRadius = 24f * scale
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -353,18 +423,15 @@ object DramaCoverPosterGenerator {
         episode: Episode,
         width: Int,
         height: Int,
-        aspect: VideoAspectRatio = VideoAspectRatio.PORTRAIT_9_16,
+        preset: CoverAspectPreset = CoverAspectPreset.PORTRAIT_9_16,
         isLandscape: Boolean = false,
+        isPortrait34: Boolean = false,
         customBadgeText: String = ""
     ) {
-        val scale = if (isLandscape) {
-            minOf(width / 1920f, height / 1080f)
-        } else {
-            minOf(width / 1080f, height / 1920f)
-        }
+        val scale = resolvePosterScale(width, height, isLandscape, isPortrait34)
         val marginX = (if (isLandscape) 72f else 56f) * scale
-        val topY = (if (isLandscape) 56f else 76f) * scale
-        val badgeHeight = (if (isLandscape) 62f else 70f) * scale
+        val topY = (if (isLandscape) 56f else if (isPortrait34) 60f else 76f) * scale
+        val badgeHeight = (if (isLandscape) 62f else if (isPortrait34) 66f else 70f) * scale
         val radius = badgeHeight * 0.5f
         val padH = (if (isLandscape) 28f else 30f) * scale
 
@@ -413,8 +480,8 @@ object DramaCoverPosterGenerator {
         val leftBaseline = leftRect.centerY() - (leftFm.ascent + leftFm.descent) * 0.5f
         canvas.drawText(safeLeftLabel, leftRect.left + padH, leftBaseline, leftTextPaint)
 
-        // Top-right badge: landscape cinema uses "AI 影视 · 16:9" (or corresponding ratio), portrait keeps "AI短剧 · 9:16"
-        val rightLabel = if (aspect.isLandscape) "AI 影视 · ${aspect.ratio}" else "AI短剧 · 9:16"
+        // Top-right badge uses the resolved CoverAspectPreset corner label
+        val rightLabel = preset.cornerLabel
         val rightTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 232, 163)
             textSize = 30f * scale
@@ -452,14 +519,11 @@ object DramaCoverPosterGenerator {
         width: Int,
         height: Int,
         isLandscape: Boolean = false,
+        isPortrait34: Boolean = false,
         customTitle: String = "",
         customSubtitle: String = ""
     ) {
-        val scale = if (isLandscape) {
-            minOf(width / 1920f, height / 1080f)
-        } else {
-            minOf(width / 1080f, height / 1920f)
-        }
+        val scale = resolvePosterScale(width, height, isLandscape, isPortrait34)
         val marginX = (if (isLandscape) 84f else 64f) * scale
         val maxContentWidth = if (isLandscape) {
             (width * 0.68f).coerceAtMost(width - marginX * 2f).coerceAtLeast(100f)
@@ -485,7 +549,7 @@ object DramaCoverPosterGenerator {
         )
         val hookLineHeight = (hookTextPaint.fontMetrics.descent - hookTextPaint.fontMetrics.ascent) * 1.24f
         val hookBoxHeight = hookInnerPadY * 2f + hookLines.size * hookLineHeight
-        val hookBottom = height - (if (isLandscape) 64f else 96f) * scale
+        val hookBottom = height - (if (isLandscape) 64f else if (isPortrait34) 72f else 96f) * scale
         val hookTop = hookBottom - hookBoxHeight
         val hookRight = if (isLandscape) marginX + maxContentWidth else width - marginX
         val hookRect = RectF(marginX, hookTop, hookRight, hookBottom)

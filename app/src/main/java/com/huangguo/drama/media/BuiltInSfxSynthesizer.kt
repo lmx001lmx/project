@@ -117,7 +117,8 @@ object BuiltInSfxSynthesizer {
         baseWav: File,
         sfxWav: File,
         outputFile: File,
-        sfxGain: Float = 0.85f
+        sfxGain: Float = 0.85f,
+        sfxOffsetMs: Long = 0L
     ): File {
         validateOutputFile(outputFile)
 
@@ -152,26 +153,39 @@ object BuiltInSfxSynthesizer {
                 .slice()
                 .order(ByteOrder.LITTLE_ENDIAN)
 
-            val rateRatio = sfxHeader.sampleRate.toDouble() / baseHeader.sampleRate.toDouble()
-            val mappedSfxFrames = (sfxFrameCount.toDouble() / rateRatio)
-                .toLong()
-                .coerceIn(1L, baseFrameCount.toLong())
-            val mixFrames = mappedSfxFrames.toInt()
+            val safeOffsetMs = sfxOffsetMs.coerceAtLeast(0L)
+            val rawStartFrame = if (safeOffsetMs > Long.MAX_VALUE / baseHeader.sampleRate.toLong()) {
+                baseFrameCount.toLong()
+            } else {
+                (safeOffsetMs * baseHeader.sampleRate.toLong()) / 1000L
+            }
+            val startFrame = rawStartFrame.coerceIn(0L, (baseFrameCount.toLong() - 1L).coerceAtLeast(0L))
+            val remainingBaseFrames = (baseFrameCount.toLong() - startFrame).coerceAtLeast(0L)
 
-            for (frame in 0 until mixFrames) {
-                val sfxFrameIdx = (frame * rateRatio).toLong()
-                    .coerceIn(0L, (sfxFrameCount - 1).toLong())
-                    .toInt()
-                val sfxByteOffset = sfxFrameIdx * sfxHeader.channels * 2
-                val sfxSample = sfxPcm.getShort(sfxByteOffset).toInt()
-                val scaledSfx = (sfxSample * gain).roundToInt()
+            if (remainingBaseFrames > 0L) {
+                val rateRatio = sfxHeader.sampleRate.toDouble() / baseHeader.sampleRate.toDouble()
+                val mappedSfxFrames = (sfxFrameCount.toDouble() / rateRatio)
+                    .toLong()
+                    .coerceIn(1L, remainingBaseFrames)
+                val mixFrames = mappedSfxFrames.toInt()
+                val startFrameInt = startFrame.toInt()
 
-                for (ch in 0 until baseHeader.channels) {
-                    val baseByteOffset = (frame * baseHeader.channels + ch) * 2
-                    val baseSample = basePcm.getShort(baseByteOffset).toInt()
-                    val clamped = (baseSample + scaledSfx)
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                    basePcm.putShort(baseByteOffset, clamped.toShort())
+                for (frame in 0 until mixFrames) {
+                    val sfxFrameIdx = (frame * rateRatio).toLong()
+                        .coerceIn(0L, (sfxFrameCount - 1).toLong())
+                        .toInt()
+                    val sfxByteOffset = sfxFrameIdx * sfxHeader.channels * 2
+                    val sfxSample = sfxPcm.getShort(sfxByteOffset).toInt()
+                    val scaledSfx = (sfxSample * gain).roundToInt()
+
+                    val targetFrame = startFrameInt + frame
+                    for (ch in 0 until baseHeader.channels) {
+                        val baseByteOffset = (targetFrame * baseHeader.channels + ch) * 2
+                        val baseSample = basePcm.getShort(baseByteOffset).toInt()
+                        val clamped = (baseSample + scaledSfx)
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        basePcm.putShort(baseByteOffset, clamped.toShort())
+                    }
                 }
             }
         }

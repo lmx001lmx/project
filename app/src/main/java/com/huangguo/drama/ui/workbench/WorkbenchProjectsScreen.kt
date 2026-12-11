@@ -33,13 +33,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import com.huangguo.drama.ui.components.HuangguoIcons
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -64,6 +68,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.ProjectLifecycleRecord
+import com.huangguo.drama.data.ProjectLifecycleStore
 import com.huangguo.drama.data.local.ProjectShotProgressRow
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -118,10 +124,186 @@ private val QUICK_TROPES = listOf(
     )
 )
 
-private enum class BookshelfSortMode(val label: String) {
+enum class BookshelfSortMode(val label: String) {
     RECENT("最近更新"),
     TITLE("书名"),
     PROGRESS("完片进度")
+}
+
+enum class ProjectLifecycleFilterTab(val label: String) {
+    ACTIVE("全部活跃"),
+    PINNED("已置顶"),
+    ARCHIVED("已归档"),
+    TRASH("回收站")
+}
+
+data class ProjectLifecycleCounts(
+    val activeCount: Int = 0,
+    val pinnedCount: Int = 0,
+    val archivedCount: Int = 0,
+    val trashCount: Int = 0
+) {
+    fun countFor(tab: ProjectLifecycleFilterTab): Int = when (tab) {
+        ProjectLifecycleFilterTab.ACTIVE -> activeCount
+        ProjectLifecycleFilterTab.PINNED -> pinnedCount
+        ProjectLifecycleFilterTab.ARCHIVED -> archivedCount
+        ProjectLifecycleFilterTab.TRASH -> trashCount
+    }
+}
+
+fun computeProjectLifecycleCounts(
+    projects: List<DramaProject>,
+    lifecycleRecords: Map<String, ProjectLifecycleRecord>
+): ProjectLifecycleCounts {
+    var active = 0
+    var pinned = 0
+    var archived = 0
+    var trash = 0
+    for (proj in projects) {
+        val rec = lifecycleRecords[proj.id]
+        when {
+            rec?.isTrashed == true -> trash++
+            rec?.isArchived == true -> archived++
+            else -> {
+                active++
+                if (rec?.isPinned == true) pinned++
+            }
+        }
+    }
+    return ProjectLifecycleCounts(
+        activeCount = active,
+        pinnedCount = pinned,
+        archivedCount = archived,
+        trashCount = trash
+    )
+}
+
+fun collectActiveLifecycleTags(
+    projects: List<DramaProject>,
+    lifecycleRecords: Map<String, ProjectLifecycleRecord>
+): List<String> {
+    val validProjectIds = projects.asSequence().map { it.id }.toHashSet()
+    val displayByLower = LinkedHashMap<String, String>()
+    val countByLower = LinkedHashMap<String, Int>()
+    for ((projectId, record) in lifecycleRecords) {
+        if (validProjectIds.isNotEmpty() && projectId !in validProjectIds) continue
+        if (record.isTrashed) continue
+        val seenInProject = HashSet<String>()
+        for (rawTag in record.tags) {
+            val clean = rawTag.trim()
+            if (clean.isEmpty()) continue
+            val lower = clean.lowercase()
+            if (!seenInProject.add(lower)) continue
+            if (lower !in displayByLower) {
+                displayByLower[lower] = clean
+            }
+            countByLower[lower] = (countByLower[lower] ?: 0) + 1
+        }
+    }
+    return displayByLower.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, String>> { countByLower[it.key] ?: 0 }
+                .thenBy { it.key }
+        )
+        .map { it.value }
+}
+
+fun parseProjectTagsInput(
+    raw: String,
+    maxTags: Int = ProjectLifecycleStore.MAX_TAGS_PER_PROJECT
+): List<String> {
+    if (raw.isBlank() || maxTags <= 0) return emptyList()
+    val seen = HashSet<String>()
+    val result = ArrayList<String>()
+    val tokens = raw.split(',', '，', '、', ';', '；', '
+', '
+')
+    for (token in tokens) {
+        val clean = token.trim().removePrefix("#").trim()
+        if (clean.isEmpty()) continue
+        if (seen.add(clean.lowercase())) {
+            result += clean
+            if (result.size >= maxTags) break
+        }
+    }
+    return result
+}
+
+fun filterAndSortProjectsByLifecycle(
+    projects: List<DramaProject>,
+    lifecycleRecords: Map<String, ProjectLifecycleRecord> = emptyMap(),
+    activeTab: ProjectLifecycleFilterTab = ProjectLifecycleFilterTab.ACTIVE,
+    selectedTag: String? = null,
+    searchQuery: String = "",
+    sortMode: BookshelfSortMode = BookshelfSortMode.RECENT,
+    projectProgressMap: Map<String, Pair<Int, Int>> = emptyMap(),
+    projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap()
+): List<DramaProject> {
+    val cleanQuery = searchQuery.trim()
+    val cleanTag = selectedTag?.trim().orEmpty()
+
+    val filtered = projects.filter { proj ->
+        val rec = lifecycleRecords[proj.id]
+        val matchesTab = when (activeTab) {
+            ProjectLifecycleFilterTab.ACTIVE -> rec?.isTrashed != true && rec?.isArchived != true
+            ProjectLifecycleFilterTab.PINNED -> rec?.isTrashed != true && rec?.isArchived != true && rec?.isPinned == true
+            ProjectLifecycleFilterTab.ARCHIVED -> rec?.isTrashed != true && rec?.isArchived == true
+            ProjectLifecycleFilterTab.TRASH -> rec?.isTrashed == true
+        }
+        if (!matchesTab) return@filter false
+
+        if (cleanTag.isNotEmpty()) {
+            val hasTag = rec?.tags.orEmpty().any { it.trim().equals(cleanTag, ignoreCase = true) }
+            if (!hasTag) return@filter false
+        }
+
+        if (cleanQuery.isNotEmpty()) {
+            val matchesText = proj.title.contains(cleanQuery, ignoreCase = true) ||
+                proj.logline.contains(cleanQuery, ignoreCase = true) ||
+                rec?.tags.orEmpty().any { it.contains(cleanQuery, ignoreCase = true) }
+            if (!matchesText) return@filter false
+        }
+
+        true
+    }
+
+    fun progressKey(proj: DramaProject): Float {
+        val shotRow = projectShotProgress[proj.id]
+        val (done, total) = projectProgressMap[proj.id] ?: (0 to 0)
+        val hasProgress = total > 0 || (shotRow?.totalShots ?: 0) > 0
+        return if (hasProgress) {
+            computeProjectProgressRatio(
+                doneChapters = done,
+                totalChapters = total,
+                shotProgress = shotRow
+            )
+        } else {
+            -1f
+        }
+    }
+
+    val secondaryComparator: Comparator<DramaProject> = when (sortMode) {
+        BookshelfSortMode.RECENT -> compareByDescending<DramaProject> { it.updatedAt }
+            .thenByDescending { lifecycleRecords[it.id]?.pinnedAtMs ?: 0L }
+            .thenBy { it.title.lowercase() }
+        BookshelfSortMode.TITLE -> compareBy<DramaProject> { it.title.lowercase() }
+            .thenByDescending { it.updatedAt }
+        BookshelfSortMode.PROGRESS -> compareByDescending<DramaProject> { progressKey(it) }
+            .thenByDescending { it.updatedAt }
+            .thenBy { it.title.lowercase() }
+    }
+
+    val finalComparator: Comparator<DramaProject> = if (activeTab == ProjectLifecycleFilterTab.TRASH) {
+        compareByDescending<DramaProject> { lifecycleRecords[it.id]?.deletedAtMs ?: 0L }
+            .then(secondaryComparator)
+    } else {
+        compareByDescending<DramaProject> { proj ->
+            val rec = lifecycleRecords[proj.id]
+            rec?.isPinned == true && !rec.isTrashed
+        }.then(secondaryComparator)
+    }
+
+    return filtered.sortedWith(finalComparator)
 }
 
 private fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
@@ -171,7 +353,14 @@ fun WorkbenchProjectsScreen(
     projectShotProgress: Map<String, ProjectShotProgressRow> = emptyMap(),
     modifier: Modifier = Modifier,
     availableTemplates: List<Pair<String, String>> = emptyList(),
-    onCreateProjectWithTemplate: ((title: String, templateId: String) -> Unit)? = null
+    onCreateProjectWithTemplate: ((title: String, templateId: String) -> Unit)? = null,
+    lifecycleRecords: Map<String, ProjectLifecycleRecord> = emptyMap(),
+    onTogglePinProject: (projectId: String, pinned: Boolean) -> Unit = { _, _ -> },
+    onToggleArchiveProject: (projectId: String, archived: Boolean) -> Unit = { _, _ -> },
+    onSoftDeleteProject: (projectId: String) -> Unit = {},
+    onRestoreProject: (projectId: String) -> Unit = {},
+    onPurgeTrashedProject: (projectId: String) -> Unit = {},
+    onUpdateProjectTags: (projectId: String, tags: List<String>) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -196,34 +385,48 @@ fun WorkbenchProjectsScreen(
     var editAspectRatio by remember { mutableStateOf(VideoAspectRatio.LANDSCAPE_16_9.ratio) }
     var isSavingMetadata by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
-    val trimmedSearchQuery = searchQuery.trim()
-    val filteredProjects = remember(projects, trimmedSearchQuery, sortMode, projectProgressMap, projectShotProgress) {
-        val base = if (trimmedSearchQuery.isEmpty()) {
-            projects
+    var pendingPurgeProject by remember { mutableStateOf<DramaProject?>(null) }
+    var activeLifecycleTab by remember { mutableStateOf(ProjectLifecycleFilterTab.ACTIVE) }
+    var selectedTag by remember { mutableStateOf<String?>(null) }
+    var editingTagsProject by remember { mutableStateOf<DramaProject?>(null) }
+    var draftTagsList by remember { mutableStateOf<List<String>>(emptyList()) }
+    var draftTagInput by remember { mutableStateOf("") }
+
+    val lifecycleCounts = remember(projects, lifecycleRecords) {
+        computeProjectLifecycleCounts(projects, lifecycleRecords)
+    }
+    val activeTags = remember(projects, lifecycleRecords) {
+        collectActiveLifecycleTags(projects, lifecycleRecords)
+    }
+    val effectiveSelectedTag = remember(selectedTag, activeTags, activeLifecycleTab) {
+        if (activeLifecycleTab == ProjectLifecycleFilterTab.TRASH) {
+            null
         } else {
-            projects.filter { proj ->
-                proj.title.contains(trimmedSearchQuery, ignoreCase = true) ||
-                    proj.logline.contains(trimmedSearchQuery, ignoreCase = true)
-            }
+            selectedTag?.takeIf { sel -> activeTags.any { it.equals(sel, ignoreCase = true) } }
         }
-        when (sortMode) {
-            BookshelfSortMode.RECENT -> base.sortedByDescending { it.updatedAt }
-            BookshelfSortMode.TITLE -> base.sortedBy { it.title.lowercase() }
-            BookshelfSortMode.PROGRESS -> base.sortedByDescending { proj ->
-                val shotRow = projectShotProgress[proj.id]
-                val (done, total) = projectProgressMap[proj.id] ?: (0 to 0)
-                val hasProgress = total > 0 || (shotRow?.totalShots ?: 0) > 0
-                if (hasProgress) {
-                    computeProjectProgressRatio(
-                        doneChapters = done,
-                        totalChapters = total,
-                        shotProgress = shotRow
-                    )
-                } else {
-                    -1f
-                }
-            }
-        }
+    }
+    val trimmedSearchQuery = searchQuery.trim()
+    val currentTabTotal = lifecycleCounts.countFor(activeLifecycleTab)
+    val filteredProjects = remember(
+        projects,
+        lifecycleRecords,
+        activeLifecycleTab,
+        effectiveSelectedTag,
+        trimmedSearchQuery,
+        sortMode,
+        projectProgressMap,
+        projectShotProgress
+    ) {
+        filterAndSortProjectsByLifecycle(
+            projects = projects,
+            lifecycleRecords = lifecycleRecords,
+            activeTab = activeLifecycleTab,
+            selectedTag = effectiveSelectedTag,
+            searchQuery = trimmedSearchQuery,
+            sortMode = sortMode,
+            projectProgressMap = projectProgressMap,
+            projectShotProgress = projectShotProgress
+        )
     }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
@@ -866,21 +1069,133 @@ fun WorkbenchProjectsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val hasInlineFilter = trimmedSearchQuery.isNotEmpty() || effectiveSelectedTag != null
                     Text(
-                        text = if (trimmedSearchQuery.isEmpty()) {
-                            "我的影视项目 (${projects.size})"
+                        text = if (!hasInlineFilter) {
+                            "我的影视项目 ($currentTabTotal)"
                         } else {
-                            "我的影视项目 (${filteredProjects.size}/${projects.size})"
+                            "我的影视项目 (${filteredProjects.size}/$currentTabTotal)"
                         },
                         color = HuangguoColors.TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "点击项目进入分镜导演台",
+                        text = if (activeLifecycleTab == ProjectLifecycleFilterTab.TRASH) {
+                            "回收站项目可恢复或彻底删除"
+                        } else {
+                            "点击项目进入分镜导演台"
+                        },
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.sp
                     )
+                }
+
+                // Lifecycle view filter tabs
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(ProjectLifecycleFilterTab.entries, key = { it.name }) { tab ->
+                        val selected = activeLifecycleTab == tab
+                        val tabCount = lifecycleCounts.countFor(tab)
+                        val isTrashTab = tab == ProjectLifecycleFilterTab.TRASH
+                        val selectedBg = if (isTrashTab) HuangguoColors.CrimsonHot else HuangguoColors.MangoGold
+                        val unselectedBorder = if (isTrashTab && tabCount > 0) {
+                            HuangguoColors.CrimsonHot.copy(alpha = 0.45f)
+                        } else {
+                            HuangguoColors.BorderSubtle
+                        }
+                        val unselectedText = if (isTrashTab && tabCount > 0) {
+                            HuangguoColors.CrimsonHot
+                        } else {
+                            HuangguoColors.TextSecondary
+                        }
+                        Text(
+                            text = "${tab.label} ($tabCount)",
+                            color = if (selected) Color.White else unselectedText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) selectedBg else HuangguoColors.SurfaceCard)
+                                .border(
+                                    1.dp,
+                                    if (selected) selectedBg else unselectedBorder,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    activeLifecycleTab = tab
+                                    if (tab == ProjectLifecycleFilterTab.TRASH) {
+                                        editingProjectId = null
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                // Tag filter chip row derived from all active tags across lifecycleRecords
+                if (activeTags.isNotEmpty() && activeLifecycleTab != ProjectLifecycleFilterTab.TRASH) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "标签",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item(key = "all_tags_chip") {
+                                val allSelected = effectiveSelectedTag == null
+                                Text(
+                                    text = "全部",
+                                    color = if (allSelected) Color.White else HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (allSelected) HuangguoColors.SkyProcessing else HuangguoColors.SurfaceCard)
+                                        .border(
+                                            1.dp,
+                                            if (allSelected) HuangguoColors.SkyProcessing else HuangguoColors.BorderSubtle,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { selectedTag = null }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(activeTags, key = { it.lowercase() }) { tag ->
+                                val isSelected = effectiveSelectedTag?.equals(tag, ignoreCase = true) == true
+                                Text(
+                                    text = "#$tag",
+                                    color = if (isSelected) Color.White else HuangguoColors.SkyProcessing,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSelected) HuangguoColors.SkyProcessing else HuangguoColors.InfoSoftBg)
+                                        .border(
+                                            1.dp,
+                                            HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 1f else 0.35f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            selectedTag = if (isSelected) null else tag
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 OutlinedTextField(
@@ -981,7 +1296,23 @@ fun WorkbenchProjectsScreen(
                 }
             }
         } else if (filteredProjects.isEmpty()) {
-            item(key = "empty_search_projects") {
+            item(key = "empty_filtered_projects") {
+                val hasActiveFilters = trimmedSearchQuery.isNotEmpty() || effectiveSelectedTag != null
+                val emptyTitle = when {
+                    trimmedSearchQuery.isNotEmpty() -> "未找到匹配「$trimmedSearchQuery」的书架项目"
+                    effectiveSelectedTag != null -> "「${activeLifecycleTab.label}」下暂无标签 #$effectiveSelectedTag 的项目"
+                    activeLifecycleTab == ProjectLifecycleFilterTab.PINNED -> "暂无已置顶项目"
+                    activeLifecycleTab == ProjectLifecycleFilterTab.ARCHIVED -> "暂无已归档项目"
+                    activeLifecycleTab == ProjectLifecycleFilterTab.TRASH -> "回收站为空"
+                    else -> "当前暂无活跃项目"
+                }
+                val emptyHint = when {
+                    hasActiveFilters -> null
+                    activeLifecycleTab == ProjectLifecycleFilterTab.PINNED -> "可在项目卡片右上角菜单中将常用项目置顶"
+                    activeLifecycleTab == ProjectLifecycleFilterTab.ARCHIVED -> "完结或暂存的项目可在菜单中归档收纳"
+                    activeLifecycleTab == ProjectLifecycleFilterTab.TRASH -> "移入回收站的项目会暂存于此，支持一键恢复或彻底删除"
+                    else -> "可切换到「已归档」或「回收站」查看历史项目"
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -994,23 +1325,35 @@ fun WorkbenchProjectsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "未找到匹配「$trimmedSearchQuery」的书架项目",
+                        text = emptyTitle,
                         color = HuangguoColors.TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Text(
-                        text = "清空关键词",
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(HuangguoColors.AccentSoftBg)
-                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                            .clickable { searchQuery = "" }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    if (!emptyHint.isNullOrBlank()) {
+                        Text(
+                            text = emptyHint,
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (hasActiveFilters) {
+                        Text(
+                            text = "清空筛选条件",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(HuangguoColors.AccentSoftBg)
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    searchQuery = ""
+                                    selectedTag = null
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1031,7 +1374,19 @@ fun WorkbenchProjectsScreen(
                 totalChapters = totalChapters,
                 shotProgress = shotProgressRow
             )
-            val isEditingThis = editingProjectId == proj.id
+            val lifecycleRecord = lifecycleRecords[proj.id]
+            val isTrashed = lifecycleRecord?.isTrashed == true
+            val isArchived = lifecycleRecord?.isArchived == true && !isTrashed
+            val isPinned = lifecycleRecord?.isPinned == true && !isTrashed
+            val projectTags = lifecycleRecord?.tags.orEmpty()
+            val isEditingThis = editingProjectId == proj.id && !isTrashed
+            var showOverflowMenu by remember(proj.id) { mutableStateOf(false) }
+            val cardBorderColor = when {
+                isEditingThis -> HuangguoColors.MangoGold.copy(alpha = 0.55f)
+                isTrashed -> HuangguoColors.CrimsonHot.copy(alpha = 0.35f)
+                isPinned -> HuangguoColors.MangoGold.copy(alpha = 0.42f)
+                else -> HuangguoColors.BorderSubtle
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1040,10 +1395,16 @@ fun WorkbenchProjectsScreen(
                     .background(HuangguoColors.SurfaceCard)
                     .border(
                         1.dp,
-                        if (isEditingThis) HuangguoColors.MangoGold.copy(alpha = 0.55f) else HuangguoColors.BorderSubtle,
+                        cardBorderColor,
                         RoundedCornerShape(16.dp)
                     )
-                    .clickable { onOpenProject(proj.id) }
+                    .clickable {
+                        if (isTrashed) {
+                            statusBanner = "项目「${proj.title}」在回收站中，请先点击「恢复项目」后再进入导演台"
+                        } else {
+                            onOpenProject(proj.id)
+                        }
+                    }
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1074,10 +1435,58 @@ fun WorkbenchProjectsScreen(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (isPinned) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(HuangguoColors.AccentSoftBg)
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = "已置顶",
+                                    tint = HuangguoColors.MangoGold,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = "置顶",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (isArchived) {
+                            Text(
+                                text = "已归档",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(HuangguoColors.SurfaceElevated)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (isTrashed) {
+                            Text(
+                                text = "回收站",
+                                color = HuangguoColors.CrimsonHot,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(HuangguoColors.CrimsonHot.copy(alpha = 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         Text(
                             text = proj.genre.label,
                             color = HuangguoColors.MangoGold,
@@ -1195,8 +1604,87 @@ fun WorkbenchProjectsScreen(
                         },
                         trackColor = HuangguoColors.SurfaceElevated
                     )
+                    if (projectTags.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            projectTags.forEach { tag ->
+                                Text(
+                                    text = "#$tag",
+                                    color = HuangguoColors.SkyProcessing,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(HuangguoColors.InfoSoftBg)
+                                        .border(
+                                            1.dp,
+                                            HuangguoColors.SkyProcessing.copy(alpha = 0.25f),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable(enabled = !isTrashed) {
+                                            selectedTag = if (effectiveSelectedTag?.equals(tag, ignoreCase = true) == true) {
+                                                null
+                                            } else {
+                                                tag
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
+                if (isTrashed) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(HuangguoColors.SuccessSoftBg)
+                                .border(1.dp, HuangguoColors.EmeraldDone.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onRestoreProject(proj.id)
+                                    statusBanner = "已从回收站恢复项目：${proj.title}"
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = HuangguoColors.EmeraldDone,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "恢复项目",
+                                color = HuangguoColors.EmeraldDone,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "彻底删除",
+                            color = HuangguoColors.CrimsonHot,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(HuangguoColors.CrimsonHot.copy(alpha = 0.12f))
+                                .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .clickable { pendingPurgeProject = proj }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                } else {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1262,13 +1750,107 @@ fun WorkbenchProjectsScreen(
                             }
                             .padding(horizontal = 9.dp, vertical = 5.dp)
                     )
-                    IconButton(onClick = { pendingDeleteProject = proj }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "删除项目",
-                            tint = HuangguoColors.TextMuted
-                        )
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "项目更多操作",
+                                tint = HuangguoColors.TextSecondary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = HuangguoColors.SurfaceCard
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isPinned) "取消置顶" else "置顶项目",
+                                        color = HuangguoColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onTogglePinProject(proj.id, !isPinned)
+                                    statusBanner = if (isPinned) {
+                                        "已取消置顶「${proj.title}」"
+                                    } else {
+                                        "已置顶项目「${proj.title}」"
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isArchived) "恢复活跃" else "归档项目",
+                                        color = HuangguoColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleArchiveProject(proj.id, !isArchived)
+                                    statusBanner = if (isArchived) {
+                                        "已将「${proj.title}」恢复至活跃书架"
+                                    } else {
+                                        "已将「${proj.title}」归档"
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "编辑标签",
+                                        color = HuangguoColors.SkyProcessing,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    editingTagsProject = proj
+                                    draftTagsList = projectTags
+                                    draftTagInput = ""
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "移入回收站",
+                                        color = HuangguoColors.CrimsonHot,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (editingProjectId == proj.id) {
+                                        editingProjectId = null
+                                    }
+                                    onSoftDeleteProject(proj.id)
+                                    statusBanner = "已将「${proj.title}」移入回收站"
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "直接永久删除",
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 12.sp
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    pendingDeleteProject = proj
+                                }
+                            )
+                        }
                     }
+                }
                 }
             }
 
@@ -1651,6 +2233,240 @@ fun WorkbenchProjectsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteProject = null }) {
+                    Text(
+                        text = "取消",
+                        color = HuangguoColors.TextSecondary
+                    )
+                }
+            }
+        )
+    }
+
+    pendingPurgeProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingPurgeProject = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            titleContentColor = HuangguoColors.TextPrimary,
+            textContentColor = HuangguoColors.TextSecondary,
+            title = {
+                Text(
+                    text = "确认彻底删除「${target.title}」？",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "将永久清除该项目、本地音视频素材及回收站记录，此操作不可恢复。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val purgeId = target.id
+                        val purgeTitle = target.title
+                        pendingPurgeProject = null
+                        if (editingProjectId == purgeId) {
+                            editingProjectId = null
+                        }
+                        onPurgeTrashedProject(purgeId)
+                        statusBanner = "已彻底删除项目：$purgeTitle"
+                    }
+                ) {
+                    Text(
+                        text = "彻底删除",
+                        color = HuangguoColors.CrimsonHot,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPurgeProject = null }) {
+                    Text(
+                        text = "取消",
+                        color = HuangguoColors.TextSecondary
+                    )
+                }
+            }
+        )
+    }
+
+    editingTagsProject?.let { target ->
+        val suggestedTags = activeTags.filter { candidate ->
+            draftTagsList.none { it.equals(candidate, ignoreCase = true) }
+        }
+        AlertDialog(
+            onDismissRequest = { editingTagsProject = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            titleContentColor = HuangguoColors.TextPrimary,
+            textContentColor = HuangguoColors.TextSecondary,
+            title = {
+                Text(
+                    text = "编辑项目标签",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "项目：${target.title}（最多 ${ProjectLifecycleStore.MAX_TAGS_PER_PROJECT} 个标签）",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = draftTagInput,
+                            onValueChange = { draftTagInput = it },
+                            label = { Text("输入标签（逗号分隔）") },
+                            placeholder = { Text("如：古装, 爆款, 优先制作", fontSize = 12.sp) },
+                            singleLine = true,
+                            colors = fieldColors(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "添加",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(HuangguoColors.MangoGold)
+                                .clickable {
+                                    val parsed = parseProjectTagsInput(draftTagInput)
+                                    if (parsed.isNotEmpty()) {
+                                        val merged = ArrayList(draftTagsList)
+                                        for (t in parsed) {
+                                            if (merged.size >= ProjectLifecycleStore.MAX_TAGS_PER_PROJECT) break
+                                            if (merged.none { it.equals(t, ignoreCase = true) }) {
+                                                merged += t
+                                            }
+                                        }
+                                        draftTagsList = merged
+                                        draftTagInput = ""
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 9.dp)
+                        )
+                    }
+                    if (draftTagsList.isNotEmpty()) {
+                        Text(
+                            text = "当前标签（点击 × 移除）",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            draftTagsList.forEach { tag ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(HuangguoColors.InfoSoftBg)
+                                        .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            draftTagsList = draftTagsList.filterNot { it.equals(tag, ignoreCase = true) }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "#$tag",
+                                        color = HuangguoColors.SkyProcessing,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "移除标签 $tag",
+                                        tint = HuangguoColors.SkyProcessing,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "暂无标签，可在上方输入或点击下方已有标签快速添加",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (suggestedTags.isNotEmpty()) {
+                        Text(
+                            text = "快捷复用已有标签",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            suggestedTags.take(10).forEach { tag ->
+                                Text(
+                                    text = "+ #$tag",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(HuangguoColors.SurfaceElevated)
+                                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            if (draftTagsList.size < ProjectLifecycleStore.MAX_TAGS_PER_PROJECT &&
+                                                draftTagsList.none { it.equals(tag, ignoreCase = true) }
+                                            ) {
+                                                draftTagsList = draftTagsList + tag
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val extra = parseProjectTagsInput(draftTagInput)
+                        val finalTags = ArrayList(draftTagsList)
+                        for (t in extra) {
+                            if (finalTags.size >= ProjectLifecycleStore.MAX_TAGS_PER_PROJECT) break
+                            if (finalTags.none { it.equals(t, ignoreCase = true) }) {
+                                finalTags += t
+                            }
+                        }
+                        val targetId = target.id
+                        val targetTitle = target.title
+                        editingTagsProject = null
+                        draftTagInput = ""
+                        onUpdateProjectTags(targetId, finalTags)
+                        statusBanner = if (finalTags.isEmpty()) {
+                            "已清空「$targetTitle」的标签"
+                        } else {
+                            "已更新「$targetTitle」标签 (${finalTags.size})"
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "保存标签",
+                        color = HuangguoColors.MangoGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTagsProject = null }) {
                     Text(
                         text = "取消",
                         color = HuangguoColors.TextSecondary

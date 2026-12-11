@@ -7,13 +7,18 @@ import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 data class VideoQualityReport(
     val passed: Boolean,
     val reason: String,
     val durationMs: Long = 0L,
     val avgLuma: Double = 0.0,
-    val motionDelta: Double = 0.0
+    val motionDelta: Double = 0.0,
+    val qaScore: Int = if (passed) 85 else 30,
+    val sharpnessScore: Double = 0.0,
+    val warnings: List<String> = emptyList()
 )
 
 data class EpisodeQaReport(
@@ -32,6 +37,8 @@ object VideoQualityInspector {
     private const val DARK_LUMA_THRESHOLD = 8.0
     private const val OVEREXPOSED_LUMA_THRESHOLD = 248.0
     private const val FROZEN_MOTION_THRESHOLD = 0.8
+    private const val NEAR_STATIC_MOTION_THRESHOLD = 3.0
+    private const val BLURRY_SHARPNESS_THRESHOLD = 4.0
     private const val MIN_VALID_VIDEO_BYTES = 16L
     private val SAMPLE_RATIOS = doubleArrayOf(0.15, 0.50, 0.85)
 
@@ -108,14 +115,19 @@ object VideoQualityInspector {
                 )
             }
 
-            val (avgLuma, motionDelta) = analyzeFrameMetrics(framesLuma)
+            val assessment = assessFrames(framesLuma, SAMPLE_SIZE)
+            val avgLuma = assessment.avgLuma
+            val motionDelta = assessment.motionDelta
             when {
                 avgLuma < DARK_LUMA_THRESHOLD -> VideoQualityReport(
                     passed = false,
                     reason = "检测到纯黑废片（平均亮度 ${String.format(Locale.US, "%.1f", avgLuma)}）",
                     durationMs = durationMs,
                     avgLuma = avgLuma,
-                    motionDelta = motionDelta
+                    motionDelta = motionDelta,
+                    qaScore = assessment.qaScore.coerceAtMost(30),
+                    sharpnessScore = assessment.sharpnessScore,
+                    warnings = assessment.warnings
                 )
 
                 avgLuma > OVEREXPOSED_LUMA_THRESHOLD -> VideoQualityReport(
@@ -123,7 +135,10 @@ object VideoQualityInspector {
                     reason = "检测到纯白过曝废片（平均亮度 ${String.format(Locale.US, "%.1f", avgLuma)}）",
                     durationMs = durationMs,
                     avgLuma = avgLuma,
-                    motionDelta = motionDelta
+                    motionDelta = motionDelta,
+                    qaScore = assessment.qaScore.coerceAtMost(30),
+                    sharpnessScore = assessment.sharpnessScore,
+                    warnings = assessment.warnings
                 )
 
                 framesLuma.size >= 2 && motionDelta < FROZEN_MOTION_THRESHOLD -> VideoQualityReport(
@@ -131,7 +146,10 @@ object VideoQualityInspector {
                     reason = "检测到完全静止死帧（帧间变化 ${String.format(Locale.US, "%.2f", motionDelta)}）",
                     durationMs = durationMs,
                     avgLuma = avgLuma,
-                    motionDelta = motionDelta
+                    motionDelta = motionDelta,
+                    qaScore = assessment.qaScore.coerceAtMost(35),
+                    sharpnessScore = assessment.sharpnessScore,
+                    warnings = assessment.warnings
                 )
 
                 else -> VideoQualityReport(
@@ -139,7 +157,10 @@ object VideoQualityInspector {
                     reason = "视频帧质检通过",
                     durationMs = durationMs,
                     avgLuma = avgLuma,
-                    motionDelta = motionDelta
+                    motionDelta = motionDelta,
+                    qaScore = assessment.qaScore,
+                    sharpnessScore = assessment.sharpnessScore,
+                    warnings = assessment.warnings
                 )
             }
         } catch (e: CancellationException) {
@@ -309,6 +330,137 @@ object VideoQualityInspector {
         val avgInterFrameMad = if (validPairCount > 0) pairMadSum / validPairCount.toDouble() else 0.0
 
         return avgLuma to avgInterFrameMad
+    }
+
+    internal data class FrameQualityAssessment(
+        val avgLuma: Double,
+        val motionDelta: Double,
+        val sharpnessScore: Double,
+        val qaScore: Int,
+        val warnings: List<String>
+    )
+
+    internal fun assessFrames(
+        framesLuma: List<DoubleArray>,
+        frameWidth: Int = SAMPLE_SIZE
+    ): FrameQualityAssessment {
+        if (framesLuma.isEmpty()) {
+            return FrameQualityAssessment(
+                avgLuma = 0.0,
+                motionDelta = 0.0,
+                sharpnessScore = 0.0,
+                qaScore = 0,
+                warnings = emptyList()
+            )
+        }
+
+        val (avgLuma, motionDelta) = analyzeFrameMetrics(framesLuma)
+        val sharpnessScore = computeAverageSharpness(framesLuma, frameWidth)
+        val warnings = mutableListOf<String>()
+
+        // 1) Luma balance component (0..35)
+        val lumaPoints = when {
+            avgLuma in 50.0..205.0 -> 35.0
+            avgLuma < 50.0 -> ((avgLuma - DARK_LUMA_THRESHOLD) / (50.0 - DARK_LUMA_THRESHOLD)).coerceIn(0.0, 1.0) * 35.0
+            else -> ((OVEREXPOSED_LUMA_THRESHOLD - avgLuma) / (OVEREXPOSED_LUMA_THRESHOLD - 205.0)).coerceIn(0.0, 1.0) * 35.0
+        }
+
+        // 2) Motion variance component (0..35)
+        val motionPoints = if (framesLuma.size < 2) {
+            20.0
+        } else {
+            when {
+                motionDelta < FROZEN_MOTION_THRESHOLD -> {
+                    warnings += "画面近乎完全静止（帧间变化 ${String.format(Locale.US, "%.2f", motionDelta)}）"
+                    0.0
+                }
+                motionDelta < NEAR_STATIC_MOTION_THRESHOLD -> {
+                    warnings += "画面动态偏弱（接近静止，帧间变化 ${String.format(Locale.US, "%.2f", motionDelta)}）"
+                    val ratio = (motionDelta - FROZEN_MOTION_THRESHOLD) / (NEAR_STATIC_MOTION_THRESHOLD - FROZEN_MOTION_THRESHOLD)
+                    5.0 + ratio.coerceIn(0.0, 1.0) * 17.0
+                }
+                motionDelta <= 90.0 -> {
+                    val ratio = ((motionDelta - NEAR_STATIC_MOTION_THRESHOLD) / 9.0).coerceIn(0.0, 1.0)
+                    22.0 + ratio * 13.0
+                }
+                else -> 25.0
+            }
+        }
+
+        // 3) Edge/gradient sharpness component (0..30)
+        val sharpnessPoints = if (sharpnessScore < BLURRY_SHARPNESS_THRESHOLD) {
+            warnings += "画面清晰度偏低（疑似模糊，梯度锐度 ${String.format(Locale.US, "%.2f", sharpnessScore)}）"
+            (sharpnessScore / BLURRY_SHARPNESS_THRESHOLD).coerceIn(0.0, 1.0) * 12.0
+        } else {
+            val ratio = ((sharpnessScore - BLURRY_SHARPNESS_THRESHOLD) / 16.0).coerceIn(0.0, 1.0)
+            12.0 + ratio * 18.0
+        }
+
+        val qaScore = (lumaPoints + motionPoints + sharpnessPoints)
+            .roundToInt()
+            .coerceIn(0, 100)
+
+        return FrameQualityAssessment(
+            avgLuma = avgLuma,
+            motionDelta = motionDelta,
+            sharpnessScore = sharpnessScore,
+            qaScore = qaScore,
+            warnings = warnings
+        )
+    }
+
+    internal fun computeAverageSharpness(
+        framesLuma: List<DoubleArray>,
+        frameWidth: Int = SAMPLE_SIZE
+    ): Double {
+        if (framesLuma.isEmpty()) return 0.0
+        var totalSharpness = 0.0
+        var validFrames = 0
+        for (frame in framesLuma) {
+            if (frame.size < 2) continue
+            val width = when {
+                frameWidth > 1 && frame.size % frameWidth == 0 -> frameWidth
+                else -> {
+                    val side = sqrt(frame.size.toDouble()).toInt()
+                    if (side > 1 && side * side == frame.size) side else 0
+                }
+            }
+            val frameGrad = if (width > 1) {
+                val height = frame.size / width
+                if (height > 1) {
+                    var gradSum = 0.0
+                    var count = 0
+                    for (y in 0 until height - 1) {
+                        val rowOffset = y * width
+                        val nextRowOffset = (y + 1) * width
+                        for (x in 0 until width - 1) {
+                            val center = frame[rowOffset + x]
+                            val gx = abs(frame[rowOffset + x + 1] - center)
+                            val gy = abs(frame[nextRowOffset + x] - center)
+                            gradSum += (gx + gy) * 0.5
+                            count++
+                        }
+                    }
+                    if (count > 0) gradSum / count.toDouble() else 0.0
+                } else {
+                    compute1DGradient(frame)
+                }
+            } else {
+                compute1DGradient(frame)
+            }
+            totalSharpness += frameGrad
+            validFrames++
+        }
+        return if (validFrames > 0) totalSharpness / validFrames.toDouble() else 0.0
+    }
+
+    private fun compute1DGradient(frame: DoubleArray): Double {
+        if (frame.size < 2) return 0.0
+        var sum = 0.0
+        for (i in 0 until frame.lastIndex) {
+            sum += abs(frame[i + 1] - frame[i])
+        }
+        return sum / frame.lastIndex.toDouble()
     }
 
     private fun extractLumaArray(bitmap: Bitmap): DoubleArray {

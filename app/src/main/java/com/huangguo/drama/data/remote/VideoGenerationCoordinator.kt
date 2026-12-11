@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toDomain
@@ -49,7 +50,8 @@ data class ShotPromptContext(
     val continuityDirectives: String = "",
     val turnaroundCharacterIds: Set<String> = emptySet(),
     val customNegativePrompt: String = "",
-    val moodboardUrl: String = ""
+    val moodboardUrl: String = "",
+    val globalSeed: Long? = null
 )
 
 class BudgetExceededException(message: String) : IllegalStateException(message)
@@ -66,6 +68,7 @@ class VideoGenerationCoordinator(
 
     var shotPromptContextProvider: (suspend (projectId: String, shot: StoryboardShot, characters: List<CharacterAsset>, scene: SceneAsset?) -> ShotPromptContext)? = null
     var shotBudgetGuard: (suspend (projectId: String, providerType: VideoProviderType, durationSeconds: Int) -> Unit)? = null
+    var projectVideoRoutingProvider: (suspend (String) -> ProjectModelRoutingConfig?)? = null
 
     internal var retryDelayAction: suspend (Long) -> Unit = { delay(it) }
     internal var retryJitterProvider: (Long) -> Long = { baseDelayMs ->
@@ -218,7 +221,24 @@ class VideoGenerationCoordinator(
         val characters = dao.getCharacters(project.id).map { it.toDomain() }
         val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
 
-        val primaryConfig = configStore.getProviderConfig(shot.providerId)
+        val projectRouting = projectVideoRoutingProvider?.let { provider ->
+            try {
+                provider(shot.projectId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val routedProviderId = projectRouting?.videoProviderId?.trim()?.takeIf { it.isNotBlank() }
+            ?: shot.providerId
+        val basePrimaryConfig = configStore.getProviderConfig(routedProviderId)
+        val primaryConfig = basePrimaryConfig.copy(
+            modelName = projectRouting?.videoModelName?.trim()?.takeIf { it.isNotBlank() }
+                ?: basePrimaryConfig.modelName,
+            defaultResolution = projectRouting?.videoResolution?.trim()?.takeIf { it.isNotBlank() }
+                ?: basePrimaryConfig.defaultResolution
+        )
         if (!primaryConfig.isReadyForRemote()) {
             val errMsg = "${primaryConfig.providerType.displayName} 未配置 API Key，请前往「模型与我」填写或切换为本地演练引擎"
             val failed = shot.copy(status = ShotStatus.FAILED, errorMessage = errMsg, updatedAt = System.currentTimeMillis())
@@ -336,7 +356,8 @@ class VideoGenerationCoordinator(
                 logEvent(activeConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
 
                 val shouldFailover = primaryError is IOException ||
-                    (primaryError is AdapterException && (primaryError.httpCode == 429 || primaryError.httpCode == 408 || primaryError.httpCode >= 500))
+                    httpCode == 408 ||
+                    circuitBreaker.isFatalCircuitFailure(httpCode.takeIf { it > 0 }, msg)
                 val excludedIds = if (preRoutedFallback != null) {
                     setOf(primaryConfig.providerType.id, activeConfig.providerType.id)
                 } else {
@@ -381,6 +402,19 @@ class VideoGenerationCoordinator(
                     } catch (ce: CancellationException) {
                         circuitBreaker.releaseHalfOpenProbe(fallbackConfig.providerType.id)
                         throw ce
+                    } catch (e: BudgetExceededException) {
+                        circuitBreaker.releaseHalfOpenProbe(fallbackConfig.providerType.id)
+                        val budgetMsg = e.message ?: "已超出项目预算上限，停止提交云端视频任务"
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
+                        val failed = latestShot.copy(
+                            status = ShotStatus.FAILED,
+                            progressPercent = 0,
+                            errorMessage = budgetMsg,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        dao.upsertShot(failed.toEntity())
+                        logEvent(fallbackConfig.providerType.displayName, shotId, "BUDGET_GUARD", 0, false, budgetMsg)
+                        Result.failure(e)
                     } catch (fallbackError: Exception) {
                         val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
                         val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
@@ -428,6 +462,19 @@ class VideoGenerationCoordinator(
                     } catch (ce: CancellationException) {
                         circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
                         throw ce
+                    } catch (e: BudgetExceededException) {
+                        circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
+                        val budgetMsg = e.message ?: "已超出项目预算上限，停止提交云端视频任务"
+                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
+                        val failed = latestShot.copy(
+                            status = ShotStatus.FAILED,
+                            progressPercent = 0,
+                            errorMessage = budgetMsg,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        dao.upsertShot(failed.toEntity())
+                        logEvent(activeConfig.providerType.displayName, shotId, "BUDGET_GUARD", 0, false, budgetMsg)
+                        Result.failure(e)
                     } catch (retryError: Exception) {
                         val retryHttpCode = (retryError as? AdapterException)?.httpCode ?: 0
                         val retryRaw = (retryError as? AdapterException)?.rawBody.orEmpty()
@@ -471,24 +518,32 @@ class VideoGenerationCoordinator(
         scene: SceneAsset?,
         hostConfigCache: ImageHostConfigCache
     ): List<String> {
-        val collected = LinkedHashSet<String>()
+        val sceneUrl = if (scene != null) {
+            (resolvePublicUrl(scene.referenceImageUrl, hostConfigCache)
+                ?: resolvePublicUrl(scene.localImagePath, hostConfigCache))
+                ?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val maxCharacterSlots = if (sceneUrl != null) {
+            (MAX_REFERENCE_IMAGES - 1).coerceAtLeast(0)
+        } else {
+            MAX_REFERENCE_IMAGES
+        }
 
+        val collected = LinkedHashSet<String>()
         val charById = characters.associateBy { it.id }
         val shotCharacters = shot.characterIds.distinct().mapNotNull { charById[it] }
         for (character in shotCharacters) {
-            if (collected.size >= MAX_REFERENCE_IMAGES) break
+            if (collected.size >= maxCharacterSlots) break
             val resolved = resolvePublicUrl(character.referenceImageUrl, hostConfigCache)
             if (!resolved.isNullOrBlank()) {
                 collected.add(resolved)
             }
         }
 
-        if (collected.size < MAX_REFERENCE_IMAGES && scene != null) {
-            val sceneUrl = resolvePublicUrl(scene.referenceImageUrl, hostConfigCache)
-                ?: resolvePublicUrl(scene.localImagePath, hostConfigCache)
-            if (!sceneUrl.isNullOrBlank()) {
-                collected.add(sceneUrl)
-            }
+        if (sceneUrl != null && collected.size < MAX_REFERENCE_IMAGES) {
+            collected.add(sceneUrl)
         }
 
         return collected.take(MAX_REFERENCE_IMAGES)
@@ -734,7 +789,8 @@ class VideoGenerationCoordinator(
             generateAudio = config.providerType == VideoProviderType.SEEDANCE && shot.localAudioPath.isBlank(),
             referenceImageUrls = referenceImageUrls,
             keyframeLocalPath = shot.keyframeLocalPath,
-            cameraMovement = shot.cameraMovement.name
+            cameraMovement = shot.cameraMovement.name,
+            seed = promptContext?.globalSeed
         )
 
         val canResumePolling = !forceNewSubmit &&
@@ -930,6 +986,15 @@ class VideoGenerationCoordinator(
             dao.upsertShot(done.toEntity())
 
             // Record into multi-version gacha takes pool
+            val takeNoteParts = mutableListOf(
+                "${config.providerType.shortBadge} · ${shot.scale.label}",
+                "qaScore=${qualityReport.qaScore}",
+                "costCny=${formatShotCostCny(config.providerType, shot.durationSeconds)}",
+                "durationSec=${shot.durationSeconds.coerceAtLeast(1)}"
+            )
+            promptContext?.globalSeed?.let { seedValue ->
+                takeNoteParts += "seed=$seedValue"
+            }
             dao.clearSelectedTakes(shot.id)
             dao.upsertShotTake(
                 ShotTake(
@@ -942,7 +1007,7 @@ class VideoGenerationCoordinator(
                     localVideoPath = localFile.absolutePath,
                     isSelected = true,
                     createdAt = System.currentTimeMillis(),
-                    note = "${config.providerType.shortBadge} · ${shot.scale.label}"
+                    note = takeNoteParts.joinToString(" · ")
                 ).toEntity()
             )
 

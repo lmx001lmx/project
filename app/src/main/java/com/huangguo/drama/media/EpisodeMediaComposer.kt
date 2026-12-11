@@ -54,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -85,6 +86,65 @@ enum class ExportQualityPreset(val id: String, val label: String, val targetShor
             entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: CINEMA_1080P
     }
 }
+
+@Serializable
+data class SubtitleBurnInConfig(
+    val fontScale: Float = 1.0f,
+    val strokeWidthScale: Float = 1.0f,
+    val respectVerticalSafeArea: Boolean = true,
+    val showSpeakerBadge: Boolean = true,
+    val verticalOffsetNdc: Float = 0f
+) {
+    fun normalized(): SubtitleBurnInConfig {
+        val safeFont = if (fontScale.isFinite()) fontScale.coerceIn(0.75f, 1.35f) else 1.0f
+        val safeStroke = if (strokeWidthScale.isFinite()) strokeWidthScale.coerceIn(0.5f, 1.8f) else 1.0f
+        val safeOffset = if (verticalOffsetNdc.isFinite()) verticalOffsetNdc.coerceIn(-0.18f, 0.25f) else 0f
+        return copy(
+            fontScale = safeFont,
+            strokeWidthScale = safeStroke,
+            verticalOffsetNdc = safeOffset
+        )
+    }
+}
+
+@Serializable
+enum class TransitionDurationPreset(
+    val id: String,
+    val label: String,
+    val halfDurationUs: Long
+) {
+    SNAPPY("snappy", "极速 0.24s", 120_000L),
+    STANDARD("standard", "标准 0.50s", 250_000L),
+    CINEMATIC("cinematic", "影院 0.80s", 400_000L);
+
+    companion object {
+        fun fromId(id: String): TransitionDurationPreset =
+            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
+@Serializable
+enum class WatermarkCorner(val label: String) {
+    TOP_LEFT("左上"),
+    TOP_RIGHT("右上"),
+    BOTTOM_LEFT("左下"),
+    BOTTOM_RIGHT("右下")
+}
+
+@Serializable
+data class WatermarkConfig(
+    val text: String = "",
+    val corner: WatermarkCorner = WatermarkCorner.BOTTOM_RIGHT,
+    val opacity: Float = 0.65f
+)
+
+@Serializable
+data class ChapterTitleCardConfig(
+    val enabled: Boolean = true,
+    val customTitle: String = "",
+    val customSubtitle: String = "",
+    val displayDurationMs: Long = 3_000L
+)
 
 enum class ReframeMode {
     CENTER_CROP,
@@ -147,7 +207,9 @@ data class ShotRenderSegment(
     val speakerName: String = "",
     val speakerColorHex: Long = 0L,
     val narration: String = "",
-    val audioDurationMs: Long = 0L
+    val audioDurationMs: Long = 0L,
+    val sfxOffsetMs: Long = 0L,
+    val sfxGain: Float = 0.85f
 )
 
 class EpisodeMediaComposer(private val context: Context) {
@@ -193,7 +255,12 @@ class EpisodeMediaComposer(private val context: Context) {
         introVideoFile: File? = null,
         outroVideoFile: File? = null,
         reuseCachedIfUnchanged: Boolean = false,
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        subtitleBurnInConfig: SubtitleBurnInConfig = SubtitleBurnInConfig(),
+        defaultTransitionType: String = "cut",
+        transitionDurationPreset: TransitionDurationPreset = TransitionDurationPreset.STANDARD,
+        watermarkConfig: WatermarkConfig? = null,
+        chapterTitleCardConfig: ChapterTitleCardConfig? = null
     ): File = withContext(Dispatchers.Main) {
         val validSegments = segments.filter { seg ->
             val f = seg.videoFile
@@ -207,22 +274,53 @@ class EpisodeMediaComposer(private val context: Context) {
             val audio = seg.audioFile
             audio != null && audio.exists() && audio.isFile && audio.canRead() && audio.length() > 0L
         }
+        val effectiveBurnInConfig = subtitleBurnInConfig.normalized()
+        val effectiveRespectSafeArea = respectVerticalSafeArea && effectiveBurnInConfig.respectVerticalSafeArea
+        val chapterCardEnabled = chapterTitleCardConfig?.enabled ?: true
+        val resolvedColdOpenTitle = if (chapterCardEnabled) {
+            chapterTitleCardConfig?.customTitle?.trim()?.ifBlank { coldOpenTitleText.trim() }
+                ?: coldOpenTitleText.trim()
+        } else {
+            ""
+        }
+        val resolvedColdOpenSubtitle = chapterTitleCardConfig?.customSubtitle?.trim().orEmpty()
+        val resolvedChapterCardDurationMs = (chapterTitleCardConfig?.displayDurationMs ?: 3_000L)
+            .coerceIn(500L, 10_000L)
+        val resolvedWatermarkText = watermarkConfig?.text?.trim()?.ifBlank { watermarkText.trim() }
+            ?: watermarkText.trim()
+        val resolvedWatermarkCorner = watermarkConfig?.corner ?: WatermarkCorner.BOTTOM_RIGHT
+        val resolvedWatermarkOpacity = (watermarkConfig?.opacity ?: 0.65f)
+            .let { if (it.isFinite()) it.coerceIn(0.1f, 1.0f) else 0.65f }
+
         val hasSfx = validSegments.any { SfxCueType.fromId(it.sfxCue) != SfxCueType.NONE }
-        val hasTransition = validSegments.any {
-            resolveTransitionKind(it.transitionType) != ResolvedTransitionKind.CUT
+        val hasTransition = validSegments.size > 1 && validSegments.drop(1).any {
+            resolveEffectiveTransitionKind(it.transitionType, defaultTransitionType) != ResolvedTransitionKind.CUT
         }
         val hasAudioTrack = hasVoiceoverTrack || hasSfx
         val hasSubtitles = burnSubtitles && validSegments.any { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
         val hasBgmCandidate = bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L
         val hasEpisodeBadge = episodeBadgeText.isNotBlank()
         val hasHookBanner = hookBannerText.isNotBlank()
-        val hasColdOpenTitle = coldOpenTitleText.isNotBlank()
+        val hasColdOpenTitle = chapterCardEnabled && resolvedColdOpenTitle.isNotBlank()
         val hasTrim = validSegments.any { it.trimStartMs > 0L || it.trimEndMs > 0L }
         val hasCliffhangerEndCard = includeCliffhangerEndCard && hasHookBanner
         val hasFilmColorGrade = filmColorGrade != FilmColorGrade.NATURAL
-        val hasWatermark = watermarkText.isNotBlank()
+        val hasWatermark = resolvedWatermarkText.isNotBlank()
         val validIntroVideoFile = introVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
         val validOutroVideoFile = outroVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
+
+        val watermarkSig = if (hasWatermark) {
+            "${resolvedWatermarkText}|${resolvedWatermarkCorner.name}|${resolvedWatermarkOpacity.toRawBits()}"
+        } else {
+            ""
+        }
+        val chapterCardSig = if (hasColdOpenTitle) {
+            "${resolvedColdOpenTitle}|${resolvedColdOpenSubtitle}|${resolvedChapterCardDurationMs}"
+        } else if (!chapterCardEnabled) {
+            "disabled"
+        } else {
+            ""
+        }
 
         val renderFingerprint = if (reuseCachedIfUnchanged) {
             withContext(Dispatchers.IO) {
@@ -235,15 +333,20 @@ class EpisodeMediaComposer(private val context: Context) {
                     normalizeResolution = normalizeResolution,
                     hookBannerText = hookBannerText,
                     subtitleStyle = subtitleStyle,
-                    respectVerticalSafeArea = respectVerticalSafeArea,
-                    coldOpenTitleText = coldOpenTitleText,
+                    respectVerticalSafeArea = effectiveRespectSafeArea,
+                    coldOpenTitleText = resolvedColdOpenTitle,
                     includeCliffhangerEndCard = includeCliffhangerEndCard,
                     filmColorGrade = filmColorGrade,
                     aspectRatio = aspectRatio,
-                    watermarkText = watermarkText,
+                    watermarkText = resolvedWatermarkText,
                     qualityPreset = qualityPreset,
                     introVideoFile = validIntroVideoFile,
-                    outroVideoFile = validOutroVideoFile
+                    outroVideoFile = validOutroVideoFile,
+                    subtitleBurnInConfig = effectiveBurnInConfig,
+                    defaultTransitionType = defaultTransitionType,
+                    transitionDurationPresetId = transitionDurationPreset.id,
+                    watermarkSignature = watermarkSig,
+                    chapterCardSignature = chapterCardSig
                 )
             }
         } else {
@@ -439,14 +542,34 @@ class EpisodeMediaComposer(private val context: Context) {
                                     BuiltInSfxSynthesizer.mixSfxIntoWav(
                                         baseWav = offsetAdjustedAudio,
                                         sfxWav = generatedSfxFile,
-                                        outputFile = mixedFile
+                                        outputFile = mixedFile,
+                                        sfxGain = segment.sfxGain,
+                                        sfxOffsetMs = segment.sfxOffsetMs
                                     )
                                     mixedFile
                                 } else {
                                     offsetAdjustedAudio
                                 }
                             }
-                            generatedSfxFile != null -> generatedSfxFile
+                            generatedSfxFile != null -> {
+                                if (segment.sfxOffsetMs != 0L || abs(segment.sfxGain - 1.0f) > 0.001f) {
+                                    val silenceBase = File(gapDir, "sfx_base_${index}_${System.nanoTime()}.wav")
+                                    val mixedFile = File(gapDir, "sfx_only_mix_${index}_${System.nanoTime()}.wav")
+                                    generatedGapFiles += silenceBase
+                                    generatedGapFiles += mixedFile
+                                    writeSilenceWav(silenceBase, videoDurMs)
+                                    BuiltInSfxSynthesizer.mixSfxIntoWav(
+                                        baseWav = silenceBase,
+                                        sfxWav = generatedSfxFile,
+                                        outputFile = mixedFile,
+                                        sfxGain = segment.sfxGain,
+                                        sfxOffsetMs = segment.sfxOffsetMs
+                                    )
+                                    mixedFile
+                                } else {
+                                    generatedSfxFile
+                                }
+                            }
                             else -> null
                         }
 
@@ -562,7 +685,14 @@ class EpisodeMediaComposer(private val context: Context) {
             val overlayScale = computeSubtitleOverlayScale(referenceWidth, subtitleCanvasWidth)
             val subtitleOverlaySettings = OverlaySettings.Builder()
                 .setOverlayFrameAnchor(0f, -1f)
-                .setBackgroundFrameAnchor(0f, resolveSubtitleAnchorY(respectVerticalSafeArea, aspectRatio))
+                .setBackgroundFrameAnchor(
+                    0f,
+                    resolveSubtitleAnchorY(
+                        respectVerticalSafeArea = effectiveRespectSafeArea,
+                        aspectRatio = aspectRatio,
+                        verticalOffsetNdc = effectiveBurnInConfig.verticalOffsetNdc
+                    )
+                )
                 .setScale(overlayScale, overlayScale)
                 .build()
             val coldOpenTitleOverlaySettings = OverlaySettings.Builder()
@@ -583,13 +713,15 @@ class EpisodeMediaComposer(private val context: Context) {
             val transitionOverlaySettings = OverlaySettings.Builder()
                 .setScale(40f, 40f)
                 .build()
+            val (wmOverlayAnchor, wmBgAnchor) = resolveWatermarkAnchors(resolvedWatermarkCorner)
             val watermarkOverlaySettings = OverlaySettings.Builder()
-                .setOverlayFrameAnchor(1f, -1f)
-                .setBackgroundFrameAnchor(0.94f, -0.92f)
+                .setOverlayFrameAnchor(wmOverlayAnchor.first, wmOverlayAnchor.second)
+                .setBackgroundFrameAnchor(wmBgAnchor.first, wmBgAnchor.second)
                 .setScale(overlayScale, overlayScale)
+                .setAlphaScale(resolvedWatermarkOpacity)
                 .build()
             val watermarkBitmap = if (hasWatermark) {
-                renderWatermarkBitmap(watermarkText.trim()).also { subtitleBitmaps += it }
+                renderWatermarkBitmap(resolvedWatermarkText).also { subtitleBitmaps += it }
             } else {
                 null
             }
@@ -649,7 +781,8 @@ class EpisodeMediaComposer(private val context: Context) {
                             speakerName = if (cue.isNarration) "" else segment.speakerName,
                             speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
                             isLandscape = isLandscape,
-                            isNarration = cue.isNarration
+                            isNarration = cue.isNarration,
+                            burnInConfig = effectiveBurnInConfig
                         )
                         subtitleBitmaps += subtitleBitmap
                         overlays += BitmapOverlay.createStaticBitmapOverlay(
@@ -664,7 +797,8 @@ class EpisodeMediaComposer(private val context: Context) {
                                 speakerName = if (cue.isNarration) "" else segment.speakerName,
                                 speakerColorHex = if (cue.isNarration) 0L else segment.speakerColorHex,
                                 isLandscape = isLandscape,
-                                isNarration = cue.isNarration
+                                isNarration = cue.isNarration,
+                                burnInConfig = effectiveBurnInConfig
                             )
                             subtitleBitmaps += bmp
                             Triple(bmp, cue.startMs * 1000L, cue.endMs * 1000L)
@@ -693,14 +827,44 @@ class EpisodeMediaComposer(private val context: Context) {
                 }
                 if (index == 0 && hasColdOpenTitle) {
                     val coldOpenBitmap = renderColdOpenTitleBitmap(
-                        titleText = coldOpenTitleText.trim(),
-                        isLandscape = isLandscape
+                        titleText = resolvedColdOpenTitle,
+                        isLandscape = isLandscape,
+                        customSubtitle = resolvedColdOpenSubtitle
                     )
                     subtitleBitmaps += coldOpenBitmap
-                    overlays += BitmapOverlay.createStaticBitmapOverlay(
-                        coldOpenBitmap,
-                        coldOpenTitleOverlaySettings
-                    )
+                    if (chapterTitleCardConfig != null) {
+                        val transparentCardBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                            eraseColor(Color.TRANSPARENT)
+                        }
+                        subtitleBitmaps += transparentCardBitmap
+                        overlays += object : BitmapOverlay() {
+                            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                                val alpha = computeChapterCardAlpha(
+                                    presentationTimeUs = presentationTimeUs,
+                                    displayDurationMs = resolvedChapterCardDurationMs
+                                )
+                                return if (alpha > 0f) coldOpenBitmap else transparentCardBitmap
+                            }
+
+                            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                                val alpha = computeChapterCardAlpha(
+                                    presentationTimeUs = presentationTimeUs,
+                                    displayDurationMs = resolvedChapterCardDurationMs
+                                )
+                                return OverlaySettings.Builder()
+                                    .setOverlayFrameAnchor(0f, 0f)
+                                    .setBackgroundFrameAnchor(0f, 0.42f)
+                                    .setScale(overlayScale, overlayScale)
+                                    .setAlphaScale(alpha)
+                                    .build()
+                            }
+                        }
+                    } else {
+                        overlays += BitmapOverlay.createStaticBitmapOverlay(
+                            coldOpenBitmap,
+                            coldOpenTitleOverlaySettings
+                        )
+                    }
                 }
                 if (hasHookBanner && index == validSegments.lastIndex) {
                     val hookBitmap = renderHookBannerBitmap(hookBannerText.trim())
@@ -748,17 +912,17 @@ class EpisodeMediaComposer(private val context: Context) {
                     }
                 }
                 val incomingTransition = if (index > 0) {
-                    resolveTransitionKind(segment.transitionType)
+                    resolveEffectiveTransitionKind(segment.transitionType, defaultTransitionType)
                 } else {
                     ResolvedTransitionKind.CUT
                 }
                 val outgoingTransition = if (index < validSegments.lastIndex) {
-                    resolveTransitionKind(validSegments[index + 1].transitionType)
+                    resolveEffectiveTransitionKind(validSegments[index + 1].transitionType, defaultTransitionType)
                 } else {
                     ResolvedTransitionKind.CUT
                 }
                 val segDurationUs = effectiveDurationsMs[index].coerceAtLeast(1000L) * 1000L
-                val transitionHalfDurUs = minOf(TRANSITION_HALF_DURATION_US, segDurationUs / 3L).coerceAtLeast(1L)
+                val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, segDurationUs / 3L).coerceAtLeast(1L)
 
                 val hasMotionTransition = incomingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
                     outgoingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
@@ -1543,14 +1707,21 @@ class EpisodeMediaComposer(private val context: Context) {
 
     internal fun resolveSubtitleAnchorY(
         respectVerticalSafeArea: Boolean,
-        aspectRatio: String
+        aspectRatio: String,
+        verticalOffsetNdc: Float = 0f
     ): Float {
         val resolved = VideoAspectRatio.fromRatio(aspectRatio)
-        return if (resolved.isLandscape) {
+        val baseY = if (resolved.isLandscape) {
             LANDSCAPE_SUBTITLE_ANCHOR_Y
         } else {
             resolveSubtitleAnchorY(respectVerticalSafeArea)
         }
+        val safeOffset = if (verticalOffsetNdc.isFinite()) {
+            verticalOffsetNdc.coerceIn(-0.18f, 0.25f)
+        } else {
+            0f
+        }
+        return (baseY + safeOffset).coerceIn(-0.95f, 0.85f)
     }
 
     internal data class TimedSubtitleCue(
@@ -1935,21 +2106,27 @@ class EpisodeMediaComposer(private val context: Context) {
         return result
     }
 
-    internal fun renderSubtitleBitmap(
+    fun renderSubtitleBitmap(
         dialogue: String,
         subtitleStyle: SubtitleStylePreset = SubtitleStylePreset.HONGGUO_GOLD,
         speakerName: String = "",
         speakerColorHex: Long = 0L,
         isLandscape: Boolean = false,
-        isNarration: Boolean = false
+        isNarration: Boolean = false,
+        burnInConfig: SubtitleBurnInConfig = SubtitleBurnInConfig()
     ): Bitmap {
+        val safeBurnIn = burnInConfig.normalized()
         val canvasWidth = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_WIDTH else SUBTITLE_CANVAS_WIDTH
         val canvasHeight = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_HEIGHT else SUBTITLE_CANVAS_HEIGHT
         val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
 
-        val trimmedSpeaker = if (isNarration) "" else speakerName.replace(Regex("\\s+"), " ").trim()
+        val trimmedSpeaker = if (isNarration || !safeBurnIn.showSpeakerBadge) {
+            ""
+        } else {
+            speakerName.replace(Regex("\\s+"), " ").trim()
+        }
         val hasSpeaker = trimmedSpeaker.isNotEmpty()
         var subtitleAreaTop = 8f
 
@@ -2018,21 +2195,25 @@ class EpisodeMediaComposer(private val context: Context) {
         }
         val maxContentHeight = (canvasHeight - subtitleAreaTop - 8f - verticalPadding * 2f).coerceAtLeast(40f)
 
-        val candidateSizes = when {
+        val baseCandidateSizes = when {
             isLandscape && isNarration -> floatArrayOf(34f, 30f, 26f)
             isLandscape && hasSpeaker -> floatArrayOf(34f, 30f, 26f)
             isLandscape -> floatArrayOf(38f, 34f, 30f)
             hasSpeaker -> floatArrayOf(48f, 42f, 36f)
             else -> floatArrayOf(54f, 46f, 40f)
         }
+        val candidateSizes = FloatArray(baseCandidateSizes.size) { i ->
+            (baseCandidateSizes[i] * safeBurnIn.fontScale).coerceAtLeast(16f)
+        }
         var chosenTextSize = candidateSizes.first()
         val textTypefaceStyle = if (isNarration) Typeface.ITALIC else Typeface.BOLD
-        val strokeWidthPx = when {
+        val baseStrokeWidthPx = when {
             isLandscape && isNarration -> 4.5f
             isLandscape -> 5.5f
             isNarration -> 6f
             else -> 8f
         }
+        val strokeWidthPx = (baseStrokeWidthPx * safeBurnIn.strokeWidthScale).coerceAtLeast(1f)
         val maxLines = if (isLandscape) 2 else 3
         val lineSpacingPx = if (isLandscape) 6f else 10f
 
@@ -2335,7 +2516,8 @@ class EpisodeMediaComposer(private val context: Context) {
 
     internal fun renderColdOpenTitleBitmap(
         titleText: String,
-        isLandscape: Boolean = false
+        isLandscape: Boolean = false,
+        customSubtitle: String = ""
     ): Bitmap {
         val canvasWidth = COLD_OPEN_TITLE_WIDTH
         val canvasHeight = COLD_OPEN_TITLE_HEIGHT
@@ -2443,7 +2625,8 @@ class EpisodeMediaComposer(private val context: Context) {
         val subFm = subtitlePaint.fontMetrics
         val subCenterY = canvasHeight - 30f
         val subBaseline = subCenterY - (subFm.ascent + subFm.descent) / 2f
-        canvas.drawText(resolveColdOpenSubtitleText(isLandscape), canvasWidth / 2f, subBaseline, subtitlePaint)
+        val resolvedSub = customSubtitle.trim().ifEmpty { resolveColdOpenSubtitleText(isLandscape) }
+        canvas.drawText(resolvedSub, canvasWidth / 2f, subBaseline, subtitlePaint)
 
         return bitmap
     }
@@ -2731,7 +2914,8 @@ class EpisodeMediaComposer(private val context: Context) {
         targetWidth: Int,
         targetHeight: Int,
         mode: ReframeMode = ReframeMode.BLUR_PILLARBOX,
-        horizontalOffsetFraction: Float = 0f
+        horizontalOffsetFraction: Float = 0f,
+        onProgress: (Int) -> Unit = {}
     ): Result<File> = try {
         if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead() || sourceFile.length() <= 0L) {
             Result.failure(IllegalArgumentException("源视频文件不存在或为空: ${sourceFile.absolutePath}"))
@@ -2807,9 +2991,22 @@ class EpisodeMediaComposer(private val context: Context) {
                         withTimeoutOrNull(timeoutMs) {
                             suspendCancellableCoroutine<File> { cont ->
                                 val handler = Handler(Looper.getMainLooper())
+                                val progressHolder = ProgressHolder()
                                 val settled = AtomicBoolean(false)
                                 lateinit var transformer: Transformer
                                 lateinit var listener: Transformer.Listener
+
+                                val progressPoller = object : Runnable {
+                                    override fun run() {
+                                        if (!cont.isActive || settled.get()) return
+                                        val state = runCatching { transformer.getProgress(progressHolder) }
+                                            .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                            onProgress(progressHolder.progress.coerceIn(5, 99))
+                                        }
+                                        handler.postDelayed(this, 250L)
+                                    }
+                                }
 
                                 fun cleanupWorking() {
                                     runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
@@ -2818,6 +3015,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                 listener = object : Transformer.Listener {
                                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                                         if (!settled.compareAndSet(false, true)) return
+                                        handler.removeCallbacks(progressPoller)
                                         runCatching { transformer.removeListener(listener) }
                                         try {
                                             check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
@@ -2830,6 +3028,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                                 workingOutputFile.copyTo(outputFile, overwrite = true)
                                                 cleanupWorking()
                                             }
+                                            onProgress(100)
                                             if (cont.isActive) cont.resume(outputFile)
                                         } catch (e: CancellationException) {
                                             cleanupWorking()
@@ -2847,6 +3046,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                         exportException: ExportException
                                     ) {
                                         if (!settled.compareAndSet(false, true)) return
+                                        handler.removeCallbacks(progressPoller)
                                         runCatching { transformer.removeListener(listener) }
                                         cleanupWorking()
                                         if (cont.isActive) cont.resumeWithException(exportException)
@@ -2866,6 +3066,7 @@ class EpisodeMediaComposer(private val context: Context) {
 
                                 cont.invokeOnCancellation {
                                     if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
+                                    handler.removeCallbacks(progressPoller)
                                     val cancelAction = Runnable {
                                         runCatching { transformer.removeListener(listener) }
                                         runCatching { transformer.cancel() }
@@ -2880,8 +3081,10 @@ class EpisodeMediaComposer(private val context: Context) {
 
                                 try {
                                     transformer.start(composition, workingOutputFile.absolutePath)
+                                    handler.postDelayed(progressPoller, 250L)
                                 } catch (t: Throwable) {
                                     if (settled.compareAndSet(false, true)) {
+                                        handler.removeCallbacks(progressPoller)
                                         runCatching { transformer.removeListener(listener) }
                                         cleanupWorking()
                                     }
@@ -3127,6 +3330,44 @@ class EpisodeMediaComposer(private val context: Context) {
         }
         canvas.drawRect(fittedRect, clearPaint)
         return bitmap
+    }
+
+    internal fun resolveEffectiveTransitionKind(
+        shotTransitionType: String,
+        defaultTransitionType: String = "cut"
+    ): ResolvedTransitionKind {
+        val shotKind = resolveTransitionKind(shotTransitionType)
+        if (shotKind != ResolvedTransitionKind.CUT) return shotKind
+        val normalizedShot = shotTransitionType.trim().lowercase()
+        if (normalizedShot.isEmpty() || normalizedShot == "cut") {
+            val defaultKind = resolveTransitionKind(defaultTransitionType)
+            if (defaultKind != ResolvedTransitionKind.CUT) {
+                return defaultKind
+            }
+        }
+        return ResolvedTransitionKind.CUT
+    }
+
+    internal fun resolveWatermarkAnchors(
+        corner: WatermarkCorner
+    ): Pair<Pair<Float, Float>, Pair<Float, Float>> = when (corner) {
+        WatermarkCorner.TOP_LEFT -> (-1f to 1f) to (-0.94f to 0.92f)
+        WatermarkCorner.TOP_RIGHT -> (1f to 1f) to (0.94f to 0.92f)
+        WatermarkCorner.BOTTOM_LEFT -> (-1f to -1f) to (-0.94f to -0.92f)
+        WatermarkCorner.BOTTOM_RIGHT -> (1f to -1f) to (0.94f to -0.92f)
+    }
+
+    internal fun computeChapterCardAlpha(
+        presentationTimeUs: Long,
+        displayDurationMs: Long
+    ): Float {
+        val safeDurationUs = displayDurationMs.coerceIn(500L, 10_000L) * 1_000L
+        if (presentationTimeUs < 0L || presentationTimeUs >= safeDurationUs) return 0f
+        val fadeOutUs = minOf(400_000L, safeDurationUs / 3L).coerceAtLeast(1L)
+        val fadeStartUs = (safeDurationUs - fadeOutUs).coerceAtLeast(0L)
+        if (presentationTimeUs <= fadeStartUs) return 1f
+        val progress = ((presentationTimeUs - fadeStartUs).toFloat() / fadeOutUs.toFloat()).coerceIn(0f, 1f)
+        return (1f - smoothstep(0f, 1f, progress)).coerceIn(0f, 1f)
     }
 
     internal fun resolveTransitionKind(transitionType: String): ResolvedTransitionKind {

@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +43,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -56,9 +61,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.media.AudioWaveformExtractor
+import com.huangguo.drama.media.BgmDucking
+import com.huangguo.drama.media.DuckingInterval
 import com.huangguo.drama.media.SfxCueType
 import com.huangguo.drama.media.ShotTransitionType
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,18 +81,22 @@ private const val AUDIO_OFFSET_STEP_MS = 200L
 private const val MIN_AUDIO_OFFSET_MS = -2000L
 private const val MAX_AUDIO_OFFSET_MS = 2000L
 private const val DP_PER_SECOND = 24f
+private const val BGM_FADE_IN_MS = 800L
+private const val BGM_FADE_OUT_MS = 1000L
+private const val BASE_SNAP_THRESHOLD_MS = 120f
 
 private val MIN_BLOCK_WIDTH = 64.dp
 private val MAX_BLOCK_WIDTH = 180.dp
 private val BLOCK_GAP = 6.dp
 private val TRACK_LABEL_WIDTH = 44.dp
 private val TIME_RULER_HEIGHT = 24.dp
+private val TRIM_HANDLE_TOUCH_WIDTH = 12.dp
 private val TIMELINE_ZOOM_PRESETS = listOf(0.5f to "0.5x", 1.0f to "1.0x", 2.0f to "2.0x")
 
 internal const val TIMELINE_TIME_RULER_TAG = "timeline_time_ruler"
 internal const val TIMELINE_PLAYHEAD_HANDLE_TAG = "timeline_playhead_handle"
 internal const val TIMELINE_LIPSYNC_LOCK_BADGE_TAG = "timeline_lipsync_lock_badge"
-internal const val LIPSYNC_LOCK_HINT_TEXT = "口型已锁 0ms" 
+internal const val LIPSYNC_LOCK_HINT_TEXT = "口型已锁 0ms"
 
 private fun rawShotDurationMs(shot: StoryboardShot): Long =
     maxOf(
@@ -114,6 +129,84 @@ private fun resolveSafeTrimRangeMs(shot: StoryboardShot): Pair<Long, Long> {
 internal fun effectiveShotDurationMs(shot: StoryboardShot): Long {
     val (startMs, endMs) = resolveSafeTrimRangeMs(shot)
     return (endMs - startMs).coerceAtLeast(MIN_EFFECTIVE_SHOT_MS)
+}
+
+/**
+ * V1 边缘拖拽裁剪磁吸计算：在 [thresholdMs] 阈值内寻找距离 [candidateMs] 最近的锚点。
+ *
+ * @return `Pair(resolvedMs, matchedAnchorMsOrNull)`
+ */
+internal fun resolveSnappedTrimMs(
+    candidateMs: Long,
+    snapTargetsMs: List<Long>,
+    thresholdMs: Long
+): Pair<Long, Long?> {
+    if (thresholdMs <= 0L || snapTargetsMs.isEmpty()) return candidateMs to null
+    var bestTarget: Long? = null
+    var bestDistance = Long.MAX_VALUE
+    for (target in snapTargetsMs) {
+        val distance = abs(candidateMs - target)
+        if (distance <= thresholdMs && distance < bestDistance) {
+            bestDistance = distance
+            bestTarget = target
+        }
+    }
+    return if (bestTarget != null) bestTarget to bestTarget else candidateMs to null
+}
+
+/**
+ * 构建与 `EpisodeMediaComposer` / `BgmDucking` 同口径的全集人声闪避时间区间列表。
+ */
+internal fun buildTimelineDuckingIntervals(shots: List<StoryboardShot>): List<DuckingInterval> {
+    if (shots.isEmpty()) return emptyList()
+    val rawIntervals = mutableListOf<DuckingInterval>()
+    var cursorMs = 0L
+    for (shot in shots) {
+        val segDurMs = effectiveShotDurationMs(shot).coerceAtLeast(0L)
+        val segStartMs = cursorMs
+        val segEndMs = cursorMs + segDurMs
+        val hasVoice = shot.localAudioPath.isNotBlank()
+        if (hasVoice && segDurMs > 0L) {
+            val rawVoiceDurMs = shot.audioDurationMs.takeIf { it > 0L } ?: segDurMs
+            val clampedOffsetMs = shot.audioOffsetMs.coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+            val duckStart: Long
+            val duckEnd: Long
+            if (clampedOffsetMs >= 0L) {
+                duckStart = (segStartMs + clampedOffsetMs).coerceAtMost(segEndMs)
+                duckEnd = (duckStart + rawVoiceDurMs).coerceAtMost(segEndMs)
+            } else {
+                duckStart = segStartMs
+                val remainingVoiceMs = (rawVoiceDurMs + clampedOffsetMs).coerceAtLeast(0L)
+                duckEnd = (segStartMs + remainingVoiceMs).coerceAtMost(segEndMs)
+            }
+            if (duckEnd > duckStart) {
+                rawIntervals += DuckingInterval(startMs = duckStart, endMs = duckEnd)
+            }
+        }
+        cursorMs = segEndMs
+    }
+    return BgmDucking.mergeDuckingIntervals(rawIntervals)
+}
+
+private fun computeTimelineBgmFadeFactor(
+    positionMs: Long,
+    totalDurationMs: Long,
+    fadeInMs: Long = BGM_FADE_IN_MS,
+    fadeOutMs: Long = BGM_FADE_OUT_MS
+): Float {
+    val pos = positionMs.coerceAtLeast(0L)
+    var factor = 1f
+    if (fadeInMs > 0L && pos < fadeInMs) {
+        factor *= (pos.toFloat() / fadeInMs.toFloat()).coerceIn(0f, 1f)
+    }
+    if (totalDurationMs > 0L && fadeOutMs > 0L) {
+        val fadeOutStart = totalDurationMs - fadeOutMs
+        if (pos > fadeOutStart) {
+            val remainingMs = (totalDurationMs - pos).coerceAtLeast(0L)
+            factor *= (remainingMs.toFloat() / fadeOutMs.toFloat()).coerceIn(0f, 1f)
+        }
+    }
+    return factor.coerceIn(0f, 1f)
 }
 
 internal fun formatTimelineDuration(totalMs: Long): String {
@@ -284,9 +377,12 @@ fun VisualTimelineCard(
     lockedShotIds: Set<String> = emptySet(),
     currentPositionMs: Long = 0L,
     onSeekToMs: (Long) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bgmFile: File? = null,
+    bgmVolume: Float = 0.30f
 ) {
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
+    var waveformMap by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
     val effectiveDurations = remember(shots) { shots.map { effectiveShotDurationMs(it) } }
     val totalDurationMs = remember(effectiveDurations) { effectiveDurations.sum() }
     val blockWidths = remember(effectiveDurations, zoomScale) {
@@ -294,6 +390,32 @@ fun VisualTimelineCard(
     }
     val lockedCount = remember(shots, lockedShotIds) {
         shots.count { it.id in lockedShotIds }
+    }
+
+    LaunchedEffect(shots, bgmFile) {
+        val audioPaths = shots
+            .mapNotNull { it.localAudioPath.takeIf(String::isNotBlank) }
+            .distinct()
+        val bgmPath = bgmFile?.absolutePath?.takeIf { it.isNotBlank() }
+        if (audioPaths.isEmpty() && bgmPath == null) {
+            waveformMap = emptyMap()
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            val map = LinkedHashMap<String, FloatArray>()
+            for (path in audioPaths) {
+                AudioWaveformExtractor.extractAmplitudesCached(File(path), bucketCount = 64)?.let { amps ->
+                    map[path] = amps
+                }
+            }
+            if (bgmFile != null && bgmPath != null) {
+                AudioWaveformExtractor.extractAmplitudesCached(bgmFile, bucketCount = 96)?.let { amps ->
+                    map[bgmPath] = amps
+                }
+            }
+            map
+        }
+        waveformMap = loaded
     }
 
     Column(
@@ -459,9 +581,13 @@ fun VisualTimelineCard(
             totalDurationMs = totalDurationMs,
             zoomScale = zoomScale,
             hasBgm = hasBgm,
+            bgmFile = bgmFile,
+            bgmVolume = bgmVolume,
+            waveformMap = waveformMap,
             lockedShotIds = lockedShotIds,
             currentPositionMs = currentPositionMs,
             onSelectShot = onSelectShot,
+            onUpdateTrimAndOffset = onUpdateTrimAndOffset,
             onSeekToMs = onSeekToMs
         )
 
@@ -485,9 +611,13 @@ private fun VisualTimelineTracksSection(
     totalDurationMs: Long,
     zoomScale: Float,
     hasBgm: Boolean,
+    bgmFile: File?,
+    bgmVolume: Float,
+    waveformMap: Map<String, FloatArray>,
     lockedShotIds: Set<String>,
     currentPositionMs: Long,
     onSelectShot: (String) -> Unit,
+    onUpdateTrimAndOffset: (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit,
     onSeekToMs: (Long) -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -497,9 +627,30 @@ private fun VisualTimelineTracksSection(
     var dragPositionMs by remember { mutableLongStateOf(currentPositionMs.coerceIn(0L, totalDurationMs.coerceAtLeast(0L))) }
     var trackViewportWidthPx by remember { mutableIntStateOf(0) }
     val latestOnSeekToMs by rememberUpdatedState(onSeekToMs)
+    val latestOnUpdateTrimAndOffset by rememberUpdatedState(onUpdateTrimAndOffset)
+
+    // V1 边缘拖拽裁剪草稿态与磁吸参考线
+    var dragTrimShotId by remember { mutableStateOf<String?>(null) }
+    var draftTrimStartMs by remember { mutableLongStateOf(0L) }
+    var draftTrimEndMs by remember { mutableLongStateOf(0L) }
+    var activeSnapGuideMs by remember { mutableLongStateOf(-1L) }
+
+    val shotStartPositionsMs = remember(effectiveDurations) {
+        val starts = ArrayList<Long>(effectiveDurations.size)
+        var acc = 0L
+        for (dur in effectiveDurations) {
+            starts += acc
+            acc += dur
+        }
+        starts
+    }
+    val duckingIntervals = remember(shots) { buildTimelineDuckingIntervals(shots) }
 
     val displayPlayheadMs = (if (isDraggingPlayhead) dragPositionMs else currentPositionMs)
         .coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+    val latestPlayheadMs by rememberUpdatedState(displayPlayheadMs)
+    val latestTotalDurationMs by rememberUpdatedState(totalDurationMs)
+
     val playheadOffsetDp = remember(displayPlayheadMs, effectiveDurations, blockWidthsDp) {
         mapTimelinePositionMsToDp(
             positionMs = displayPlayheadMs,
@@ -525,7 +676,7 @@ private fun VisualTimelineTracksSection(
         }
     }
 
-    // 4 轨同步横向滚动区域（含顶部时间标尺与贯穿轨道播放头）
+    // 多轨同步横向滚动区域（V1 / A1 / T1 / A2 音效 / A3 BGM + 顶部标尺与播放头）
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -561,11 +712,20 @@ private fun VisualTimelineTracksSection(
             TrackHeaderCell(code = "A1", subtitle = "配音", accent = HuangguoColors.SkyProcessing, height = 36.dp)
             TrackHeaderCell(code = "T1", subtitle = "字幕", accent = Color(0xFFD97706), height = 32.dp)
             TrackHeaderCell(
-                code = "FX",
-                subtitle = if (hasBgm) "效/乐" else "音效",
-                accent = Color(0xFF7C3AED),
-                height = if (hasBgm) 52.dp else 28.dp
+                code = "A2",
+                subtitle = "音效",
+                accent = Color(0xFF8B5CF6),
+                height = 30.dp,
+                secondaryBadge = "FX"
             )
+            if (hasBgm) {
+                TrackHeaderCell(
+                    code = "A3",
+                    subtitle = "BGM",
+                    accent = Color(0xFF4F46E5),
+                    height = 38.dp
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(6.dp))
@@ -578,6 +738,10 @@ private fun VisualTimelineTracksSection(
         val effectiveTrackWidth = totalTrackWidth.coerceAtLeast(MIN_BLOCK_WIDTH)
         val rulerTicksMs = remember(totalDurationMs, zoomScale) {
             buildRulerTickMarksMs(totalDurationMs, zoomScale)
+        }
+        val latestRulerTicksMs by rememberUpdatedState(rulerTicksMs)
+        val snapThresholdMs = remember(zoomScale) {
+            (BASE_SNAP_THRESHOLD_MS / zoomScale.coerceIn(0.5f, 2.0f)).roundToLong().coerceIn(80L, 250L)
         }
 
         Box(
@@ -680,215 +844,477 @@ private fun VisualTimelineTracksSection(
                     }
                 }
 
-                // V1 视频轨
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                shots.forEachIndexed { index, shot ->
-                    val isSelected = shot.id == activeShot.id
-                    val effectiveMs = effectiveDurations[index]
-                    val (bgColor, accentColor) = statusTrackColors(shot.status)
-                    val borderColor = if (isSelected) HuangguoColors.MangoGold else accentColor.copy(alpha = 0.65f)
-                    val borderWidth = if (isSelected) 2.dp else 1.dp
-
-                    Column(
-                        modifier = Modifier
-                            .width(blockWidths[index])
-                            .height(56.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isSelected) {
-                                    bgColor.copy(alpha = (bgColor.alpha + 0.14f).coerceAtMost(1f))
-                                } else {
-                                    bgColor
-                                }
-                            )
-                            .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button) { onSelectShot(shot.id) }
-                            .semantics {
-                                contentDescription = "视频轨分镜#${shot.shotIndex}"
-                            }
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "#${shot.shotIndex}",
-                                color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = String.format(Locale.US, "%.1fs", effectiveMs / 1000f),
-                                color = accentColor,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
+                // V1 视频轨（选中且未锁定时显示左右 12.dp 拖拽裁剪手柄 + 磁吸对齐）
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val isSelected = shot.id == activeShot.id
+                        val isLocked = shot.id in lockedShotIds
+                        val isDraggingThis = dragTrimShotId == shot.id
+                        val displayEffectiveMs = if (isDraggingThis) {
+                            (draftTrimEndMs - draftTrimStartMs).coerceAtLeast(MIN_EFFECTIVE_SHOT_MS)
+                        } else {
+                            effectiveDurations[index]
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatTransitionShortLabel(shot.transitionType),
-                                color = HuangguoColors.TextSecondary,
-                                fontSize = 9.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0x880A0B0F))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                            if (shot.id in lockedShotIds) {
-                                Text(
-                                    text = "🔒",
-                                    fontSize = 9.sp,
-                                    maxLines = 1,
-                                    modifier = Modifier.semantics {
-                                        contentDescription = "已锁定分镜#${shot.shotIndex}"
+                        val (bgColor, accentColor) = statusTrackColors(shot.status)
+                        val borderColor = when {
+                            isDraggingThis -> HuangguoColors.MangoAmber
+                            isSelected -> HuangguoColors.MangoGold
+                            else -> accentColor.copy(alpha = 0.65f)
+                        }
+                        val borderWidth = if (isSelected) 2.dp else 1.dp
+                        val latestShot by rememberUpdatedState(shot)
+                        val latestShotStartMs by rememberUpdatedState(shotStartPositionsMs.getOrElse(index) { 0L })
+
+                        Box(
+                            modifier = Modifier
+                                .width(blockWidths[index])
+                                .height(56.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSelected) {
+                                        bgColor.copy(alpha = (bgColor.alpha + 0.14f).coerceAtMost(1f))
+                                    } else {
+                                        bgColor
                                     }
+                                )
+                                .border(borderWidth, borderColor, RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { onSelectShot(shot.id) }
+                                .semantics {
+                                    contentDescription = "视频轨分镜#${shot.shotIndex}"
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .padding(
+                                        horizontal = if (isSelected && !isLocked) 10.dp else 6.dp,
+                                        vertical = 5.dp
+                                    ),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "#${shot.shotIndex}",
+                                        color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%.1fs", displayEffectiveMs / 1000f),
+                                        color = if (isDraggingThis) HuangguoColors.MangoAmber else accentColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = formatTransitionShortLabel(shot.transitionType),
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(0x880A0B0F))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                    if (isLocked) {
+                                        Text(
+                                            text = "🔒",
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            modifier = Modifier.semantics {
+                                                contentDescription = "已锁定分镜#${shot.shotIndex}"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isSelected && !isLocked) {
+                                // 左侧 12.dp 入点拖拽手柄
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(TRIM_HANDLE_TOUCH_WIDTH)
+                                        .fillMaxHeight()
+                                        .testTag("timeline_trim_handle_left_${shot.id}")
+                                        .semantics {
+                                            contentDescription = "分镜#${shot.shotIndex}左边缘裁剪手柄"
+                                        }
+                                        .pointerInput(shot.id, zoomScale) {
+                                            var initialStart = 0L
+                                            var initialEnd = 0L
+                                            var rawMs = 0L
+                                            var accDragDp = 0f
+                                            val dpPerSec = DP_PER_SECOND * zoomScale.coerceIn(0.5f, 2.0f)
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    val s = latestShot
+                                                    val range = resolveSafeTrimRangeMs(s)
+                                                    initialStart = range.first
+                                                    initialEnd = range.second
+                                                    rawMs = rawShotDurationMs(s)
+                                                    accDragDp = 0f
+                                                    dragTrimShotId = s.id
+                                                    draftTrimStartMs = initialStart
+                                                    draftTrimEndMs = initialEnd
+                                                    activeSnapGuideMs = -1L
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    val s = latestShot
+                                                    accDragDp += dragAmount / density.density
+                                                    val deltaMs = ((accDragDp / dpPerSec) * 1000f).roundToLong()
+                                                    val maxStart = (initialEnd - MIN_EFFECTIVE_SHOT_MS).coerceAtLeast(0L)
+                                                    val candidateStart = (initialStart + deltaMs).coerceIn(0L, maxStart)
+
+                                                    val snapTargets = buildList {
+                                                        add(0L)
+                                                        add(initialStart + (latestPlayheadMs - latestShotStartMs))
+                                                        for (tick in latestRulerTicksMs) {
+                                                            add(initialStart + (tick - latestShotStartMs))
+                                                        }
+                                                        if (s.localAudioPath.isNotBlank() && s.audioDurationMs > 0L) {
+                                                            val audioEnd = (s.audioOffsetMs + s.audioDurationMs).coerceIn(0L, rawMs)
+                                                            add(audioEnd)
+                                                        }
+                                                    }
+                                                    val (snapped, anchor) = resolveSnappedTrimMs(
+                                                        candidateMs = candidateStart,
+                                                        snapTargetsMs = snapTargets,
+                                                        thresholdMs = snapThresholdMs
+                                                    )
+                                                    val finalStart = snapped.coerceIn(0L, maxStart)
+                                                    draftTrimStartMs = finalStart
+                                                    activeSnapGuideMs = if (anchor != null) {
+                                                        (latestShotStartMs + (anchor - initialStart))
+                                                            .coerceIn(0L, latestTotalDurationMs.coerceAtLeast(0L))
+                                                    } else {
+                                                        -1L
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    val s = latestShot
+                                                    val committedEnd = if (s.trimEndMs > 0L) draftTrimEndMs else 0L
+                                                    latestOnUpdateTrimAndOffset(
+                                                        s.id,
+                                                        draftTrimStartMs,
+                                                        committedEnd,
+                                                        s.audioOffsetMs
+                                                    )
+                                                    dragTrimShotId = null
+                                                    activeSnapGuideMs = -1L
+                                                },
+                                                onDragCancel = {
+                                                    dragTrimShotId = null
+                                                    activeSnapGuideMs = -1L
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 1.dp)
+                                            .width(3.dp)
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(HuangguoColors.MangoAmber)
+                                    )
+                                }
+
+                                // 右侧 12.dp 出点拖拽手柄
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(TRIM_HANDLE_TOUCH_WIDTH)
+                                        .fillMaxHeight()
+                                        .testTag("timeline_trim_handle_right_${shot.id}")
+                                        .semantics {
+                                            contentDescription = "分镜#${shot.shotIndex}右边缘裁剪手柄"
+                                        }
+                                        .pointerInput(shot.id, zoomScale) {
+                                            var initialStart = 0L
+                                            var initialEnd = 0L
+                                            var rawMs = 0L
+                                            var accDragDp = 0f
+                                            val dpPerSec = DP_PER_SECOND * zoomScale.coerceIn(0.5f, 2.0f)
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    val s = latestShot
+                                                    val range = resolveSafeTrimRangeMs(s)
+                                                    initialStart = range.first
+                                                    initialEnd = range.second
+                                                    rawMs = rawShotDurationMs(s)
+                                                    accDragDp = 0f
+                                                    dragTrimShotId = s.id
+                                                    draftTrimStartMs = initialStart
+                                                    draftTrimEndMs = initialEnd
+                                                    activeSnapGuideMs = -1L
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    val s = latestShot
+                                                    accDragDp += dragAmount / density.density
+                                                    val deltaMs = ((accDragDp / dpPerSec) * 1000f).roundToLong()
+                                                    val minEnd = (initialStart + MIN_EFFECTIVE_SHOT_MS).coerceAtMost(rawMs)
+                                                    val candidateEnd = (initialEnd + deltaMs).coerceIn(minEnd, rawMs)
+
+                                                    val snapTargets = buildList {
+                                                        add(rawMs)
+                                                        add(initialStart + (latestPlayheadMs - latestShotStartMs))
+                                                        for (tick in latestRulerTicksMs) {
+                                                            add(initialStart + (tick - latestShotStartMs))
+                                                        }
+                                                        if (s.localAudioPath.isNotBlank() && s.audioDurationMs > 0L) {
+                                                            val audioEnd = (s.audioOffsetMs + s.audioDurationMs).coerceIn(0L, rawMs)
+                                                            add(audioEnd)
+                                                        }
+                                                    }
+                                                    val (snapped, anchor) = resolveSnappedTrimMs(
+                                                        candidateMs = candidateEnd,
+                                                        snapTargetsMs = snapTargets,
+                                                        thresholdMs = snapThresholdMs
+                                                    )
+                                                    val finalEnd = snapped.coerceIn(minEnd, rawMs)
+                                                    draftTrimEndMs = finalEnd
+                                                    activeSnapGuideMs = if (anchor != null) {
+                                                        (latestShotStartMs + (anchor - initialStart))
+                                                            .coerceIn(0L, latestTotalDurationMs.coerceAtLeast(0L))
+                                                    } else {
+                                                        -1L
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    val s = latestShot
+                                                    val committedEnd = if (draftTrimEndMs >= rawMs) 0L else draftTrimEndMs
+                                                    latestOnUpdateTrimAndOffset(
+                                                        s.id,
+                                                        draftTrimStartMs,
+                                                        committedEnd,
+                                                        s.audioOffsetMs
+                                                    )
+                                                    dragTrimShotId = null
+                                                    activeSnapGuideMs = -1L
+                                                },
+                                                onDragCancel = {
+                                                    dragTrimShotId = null
+                                                    activeSnapGuideMs = -1L
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 1.dp)
+                                            .width(3.dp)
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(HuangguoColors.MangoAmber)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // A1 配音轨（可视化 audioOffsetMs / audioDurationMs 与真实波形）
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val hasAudio = shot.localAudioPath.isNotBlank()
+                        val isSelected = shot.id == activeShot.id
+                        val effMs = effectiveDurations[index].coerceAtLeast(1L)
+                        val blockW = blockWidths[index]
+                        Box(
+                            modifier = Modifier
+                                .width(blockW)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (hasAudio) {
+                                        HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.14f else 0.08f)
+                                    } else {
+                                        HuangguoColors.ObsidianBg.copy(alpha = 0.55f)
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasAudio) {
+                                        HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.85f else 0.45f)
+                                    } else {
+                                        HuangguoColors.BorderSubtle.copy(alpha = 0.5f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectShot(shot.id) }
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (hasAudio) {
+                                val audioDurMs = shot.audioDurationMs.takeIf { it > 0L } ?: effMs
+                                val clampedOffsetMs = shot.audioOffsetMs.coerceIn(MIN_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+                                val visibleStartMs = clampedOffsetMs.coerceIn(0L, effMs)
+                                val visibleEndMs = (clampedOffsetMs + audioDurMs).coerceIn(visibleStartMs, effMs)
+                                val startFrac = (visibleStartMs.toFloat() / effMs.toFloat()).coerceIn(0f, 0.92f)
+                                val spanFrac = ((visibleEndMs - visibleStartMs).toFloat() / effMs.toFloat())
+                                    .coerceIn(0.08f, (1f - startFrac).coerceAtLeast(0.08f))
+
+                                val innerAvailDp = (blockW.value - 8f).coerceAtLeast(12f)
+                                val startPadDp = (innerAvailDp * startFrac).dp
+                                val audioClipWidthDp = (innerAvailDp * spanFrac).coerceAtLeast(8f).dp
+
+                                val rawAmps = waveformMap[shot.localAudioPath]
+                                val slicedAmps = remember(rawAmps, clampedOffsetMs, audioDurMs, visibleStartMs, visibleEndMs) {
+                                    if (rawAmps == null || rawAmps.isEmpty() || audioDurMs <= 0L) {
+                                        null
+                                    } else {
+                                        val sRatio = ((visibleStartMs - clampedOffsetMs).toFloat() / audioDurMs.toFloat())
+                                            .coerceIn(0f, 1f)
+                                        val eRatio = ((visibleEndMs - clampedOffsetMs).toFloat() / audioDurMs.toFloat())
+                                            .coerceIn(sRatio, 1f)
+                                        AudioWaveformExtractor.sliceAmplitudesForRange(
+                                            amplitudes = rawAmps,
+                                            startRatio = sRatio,
+                                            endRatio = eRatio,
+                                            targetBuckets = 32
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = startPadDp)
+                                        .width(audioClipWidthDp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.24f else 0.16f)
+                                        ),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    WaveformBars(
+                                        seed = shot.id.hashCode(),
+                                        color = HuangguoColors.SkyProcessing.copy(alpha = 0.72f),
+                                        amplitudes = slicedAmps,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(22.dp)
+                                            .padding(horizontal = 2.dp)
+                                    )
+                                    if (clampedOffsetMs < 0L) {
+                                        // 负偏移指示条：提示人声早于镜头入点开始
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .width(2.dp)
+                                                .fillMaxHeight()
+                                                .background(HuangguoColors.MangoAmber)
+                                        )
+                                    }
+                                }
+
+                                val offsetText = if (shot.audioOffsetMs != 0L) {
+                                    formatOffsetLabel(shot.audioOffsetMs)
+                                } else {
+                                    "配音"
+                                }
+                                Text(
+                                    text = offsetText,
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xB30A0B0F))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "无配音",
+                                    color = HuangguoColors.TextMuted.copy(alpha = 0.7f),
+                                    fontSize = 9.sp,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            // A1 配音轨
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                shots.forEachIndexed { index, shot ->
-                    val hasAudio = shot.localAudioPath.isNotBlank()
-                    val isSelected = shot.id == activeShot.id
-                    Box(
-                        modifier = Modifier
-                            .width(blockWidths[index])
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (hasAudio) {
-                                    HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.24f else 0.14f)
-                                } else {
-                                    HuangguoColors.ObsidianBg.copy(alpha = 0.55f)
-                                }
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (hasAudio) {
-                                    HuangguoColors.SkyProcessing.copy(alpha = if (isSelected) 0.85f else 0.45f)
-                                } else {
-                                    HuangguoColors.BorderSubtle.copy(alpha = 0.5f)
+                // T1 字幕/旁白轨
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shots.forEachIndexed { index, shot ->
+                        val narrationText = shot.narration.trim()
+                        val dialogueText = shot.dialogue.trim()
+                        val hasNarration = narrationText.isNotEmpty()
+                        val hasDialogue = dialogueText.isNotEmpty()
+                        val hasSubtitle = hasNarration || hasDialogue
+                        val isPureNarration = hasNarration && !hasDialogue
+                        val trackText = formatSubtitleTrackText(shot)
+                        Box(
+                            modifier = Modifier
+                                .width(blockWidths[index])
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    when {
+                                        isPureNarration -> HuangguoColors.InfoSoftBg
+                                        hasSubtitle -> HuangguoColors.WarningSoftBg
+                                        else -> HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = when {
+                                        isPureNarration -> HuangguoColors.SkyProcessing.copy(alpha = 0.45f)
+                                        hasSubtitle -> HuangguoColors.MangoGold.copy(alpha = 0.35f)
+                                        else -> HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectShot(shot.id) }
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = trackText,
+                                color = when {
+                                    isPureNarration -> HuangguoColors.SkyProcessing
+                                    hasSubtitle -> HuangguoColors.WarningInk
+                                    else -> HuangguoColors.TextMuted.copy(alpha = 0.65f)
                                 },
-                                shape = RoundedCornerShape(6.dp)
-                            )
-                            .clickable { onSelectShot(shot.id) }
-                            .padding(horizontal = 5.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (hasAudio) {
-                            WaveformBars(
-                                seed = shot.id.hashCode(),
-                                color = HuangguoColors.SkyProcessing.copy(alpha = 0.55f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(22.dp)
-                            )
-                            val offsetText = if (shot.audioOffsetMs != 0L) {
-                                formatOffsetLabel(shot.audioOffsetMs)
-                            } else {
-                                "配音"
-                            }
-                            Text(
-                                text = offsetText,
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xB30A0B0F))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        } else {
-                            Text(
-                                text = "无配音",
-                                color = HuangguoColors.TextMuted.copy(alpha = 0.7f),
-                                fontSize = 9.sp,
-                                maxLines = 1
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-            }
 
-            // T1 字幕/旁白轨
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                shots.forEachIndexed { index, shot ->
-                    val narrationText = shot.narration.trim()
-                    val dialogueText = shot.dialogue.trim()
-                    val hasNarration = narrationText.isNotEmpty()
-                    val hasDialogue = dialogueText.isNotEmpty()
-                    val hasSubtitle = hasNarration || hasDialogue
-                    val isPureNarration = hasNarration && !hasDialogue
-                    val trackText = formatSubtitleTrackText(shot)
-                    Box(
-                        modifier = Modifier
-                            .width(blockWidths[index])
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                when {
-                                    isPureNarration -> HuangguoColors.InfoSoftBg
-                                    hasSubtitle -> HuangguoColors.WarningSoftBg
-                                    else -> HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
-                                }
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = when {
-                                    isPureNarration -> HuangguoColors.SkyProcessing.copy(alpha = 0.45f)
-                                    hasSubtitle -> HuangguoColors.MangoGold.copy(alpha = 0.35f)
-                                    else -> HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
-                                },
-                                shape = RoundedCornerShape(6.dp)
-                            )
-                            .clickable { onSelectShot(shot.id) }
-                            .padding(horizontal = 6.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = trackText,
-                            color = when {
-                                isPureNarration -> HuangguoColors.SkyProcessing
-                                hasSubtitle -> HuangguoColors.WarningInk
-                                else -> HuangguoColors.TextMuted.copy(alpha = 0.65f)
-                            },
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // FX 音效 / BGM 轨
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // A2 音效轨（独立 SFX 触发标记 + 音效标签）
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(BLOCK_GAP),
                     verticalAlignment = Alignment.CenterVertically
@@ -899,7 +1325,7 @@ private fun VisualTimelineTracksSection(
                         Box(
                             modifier = Modifier
                                 .width(blockWidths[index])
-                                .height(28.dp)
+                                .height(30.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
                                     if (hasSfx) Color(0xFFF3E8FF) else HuangguoColors.ObsidianBg.copy(alpha = 0.45f)
@@ -907,7 +1333,7 @@ private fun VisualTimelineTracksSection(
                                 .border(
                                     width = 1.dp,
                                     color = if (hasSfx) {
-                                        Color(0xFF8B5CF6).copy(alpha = 0.45f)
+                                        Color(0xFF8B5CF6).copy(alpha = 0.55f)
                                     } else {
                                         HuangguoColors.BorderSubtle.copy(alpha = 0.4f)
                                     },
@@ -917,24 +1343,48 @@ private fun VisualTimelineTracksSection(
                                 .padding(horizontal = 5.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            Text(
-                                text = if (hasSfx) sfxLabel else "—",
-                                color = if (hasSfx) Color(0xFF6B21A8) else HuangguoColors.TextMuted.copy(alpha = 0.6f),
-                                fontSize = 9.sp,
-                                fontWeight = if (hasSfx) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (hasSfx) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    // SFX 触发脉冲标记
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color(0xFF7C3AED))
+                                    )
+                                    Text(
+                                        text = sfxLabel,
+                                        color = Color(0xFF6B21A8),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "—",
+                                    color = HuangguoColors.TextMuted.copy(alpha = 0.6f),
+                                    fontSize = 9.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
 
+                // A3 BGM 轨（真实 BGM 波形 + 实时闪避与淡入淡出包络曲线）
                 if (hasBgm) {
+                    val bgmAmps = bgmFile?.absolutePath?.let { waveformMap[it] }
+                    val safeBgmVolume = bgmVolume.coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .width(effectiveTrackWidth)
-                            .height(20.dp)
-                            .clip(RoundedCornerShape(5.dp))
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(6.dp))
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
@@ -944,25 +1394,149 @@ private fun VisualTimelineTracksSection(
                                     )
                                 )
                             )
-                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 8.dp),
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(6.dp)),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        Text(
-                            text = "BGM 铺底音轨（贯通全集）",
-                            color = Color(0xFF3730A3),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        // 背景：BGM 波形 + 实时 Ducking 包络曲线
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val w = size.width
+                            val h = size.height
+                            if (w <= 1f || h <= 1f) return@Canvas
+
+                            // 1) BGM 真实波形（或微弱占位波形）
+                            val barCount = (w / 4.dp.toPx()).toInt().coerceIn(16, 160)
+                            val spacing = w / barCount
+                            val barW = (spacing * 0.45f).coerceAtLeast(1.5f)
+                            val resampledBgm = if (bgmAmps != null && bgmAmps.isNotEmpty()) {
+                                AudioWaveformExtractor.sliceAmplitudesForRange(bgmAmps, 0f, 1f, barCount)
+                            } else {
+                                null
+                            }
+                            for (i in 0 until barCount) {
+                                val ratio = if (resampledBgm != null) {
+                                    0.12f + resampledBgm[i].coerceIn(0f, 1f) * 0.72f
+                                } else {
+                                    val hSeed = abs((i * 23 + 11) % 100)
+                                    0.16f + (hSeed / 100f) * 0.30f
+                                }
+                                val barH = h * ratio
+                                val topY = (h - barH) / 2f
+                                drawRoundRect(
+                                    color = Color(0xFF6366F1).copy(alpha = if (resampledBgm != null) 0.28f else 0.14f),
+                                    topLeft = Offset(i * spacing + spacing * 0.25f, topY),
+                                    size = Size(barW, barH),
+                                    cornerRadius = CornerRadius(1.5f, 1.5f)
+                                )
+                            }
+
+                            // 2) 实时人声闪避包络曲线（BgmDucking.computeEnvelopeGain * intro/outro fade * bgmVolume）
+                            val sampleCount = (w / 3.dp.toPx()).toInt().coerceIn(24, 240)
+                            val topPad = 4.dp.toPx()
+                            val bottomPad = 3.dp.toPx()
+                            val usableH = (h - topPad - bottomPad).coerceAtLeast(4f)
+                            val envelopePath = Path()
+                            val fillPath = Path()
+
+                            for (s in 0..sampleCount) {
+                                val x = (w * s.toFloat() / sampleCount.toFloat()).coerceIn(0f, w)
+                                val xDp = x / density.density
+                                val posMs = mapTimelineDpToPositionMs(
+                                    offsetDp = xDp,
+                                    effectiveDurationsMs = effectiveDurations,
+                                    blockWidthsDp = blockWidthsDp
+                                ).coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+
+                                val duckGain = BgmDucking.computeEnvelopeGain(
+                                    positionMs = posMs,
+                                    intervals = duckingIntervals
+                                )
+                                val fadeFactor = computeTimelineBgmFadeFactor(
+                                    positionMs = posMs,
+                                    totalDurationMs = totalDurationMs
+                                )
+                                val effectiveGain = (duckGain * fadeFactor * safeBgmVolume).coerceIn(0f, 1f)
+                                val visualLevel = if (safeBgmVolume <= 0.001f) {
+                                    0f
+                                } else {
+                                    val rel = (effectiveGain / safeBgmVolume).coerceIn(0f, 1f)
+                                    rel * (0.35f + 0.65f * safeBgmVolume)
+                                }
+                                val y = topPad + (1f - visualLevel) * usableH
+
+                                if (s == 0) {
+                                    envelopePath.moveTo(x, y)
+                                    fillPath.moveTo(x, h)
+                                    fillPath.lineTo(x, y)
+                                } else {
+                                    envelopePath.lineTo(x, y)
+                                    fillPath.lineTo(x, y)
+                                }
+                            }
+                            fillPath.lineTo(w, h)
+                            fillPath.close()
+
+                            drawPath(
+                                path = fillPath,
+                                color = Color(0xFF4F46E5).copy(alpha = 0.16f)
+                            )
+                            drawPath(
+                                path = envelopePath,
+                                color = Color(0xFF4338CA),
+                                style = Stroke(
+                                    width = 1.6.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "BGM 铺底音轨（贯通全集）",
+                                color = Color(0xFF3730A3),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "闪避 ${(safeBgmVolume * 100f).roundToInt()}%",
+                                color = Color(0xFF3730A3),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xCCFFFFFF))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
-            }
 
-            // 贯穿全轨道的播放头竖线（非阻塞绘制层）
+            // 贯穿全轨道的磁吸参考线与播放头竖线（非阻塞绘制层）
             Canvas(modifier = Modifier.matchParentSize()) {
+                if (activeSnapGuideMs >= 0L) {
+                    val snapX = mapTimelinePositionMsToDp(
+                        positionMs = activeSnapGuideMs,
+                        effectiveDurationsMs = effectiveDurations,
+                        blockWidthsDp = blockWidthsDp
+                    ).dp.toPx().coerceIn(1f, (size.width - 1f).coerceAtLeast(1f))
+                    drawLine(
+                        color = HuangguoColors.MangoAmber,
+                        start = Offset(snapX, 0f),
+                        end = Offset(snapX, size.height),
+                        strokeWidth = 1.5.dp.toPx()
+                    )
+                }
+
                 val lineX = playheadOffsetDp.dp.toPx().coerceIn(1f, (size.width - 1f).coerceAtLeast(1f))
                 val headHalfW = 5.dp.toPx()
                 val headHeight = 7.dp.toPx()
@@ -1027,7 +1601,6 @@ private fun VisualTimelineTracksSection(
             )
         }
     }
-
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1295,7 +1868,8 @@ private fun TrackHeaderCell(
     code: String,
     subtitle: String,
     accent: Color,
-    height: Dp
+    height: Dp,
+    secondaryBadge: String? = null
 ) {
     Column(
         modifier = Modifier
@@ -1307,13 +1881,35 @@ private fun TrackHeaderCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text(
-            text = code,
-            color = accent,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1
-        )
+        if (secondaryBadge != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = code,
+                    color = accent,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+                Text(
+                    text = secondaryBadge,
+                    color = accent.copy(alpha = 0.8f),
+                    fontSize = 7.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Text(
+                text = code,
+                color = accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+        }
         Text(
             text = subtitle,
             color = HuangguoColors.TextMuted,
@@ -1327,19 +1923,31 @@ private fun TrackHeaderCell(
 private fun WaveformBars(
     seed: Int,
     color: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    amplitudes: FloatArray? = null
 ) {
     Canvas(modifier = modifier) {
-        val barCount = (size.width / 6.dp.toPx()).toInt().coerceIn(5, 28)
+        val barCount = (size.width / 6.dp.toPx()).toInt().coerceIn(5, 32)
         val spacing = size.width / barCount
         val barWidth = (spacing * 0.45f).coerceAtLeast(2f)
+        val hasRealAmps = amplitudes != null && amplitudes.isNotEmpty()
+        val sampled = if (hasRealAmps) {
+            AudioWaveformExtractor.sliceAmplitudesForRange(amplitudes!!, 0f, 1f, barCount)
+        } else {
+            null
+        }
+        val drawColor = if (hasRealAmps) color else color.copy(alpha = color.alpha * 0.55f)
         for (i in 0 until barCount) {
-            val hash = abs((seed * 31 + i * 17) % 100)
-            val ratio = 0.25f + (hash / 100f) * 0.7f
+            val ratio = if (sampled != null) {
+                0.10f + sampled[i].coerceIn(0f, 1f) * 0.88f
+            } else {
+                val hash = abs((seed * 31 + i * 17) % 100)
+                0.22f + (hash / 100f) * 0.55f
+            }
             val barHeight = size.height * ratio
             val top = (size.height - barHeight) / 2f
             drawRoundRect(
-                color = color,
+                color = drawColor,
                 topLeft = Offset(i * spacing + spacing * 0.25f, top),
                 size = Size(barWidth, barHeight),
                 cornerRadius = CornerRadius(2f, 2f)

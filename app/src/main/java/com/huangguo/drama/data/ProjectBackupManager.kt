@@ -61,7 +61,9 @@ data class SidecarExportBundle(
     val continuityLedgerJson: String? = null,
     val styleControlsJson: String? = null,
     val characterVoiceSpeedsJson: String? = null,
-    val episodeSnapshotsJson: String? = null
+    val episodeSnapshotsJson: String? = null,
+    val modelRoutingJson: String? = null,
+    val lifecycleRecordJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -78,7 +80,9 @@ data class SidecarExportBundle(
             continuityLedgerJson.isNullOrBlank() &&
             styleControlsJson.isNullOrBlank() &&
             characterVoiceSpeedsJson.isNullOrBlank() &&
-            episodeSnapshotsJson.isNullOrBlank()
+            episodeSnapshotsJson.isNullOrBlank() &&
+            modelRoutingJson.isNullOrBlank() &&
+            lifecycleRecordJson.isNullOrBlank()
 }
 
 /**
@@ -105,7 +109,9 @@ data class SidecarRestorePayload(
     val continuityLedgerJson: String? = null,
     val styleControlsJson: String? = null,
     val characterVoiceSpeedsJson: String? = null,
-    val episodeSnapshotsJson: String? = null
+    val episodeSnapshotsJson: String? = null,
+    val modelRoutingJson: String? = null,
+    val lifecycleRecordJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -125,7 +131,9 @@ data class SidecarRestorePayload(
             continuityLedgerJson.isNullOrBlank() &&
             styleControlsJson.isNullOrBlank() &&
             characterVoiceSpeedsJson.isNullOrBlank() &&
-            episodeSnapshotsJson.isNullOrBlank()
+            episodeSnapshotsJson.isNullOrBlank() &&
+            modelRoutingJson.isNullOrBlank() &&
+            lifecycleRecordJson.isNullOrBlank()
 }
 
 @Serializable
@@ -151,7 +159,9 @@ data class PortableArchiveSidecarManifest(
     val styleControlsEntryPath: String? = null,
     val characterVoiceSpeedsEntryPath: String? = null,
     val episodeSnapshotsEntryPath: String? = null,
-    val entrySha256: Map<String, String> = emptyMap()
+    val entrySha256: Map<String, String> = emptyMap(),
+    val modelRoutingJson: String? = null,
+    val lifecycleRecordJson: String? = null
 )
 
 @Serializable
@@ -205,6 +215,8 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY = "sidecar/style_controls.json"
     private const val ARCHIVE_SIDECAR_CHARACTER_VOICE_SPEEDS_ENTRY = "sidecar/character_voice_speeds.json"
     private const val ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY = "sidecar/episode_snapshots.json"
+    private const val ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY = "sidecar/model_routing.json"
+    private const val ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY = "sidecar/project_lifecycle.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
 
     private val backupJson = Json {
@@ -443,6 +455,20 @@ object ProjectBackupManager {
         val projectEpisodeIds = episodes.map { it.id }.toSet()
         val projectShotIds = shots.map { it.id }.toSet()
 
+        val rewrittenShots = shots
+            .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
+            .map { shot ->
+                val shotTag = sanitizeFileSegment(shot.id).ifBlank { "shot" }
+                shot.copy(
+                    localAudioPath = packLocalAsset(shot.localAudioPath, "shot_audio_$shotTag"),
+                    localVideoPath = packLocalAsset(shot.localVideoPath, "shot_video_$shotTag"),
+                    keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_keyframe_$shotTag"),
+                    lipSyncedVideoPath = packLocalAsset(shot.lipSyncedVideoPath, "shot_lipsync_$shotTag"),
+                    sfxCue = packLocalAsset(shot.sfxCue, "shot_sfx_$shotTag"),
+                    narration = shot.narration
+                )
+            }
+
         val rewrittenTakes = takes
             .filter { projectShotIds.isEmpty() || it.shotId in projectShotIds }
             .map { take ->
@@ -469,6 +495,8 @@ object ProjectBackupManager {
         var styleControlsEntryPath: String? = null
         var characterVoiceSpeedsEntryPath: String? = null
         var episodeSnapshotsEntryPath: String? = null
+        var modelRoutingEntryPath: String? = null
+        var lifecycleRecordEntryPath: String? = null
 
         if (sidecar != null && !sidecar.isEmpty()) {
             // 1. Glossary JSON + intro/outro video assets
@@ -621,6 +649,20 @@ object ProjectBackupManager {
                 episodeSnapshotsEntryPath = ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY
                 sidecarTextEntriesToPack[ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY] = rawEpisodeSnapshots
             }
+
+            // 16. Project model routing JSON (model_routing.json)
+            val rawModelRouting = sidecar.modelRoutingJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawModelRouting != null) {
+                modelRoutingEntryPath = ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY] = rawModelRouting
+            }
+
+            // 17. Project lifecycle record JSON (project_lifecycle.json)
+            val rawLifecycleRecord = sidecar.lifecycleRecordJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawLifecycleRecord != null) {
+                lifecycleRecordEntryPath = ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY] = rawLifecycleRecord
+            }
         }
 
         val sidecarManifest = PortableArchiveSidecarManifest(
@@ -643,7 +685,9 @@ object ProjectBackupManager {
             continuityLedgerEntryPath = continuityLedgerEntryPath,
             styleControlsEntryPath = styleControlsEntryPath,
             characterVoiceSpeedsEntryPath = characterVoiceSpeedsEntryPath,
-            episodeSnapshotsEntryPath = episodeSnapshotsEntryPath
+            episodeSnapshotsEntryPath = episodeSnapshotsEntryPath,
+            modelRoutingJson = modelRoutingEntryPath,
+            lifecycleRecordJson = lifecycleRecordEntryPath
         )
 
         val normalizedProject = project.copy(
@@ -661,9 +705,7 @@ object ProjectBackupManager {
             episodes = episodes.sortedBy { it.episodeNumber }.map { episode ->
                 episode.copy(sourceNovelText = episode.sourceNovelText)
             },
-            shots = shots.sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex }).map { shot ->
-                shot.copy(narration = shot.narration)
-            },
+            shots = rewrittenShots,
             takes = rewrittenTakes
         )
 
@@ -797,6 +839,8 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_CHARACTER_VOICE_SPEEDS_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
                             val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(zis, entry, normalizedName)
@@ -934,6 +978,15 @@ object ProjectBackupManager {
                 scene.copy(
                     localImagePath = restoreAssetPath(scene.localImagePath),
                     referenceImageUrl = restoreAssetPath(scene.referenceImageUrl)
+                )
+            },
+            shots = parsedPayload.shots.map { shot ->
+                shot.copy(
+                    localAudioPath = restoreAssetPath(shot.localAudioPath),
+                    localVideoPath = restoreAssetPath(shot.localVideoPath),
+                    keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
+                    lipSyncedVideoPath = restoreAssetPath(shot.lipSyncedVideoPath),
+                    sfxCue = restoreAssetPath(shot.sfxCue)
                 )
             },
             takes = parsedPayload.takes.map { take ->
@@ -1181,6 +1234,45 @@ object ProjectBackupManager {
                 )
             }
 
+            fun readManifestSidecarJsonOrInline(manifestField: String?, defaultEntryPath: String): String? {
+                val trimmed = manifestField?.trim()?.takeIf { it.isNotEmpty() }
+                if (trimmed != null) {
+                    val normalized = trimmed.replace('\\', '/')
+                    if (normalized.startsWith(ARCHIVE_SIDECAR_PREFIX)) {
+                        validateAndNormalizeZipEntryName(normalized, targetRootCanonical, rootPathWithSep)
+                        return extractedSidecarTexts[normalized]
+                            ?: resolveExtractedSidecarFile(normalized)?.let { readFileUtf8Bounded(it) }
+                    }
+                    return trimmed
+                }
+                return extractedSidecarTexts[defaultEntryPath]
+                    ?: resolveExtractedSidecarFile(defaultEntryPath)?.let { readFileUtf8Bounded(it) }
+            }
+
+            val rawModelRoutingText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.modelRoutingJson,
+                defaultEntryPath = ARCHIVE_SIDECAR_MODEL_ROUTING_ENTRY
+            )
+            val restoredModelRoutingJson = rawModelRoutingText?.let { rawText ->
+                remapProjectScopedSidecarJson(
+                    rawJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId
+                )
+            }
+
+            val rawLifecycleRecordText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.lifecycleRecordJson,
+                defaultEntryPath = ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY
+            )
+            val restoredLifecycleRecordJson = rawLifecycleRecordText?.let { rawText ->
+                remapProjectScopedSidecarJson(
+                    rawJson = rawText,
+                    oldProjectId = oldProjectIdForLedger,
+                    newProjectId = remapResult.newProjectId
+                )
+            }
+
             SidecarRestorePayload(
                 archiveVersion = effectiveArchiveVersion,
                 glossaryJson = restoredGlossary,
@@ -1200,7 +1292,9 @@ object ProjectBackupManager {
                 continuityLedgerJson = restoredContinuityLedgerJson,
                 styleControlsJson = restoredStyleControlsJson,
                 characterVoiceSpeedsJson = restoredCharacterVoiceSpeedsJson,
-                episodeSnapshotsJson = restoredEpisodeSnapshotsJson
+                episodeSnapshotsJson = restoredEpisodeSnapshotsJson,
+                modelRoutingJson = restoredModelRoutingJson,
+                lifecycleRecordJson = restoredLifecycleRecordJson
             )
         }
 
@@ -1716,6 +1810,32 @@ object ProjectBackupManager {
             characterIdMap = characterIdMap,
             episodeIdMap = episodeIdMap,
             shotIdMap = shotIdMap,
+            remapMapKeys = true
+        )
+        return backupJson.encodeToString(JsonElement.serializer(), remapped)
+    }
+
+    private fun remapProjectScopedSidecarJson(
+        rawJson: String,
+        oldProjectId: String,
+        newProjectId: String
+    ): String? {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return null
+        val element = try {
+            backupJson.parseToJsonElement(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return trimmed
+        }
+        val remapped = remapJsonElementIds(
+            element = element,
+            oldProjectId = oldProjectId,
+            newProjectId = newProjectId,
+            characterIdMap = emptyMap(),
+            episodeIdMap = emptyMap(),
+            shotIdMap = emptyMap(),
             remapMapKeys = true
         )
         return backupJson.encodeToString(JsonElement.serializer(), remapped)

@@ -1,6 +1,7 @@
 package com.huangguo.drama.ui.workbench
 
 import android.media.MediaPlayer
+import androidx.activity.compose.BackHandler
 import com.huangguo.drama.data.remote.AutoProductionProgress
 import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
@@ -10,7 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,11 +44,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,7 +86,9 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeQaReport
+import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.media.ExportQualityPreset
+import com.huangguo.drama.media.ReframeMode
 import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -92,6 +101,7 @@ import java.util.Locale
 data class ProjectStudioWave2Actions(
     val onLoadEpisodeReviewNotes: (suspend (episodeId: String) -> List<ShotReviewNote>)? = null,
     val onAddShotReviewNote: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String) -> ShotReviewNote)? = null,
+    val onAddShotReviewNoteWithTimestamp: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> ShotReviewNote)? = null,
     val onToggleShotReviewNoteResolved: (suspend (noteId: String, resolved: Boolean) -> ShotReviewNote?)? = null,
     val onDeleteShotReviewNote: (suspend (noteId: String) -> Boolean)? = null,
     val onGenerateCharacterTurnaround: (suspend (projectId: String, characterId: String) -> Result<File>)? = null,
@@ -242,6 +252,8 @@ internal class ProjectStudioSessionState {
     var isUndoingOrRedoingShot by mutableStateOf(false)
     var isRunningPromptLint by mutableStateOf(false)
     var isAnalyzingPacing by mutableStateOf(false)
+    var lastWave8ExportFile by mutableStateOf<File?>(null)
+    var lastWave8ExportLabel by mutableStateOf("")
 }
 
 internal class ProjectStudioEpisodeState {
@@ -379,13 +391,18 @@ fun ProjectStudioScreen(
     onAssembleEpisodeWithCache: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, watermarkText: String, qualityPreset: ExportQualityPreset, reuseCachedIfUnchanged: Boolean, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     wave2Actions: ProjectStudioWave2Actions = ProjectStudioWave2Actions(),
     wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    wave8Actions: StudioWave8Actions = StudioWave8Actions.noop(),
+    projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
+    jumpToEpisodeAndShot: Pair<String, String>? = null,
+    onConsumedJumpTarget: () -> Unit = {},
+    onEnqueueBackgroundBatchAdapt: ((projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
+    var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
     val tabs = listOf("剧本拆解", "角色场景", "分镜出片", "合成发布")
 
-    var selectedEpisodeId by remember(project.id, initialEpisodeId) {
+    var selectedEpisodeId by rememberSaveable(project.id, initialEpisodeId) {
         val preferred = initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
         mutableStateOf(preferred ?: episodes.firstOrNull()?.id.orEmpty())
     }
@@ -401,9 +418,24 @@ fun ProjectStudioScreen(
             onActiveEpisodeChanged?.invoke(epId)
         }
     }
+    var pendingHighlightShotId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(jumpToEpisodeAndShot) {
+        val target = jumpToEpisodeAndShot
+        if (target != null && target.first.isNotBlank()) {
+            selectEpisode(target.first)
+            pendingHighlightShotId = target.second.takeIf { it.isNotBlank() }
+            selectedTab = 2
+            onConsumedJumpTarget()
+        }
+    }
 
     val session = remember(project.id) { ProjectStudioSessionState() }
     val episodeState = remember(project.id, selectedEpisodeId) { ProjectStudioEpisodeState() }
+    BackHandler(enabled = session.previewClips != null) {
+        session.previewClips = null
+        session.previewBgmPath = ""
+        session.previewBgmVolume = 0f
+    }
     DisposableEffect(session) {
         onDispose {
             runCatching { session.activeVoicePlayer?.release() }
@@ -454,6 +486,9 @@ fun ProjectStudioScreen(
             statusBanner = session.statusBanner,
             tabs = tabs,
             selectedTab = selectedTab,
+            projectRoutingConfig = projectRoutingConfig,
+            onOpenGlobalSearch = { wave8Actions.onOpenGlobalSearch() },
+            onOpenProjectModelRouting = { wave8Actions.onOpenProjectModelRouting(project.id) },
             onBack = onBack,
             onGoToModelHub = onGoToModelHub,
             onDismissBanner = { session.statusBanner = null },
@@ -495,7 +530,12 @@ fun ProjectStudioScreen(
                 session = session,
                 selectedEpisodeId = selectedEpisodeId,
                 selectEpisode = selectEpisode,
-                onSelectTab = { selectedTab = it }
+                onSelectTab = { selectedTab = it },
+                onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt?.let { enqueue ->
+                    { episodeIds, targetShotCount ->
+                        enqueue(project.id, episodeIds, targetShotCount)
+                    }
+                }
             )
             1 -> ProjectStudioAssetsTabHost(
                 project = project,
@@ -574,7 +614,10 @@ fun ProjectStudioScreen(
                 session = session,
                 episodeState = episodeState,
                 selectedEpisodeId = selectedEpisodeId,
-                selectEpisode = selectEpisode
+                selectEpisode = selectEpisode,
+                wave8Actions = wave8Actions,
+                highlightShotId = pendingHighlightShotId,
+                onConsumedHighlightShot = { pendingHighlightShotId = null }
             )
             3 -> ProjectStudioAssembleTabHost(
                 project = project,
@@ -625,7 +668,65 @@ fun ProjectStudioScreen(
                 session = session,
                 episodeState = episodeState,
                 selectedEpisodeId = selectedEpisodeId,
-                selectEpisode = selectEpisode
+                selectEpisode = selectEpisode,
+                onReframeEpisodeVideo = { targetAspect ->
+                    scope.launch {
+                        val (w, h) = if (targetAspect == "9:16") 720 to 1280 else 1280 to 720
+                        wave8Actions.onReframeEpisodeVideo(selectedEpisodeId, w, h, ReframeMode.CENTER_CROP, 0f)
+                            .onSuccess {
+                                session.lastWave8ExportFile = it
+                                session.lastWave8ExportLabel = "${targetAspect} 重构图成片"
+                                session.statusBanner = "已生成 ${targetAspect} 重构图成片：${it.name}"
+                            }
+                            .onFailure { session.statusBanner = "重构图导出失败：${it.message ?: "未知错误"}" }
+                    }
+                },
+                onReframeEpisodeVideoWithMode = { targetAspect, mode ->
+                    scope.launch {
+                        val (w, h) = if (targetAspect == "9:16") 720 to 1280 else 1280 to 720
+                        wave8Actions.onReframeEpisodeVideo(selectedEpisodeId, w, h, mode, 0f)
+                            .onSuccess {
+                                session.lastWave8ExportFile = it
+                                session.lastWave8ExportLabel = "${targetAspect} 重构图成片"
+                                session.statusBanner = "已生成 ${targetAspect} 重构图成片：${it.name}"
+                            }
+                            .onFailure { session.statusBanner = "重构图导出失败：${it.message ?: "未知错误"}" }
+                    }
+                },
+                onExportFcpXmlPackageZip = {
+                    scope.launch {
+                        wave8Actions.onExportFcpXmlZip(selectedEpisodeId)
+                            .onSuccess {
+                                session.lastWave8ExportFile = it
+                                session.lastWave8ExportLabel = "FCPXML 自包含素材包"
+                                session.statusBanner = "已导出 FCPXML 自包含素材包：${it.name}"
+                            }
+                            .onFailure { session.statusBanner = "导出 FCPXML 自包含包失败：${it.message ?: "未知错误"}" }
+                    }
+                },
+                onEnqueueBackgroundAssemble = {
+                    val burnSubtitles = episodes.firstOrNull { it.id == selectedEpisodeId }?.burnSubtitles ?: true
+                    val workName = wave8Actions.onEnqueueBackgroundAssemble(selectedEpisodeId, burnSubtitles)
+                    session.statusBanner = if (workName.isNotBlank()) "已入队后台单集成片：$workName" else "未配置后台成片队列"
+                },
+                onEnqueueBackgroundMergeLongFilm = {
+                    val ids = episodes.sortedBy { it.episodeNumber }.map { it.id }
+                    val workName = wave8Actions.onEnqueueBackgroundMergeLongFilm(project.id, ids)
+                    session.statusBanner = if (workName.isNotBlank()) "已入队后台长片合集：$workName" else "未配置后台长片合集队列"
+                },
+                onBatchAssembleAndArchiveEpisodes = { episodeIds ->
+                    scope.launch {
+                        wave8Actions.onBatchArchiveEpisodes(project.id, episodeIds, "mp4_dir")
+                            .onSuccess {
+                                if (it.exists() && it.isFile) {
+                                    session.lastWave8ExportFile = it
+                                    session.lastWave8ExportLabel = "多集批量归档包"
+                                }
+                                session.statusBanner = "多集批量归档完成：${it.absolutePath}"
+                            }
+                            .onFailure { session.statusBanner = "多集批量归档失败：${it.message ?: "未知错误"}" }
+                    }
+                }
             )
         }
     }
@@ -636,7 +737,9 @@ fun ProjectStudioScreen(
         scope = scope,
         session = session,
         episodeState = episodeState,
-        onAddShotReviewNote = wave2Actions.onAddShotReviewNote
+        onAddShotReviewNote = wave2Actions.onAddShotReviewNote,
+        onAddShotReviewNoteWithTimestamp = wave2Actions.onAddShotReviewNoteWithTimestamp,
+        onExtractShotFrameAtMs = wave2Actions.onExtractShotFrameAtMs
     )
 }
 
@@ -647,6 +750,9 @@ private fun ProjectStudioTopChrome(
     statusBanner: String?,
     tabs: List<String>,
     selectedTab: Int,
+    projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
+    onOpenGlobalSearch: () -> Unit = {},
+    onOpenProjectModelRouting: () -> Unit = {},
     onBack: () -> Unit,
     onGoToModelHub: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -685,6 +791,24 @@ private fun ProjectStudioTopChrome(
                 maxLines = 1
             )
         }
+        Text(
+            text = "搜全剧",
+            color = HuangguoColors.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .padding(end = 6.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(HuangguoColors.SurfaceLight)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                .clickable { onOpenGlobalSearch() }
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        )
+        ProjectRoutingStatusBadge(
+            routingConfig = projectRoutingConfig,
+            onClick = onOpenProjectModelRouting,
+            modifier = Modifier.padding(end = 6.dp)
+        )
         Text(
             text = "模型设置",
             color = HuangguoColors.MangoGold,
@@ -734,12 +858,24 @@ private fun ProjectStudioTopChrome(
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f)
             )
-            Text(
-                text = "关闭",
-                color = HuangguoColors.TextMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable { onDismissBanner() }
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "关闭提示横幅",
+                        onClick = onDismissBanner
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "关闭",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
         }
     }
 
@@ -780,7 +916,9 @@ private fun ProjectStudioPreviewOverlay(
     scope: CoroutineScope,
     session: ProjectStudioSessionState,
     episodeState: ProjectStudioEpisodeState,
-    onAddShotReviewNote: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String) -> ShotReviewNote)?
+    onAddShotReviewNote: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String) -> ShotReviewNote)?,
+    onAddShotReviewNoteWithTimestamp: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> ShotReviewNote)? = null,
+    onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
 ) {
     session.previewClips?.let { clips ->
         VideoSequencePreviewDialog(
@@ -801,6 +939,44 @@ private fun ProjectStudioPreviewOverlay(
                             } catch (e: Exception) {
                                 session.statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
                             }
+                        }
+                    }
+                }
+            },
+            reviewNotes = episodeState.episodeReviewNotes,
+            onAddQuickReviewNoteWithTimestamp = onAddShotReviewNoteWithTimestamp?.let { addReviewNoteWithTs ->
+                { shotId, tag, comment, timestampMs ->
+                    if (selectedEpisodeId.isNotBlank()) {
+                        scope.launch {
+                            try {
+                                val created = addReviewNoteWithTs(project.id, selectedEpisodeId, shotId, tag, comment, timestampMs)
+                                episodeState.episodeReviewNotes = listOf(created) + episodeState.episodeReviewNotes.filterNot { it.id == created.id }
+                                session.statusBanner = "已添加审片批注（${tag.label} · ${timestampMs}ms）"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                session.statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
+                            }
+                        }
+                    }
+                }
+            },
+            onCaptureCurrentFrameAsNextFirstFrame = onExtractShotFrameAtMs?.let { extractFrame ->
+                { shotId, sourceTimestampMs ->
+                    scope.launch {
+                        try {
+                            extractFrame(shotId, sourceTimestampMs, true).fold(
+                                onSuccess = { file ->
+                                    session.statusBanner = "已截取当前帧设为下一镜首帧：${file.name}"
+                                },
+                                onFailure = { err ->
+                                    session.statusBanner = "截帧设为下一镜首帧失败：${err.message ?: "未知错误"}"
+                                }
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            session.statusBanner = "截帧设为下一镜首帧失败：${e.message ?: "未知错误"}"
                         }
                     }
                 }
@@ -889,21 +1065,31 @@ internal fun ChipButton(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    Text(
-        text = label,
-        color = when {
-            !enabled -> HuangguoColors.TextMuted
-            selected -> Color.White
-            else -> HuangguoColors.TextSecondary
-        },
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
+    Box(
         modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected && enabled) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    )
+            .semantics { this.selected = selected }
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> HuangguoColors.TextMuted
+                selected -> Color.White
+                else -> HuangguoColors.TextSecondary
+            },
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
 }
 
 @Composable

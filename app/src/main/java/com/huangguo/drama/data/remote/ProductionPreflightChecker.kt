@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.model.DramaProject
@@ -89,14 +90,20 @@ class ProductionPreflightChecker(
         episodes: List<EpisodeEntity> = emptyList(),
         continuityWarnings: List<Pair<String, String>> = emptyList(),
         shots: List<StoryboardShot> = emptyList(),
-        circuitBreakerHealths: List<ProviderHealthStatus> = emptyList()
+        circuitBreakerHealths: List<ProviderHealthStatus> = emptyList(),
+        audioHostConfig: AudioHostConfig = AudioHostConfig()
     ): PreflightReport {
         val llmItem = checkLlmStage(llmConfig, probeRemote)
         val imageItem = checkImageStage(imageConfig, probeRemote)
         val videoItem = checkVideoStage(videoConfig, backupVideoConfigs, probeRemote)
         val ttsItem = checkTtsStage(ttsConfig, probeRemote)
         val imageHostItem = checkImageHostStage(imageHostConfig, videoConfig)
-        val lipSyncItem = checkLipSyncStage(lipSyncConfig, probeRemote)
+        val lipSyncItem = checkLipSyncStage(
+            config = lipSyncConfig,
+            probeRemote = probeRemote,
+            audioHostConfig = audioHostConfig,
+            imageHostConfig = imageHostConfig
+        )
 
         val baseItems = listOf(
             llmItem,
@@ -727,9 +734,11 @@ class ProductionPreflightChecker(
         )
     }
 
-    private suspend fun checkLipSyncStage(
+    internal suspend fun checkLipSyncStage(
         config: LipSyncModelConfig,
-        probeRemote: Boolean
+        probeRemote: Boolean,
+        audioHostConfig: AudioHostConfig = AudioHostConfig(),
+        imageHostConfig: ImageHostConfig? = null
     ): PreflightCheckItem {
         val providerName = config.providerType.displayName
         if (config.providerType == LipSyncProviderType.DISABLED) {
@@ -762,21 +771,69 @@ class ProductionPreflightChecker(
                 actionHint = "请填写以 http:// 或 https:// 开头的有效对口型服务地址"
             )
         }
-        if (!probeRemote) {
-            return PreflightCheckItem(
+
+        val hasAudioHost = hasUsableAudioHost(audioHostConfig)
+        val hasFallbackImageHost = hasUsableFallbackImageHost(imageHostConfig)
+        val missingAudioHosting = !hasAudioHost && !hasFallbackImageHost
+
+        val baseResult = if (!probeRemote) {
+            PreflightCheckItem(
                 stage = STAGE_LIP_SYNC,
                 providerName = providerName,
                 status = PreflightStatus.READY,
                 detail = "唇形同步配置完整（未探测远端）"
             )
+        } else {
+            probeModelsEndpoint(
+                stage = STAGE_LIP_SYNC,
+                providerName = providerName,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                keyHintTarget = "唇形同步"
+            )
         }
-        return probeModelsEndpoint(
-            stage = STAGE_LIP_SYNC,
-            providerName = providerName,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            keyHintTarget = "唇形同步"
+
+        if (!missingAudioHosting || baseResult.status == PreflightStatus.ERROR) {
+            return baseResult
+        }
+
+        val audioHostWarning = "未配置音频托管（AudioHostConfig）或可用图床外链，云端对口型可能无法获取公网音频直链"
+        val audioHostHint = "请在设置中启用并配置独立音频托管上传地址（AudioHostConfig），或配置免配置临时图床/自定义图床作为音频托管兜底"
+        val mergedDetail = if (baseResult.detail.isNotBlank()) {
+            "${baseResult.detail}；$audioHostWarning"
+        } else {
+            audioHostWarning
+        }
+        val mergedHint = if (baseResult.actionHint.isNotBlank()) {
+            "${baseResult.actionHint}；$audioHostHint"
+        } else {
+            audioHostHint
+        }
+        return baseResult.copy(
+            status = PreflightStatus.WARN,
+            detail = mergedDetail,
+            actionHint = mergedHint
         )
+    }
+
+    private fun hasUsableAudioHost(config: AudioHostConfig): Boolean {
+        if (!config.enabled) return false
+        val overrideUrl = config.publicUrlOverride.trim()
+        if (overrideUrl.isNotBlank()) {
+            return isValidHttpUrl(overrideUrl)
+        }
+        return config.uploadUrl.isNotBlank() && isValidHttpUrl(config.uploadUrl)
+    }
+
+    private fun hasUsableFallbackImageHost(config: ImageHostConfig?): Boolean {
+        if (config == null) return false
+        return when (config.mode) {
+            ImageHostMode.LITTERBOX_FREE ->
+                config.uploadUrl.isBlank() || isValidHttpUrl(config.uploadUrl)
+            ImageHostMode.PRESIGNED_PUT,
+            ImageHostMode.CUSTOM_MULTIPART ->
+                config.uploadUrl.isNotBlank() && isValidHttpUrl(config.uploadUrl)
+        }
     }
 
     private suspend fun probeModelsEndpoint(

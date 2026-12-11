@@ -98,8 +98,14 @@ internal fun ProjectStudioAssetsTabHost(
     wave2Actions: ProjectStudioWave2Actions,
     wave3Actions: ProjectStudioWave3Actions = ProjectStudioWave3Actions(),
     scope: CoroutineScope,
-    session: ProjectStudioSessionState
+    session: ProjectStudioSessionState,
+    onBatchGenerateTurnarounds: (() -> Unit)? = null,
+    onOpenGlobalAssetLibrary: (() -> Unit)? = null,
+    onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
+    onOpenCharacterVariants: ((String) -> Unit)? = null,
+    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null
 ) {
+    var turnaroundFilePaths by remember(project.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     CharacterAssetsTab(
         projectId = project.id,
         characters = characters,
@@ -496,6 +502,7 @@ internal fun ProjectStudioAssetsTabHost(
                             session.statusBanner = res.fold(
                                 onSuccess = { file ->
                                     session.turnaroundCharacterIds = session.turnaroundCharacterIds + charId
+                                    turnaroundFilePaths = turnaroundFilePaths + (charId to file.absolutePath)
                                     "三视图设定表已生成：${file.name}"
                                 },
                                 onFailure = { err -> "生成三视图设定表失败：${err.message ?: "未知错误"}" }
@@ -556,7 +563,13 @@ internal fun ProjectStudioAssetsTabHost(
                 }
             }
         },
-        onStatusMessage = { msg -> session.statusBanner = msg }
+        onStatusMessage = { msg -> session.statusBanner = msg },
+        turnaroundFilePaths = turnaroundFilePaths,
+        onBatchGenerateTurnarounds = onBatchGenerateTurnarounds,
+        onOpenGlobalAssetLibrary = onOpenGlobalAssetLibrary,
+        onSaveCharacterToGlobalLibrary = onSaveCharacterToGlobalLibrary,
+        onOpenCharacterVariants = onOpenCharacterVariants,
+        onSaveSceneToGlobalLibrary = onSaveSceneToGlobalLibrary
     )
 
 }
@@ -602,13 +615,20 @@ private fun CharacterAssetsTab(
     isAutoCastingVoices: Boolean = false,
     characterAnalyticsSummary: String = "",
     onAutoCastVoices: () -> Unit = {},
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    turnaroundFilePaths: Map<String, String> = emptyMap(),
+    onBatchGenerateTurnarounds: (() -> Unit)? = null,
+    onOpenGlobalAssetLibrary: (() -> Unit)? = null,
+    onSaveCharacterToGlobalLibrary: ((String) -> Unit)? = null,
+    onOpenCharacterVariants: ((String) -> Unit)? = null,
+    onSaveSceneToGlobalLibrary: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var storyBibleDraft by remember(projectId, storyBibleNotes) { mutableStateOf(storyBibleNotes) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showAddSceneDialog by remember { mutableStateOf(false) }
+    var previewTurnaroundChar by remember { mutableStateOf<CharacterAsset?>(null) }
     var editingOutfitCharId by remember { mutableStateOf<String?>(null) }
     var mergingSourceCharId by remember { mutableStateOf<String?>(null) }
     var outfitDraft by remember { mutableStateOf("") }
@@ -857,6 +877,24 @@ private fun CharacterAssetsTab(
                 ) {
                     onAutoCastVoices()
                 }
+                if (onBatchGenerateTurnarounds != null) {
+                    ChipButton(
+                        label = "一键补齐三视图",
+                        selected = false,
+                        enabled = !isBatchGeneratingAssets && characters.isNotEmpty()
+                    ) {
+                        onBatchGenerateTurnarounds()
+                    }
+                }
+                if (onOpenGlobalAssetLibrary != null) {
+                    ChipButton(
+                        label = "从全局库导入",
+                        selected = false,
+                        enabled = true
+                    ) {
+                        onOpenGlobalAssetLibrary()
+                    }
+                }
             }
             if (characterAnalyticsSummary.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -995,6 +1033,19 @@ private fun CharacterAssetsTab(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(if (hasTurnaround) HuangguoColors.SuccessSoftBg else HuangguoColors.InsetSurface)
+                                .then(
+                                    if (hasTurnaround) {
+                                        Modifier
+                                            .border(
+                                                1.dp,
+                                                HuangguoColors.EmeraldDone.copy(alpha = 0.45f),
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .clickable { previewTurnaroundChar = char }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -1085,6 +1136,24 @@ private fun CharacterAssetsTab(
                                 enabled = !isMergingCharacters
                             ) {
                                 mergingSourceCharId = if (mergingSourceCharId == char.id) null else char.id
+                            }
+                        }
+                        if (onSaveCharacterToGlobalLibrary != null) {
+                            ChipButton(
+                                label = "存入全局库",
+                                selected = false,
+                                enabled = true
+                            ) {
+                                onSaveCharacterToGlobalLibrary(char.id)
+                            }
+                        }
+                        if (onOpenCharacterVariants != null) {
+                            ChipButton(
+                                label = "视觉变体",
+                                selected = false,
+                                enabled = true
+                            ) {
+                                onOpenCharacterVariants(char.id)
                             }
                         }
                     }
@@ -1267,6 +1336,15 @@ private fun CharacterAssetsTab(
                         ) {
                             onDeriveSceneVariant(sc.id, "雨夜")
                         }
+                        if (onSaveSceneToGlobalLibrary != null) {
+                            ChipButton(
+                                label = "存入全局库",
+                                selected = false,
+                                enabled = true
+                            ) {
+                                onSaveSceneToGlobalLibrary(sc.id)
+                            }
+                        }
                     }
                 }
                 IconButton(onClick = { onDeleteScene(sc.id) }) {
@@ -1364,6 +1442,105 @@ private fun CharacterAssetsTab(
             }
         )
     }
+
+    val turnaroundPreviewTarget = previewTurnaroundChar
+    if (turnaroundPreviewTarget != null) {
+        val turnaroundModel = remember(turnaroundPreviewTarget.id, turnaroundFilePaths) {
+            resolveTurnaroundImageModel(
+                filesDir = context.filesDir,
+                character = turnaroundPreviewTarget,
+                explicitPath = turnaroundFilePaths[turnaroundPreviewTarget.id]
+            )
+        }
+        val turnaroundBusy = "turnaround:${turnaroundPreviewTarget.id}" in busyAssetActions
+        AlertDialog(
+            onDismissRequest = { previewTurnaroundChar = null },
+            containerColor = HuangguoColors.SurfaceDark,
+            title = {
+                Text(
+                    text = "${turnaroundPreviewTarget.name} · 三视图设定表",
+                    color = HuangguoColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (turnaroundModel != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = turnaroundModel,
+                                contentDescription = "${turnaroundPreviewTarget.name}三视图设定表",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "未找到本地三视图文件，可点击「重新生成」刷新设定表。",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        text = "正面 / 侧颜 / 背面多角度一致性锚定参考图",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !turnaroundBusy,
+                    onClick = {
+                        val charId = turnaroundPreviewTarget.id
+                        previewTurnaroundChar = null
+                        onGenerateCharacterTurnaround(charId)
+                    }
+                ) {
+                    Text(
+                        text = if (turnaroundBusy) "生成中..." else "重新生成",
+                        color = HuangguoColors.MangoGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewTurnaroundChar = null }) {
+                    Text("关闭", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+private fun resolveTurnaroundImageModel(
+    filesDir: File,
+    character: CharacterAsset,
+    explicitPath: String?
+): Any? {
+    val explicit = explicitPath?.trim().orEmpty()
+    if (explicit.isNotEmpty()) {
+        val file = File(explicit)
+        if (file.exists() && file.isFile) return file
+    }
+    val safeCharId = character.id
+        .trim()
+        .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        .ifBlank { "character" }
+    val localSheet = File(File(filesDir, "character_turnarounds"), "$safeCharId.png")
+    if (localSheet.exists() && localSheet.isFile) return localSheet
+    return resolveImageModel(character.referenceImageUrl)
 }
 
 private fun resolveImageModel(raw: String): Any? {

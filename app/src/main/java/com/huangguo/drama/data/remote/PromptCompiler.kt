@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -30,7 +31,7 @@ object PromptCompiler {
         RegexOption.IGNORE_CASE
     )
     private val CHINESE_CONTINUITY_LABEL_REGEX = Regex(
-        """\s*\((?:服装|伤妆|道具|天气时间|场景状态)\)"""
+        """\s*\((?:服装|伤妆|道具|天气时间|场景状态|年龄阶段)\)"""
     )
     private val CONTINUITY_UNIVERSAL_SUBJECTS = setOf(
         "全局", "全员", "通用", "全部", "当前场景", "all", "global", "scene", "general"
@@ -62,7 +63,8 @@ object PromptCompiler {
         scene: SceneAsset? = null,
         customNegativePrompt: String = "",
         turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): CompiledShotPrompt {
         val prompt = compileVideoPrompt(
             providerType = providerType,
@@ -71,7 +73,8 @@ object PromptCompiler {
             characters = characters,
             scene = scene,
             turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives
+            continuityDirectives = continuityDirectives,
+            resolvedCharacterVariants = resolvedCharacterVariants
         )
         val negativePrompt = compileNegativePrompt(
             project = project,
@@ -105,7 +108,8 @@ object PromptCompiler {
     fun buildTurnaroundConsistencyHint(
         characters: List<CharacterAsset>,
         turnaroundCharacterIds: Set<String>,
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         if (characters.isEmpty() || turnaroundCharacterIds.isEmpty()) return ""
         val normalizedIds = turnaroundCharacterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -116,7 +120,13 @@ object PromptCompiler {
 
         val cnTargets = matched.joinToString("、") { char ->
             val displayName = char.name.trim().ifBlank { char.id.trim().ifBlank { "未命名角色" } }
-            val outfit = if (shouldSuppressOutfitState(char, continuityDirectives)) "" else char.outfitState.trim()
+            val variant = lookupVariant(char, resolvedCharacterVariants)
+            val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
+            val outfit = when {
+                variant != null && variant.wardrobeOverride.isNotBlank() -> variant.wardrobeOverride.trim()
+                suppressWardrobe -> ""
+                else -> char.outfitState.trim()
+            }
             if (outfit.isNotEmpty()) "$displayName（着装：$outfit）" else displayName
         }
         val enTargets = matched.joinToString(", ") { char ->
@@ -199,6 +209,25 @@ object PromptCompiler {
         return false
     }
 
+    internal fun shouldSuppressWardrobe(
+        char: CharacterAsset,
+        continuityDirectives: String,
+        resolvedVariant: ResolvedCharacterVariant? = null
+    ): Boolean {
+        if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
+            return true
+        }
+        return shouldSuppressOutfitState(char, continuityDirectives)
+    }
+
+    private fun lookupVariant(
+        char: CharacterAsset,
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant>
+    ): ResolvedCharacterVariant? {
+        if (resolvedCharacterVariants.isEmpty()) return null
+        return resolvedCharacterVariants[char.id] ?: resolvedCharacterVariants[char.id.trim()]
+    }
+
     fun compileVideoPrompt(
         providerType: VideoProviderType,
         project: DramaProject,
@@ -206,7 +235,8 @@ object PromptCompiler {
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null,
         turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         return when (providerType) {
@@ -216,7 +246,8 @@ object PromptCompiler {
                 characters = activeCharacters,
                 scene = scene,
                 turnaroundCharacterIds = turnaroundCharacterIds,
-                continuityDirectives = continuityDirectives
+                continuityDirectives = continuityDirectives,
+                resolvedCharacterVariants = resolvedCharacterVariants
             )
             else -> compileChineseDirectorPrompt(
                 providerType = providerType,
@@ -225,7 +256,8 @@ object PromptCompiler {
                 characters = activeCharacters,
                 scene = scene,
                 turnaroundCharacterIds = turnaroundCharacterIds,
-                continuityDirectives = continuityDirectives
+                continuityDirectives = continuityDirectives,
+                resolvedCharacterVariants = resolvedCharacterVariants
             )
         }
     }
@@ -236,7 +268,8 @@ object PromptCompiler {
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null,
         turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val isLiveAction = isLiveActionProject(project)
@@ -271,16 +304,22 @@ object PromptCompiler {
 
         if (activeCharacters.isNotEmpty()) {
             val charDesc = activeCharacters.joinToString("；") { char ->
+                val variant = lookupVariant(char, resolvedCharacterVariants)
                 buildCharacterChineseAnchor(
                     char = char,
-                    suppressOutfitState = shouldSuppressOutfitState(char, continuityDirectives)
+                    suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant),
+                    resolvedVariant = variant
                 )
             }
             parts += "角色外貌与服饰：$charDesc"
         }
 
         if (activeCharacters.size >= 2) {
-            parts += buildMultiCharacterIdentityLockChinese(activeCharacters, continuityDirectives)
+            parts += buildMultiCharacterIdentityLockChinese(
+                characters = activeCharacters,
+                continuityDirectives = continuityDirectives,
+                resolvedCharacterVariants = resolvedCharacterVariants
+            )
         }
 
         if (isShotReverseShot(shot, activeCharacters)) {
@@ -290,7 +329,8 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(
             characters = activeCharacters,
             turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives
+            continuityDirectives = continuityDirectives,
+            resolvedCharacterVariants = resolvedCharacterVariants
         )
         if (turnaroundHint.isNotEmpty()) {
             parts += turnaroundHint
@@ -370,7 +410,8 @@ object PromptCompiler {
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
         turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val segments = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -406,6 +447,8 @@ object PromptCompiler {
 
         if (characters.isNotEmpty()) {
             val charDesc = characters.joinToString("; ") { char ->
+                val variant = lookupVariant(char, resolvedCharacterVariants)
+                val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
                 buildString {
                     append(char.name.trim().ifBlank { "Unnamed character" })
                     if (char.roleTag.isNotBlank()) {
@@ -417,13 +460,22 @@ object PromptCompiler {
                         append(", appearance: ")
                         append(char.appearancePrompt.trim())
                     }
-                    if (char.wardrobePrompt.isNotBlank()) {
-                        append(", wardrobe: ")
-                        append(char.wardrobePrompt.trim())
+                    if (variant != null && variant.appearanceDelta.isNotBlank()) {
+                        append(", appearance delta: ")
+                        append(variant.appearanceDelta.trim())
                     }
-                    if (char.outfitState.isNotBlank() && !shouldSuppressOutfitState(char, continuityDirectives)) {
-                        append(", current outfit state: ")
-                        append(char.outfitState.trim())
+                    if (variant != null && variant.wardrobeOverride.isNotBlank()) {
+                        append(", wardrobe override: ")
+                        append(variant.wardrobeOverride.trim())
+                    } else if (!suppressWardrobe) {
+                        if (char.wardrobePrompt.isNotBlank()) {
+                            append(", wardrobe: ")
+                            append(char.wardrobePrompt.trim())
+                        }
+                        if (char.outfitState.isNotBlank()) {
+                            append(", current outfit state: ")
+                            append(char.outfitState.trim())
+                        }
                     }
                 }
             }
@@ -431,7 +483,11 @@ object PromptCompiler {
         }
 
         if (characters.size >= 2) {
-            segments += buildMultiCharacterIdentityLockEnglish(characters, continuityDirectives)
+            segments += buildMultiCharacterIdentityLockEnglish(
+                characters = characters,
+                continuityDirectives = continuityDirectives,
+                resolvedCharacterVariants = resolvedCharacterVariants
+            )
         }
 
         if (isShotReverseShot(shot, characters)) {
@@ -441,7 +497,8 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(
             characters = characters,
             turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives
+            continuityDirectives = continuityDirectives,
+            resolvedCharacterVariants = resolvedCharacterVariants
         )
         if (turnaroundHint.isNotEmpty()) {
             segments += "Turnaround Consistency: $turnaroundHint"
@@ -499,7 +556,8 @@ object PromptCompiler {
         characters: List<CharacterAsset>,
         scene: SceneAsset?,
         turnaroundCharacterIds: Set<String> = emptySet(),
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -526,9 +584,11 @@ object PromptCompiler {
 
         val characterContent = if (characters.isNotEmpty()) {
             characters.joinToString("；") { char ->
+                val variant = lookupVariant(char, resolvedCharacterVariants)
                 buildCharacterChineseAnchor(
                     char = char,
-                    suppressOutfitState = shouldSuppressOutfitState(char, continuityDirectives)
+                    suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant),
+                    resolvedVariant = variant
                 )
             }
         } else {
@@ -537,7 +597,11 @@ object PromptCompiler {
         sections += "【角色一致性锁定】$characterContent"
 
         if (characters.size >= 2) {
-            sections += buildMultiCharacterIdentityLockChinese(characters, continuityDirectives)
+            sections += buildMultiCharacterIdentityLockChinese(
+                characters = characters,
+                continuityDirectives = continuityDirectives,
+                resolvedCharacterVariants = resolvedCharacterVariants
+            )
         }
 
         if (isShotReverseShot(shot, characters)) {
@@ -547,7 +611,8 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(
             characters = characters,
             turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives
+            continuityDirectives = continuityDirectives,
+            resolvedCharacterVariants = resolvedCharacterVariants
         )
         if (turnaroundHint.isNotEmpty()) {
             sections += "【角色三视图多角度锚定】$turnaroundHint"
@@ -624,7 +689,8 @@ object PromptCompiler {
 
     private fun buildCharacterChineseAnchor(
         char: CharacterAsset,
-        suppressOutfitState: Boolean = false
+        suppressWardrobe: Boolean = false,
+        resolvedVariant: ResolvedCharacterVariant? = null
     ): String = buildString {
         append(char.name.trim().ifBlank { "未命名角色" })
         if (char.roleTag.isNotBlank()) {
@@ -636,22 +702,33 @@ object PromptCompiler {
             append("，外貌：")
             append(char.appearancePrompt.trim())
         }
-        if (char.wardrobePrompt.isNotBlank()) {
-            append("，服饰：")
-            append(char.wardrobePrompt.trim())
+        if (resolvedVariant != null && resolvedVariant.appearanceDelta.isNotBlank()) {
+            append("，外观变化/阶段：")
+            append(resolvedVariant.appearanceDelta.trim())
         }
-        if (char.outfitState.isNotBlank() && !suppressOutfitState) {
-            append("，当前着装/连续性状态：")
-            append(char.outfitState.trim())
+        if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
+            append("，当前覆盖服饰：")
+            append(resolvedVariant.wardrobeOverride.trim())
+        } else if (!suppressWardrobe) {
+            if (char.wardrobePrompt.isNotBlank()) {
+                append("，服饰：")
+                append(char.wardrobePrompt.trim())
+            }
+            if (char.outfitState.isNotBlank()) {
+                append("，当前着装/连续性状态：")
+                append(char.outfitState.trim())
+            }
         }
     }
 
     private fun buildMultiCharacterIdentityLockChinese(
         characters: List<CharacterAsset>,
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val numbered = characters.mapIndexed { index, char ->
-            val suppressOutfit = shouldSuppressOutfitState(char, continuityDirectives)
+            val variant = lookupVariant(char, resolvedCharacterVariants)
+            val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
             buildString {
                 append("${index + 1}. ${char.name.trim().ifBlank { "角色${index + 1}" }}")
                 if (char.roleTag.isNotBlank()) {
@@ -661,10 +738,19 @@ object PromptCompiler {
                     append("：外貌锚点=${char.appearancePrompt.trim()}")
                 }
                 val outfitParts = buildList {
-                    if (char.outfitState.isNotBlank() && !suppressOutfit) {
-                        add("当前服装/造型状态=${char.outfitState.trim()}")
+                    if (variant != null && variant.appearanceDelta.isNotBlank()) {
+                        add("外貌变化=${variant.appearanceDelta.trim()}")
                     }
-                    if (char.wardrobePrompt.isNotBlank()) add("基础着装=${char.wardrobePrompt.trim()}")
+                    if (variant != null && variant.wardrobeOverride.isNotBlank()) {
+                        add("当前覆盖服饰=${variant.wardrobeOverride.trim()}")
+                    } else if (!suppressWardrobe) {
+                        if (char.outfitState.isNotBlank()) {
+                            add("当前服装/造型状态=${char.outfitState.trim()}")
+                        }
+                        if (char.wardrobePrompt.isNotBlank()) {
+                            add("基础着装=${char.wardrobePrompt.trim()}")
+                        }
+                    }
                 }
                 if (outfitParts.isNotEmpty()) {
                     append("；")
@@ -677,10 +763,12 @@ object PromptCompiler {
 
     private fun buildMultiCharacterIdentityLockEnglish(
         characters: List<CharacterAsset>,
-        continuityDirectives: String = ""
+        continuityDirectives: String = "",
+        resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap()
     ): String {
         val numbered = characters.mapIndexed { index, char ->
-            val suppressOutfit = shouldSuppressOutfitState(char, continuityDirectives)
+            val variant = lookupVariant(char, resolvedCharacterVariants)
+            val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
             buildString {
                 append("${index + 1}. ${char.name.trim().ifBlank { "Character ${index + 1}" }}")
                 if (char.roleTag.isNotBlank()) {
@@ -690,10 +778,19 @@ object PromptCompiler {
                     append(": appearance=${char.appearancePrompt.trim()}")
                 }
                 val outfitParts = buildList {
-                    if (char.outfitState.isNotBlank() && !suppressOutfit) {
-                        add("outfit_state=${char.outfitState.trim()}")
+                    if (variant != null && variant.appearanceDelta.isNotBlank()) {
+                        add("appearance_delta=${variant.appearanceDelta.trim()}")
                     }
-                    if (char.wardrobePrompt.isNotBlank()) add("wardrobe=${char.wardrobePrompt.trim()}")
+                    if (variant != null && variant.wardrobeOverride.isNotBlank()) {
+                        add("wardrobe_override=${variant.wardrobeOverride.trim()}")
+                    } else if (!suppressWardrobe) {
+                        if (char.outfitState.isNotBlank()) {
+                            add("outfit_state=${char.outfitState.trim()}")
+                        }
+                        if (char.wardrobePrompt.isNotBlank()) {
+                            add("wardrobe=${char.wardrobePrompt.trim()}")
+                        }
+                    }
                 }
                 if (outfitParts.isNotEmpty()) {
                     append(", ")

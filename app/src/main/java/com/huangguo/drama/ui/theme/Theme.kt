@@ -4,7 +4,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -101,11 +104,28 @@ private val HuangguoTypography = Typography(
     )
 )
 
+enum class StudioWindowClass {
+    COMPACT,
+    MEDIUM,
+    EXPANDED
+}
+
+fun resolveStudioWindowClass(widthDp: Int): StudioWindowClass = when {
+    widthDp >= 840 -> StudioWindowClass.EXPANDED
+    widthDp >= 600 -> StudioWindowClass.MEDIUM
+    else -> StudioWindowClass.COMPACT
+}
+
+val LocalStudioWindowClass = staticCompositionLocalOf { StudioWindowClass.COMPACT }
+
 @Composable
 fun HuangguoTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = HuangguoLightColorScheme,
-        typography = HuangguoTypography,
-        content = content
-    )
+    val windowClass = resolveStudioWindowClass(LocalConfiguration.current.screenWidthDp)
+    CompositionLocalProvider(LocalStudioWindowClass provides windowClass) {
+        MaterialTheme(
+            colorScheme = HuangguoLightColorScheme,
+            typography = HuangguoTypography,
+            content = content
+        )
+    }
 }

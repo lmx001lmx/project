@@ -3,6 +3,8 @@ package com.huangguo.drama.data
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
+import com.huangguo.drama.data.local.AudioHostConfig
+import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.SeedDataFactory
 import com.huangguo.drama.data.local.WatchHistoryEntity
@@ -31,6 +33,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.ShotPromptContext
 import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
@@ -123,6 +126,7 @@ import com.huangguo.drama.work.BatchGenerationScheduler
 import kotlinx.serialization.Serializable
 import java.io.InputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -201,24 +205,54 @@ data class ProjectStyleControls(
     val globalSeed: Long? = null
 )
 
+data class DialogueTurn(
+    val speakerName: String,
+    val speaker: CharacterAsset?,
+    val text: String
+)
+
+internal class ActualCostLedgerWriter(
+    private val ledgerFile: File,
+    private val mutex: Mutex,
+    private val json: Json
+) {
+    suspend fun append(entry: ActualCostLedgerEntry) {
+        try {
+            mutex.withLock {
+                withContext(Dispatchers.IO) {
+                    ledgerFile.parentFile?.mkdirs()
+                    ledgerFile.appendText(
+                        json.encodeToString(ActualCostLedgerEntry.serializer(), entry) + "\n",
+                        Charsets.UTF_8
+                    )
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // 账本写入失败不阻断主流程
+        }
+    }
+}
+
 class DramaRepository(
     internal val dao: DramaDao,
-    private val configStore: SecureConfigStore,
+    internal val configStore: SecureConfigStore,
     private val adapterRegistry: VideoModelAdapterRegistry,
     private val coordinator: VideoGenerationCoordinator,
-    private val scriptGenerator: LlmScriptGenerator,
+    internal val scriptGenerator: LlmScriptGenerator,
     private val synthesizer: LocalDramaVideoSynthesizer,
     private val episodeAssembler: EpisodeVideoAssembler,
     private val theaterCacheDir: File,
-    private val exportsDir: File,
-    private val imageService: ImageGenerationService? = null,
+    internal val exportsDir: File,
+    internal val imageService: ImageGenerationService? = null,
     private val imageHostUploader: ImageHostUploader? = null,
-    private val cloudTtsService: CloudTtsService? = null,
-    private val lipSyncService: LipSyncService? = null,
-    private val mediaComposer: EpisodeMediaComposer? = null,
+    internal val cloudTtsService: CloudTtsService? = null,
+    internal val lipSyncService: LipSyncService? = null,
+    internal val mediaComposer: EpisodeMediaComposer? = null,
     private val jianyingExporter: JianyingDraftExporter = JianyingDraftExporter(),
     private val keyframesDir: File = File(exportsDir.parentFile ?: exportsDir, "keyframes"),
-    private val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
+    internal val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -226,9 +260,9 @@ class DramaRepository(
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     ),
-    private val appContext: Context? = null
+    internal val appContext: Context? = null
 ) {
-    private val shotsDir: File = File(exportsDir.parentFile ?: exportsDir, "shots")
+    internal val shotsDir: File = File(exportsDir.parentFile ?: exportsDir, "shots")
     private val _readyVideoUris = MutableStateFlow<Set<String>>(emptySet())
     val readyVideoUris: StateFlow<Set<String>> = _readyVideoUris
     private val synthesisLocks = ConcurrentHashMap<String, Mutex>()
@@ -241,11 +275,19 @@ class DramaRepository(
     private val costLedgerMutex = Mutex()
     private val lastActiveEpisodesFile: File = File(exportsDir.parentFile ?: exportsDir, "last_active_episodes.json")
     private val lastActiveEpisodesLock = Any()
-    private val sidecarRootDir: File = exportsDir.parentFile ?: exportsDir
+    internal val sidecarRootDir: File = exportsDir.parentFile ?: exportsDir
+    private val projectModelRoutingStore = ProjectModelRoutingStore(sidecarRootDir)
     private val episodeBgmDir: File = File(sidecarRootDir, "episode_bgm")
-    private val shotReviewNoteStore = ShotReviewNoteStore(File(sidecarRootDir, "shot_review_notes.json"))
+    internal val llmScriptGenerator: LlmScriptGenerator
+        get() = scriptGenerator
+    internal val imageGenerationService: ImageGenerationService?
+        get() = imageService
+    internal val shotReviewNoteStore = ShotReviewNoteStore(File(sidecarRootDir, "shot_review_notes.json"))
     private val characterTurnaroundsDir: File = File(sidecarRootDir, "character_turnarounds")
-    private val episodeSnapshotStore = EpisodeSnapshotStore(File(sidecarRootDir, "episode_snapshots"))
+    internal val episodeSnapshotStore = EpisodeSnapshotStore(File(sidecarRootDir, "episode_snapshots"))
+    internal val continuityStateStore = ContinuityStateStore(
+        File(appContext?.filesDir ?: sidecarRootDir, ContinuityStateStore.DEFAULT_SUBDIR)
+    )
     private val projectStyleControlsFile: File = File(sidecarRootDir, "project_style_controls.json")
     private val projectStyleControlsMutex = Mutex()
     private val characterVoiceSpeedsFile: File = File(sidecarRootDir, "character_voice_speeds.json")
@@ -254,6 +296,12 @@ class DramaRepository(
         ignoreUnknownKeys = true
         isLenient = true
     }
+    internal val costLedgerFile: File = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
+    internal val actualCostLedger: ActualCostLedgerWriter = ActualCostLedgerWriter(
+        ledgerFile = costLedgerFile,
+        mutex = costLedgerMutex,
+        json = repoJson
+    )
 
     init {
         coordinator.shotPromptContextProvider = { projectId, shot, characters, scene ->
@@ -273,8 +321,24 @@ class DramaRepository(
                 continuityDirectives = continuityDirectives,
                 turnaroundCharacterIds = turnaroundCharacterIds,
                 customNegativePrompt = glossary.customNegativePrompt,
-                moodboardUrl = styleControls.moodboardUrl.trim()
+                moodboardUrl = styleControls.moodboardUrl.trim(),
+                globalSeed = styleControls.globalSeed
             )
+        }
+        coordinator.projectVideoRoutingProvider = { pid ->
+            withContext(Dispatchers.IO) {
+                projectModelRoutingStore.getRouting(pid)
+            }
+        }
+        coordinator.shotBudgetGuard = { projectId, providerType, durationSeconds ->
+            val estimatedCost = estimateVideoShotCostCny(providerType, durationSeconds)
+            if (estimatedCost > 0.0) {
+                assertWithinBudget(
+                    projectId = projectId,
+                    estimatedNextCostCny = estimatedCost,
+                    stageLabel = "视频生成(${providerType.shortBadge})"
+                )
+            }
         }
     }
 
@@ -417,6 +481,8 @@ class DramaRepository(
     val ttsConfigFlow: Flow<TtsModelConfig> = configStore.ttsConfigFlow
     val lipSyncConfigFlow: Flow<LipSyncModelConfig> = configStore.lipSyncConfigFlow
     val imageHostConfigFlow: Flow<ImageHostConfig> = configStore.imageHostConfigFlow
+    val audioHostConfigFlow: Flow<AudioHostConfig> = configStore.audioHostConfigFlow
+    val costGovernanceConfigFlow: Flow<CostGovernanceConfig> = configStore.costGovernanceConfigFlow
     val activeProviderIdFlow: Flow<String> = configStore.activeProviderIdFlow
     val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = configStore.backgroundWorkPolicyFlow
 
@@ -1527,6 +1593,61 @@ class DramaRepository(
         return fileName.startsWith("lipsync_") || fileName.contains("_lipsync")
     }
 
+    suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig {
+        val globalCfg = configStore.getLlmConfig()
+        val overrideModel = withContext(Dispatchers.IO) {
+            projectModelRoutingStore.getRouting(projectId)?.llmModelName?.trim().orEmpty()
+        }
+        return if (overrideModel.isNotEmpty()) globalCfg.copy(modelName = overrideModel) else globalCfg
+    }
+
+    suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig {
+        val globalCfg = configStore.getImageConfig()
+        val overrideModel = withContext(Dispatchers.IO) {
+            projectModelRoutingStore.getRouting(projectId)?.imageModelName?.trim().orEmpty()
+        }
+        return if (overrideModel.isNotEmpty()) globalCfg.copy(modelName = overrideModel) else globalCfg
+    }
+
+    suspend fun resolveTtsConfigForProject(projectId: String): TtsModelConfig {
+        val globalCfg = configStore.getTtsConfig()
+        val overrideRaw = withContext(Dispatchers.IO) {
+            projectModelRoutingStore.getRouting(projectId)?.ttsProviderType?.trim().orEmpty()
+        }
+        if (overrideRaw.isEmpty()) return globalCfg
+        val resolvedType = TtsProviderType.entries.firstOrNull {
+            it.id.equals(overrideRaw, ignoreCase = true) || it.name.equals(overrideRaw, ignoreCase = true)
+        } ?: return globalCfg
+        return if (resolvedType != globalCfg.providerType) {
+            globalCfg.copy(
+                providerType = resolvedType,
+                baseUrl = resolvedType.defaultBaseUrl,
+                modelName = resolvedType.defaultModel
+            )
+        } else {
+            globalCfg
+        }
+    }
+
+    suspend fun resolveLipSyncConfigForProject(projectId: String): LipSyncModelConfig {
+        val globalCfg = configStore.getLipSyncConfig()
+        val overrideRaw = withContext(Dispatchers.IO) {
+            projectModelRoutingStore.getRouting(projectId)?.lipSyncProviderType?.trim().orEmpty()
+        }
+        if (overrideRaw.isEmpty()) return globalCfg
+        val resolvedType = LipSyncProviderType.entries.firstOrNull {
+            it.id.equals(overrideRaw, ignoreCase = true) || it.name.equals(overrideRaw, ignoreCase = true)
+        } ?: return globalCfg
+        return if (resolvedType != globalCfg.providerType) {
+            globalCfg.copy(
+                providerType = resolvedType,
+                baseUrl = resolvedType.defaultBaseUrl
+            )
+        } else {
+            globalCfg
+        }
+    }
+
     suspend fun generateScriptAndStoryboard(
         projectId: String,
         premise: String,
@@ -1541,7 +1662,7 @@ class DramaRepository(
         val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
         val existingEpisodes = dao.getProjectEpisodes(projectId).map { it.toDomain() }
         val memorySummary = PromptCompiler.buildStoryMemorySummary(existingEpisodes)
-        val llmCfg = configStore.getLlmConfig()
+        val llmCfg = resolveLlmConfigForProject(projectId)
         val rawResult = scriptGenerator.generateEpisodesAndShots(
             projectId = projectId,
             title = project.title,
@@ -1660,7 +1781,7 @@ class DramaRepository(
                 .map { it.toDomain() }
                 .maxByOrNull { it.shotIndex }
         }
-        val llmCfg = configStore.getLlmConfig()
+        val llmCfg = resolveLlmConfigForProject(projectId)
         val continuation = scriptGenerator.generateNextEpisodeContinuation(
             config = llmCfg,
             project = project,
@@ -1716,7 +1837,7 @@ class DramaRepository(
         val startEpisodeNumber = (existingEpisodes.maxOfOrNull { it.episodeNumber } ?: 0) + 1
         val safeTargetCount = targetEpisodeCount.coerceAtLeast(1)
 
-        val llmCfg = configStore.getLlmConfig()
+        val llmCfg = resolveLlmConfigForProject(projectId)
         val generatedResults = scriptGenerator.splitNovelIntoEpisodes(
             config = llmCfg,
             project = project,
@@ -1885,7 +2006,7 @@ class DramaRepository(
         val chapterText = episode.sourceNovelText.trim().ifBlank { episode.synopsis.trim() }
         require(chapterText.isNotBlank()) { "当前章节缺少原著正文与剧情梗概，无法忠实拆解" }
 
-        val llmConfig = configStore.getLlmConfig()
+        val llmConfig = resolveLlmConfigForProject(project.id)
         val bundle = scriptGenerator.adaptNovelChapterFaithfully(
             config = llmConfig,
             project = project,
@@ -2078,7 +2199,7 @@ class DramaRepository(
 
         val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
         val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
-        val llmConfig = configStore.getLlmConfig()
+        val llmConfig = resolveLlmConfigForProject(projectId)
 
         val bibleResult = scriptGenerator.extractStoryBible(
             config = llmConfig,
@@ -2215,13 +2336,45 @@ class DramaRepository(
             val svc = imageService ?: error("文生图服务未初始化")
             val character = dao.getCharacter(characterId)?.toDomain() ?: error("未找到角色")
             val project = dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
-            val imgCfg = configStore.getImageConfig()
+            val imgCfg = resolveImageConfigForProject(project.id)
+            val estImageCost = estimateImageCallCostCny(imgCfg)
+            if (estImageCost > 0.0) {
+                assertWithinBudget(
+                    projectId = project.id,
+                    estimatedNextCostCny = estImageCost,
+                    stageLabel = "角色定妆生图(${imgCfg.providerType.displayName})"
+                )
+            }
+            val styleControls = getProjectStyleControls(project.id)
             val res = svc.generateCharacterPortrait(
                 config = imgCfg,
                 character = character,
                 project = project,
-                outputFileName = "char_${character.id}_${System.currentTimeMillis()}"
+                outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
+                seed = styleControls.globalSeed
             )
+            if (res.usedRemote && estImageCost > 0.0) {
+                actualCostLedger.append(
+                    ActualCostLedgerEntry(
+                        id = UUID.randomUUID().toString(),
+                        timestamp = System.currentTimeMillis(),
+                        shotId = character.id,
+                        providerId = imgCfg.providerType.id,
+                        providerName = imgCfg.providerType.displayName,
+                        modelName = imgCfg.modelName,
+                        action = "IMAGE_PORTRAIT",
+                        durationSeconds = 0,
+                        amountCny = estImageCost,
+                        outcome = "SUCCEEDED",
+                        costBasis = "provider_rate_estimate",
+                        stage = "IMAGE",
+                        projectId = project.id,
+                        episodeId = "",
+                        quantity = 1.0,
+                        unit = "image"
+                    )
+                )
+            }
             var publicUrl = res.remoteUrl
             if (publicUrl.isBlank()) {
                 val hostCfg = configStore.getImageHostConfig()
@@ -2246,13 +2399,45 @@ class DramaRepository(
             val svc = imageService ?: error("文生图服务未初始化")
             val scene = dao.getScene(sceneId)?.toDomain() ?: error("未找到场景")
             val project = dao.getProject(scene.projectId)?.toDomain() ?: error("项目不存在")
-            val imgCfg = configStore.getImageConfig()
+            val imgCfg = resolveImageConfigForProject(project.id)
+            val estImageCost = estimateImageCallCostCny(imgCfg)
+            if (estImageCost > 0.0) {
+                assertWithinBudget(
+                    projectId = project.id,
+                    estimatedNextCostCny = estImageCost,
+                    stageLabel = "场景概念生图(${imgCfg.providerType.displayName})"
+                )
+            }
+            val styleControls = getProjectStyleControls(project.id)
             val res = svc.generateSceneConceptArt(
                 config = imgCfg,
                 scene = scene,
                 project = project,
-                outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}"
+                outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}",
+                seed = styleControls.globalSeed
             )
+            if (res.usedRemote && estImageCost > 0.0) {
+                actualCostLedger.append(
+                    ActualCostLedgerEntry(
+                        id = UUID.randomUUID().toString(),
+                        timestamp = System.currentTimeMillis(),
+                        shotId = scene.id,
+                        providerId = imgCfg.providerType.id,
+                        providerName = imgCfg.providerType.displayName,
+                        modelName = imgCfg.modelName,
+                        action = "IMAGE_SCENE",
+                        durationSeconds = 0,
+                        amountCny = estImageCost,
+                        outcome = "SUCCEEDED",
+                        costBasis = "provider_rate_estimate",
+                        stage = "IMAGE",
+                        projectId = project.id,
+                        episodeId = "",
+                        quantity = 1.0,
+                        unit = "image"
+                    )
+                )
+            }
             var publicUrl = res.remoteUrl
             if (publicUrl.isBlank()) {
                 val hostCfg = configStore.getImageHostConfig()
@@ -2384,21 +2569,52 @@ class DramaRepository(
         val line = sampleLine.trim().ifBlank {
             "我是${character.name.ifBlank { "主角" }}，这一局，该由我来改写规则了。"
         }
-        val ttsCfg = configStore.getTtsConfig()
+        val ttsCfg = resolveTtsConfigForProject(character.projectId)
         val charSpeed = getCharacterVoiceSpeed(character.id)
         val effectiveTtsCfg = ttsCfg.copy(speed = charSpeed)
         val voiceId = character.voiceId.takeIf { it.isNotBlank() } ?: effectiveTtsCfg.defaultVoiceId
         val outputBaseName = "audition_${character.id}_${System.currentTimeMillis()}"
 
         val audioFile = if (cloudTtsService != null) {
-            cloudTtsService.synthesizeDialogue(
+            val estTtsCost = estimateTtsCallCostCny(effectiveTtsCfg, line)
+            if (estTtsCost > 0.0) {
+                assertWithinBudget(
+                    projectId = character.projectId,
+                    estimatedNextCostCny = estTtsCost,
+                    stageLabel = "角色试听配音(${effectiveTtsCfg.providerType.displayName})"
+                )
+            }
+            val ttsResult = cloudTtsService.synthesizeDialogue(
                 config = effectiveTtsCfg,
                 text = line,
                 voiceId = voiceId,
                 outputBaseName = outputBaseName,
                 referenceAudioPath = character.voiceReferencePath,
                 referenceAudioUrl = character.voiceReferenceUrl
-            ).audioFile
+            )
+            if (ttsResult.usedRemote && !ttsResult.cacheHit && estTtsCost > 0.0) {
+                actualCostLedger.append(
+                    ActualCostLedgerEntry(
+                        id = UUID.randomUUID().toString(),
+                        timestamp = System.currentTimeMillis(),
+                        shotId = character.id,
+                        providerId = effectiveTtsCfg.providerType.id,
+                        providerName = effectiveTtsCfg.providerType.displayName,
+                        modelName = effectiveTtsCfg.modelName,
+                        action = "TTS_AUDITION",
+                        durationSeconds = ((ttsResult.durationMs + 999L) / 1000L).toInt().coerceAtLeast(0),
+                        amountCny = estTtsCost,
+                        outcome = "SUCCEEDED",
+                        costBasis = "provider_rate_estimate",
+                        stage = "TTS",
+                        projectId = character.projectId,
+                        episodeId = "",
+                        quantity = line.trim().length.toDouble(),
+                        unit = "chars"
+                    )
+                )
+            }
+            ttsResult.audioFile
         } else {
             synthesizeLocalAuditionWav(line, outputBaseName)
         }
@@ -2416,7 +2632,7 @@ class DramaRepository(
         val project = dao.getProject(shot.projectId)?.toDomain() ?: error("项目不存在")
         val chars = dao.getCharacters(project.id).map { it.toDomain() }
         val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
-        val imgCfg = configStore.getImageConfig()
+        val imgCfg = resolveImageConfigForProject(project.id)
         val turnaroundCharacterIds = getTurnaroundCharacterIds(project.id)
         val styleControls = getProjectStyleControls(project.id)
         val effectiveProject = applyStyleControlsToProject(project, styleControls)
@@ -2442,6 +2658,14 @@ class DramaRepository(
                 it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
             }?.let { add(it) }
         }.distinct()
+        val estImageCost = estimateImageCallCostCny(imgCfg)
+        if (estImageCost > 0.0) {
+            assertWithinBudget(
+                projectId = project.id,
+                estimatedNextCostCny = estImageCost,
+                stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})"
+            )
+        }
         val generated = svc.generateKeyframe(
             config = imgCfg,
             prompt = prompt,
@@ -2450,8 +2674,31 @@ class DramaRepository(
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
-            aspectRatio = effectiveProject.aspectRatio
+            aspectRatio = effectiveProject.aspectRatio,
+            seed = styleControls.globalSeed
         )
+        if (generated.usedRemote && estImageCost > 0.0) {
+            actualCostLedger.append(
+                ActualCostLedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    shotId = shot.id,
+                    providerId = imgCfg.providerType.id,
+                    providerName = imgCfg.providerType.displayName,
+                    modelName = imgCfg.modelName,
+                    action = "IMAGE_KEYFRAME",
+                    durationSeconds = 0,
+                    amountCny = estImageCost,
+                    outcome = "SUCCEEDED",
+                    costBasis = "provider_rate_estimate",
+                    stage = "IMAGE",
+                    projectId = project.id,
+                    episodeId = shot.episodeId,
+                    quantity = 1.0,
+                    unit = "image"
+                )
+            )
+        }
         var publicUrl = generated.remoteUrl
         if (publicUrl.isBlank()) {
             val hostCfg = configStore.getImageHostConfig()
@@ -2512,116 +2759,192 @@ class DramaRepository(
         val hasDialogue = shot.dialogue.isNotBlank()
         require(hasNarration || hasDialogue) { "当前分镜没有台词或旁白，无法生成配音" }
 
-        val ttsCfg = configStore.getTtsConfig()
+        val ttsCfg = resolveTtsConfigForProject(shot.projectId)
         val glossary = getProjectGlossary(shot.projectId)
         val spokenNarration = applyPronunciationGlossary(shot.narration, glossary.pronunciationMap)
-        val spokenDialogue = applyPronunciationGlossary(shot.dialogue, glossary.pronunciationMap)
+        val chars = if (hasDialogue) dao.getCharacters(shot.projectId).map { it.toDomain() } else emptyList()
+        val dialogueTurns = if (hasDialogue) {
+            parseDialogueTurns(shot.dialogue, chars, shot.characterIds)
+                .map { turn ->
+                    turn.copy(text = applyPronunciationGlossary(turn.text, glossary.pronunciationMap))
+                }
+                .filter { it.text.isNotBlank() }
+        } else {
+            emptyList()
+        }
         val timestamp = System.currentTimeMillis()
 
-        val (finalAudioFile, finalDurationMs) = when {
-            hasNarration && hasDialogue -> {
+        data class PlannedSpeechSegment(
+            val config: TtsModelConfig,
+            val text: String,
+            val voiceId: String,
+            val outputBaseName: String,
+            val referenceAudioPath: String = "",
+            val referenceAudioUrl: String = ""
+        )
+
+        val plannedSegments = buildList {
+            if (hasNarration && spokenNarration.isNotBlank()) {
                 val project = dao.getProject(shot.projectId)?.toDomain()
                 val narratorVoiceId = project?.narratorVoiceId?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: ttsCfg.defaultVoiceId
-                val chars = dao.getCharacters(shot.projectId).map { it.toDomain() }
-                val speaker = shot.characterIds
-                    .firstNotNullOfOrNull { cid -> chars.firstOrNull { it.id == cid } }
-                    ?: chars.firstOrNull()
-                val dialogueVoiceId = speaker?.voiceId?.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
-
-                var narrationFile: File? = null
-                var dialogueFile: File? = null
-                var mergedFile: File? = null
-                try {
-                    val narrationResult = tts.synthesizeDialogue(
+                add(
+                    PlannedSpeechSegment(
                         config = ttsCfg,
                         text = spokenNarration,
                         voiceId = narratorVoiceId,
-                        outputBaseName = "tts_${shot.id}_narration_$timestamp",
-                        emotion = shot.emotionMood
+                        outputBaseName = "tts_${shot.id}_narration_$timestamp"
                     )
-                    narrationFile = narrationResult.audioFile
-
-                    val speakerSpeed = speaker?.id?.let { getCharacterVoiceSpeed(it) } ?: ttsCfg.speed
-                    val dialogueResult = tts.synthesizeDialogue(
+                )
+            }
+            dialogueTurns.forEachIndexed { index, turn ->
+                val speaker = turn.speaker
+                val voiceId = speaker?.voiceId?.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
+                val speakerSpeed = speaker?.id?.let { getCharacterVoiceSpeed(it) } ?: ttsCfg.speed
+                val baseName = if (!hasNarration && dialogueTurns.size == 1) {
+                    "tts_${shot.id}_$timestamp"
+                } else {
+                    "tts_${shot.id}_turn_${index}_$timestamp"
+                }
+                add(
+                    PlannedSpeechSegment(
                         config = ttsCfg.copy(speed = speakerSpeed),
-                        text = spokenDialogue,
-                        voiceId = dialogueVoiceId,
-                        outputBaseName = "tts_${shot.id}_dialogue_$timestamp",
-                        emotion = shot.emotionMood,
+                        text = turn.text,
+                        voiceId = voiceId,
+                        outputBaseName = baseName,
                         referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
                         referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
                     )
-                    dialogueFile = dialogueResult.audioFile
+                )
+            }
+        }
+        require(plannedSegments.isNotEmpty()) { "当前分镜没有台词或旁白，无法生成配音" }
 
-                    val targetFile = withContext(Dispatchers.IO) {
-                        if (!audioDir.exists()) audioDir.mkdirs()
-                        val out = File(audioDir, "tts_${shot.id}_dual_$timestamp.wav")
-                        GainAndFadeAudioProcessor.concatenateWavFilesWithSilence(
-                            wavFiles = listOf(narrationResult.audioFile, dialogueResult.audioFile),
-                            silenceGapMs = 350,
-                            outputFile = out
+        val estTotalTtsCost = plannedSegments.sumOf { seg ->
+            estimateTtsCallCostCny(seg.config, seg.text)
+        }
+        if (estTotalTtsCost > 0.0) {
+            assertWithinBudget(
+                projectId = shot.projectId,
+                estimatedNextCostCny = estTotalTtsCost,
+                stageLabel = "配音合成(${ttsCfg.providerType.displayName})"
+            )
+        }
+
+        val (finalAudioFile, finalDurationMs) = if (plannedSegments.size == 1) {
+            val seg = plannedSegments.first()
+            val result = tts.synthesizeDialogue(
+                config = seg.config,
+                text = seg.text,
+                voiceId = seg.voiceId,
+                outputBaseName = seg.outputBaseName,
+                emotion = shot.emotionMood,
+                referenceAudioPath = seg.referenceAudioPath,
+                referenceAudioUrl = seg.referenceAudioUrl
+            )
+            if (result.usedRemote && !result.cacheHit) {
+                val segCost = estimateTtsCallCostCny(seg.config, seg.text)
+                if (segCost > 0.0) {
+                    actualCostLedger.append(
+                        ActualCostLedgerEntry(
+                            id = UUID.randomUUID().toString(),
+                            timestamp = System.currentTimeMillis(),
+                            shotId = shot.id,
+                            providerId = seg.config.providerType.id,
+                            providerName = seg.config.providerType.displayName,
+                            modelName = seg.config.modelName,
+                            action = "TTS_SYNTHESIS",
+                            durationSeconds = ((result.durationMs + 999L) / 1000L).toInt().coerceAtLeast(0),
+                            amountCny = segCost,
+                            outcome = "SUCCEEDED",
+                            costBasis = "provider_rate_estimate",
+                            stage = "TTS",
+                            projectId = shot.projectId,
+                            episodeId = shot.episodeId,
+                            quantity = seg.text.trim().length.toDouble(),
+                            unit = "chars"
                         )
+                    )
+                }
+            }
+            val durationMs = result.durationMs.takeIf { it > 0L }
+                ?: withContext(Dispatchers.IO) {
+                    GainAndFadeAudioProcessor.readWavDurationMs(result.audioFile)
+                }
+            result.audioFile to durationMs
+        } else {
+            val tempTurnFiles = mutableListOf<File>()
+            var mergedFile: File? = null
+            var fallbackDurationSumMs = 0L
+            try {
+                for (seg in plannedSegments) {
+                    val segResult = tts.synthesizeDialogue(
+                        config = seg.config,
+                        text = seg.text,
+                        voiceId = seg.voiceId,
+                        outputBaseName = seg.outputBaseName,
+                        emotion = shot.emotionMood,
+                        referenceAudioPath = seg.referenceAudioPath,
+                        referenceAudioUrl = seg.referenceAudioUrl
+                    )
+                    tempTurnFiles.add(segResult.audioFile)
+                    fallbackDurationSumMs += segResult.durationMs
+                    if (segResult.usedRemote && !segResult.cacheHit) {
+                        val segCost = estimateTtsCallCostCny(seg.config, seg.text)
+                        if (segCost > 0.0) {
+                            actualCostLedger.append(
+                                ActualCostLedgerEntry(
+                                    id = UUID.randomUUID().toString(),
+                                    timestamp = System.currentTimeMillis(),
+                                    shotId = shot.id,
+                                    providerId = seg.config.providerType.id,
+                                    providerName = seg.config.providerType.displayName,
+                                    modelName = seg.config.modelName,
+                                    action = "TTS_SYNTHESIS",
+                                    durationSeconds = ((segResult.durationMs + 999L) / 1000L).toInt().coerceAtLeast(0),
+                                    amountCny = segCost,
+                                    outcome = "SUCCEEDED",
+                                    costBasis = "provider_rate_estimate",
+                                    stage = "TTS",
+                                    projectId = shot.projectId,
+                                    episodeId = shot.episodeId,
+                                    quantity = seg.text.trim().length.toDouble(),
+                                    unit = "chars"
+                                )
+                            )
+                        }
                     }
-                    mergedFile = targetFile
-                    val durationMs = withContext(Dispatchers.IO) {
-                        GainAndFadeAudioProcessor.readWavDurationMs(targetFile)
-                            .takeIf { it > 0L }
-                            ?: (narrationResult.durationMs + 350L + dialogueResult.durationMs)
-                    }
-                    targetFile to durationMs
-                } finally {
-                    withContext(Dispatchers.IO + NonCancellable) {
-                        val protectedCanonical = runCatching { mergedFile?.canonicalFile }.getOrNull()
-                        listOfNotNull(narrationFile, dialogueFile).forEach { tempFile ->
-                            runCatching {
-                                val tempCanonical = runCatching { tempFile.canonicalFile }.getOrNull()
-                                if (tempFile.exists() && (protectedCanonical == null || tempCanonical != protectedCanonical)) {
-                                    tempFile.delete()
-                                }
+                }
+                val silenceGapMs = 280
+                val targetFile = withContext(Dispatchers.IO) {
+                    if (!audioDir.exists()) audioDir.mkdirs()
+                    val out = File(audioDir, "tts_${shot.id}_multi_$timestamp.wav")
+                    GainAndFadeAudioProcessor.concatenateWavFilesWithSilence(
+                        wavFiles = tempTurnFiles,
+                        silenceGapMs = silenceGapMs,
+                        outputFile = out
+                    )
+                }
+                mergedFile = targetFile
+                val durationMs = withContext(Dispatchers.IO) {
+                    GainAndFadeAudioProcessor.readWavDurationMs(targetFile)
+                        .takeIf { it > 0L }
+                        ?: (fallbackDurationSumMs + silenceGapMs.toLong() * (tempTurnFiles.size - 1).coerceAtLeast(0))
+                }
+                targetFile to durationMs
+            } finally {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    val protectedCanonical = runCatching { mergedFile?.canonicalFile }.getOrNull()
+                    tempTurnFiles.forEach { tempFile ->
+                        runCatching {
+                            val tempCanonical = runCatching { tempFile.canonicalFile }.getOrNull()
+                            if (tempFile.exists() && (protectedCanonical == null || tempCanonical != protectedCanonical)) {
+                                tempFile.delete()
                             }
                         }
                     }
                 }
-            }
-
-            hasNarration -> {
-                val project = dao.getProject(shot.projectId)?.toDomain()
-                val narratorVoiceId = project?.narratorVoiceId?.trim()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: ttsCfg.defaultVoiceId
-                val result = tts.synthesizeDialogue(
-                    config = ttsCfg,
-                    text = spokenNarration,
-                    voiceId = narratorVoiceId,
-                    outputBaseName = "tts_${shot.id}_narration_$timestamp",
-                    emotion = shot.emotionMood
-                )
-                val durationMs = result.durationMs.takeIf { it > 0L }
-                    ?: withContext(Dispatchers.IO) {
-                        GainAndFadeAudioProcessor.readWavDurationMs(result.audioFile)
-                    }
-                result.audioFile to durationMs
-            }
-
-            else -> {
-                val chars = dao.getCharacters(shot.projectId).map { it.toDomain() }
-                val speaker = shot.characterIds
-                    .firstNotNullOfOrNull { cid -> chars.firstOrNull { it.id == cid } }
-                    ?: chars.firstOrNull()
-                val voiceId = speaker?.voiceId?.takeIf { it.isNotBlank() } ?: ttsCfg.defaultVoiceId
-                val speakerSpeed = speaker?.id?.let { getCharacterVoiceSpeed(it) } ?: ttsCfg.speed
-                val result = tts.synthesizeDialogue(
-                    config = ttsCfg.copy(speed = speakerSpeed),
-                    text = spokenDialogue,
-                    voiceId = voiceId,
-                    outputBaseName = "tts_${shot.id}_$timestamp",
-                    emotion = shot.emotionMood,
-                    referenceAudioPath = speaker?.voiceReferencePath.orEmpty(),
-                    referenceAudioUrl = speaker?.voiceReferenceUrl.orEmpty()
-                )
-                result.audioFile to result.durationMs
             }
         }
 
@@ -2692,29 +3015,73 @@ class DramaRepository(
         var resolvedAudioUrl = audioPublicUrl.trim()
         if (resolvedAudioUrl.isBlank() && shot.localAudioPath.isNotBlank()) {
             val audioFile = File(shot.localAudioPath)
-            val hasAudio = withContext(Dispatchers.IO) { audioFile.exists() && audioFile.length() > 0L }
+            withContext(Dispatchers.IO) {
+                svc.validateAudioFile(audioFile).getOrThrow()
+            }
             val uploader = imageHostUploader
-            if (hasAudio && uploader != null) {
-                val hostCfg = configStore.getImageHostConfig()
-                if (isImageHostReady(hostCfg)) {
+            if (uploader != null) {
+                val audioHostCfg = configStore.getAudioHostConfig().takeIf {
+                    it.enabled && (it.uploadUrl.isNotBlank() || it.publicUrlOverride.isNotBlank())
+                }
+                val imageHostCfg = configStore.getImageHostConfig()
+                if (audioHostCfg != null) {
+                    resolvedAudioUrl = if (isImageHostReady(imageHostCfg)) {
+                        runSuspendCatching { uploader.uploadAudio(audioHostCfg, audioFile) }.getOrDefault("")
+                    } else {
+                        uploader.uploadAudio(audioHostCfg, audioFile)
+                    }
+                }
+                if (resolvedAudioUrl.isBlank() && isImageHostReady(imageHostCfg)) {
                     resolvedAudioUrl = uploader.uploadFile(
-                        config = hostCfg,
+                        config = imageHostCfg,
                         file = audioFile,
                         mimeType = if (shot.localAudioPath.endsWith(".wav", true)) "audio/wav" else "audio/mpeg"
                     )
                 }
             }
         }
-        require(resolvedAudioUrl.isNotBlank()) { "请先配置图床/文件上传网关，将本地配音上传为公网音频 URL" }
-        val cfg = configStore.getLipSyncConfig()
+        require(resolvedAudioUrl.isNotBlank()) { "请先配置音频托管或图床/文件上传网关，将本地配音上传为公网音频 URL" }
+        val cfg = resolveLipSyncConfigForProject(shot.projectId)
+        val estLipSyncCost = estimateLipSyncCallCostCny(cfg)
+        if (estLipSyncCost > 0.0) {
+            assertWithinBudget(
+                projectId = shot.projectId,
+                estimatedNextCostCny = estLipSyncCost,
+                stageLabel = "对口型(${cfg.providerType.displayName})"
+            )
+        }
+        val audioDurationSeconds = ((shot.audioDurationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
         val syncedFile = svc.applyLipSync(
             config = cfg,
             videoUrl = shot.remoteVideoUrl,
             audioUrl = resolvedAudioUrl,
-            shotId = shot.id
+            shotId = shot.id,
+            audioDurationSeconds = audioDurationSeconds
         )
         val syncedValid = withContext(Dispatchers.IO) { syncedFile.exists() && syncedFile.length() > 0L }
         require(syncedValid) { "对口型生成的视频文件无效" }
+        if (estLipSyncCost > 0.0) {
+            actualCostLedger.append(
+                ActualCostLedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    shotId = shot.id,
+                    providerId = cfg.providerType.id,
+                    providerName = cfg.providerType.displayName,
+                    modelName = cfg.providerType.id,
+                    action = "LIP_SYNC",
+                    durationSeconds = audioDurationSeconds,
+                    amountCny = estLipSyncCost,
+                    outcome = "SUCCEEDED",
+                    costBasis = "provider_rate_estimate",
+                    stage = "LIP_SYNC",
+                    projectId = shot.projectId,
+                    episodeId = shot.episodeId,
+                    quantity = 1.0,
+                    unit = "shot"
+                )
+            )
+        }
         val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
         val originalVideoPath = latestShot.localVideoPath.trim()
         if (originalVideoPath.isNotBlank() &&
@@ -2787,17 +3154,25 @@ class DramaRepository(
         enableAutoLipSync: Boolean = true
     ): ProductionCostEstimate {
         val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        val activeProviderId = configStore.activeProviderIdFlow.first()
-        val resolvedProviderId = if (activeProviderId != VideoProviderType.LOCAL_DEMO.id) {
-            activeProviderId
+        val projectId = shots.firstOrNull { it.projectId.isNotBlank() }?.projectId
+            ?: dao.getEpisode(episodeId)?.projectId.orEmpty()
+        val routing = if (projectId.isNotBlank()) {
+            withContext(Dispatchers.IO) { projectModelRoutingStore.getEffectiveRouting(projectId) }
         } else {
-            shots.firstOrNull { it.providerId.isNotBlank() }?.providerId ?: activeProviderId
+            null
+        }
+        val routedVideoProviderId = routing?.videoProviderId?.trim().orEmpty()
+        val activeProviderId = configStore.activeProviderIdFlow.first()
+        val resolvedProviderId = when {
+            routedVideoProviderId.isNotBlank() -> routedVideoProviderId
+            activeProviderId != VideoProviderType.LOCAL_DEMO.id -> activeProviderId
+            else -> shots.firstOrNull { it.providerId.isNotBlank() }?.providerId ?: activeProviderId
         }
         val videoProvider = VideoProviderType.entries.firstOrNull { it.id == resolvedProviderId }
             ?: VideoProviderType.LOCAL_DEMO
-        val imgCfg = configStore.getImageConfig()
-        val ttsCfg = configStore.getTtsConfig()
-        val lipSyncCfg = configStore.getLipSyncConfig()
+        val imgCfg = if (projectId.isNotBlank()) resolveImageConfigForProject(projectId) else configStore.getImageConfig()
+        val ttsCfg = if (projectId.isNotBlank()) resolveTtsConfigForProject(projectId) else configStore.getTtsConfig()
+        val lipSyncCfg = if (projectId.isNotBlank()) resolveLipSyncConfigForProject(projectId) else configStore.getLipSyncConfig()
         return ProductionCostEstimator.estimateEpisode(
             shots = shots,
             videoProvider = videoProvider,
@@ -2873,16 +3248,22 @@ class DramaRepository(
             .map { it.toDomain() }
             .sortedBy { it.episodeNumber }
         val existingShots = dao.getProjectShots(projectId).map { it.toDomain() }
+        val routing = withContext(Dispatchers.IO) { projectModelRoutingStore.getEffectiveRouting(projectId) }
+        val routedVideoProviderId = routing.videoProviderId.trim()
         val activeProviderId = configStore.activeProviderIdFlow.first()
-        val resolvedProviderId = if (activeProviderId != VideoProviderType.LOCAL_DEMO.id) {
-            activeProviderId
-        } else {
-            project.defaultProviderId.ifBlank { activeProviderId }
+        val resolvedProviderId = when {
+            routedVideoProviderId.isNotBlank() -> routedVideoProviderId
+            activeProviderId != VideoProviderType.LOCAL_DEMO.id -> activeProviderId
+            else -> project.defaultProviderId.ifBlank { activeProviderId }
         }
-        val videoConfig = configStore.getProviderConfig(resolvedProviderId)
-        val imageConfig = configStore.getImageConfig()
-        val ttsConfig = configStore.getTtsConfig()
-        val lipSyncConfig = configStore.getLipSyncConfig()
+        val baseVideoConfig = configStore.getProviderConfig(resolvedProviderId)
+        val videoConfig = baseVideoConfig.copy(
+            modelName = routing.videoModelName.trim().ifBlank { baseVideoConfig.modelName },
+            defaultResolution = routing.videoResolution.trim().ifBlank { baseVideoConfig.defaultResolution }
+        )
+        val imageConfig = resolveImageConfigForProject(projectId)
+        val ttsConfig = resolveTtsConfigForProject(projectId)
+        val lipSyncConfig = resolveLipSyncConfigForProject(projectId)
         return ProductionCostEstimator.estimateBookRemainingCost(
             project = project,
             episodes = episodes,
@@ -2898,8 +3279,8 @@ class DramaRepository(
     suspend fun checkProjectLongFormReadiness(projectId: String): List<PreflightCheckItem> {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
         val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-        val llmConfig = configStore.getLlmConfig()
-        val ttsConfig = configStore.getTtsConfig()
+        val llmConfig = resolveLlmConfigForProject(projectId)
+        val ttsConfig = resolveTtsConfigForProject(projectId)
         return ProductionPreflightChecker().checkLongFormReadiness(
             project = project,
             llmConfig = llmConfig,
@@ -4484,6 +4865,26 @@ class DramaRepository(
         )
     }
 
+    fun enqueueBatchAdaptChaptersWork(
+        projectId: String,
+        episodeIds: List<String> = emptyList(),
+        targetShotCount: Int = 8,
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
+    ): String {
+        val cleanProjectId = projectId.trim()
+        require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
+        val resolvedContext = appContext
+            ?: runCatching { HuangguoApp.instance.applicationContext }.getOrNull()
+            ?: error("Application Context 未初始化，无法派发后台批量拆解任务")
+        return BatchGenerationScheduler.enqueueBatchAdaptChapters(
+            context = resolvedContext,
+            projectId = cleanProjectId,
+            episodeIds = episodeIds,
+            targetShotCount = targetShotCount,
+            policy = policy
+        )
+    }
+
     suspend fun cleanupCompletedEpisodeTempCache(projectId: String): Result<Long> = runSuspendCatching {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
         dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
@@ -4866,6 +5267,14 @@ class DramaRepository(
 
     suspend fun saveImageHostConfig(config: ImageHostConfig) {
         configStore.saveImageHostConfig(config)
+    }
+
+    suspend fun saveAudioHostConfig(config: AudioHostConfig) {
+        configStore.saveAudioHostConfig(config)
+    }
+
+    suspend fun saveCostGovernanceConfig(config: CostGovernanceConfig) {
+        configStore.saveCostGovernanceConfig(config)
     }
 
     suspend fun testProviderConnection(config: VideoModelConfig): ConnectionTestResult {
@@ -6148,8 +6557,6 @@ class DramaRepository(
 
     // region 实际花费账本
 
-    private val costLedgerFile: File = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
-
     /** 读取账本原始条目；文件缺失或损坏行安全跳过。 */
     suspend fun readActualCostLedgerEntries(): List<ActualCostLedgerEntry> = withContext(Dispatchers.IO) {
         try {
@@ -6200,8 +6607,115 @@ class DramaRepository(
         if (entries.isEmpty()) return 0.0
         val context = buildLedgerShotContext()
         return entries.sumOf { entry ->
-            val belongs = context[entry.shotId]?.projectId == cleanId
+            val belongs = entry.projectId.trim() == cleanId || context[entry.shotId]?.projectId == cleanId
             if (belongs && entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+        }
+    }
+
+    private fun estimateVideoShotCostCny(providerType: VideoProviderType, durationSeconds: Int): Double {
+        val perSec = when (providerType) {
+            VideoProviderType.LOCAL_DEMO -> 0.0
+            VideoProviderType.WANX -> 0.24
+            VideoProviderType.CUSTOM_REST -> 0.30
+            VideoProviderType.SEEDANCE -> 0.36
+            VideoProviderType.HAILUO -> 0.40
+            VideoProviderType.KLING -> 0.48
+            VideoProviderType.RUNWAY -> 0.56
+        }
+        return perSec * durationSeconds.coerceAtLeast(1)
+    }
+
+    private fun estimateImageCallCostCny(config: ImageModelConfig): Double {
+        if (config.providerType == ImageProviderType.LOCAL_KEYFRAME || config.apiKey.isBlank()) return 0.0
+        return when (config.providerType) {
+            ImageProviderType.LOCAL_KEYFRAME -> 0.0
+            ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
+            ImageProviderType.OPENAI_COMPAT -> 0.15
+        }
+    }
+
+    private fun estimateTtsCallCostCny(config: TtsModelConfig, text: String): Double {
+        if (config.providerType == TtsProviderType.LOCAL_SYNTH_TTS || config.apiKey.isBlank()) return 0.0
+        val charCount = text.trim().length
+        if (charCount <= 0) return 0.0
+        val perThousand = when (config.providerType) {
+            TtsProviderType.LOCAL_SYNTH_TTS -> 0.0
+            TtsProviderType.DASHSCOPE_COSYVOICE -> 0.10
+            TtsProviderType.OPENAI_COMPAT_TTS -> 0.12
+            TtsProviderType.FISH_SPEECH -> 0.15
+            TtsProviderType.MINIMAX_TTS -> 0.18
+        }
+        return (charCount / 1000.0) * perThousand
+    }
+
+    private fun estimateLipSyncCallCostCny(config: LipSyncModelConfig): Double {
+        if (config.providerType == LipSyncProviderType.DISABLED || config.apiKey.isBlank()) return 0.0
+        return when (config.providerType) {
+            LipSyncProviderType.DISABLED -> 0.0
+            LipSyncProviderType.MUSETALK_COMPAT -> 0.15
+            LipSyncProviderType.FAL_LATENTSYNC -> 0.65
+            LipSyncProviderType.KLING_LIPSYNC -> 0.80
+        }
+    }
+
+    /**
+     * 成本治理硬熔断检查：当 [CostGovernanceConfig.hardStopEnabled] 开启时，
+     * 实时核对 `actual_cost_ledger.jsonl` 中的本月累计花费与该项目累计花费，
+     * 加上本次预计花费若超过预算上限则抛出 [BudgetExceededException]。
+     */
+    suspend fun assertWithinBudget(
+        projectId: String,
+        estimatedNextCostCny: Double,
+        stageLabel: String
+    ) {
+        val governance = configStore.getCostGovernanceConfig().sanitized()
+        if (!governance.hardStopEnabled) return
+        val hasMonthlyCap = governance.monthlyBudgetCapCny > 0.0
+        val hasProjectCap = governance.projectBudgetCapCny > 0.0
+        if (!hasMonthlyCap && !hasProjectCap) return
+
+        val nextCost = if (estimatedNextCostCny.isFinite() && estimatedNextCostCny > 0.0) {
+            estimatedNextCostCny
+        } else {
+            0.0
+        }
+        val entries = readActualCostLedgerEntries()
+        val nowMs = System.currentTimeMillis()
+        val monthStartMs = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        if (hasMonthlyCap) {
+            val monthlySpent = entries.sumOf { entry ->
+                val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+                if (entry.timestamp >= monthStartMs) amount else 0.0
+            }
+            if (monthlySpent + nextCost > governance.monthlyBudgetCapCny) {
+                throw BudgetExceededException(
+                    "已触发月度预算硬熔断（$stageLabel）：本月累计 ¥${String.format(Locale.US, "%.2f", monthlySpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过月度上限 ¥${String.format(Locale.US, "%.2f", governance.monthlyBudgetCapCny)}"
+                )
+            }
+        }
+
+        val cleanProjectId = projectId.trim()
+        if (hasProjectCap && cleanProjectId.isNotEmpty()) {
+            val context = buildLedgerShotContext()
+            val projectSpent = entries.sumOf { entry ->
+                val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+                val belongs = entry.projectId.trim() == cleanProjectId ||
+                    context[entry.shotId]?.projectId == cleanProjectId
+                if (belongs) amount else 0.0
+            }
+            if (projectSpent + nextCost > governance.projectBudgetCapCny) {
+                throw BudgetExceededException(
+                    "已触发项目预算硬熔断（$stageLabel）：该项目累计 ¥${String.format(Locale.US, "%.2f", projectSpent)} + 预计 ¥${String.format(Locale.US, "%.2f", nextCost)} 超过项目上限 ¥${String.format(Locale.US, "%.2f", governance.projectBudgetCapCny)}"
+                )
+            }
         }
     }
 
@@ -6816,13 +7330,15 @@ class DramaRepository(
         episodeId: String,
         shotId: String,
         tag: ReviewIssueTag,
-        comment: String
+        comment: String,
+        timestampMs: Long = -1L
     ): ShotReviewNote = shotReviewNoteStore.addNote(
         projectId = projectId,
         episodeId = episodeId,
         shotId = shotId,
         tag = tag,
-        comment = comment
+        comment = comment,
+        timestampMs = timestampMs
     )
 
     suspend fun toggleShotReviewNoteResolved(noteId: String, resolved: Boolean): ShotReviewNote? =
@@ -6846,7 +7362,15 @@ class DramaRepository(
             ?.toDomain()
             ?: dao.getCharacter(characterId)?.toDomain()
             ?: error("未找到角色")
-        val imgCfg = configStore.getImageConfig()
+        val imgCfg = resolveImageConfigForProject(projectId)
+        val estImageCost = estimateImageCallCostCny(imgCfg)
+        if (estImageCost > 0.0) {
+            assertWithinBudget(
+                projectId = projectId,
+                estimatedNextCostCny = estImageCost,
+                stageLabel = "角色三视图生图(${imgCfg.providerType.displayName})"
+            )
+        }
         val glossary = getProjectGlossary(projectId)
         val styleControls = getProjectStyleControls(projectId)
         val effectiveStyle = buildEffectiveVisualStyle(project.visualStyle, styleControls)
@@ -6854,14 +7378,38 @@ class DramaRepository(
             if (!characterTurnaroundsDir.exists()) characterTurnaroundsDir.mkdirs()
             turnaroundFileFor(character.id)
         }
-        svc.generateCharacterTurnaroundSheet(
+        val turnaroundFile = svc.generateCharacterTurnaroundSheet(
             config = imgCfg,
             character = character,
             projectStyle = effectiveStyle,
             outputFile = targetFile,
             storyBibleNotes = project.storyBibleNotes,
-            customNegativePrompt = glossary.customNegativePrompt
+            customNegativePrompt = glossary.customNegativePrompt,
+            seed = styleControls.globalSeed
         ).getOrThrow()
+        if (estImageCost > 0.0) {
+            actualCostLedger.append(
+                ActualCostLedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    shotId = character.id,
+                    providerId = imgCfg.providerType.id,
+                    providerName = imgCfg.providerType.displayName,
+                    modelName = imgCfg.modelName,
+                    action = "IMAGE_TURNAROUND",
+                    durationSeconds = 0,
+                    amountCny = estImageCost,
+                    outcome = "SUCCEEDED",
+                    costBasis = "provider_rate_estimate",
+                    stage = "IMAGE",
+                    projectId = projectId,
+                    episodeId = "",
+                    quantity = 1.0,
+                    unit = "image"
+                )
+            )
+        }
+        turnaroundFile
     }
 
     fun getCharacterTurnaroundFile(characterId: String): File? {
@@ -7455,5 +8003,87 @@ class DramaRepository(
             "真人影视级写实，ARRI 35mm/85mm浅景深，真实皮肤纹理与自然毛孔，高对比戏剧光影，竖屏9:16微短剧构图"
         private const val MAX_SHOT_TAKE_HISTORY = 5
         private const val MAX_HTML_INLINE_IMAGE_BYTES = 2L * 1024L * 1024L
+        private val DIALOGUE_SPEAKER_LINE_REGEX = Regex("""^\s*([^：:\n]{1,16})[：:]\s*(.+)$""")
+
+        internal fun parseDialogueTurns(
+            dialogue: String,
+            characters: List<CharacterAsset>,
+            shotCharacterIds: List<String>
+        ): List<DialogueTurn> {
+            val trimmedAll = dialogue.trim()
+            if (trimmedAll.isEmpty()) return emptyList()
+
+            val primarySpeaker = shotCharacterIds
+                .firstNotNullOfOrNull { cid -> characters.firstOrNull { it.id == cid } }
+                ?: characters.firstOrNull()
+
+            val rawLines = dialogue.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (rawLines.isEmpty()) return emptyList()
+
+            fun resolveSpeakerByName(rawName: String): CharacterAsset? {
+                val target = rawName.trim()
+                if (target.isEmpty()) return primarySpeaker
+                return characters.firstOrNull { it.name.trim().equals(target, ignoreCase = true) }
+                    ?: characters.firstOrNull {
+                        val charName = it.name.trim()
+                        charName.isNotEmpty() && (charName.contains(target, ignoreCase = true) || target.contains(charName, ignoreCase = true))
+                    }
+                    ?: primarySpeaker
+            }
+
+            fun matchSpeakerLine(line: String): Pair<String, String>? {
+                val match = DIALOGUE_SPEAKER_LINE_REGEX.matchEntire(line) ?: return null
+                val rawSpeaker = match.groupValues[1].trim()
+                val spoken = match.groupValues[2].trim()
+                if (rawSpeaker.isEmpty() || spoken.isEmpty()) return null
+                // 避免把 `[pause:500ms]`、`【停顿:1s】` 等停顿标签误判为说话人前缀
+                if (rawSpeaker.contains('[') || rawSpeaker.contains(']') ||
+                    rawSpeaker.contains('【') || rawSpeaker.contains('】')
+                ) {
+                    return null
+                }
+                return rawSpeaker to spoken
+            }
+
+            val parsedLines = rawLines.map { line -> line to matchSpeakerLine(line) }
+            val hasAnySpeakerPrefix = parsedLines.any { it.second != null }
+            if (!hasAnySpeakerPrefix) {
+                return listOf(
+                    DialogueTurn(
+                        speakerName = primarySpeaker?.name.orEmpty(),
+                        speaker = primarySpeaker,
+                        text = trimmedAll
+                    )
+                )
+            }
+
+            val turns = mutableListOf<DialogueTurn>()
+            for ((rawLine, matched) in parsedLines) {
+                if (matched != null) {
+                    val (speakerName, spokenText) = matched
+                    turns.add(
+                        DialogueTurn(
+                            speakerName = speakerName,
+                            speaker = resolveSpeakerByName(speakerName),
+                            text = spokenText
+                        )
+                    )
+                } else if (turns.isNotEmpty()) {
+                    val prev = turns.removeAt(turns.lastIndex)
+                    turns.add(prev.copy(text = "${prev.text}\n$rawLine"))
+                } else {
+                    turns.add(
+                        DialogueTurn(
+                            speakerName = primarySpeaker?.name.orEmpty(),
+                            speaker = primarySpeaker,
+                            text = rawLine
+                        )
+                    )
+                }
+            }
+            return turns
+        }
     }
 }

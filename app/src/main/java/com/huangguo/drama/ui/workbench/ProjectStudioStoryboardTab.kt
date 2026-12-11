@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
@@ -48,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +95,7 @@ import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -149,7 +152,10 @@ internal fun ProjectStudioStoryboardTabHost(
     session: ProjectStudioSessionState,
     episodeState: ProjectStudioEpisodeState,
     selectedEpisodeId: String,
-    selectEpisode: (String) -> Unit
+    selectEpisode: (String) -> Unit,
+    wave8Actions: StudioWave8Actions = StudioWave8Actions.noop(),
+    highlightShotId: String? = null,
+    onConsumedHighlightShot: () -> Unit = {}
 ) {
     StoryboardPipelineTab(
         project = project,
@@ -1229,7 +1235,10 @@ internal fun ProjectStudioStoryboardTabHost(
                 }
             }
         },
-        onSpeakDialogue = onSpeakDialogue
+        onSpeakDialogue = onSpeakDialogue,
+        wave8Actions = wave8Actions,
+        highlightShotId = highlightShotId,
+        onConsumedHighlightShot = onConsumedHighlightShot
     )
 
 }
@@ -1335,7 +1344,10 @@ private fun StoryboardPipelineTab(
     onAutoOptimizePacing: () -> Unit = {},
     onStatusMessage: (String) -> Unit = {},
     onPreviewShot: (shotId: String, shotNumber: Int, videoPath: String) -> Unit,
-    onSpeakDialogue: (String) -> Unit
+    onSpeakDialogue: (String) -> Unit,
+    wave8Actions: StudioWave8Actions = StudioWave8Actions.noop(),
+    highlightShotId: String? = null,
+    onConsumedHighlightShot: () -> Unit = {}
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     var showSourceNovelText by remember(selectedEpisodeId) { mutableStateOf(false) }
@@ -1348,6 +1360,45 @@ private fun StoryboardPipelineTab(
     var newShotNarration by remember(selectedEpisodeId) { mutableStateOf("") }
     var newShotDialogue by remember(selectedEpisodeId) { mutableStateOf("") }
     var shotStatusFilter by remember(selectedEpisodeId) { mutableStateOf("ALL") }
+    var wave8MultiSelectMode by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var wave8Selection by remember(selectedEpisodeId) { mutableStateOf(Wave8StoryboardSelectionState()) }
+    var wave8Busy by remember(selectedEpisodeId) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var highlightedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var pendingAudioShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    val shotAudioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val targetShotId = pendingAudioShotId
+        pendingAudioShotId = null
+        if (uri != null && !targetShotId.isNullOrBlank()) {
+            scope.launch {
+                wave8Busy = true
+                var tempFile: File? = null
+                try {
+                    val copiedFile = withContext(Dispatchers.IO) {
+                        val ext = inferAudioExtensionFromMimeType(context.contentResolver.getType(uri))
+                        val out = File(context.cacheDir, "shot_audio_${System.currentTimeMillis()}$ext")
+                        tempFile = out
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            out.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        out
+                    }
+                    wave8Actions.onImportShotAudio(targetShotId, copiedFile)
+                        .onSuccess { onStatusMessage("已为该分镜导入自定义音频") }
+                        .onFailure { onStatusMessage("导入音频失败：${it.message ?: "未知错误"}") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onStatusMessage("导入音频失败：${e.message ?: "未知错误"}")
+                } finally {
+                    runCatching { tempFile?.delete() }
+                    wave8Busy = false
+                }
+            }
+        }
+    }
     var expandedTakesShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var expandedPromptShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var showSnapshotsPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
@@ -1370,8 +1421,6 @@ private fun StoryboardPipelineTab(
     var abCompareCandidates by remember(selectedEpisodeId) { mutableStateOf<List<TakeCandidateInfo>>(emptyList()) }
     var isLoadingAbTakes by remember(selectedEpisodeId) { mutableStateOf(false) }
     var selectedPresetShotId by remember(selectedEpisodeId) { mutableStateOf(shots.firstOrNull()?.id) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
 
     fun stopShotAudioPlayback() {
@@ -1441,8 +1490,52 @@ private fun StoryboardPipelineTab(
         }
     }
 
+    LaunchedEffect(highlightedShotId) {
+        val activeId = highlightedShotId ?: return@LaunchedEffect
+        delay(2500L)
+        if (highlightedShotId == activeId) {
+            highlightedShotId = null
+        }
+    }
+
+    LaunchedEffect(highlightShotId, shots) {
+        val targetId = highlightShotId ?: return@LaunchedEffect
+        if (shots.none { it.id == targetId }) return@LaunchedEffect
+
+        val wasFilteredOut = filteredShots.none { it.id == targetId }
+        val effectiveShots = if (wasFilteredOut) {
+            shotStatusFilter = "ALL"
+            shots
+        } else {
+            filteredShots
+        }
+        val shotPos = effectiveShots.indexOfFirst { it.id == targetId }
+        if (shotPos >= 0) {
+            var headerCount = 0
+            if (episodes.isNotEmpty()) {
+                headerCount += 2
+                if (showSnapshotsPanel) headerCount += 1
+                if (showBatchReplacePanel) headerCount += 1
+            }
+            if (currentEp != null) headerCount += 1
+            if (currentEp != null && currentEp.sourceNovelText.isNotBlank()) headerCount += 1
+            if (selectedEpisodeId.isNotBlank()) headerCount += 1
+            if (shots.isNotEmpty()) headerCount += 1
+
+            highlightedShotId = targetId
+            if (wasFilteredOut) {
+                delay(50L)
+            }
+            runCatching {
+                listState.animateScrollToItem(headerCount + shotPos)
+            }
+            onConsumedHighlightShot()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1939,7 +2032,97 @@ Row(
             }
         }
 
-        itemsIndexed(filteredShots, key = { _, it -> it.id }) { _, shot ->
+        if (shots.isNotEmpty()) {
+            item(key = "wave8_batch_controls_bar") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChipButton(
+                            label = if (wave8MultiSelectMode) "退出批量多选" else "批量多选管理",
+                            selected = wave8MultiSelectMode
+                        ) {
+                            val nextMode = !wave8MultiSelectMode
+                            wave8MultiSelectMode = nextMode
+                            wave8Selection = if (nextMode) {
+                                wave8Selection.enterSelectionMode()
+                            } else {
+                                wave8Selection.exitSelectionMode()
+                            }
+                        }
+                        if (wave8MultiSelectMode) {
+                            Text(
+                                text = "已选 ${wave8Selection.selectionCount}/${shots.size} 镜",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (wave8MultiSelectMode) {
+                        Wave8StoryboardBatchBar(
+                            selectionState = wave8Selection,
+                            allShotIds = filteredShots.map { it.id },
+                            onSelectAll = { wave8Selection = wave8Selection.selectAll(filteredShots.map { it.id }) },
+                            onClearSelection = { wave8Selection = wave8Selection.clear() },
+                            onBatchLock = { ids, locked ->
+                                scope.launch {
+                                    wave8Busy = true
+                                    try {
+                                        wave8Actions.onBatchLockShots(ids, locked)
+                                            .onSuccess { n -> onStatusMessage(if (locked) "已批量锁定 $n 个分镜" else "已批量解锁 $n 个分镜") }
+                                            .onFailure { onStatusMessage("批量锁定失败：${it.message ?: "未知错误"}") }
+                                    } finally { wave8Busy = false }
+                                }
+                            },
+                            onBatchChangeProvider = { ids, providerId ->
+                                scope.launch {
+                                    wave8Busy = true
+                                    try {
+                                        val modelName = videoConfigs.firstOrNull { it.providerType.id == providerId }?.modelName.orEmpty()
+                                        wave8Actions.onBatchChangeProvider(selectedEpisodeId, ids, providerId, modelName)
+                                            .onSuccess { n -> onStatusMessage("已将 $n 个分镜切换至 $providerId") }
+                                            .onFailure { onStatusMessage("批量切换厂商失败：${it.message ?: "未知错误"}") }
+                                    } finally { wave8Busy = false }
+                                }
+                            },
+                            onBatchChangeDuration = { ids, durationSec ->
+                                scope.launch {
+                                    wave8Busy = true
+                                    try {
+                                        wave8Actions.onBatchChangeDuration(selectedEpisodeId, ids, durationSec)
+                                            .onSuccess { n -> onStatusMessage("已将 $n 个分镜时长设为 ${durationSec}s") }
+                                            .onFailure { onStatusMessage("批量改时长失败：${it.message ?: "未知错误"}") }
+                                    } finally { wave8Busy = false }
+                                }
+                            },
+                            onBatchDelete = { ids ->
+                                scope.launch {
+                                    wave8Busy = true
+                                    try {
+                                        wave8Actions.onBatchDeleteShots(selectedEpisodeId, ids)
+                                            .onSuccess { n ->
+                                                wave8Selection = wave8Selection.clear()
+                                                onStatusMessage("已批量删除 $n 个分镜")
+                                            }
+                                            .onFailure { onStatusMessage("批量删除失败：${it.message ?: "未知错误"}") }
+                                    } finally { wave8Busy = false }
+                                }
+                            },
+                            lockedShotIds = lockedShotIds,
+                            isBusy = wave8Busy,
+                            onExitSelectionMode = {
+                                wave8MultiSelectMode = false
+                                wave8Selection = wave8Selection.exitSelectionMode()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+                itemsIndexed(filteredShots, key = { _, it -> it.id }) { _, shot ->
             val fullIndex = shots.indexOfFirst { it.id == shot.id }
             val providerCfg = videoConfigs.firstOrNull { it.providerType.id == shot.providerId }
             val providerBadge = providerCfg?.providerType?.shortBadge ?: shot.providerId
@@ -1948,12 +2131,17 @@ Row(
             val canMoveUp = fullIndex > 0
             val canMoveDown = fullIndex in 0 until shots.lastIndex
 
+            val isHighlighted = highlightedShotId == shot.id
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .border(
+                        width = if (isHighlighted) 2.dp else 1.dp,
+                        color = if (isHighlighted) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                        shape = RoundedCornerShape(16.dp)
+                    )
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -2122,14 +2310,13 @@ Row(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = { onSpeakDialogue(shot.narration) },
-                            modifier = Modifier.size(26.dp)
+                            onClick = { onSpeakDialogue(shot.narration) }
                         ) {
                             Icon(
                                 imageVector = HuangguoIcons.RecordVoiceOver,
                                 contentDescription = "试听旁白",
                                 tint = HuangguoColors.SkyProcessing,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -2162,14 +2349,13 @@ Row(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = { onSpeakDialogue(shot.dialogue) },
-                            modifier = Modifier.size(26.dp)
+                            onClick = { onSpeakDialogue(shot.dialogue) }
                         ) {
                             Icon(
                                 imageVector = HuangguoIcons.RecordVoiceOver,
                                 contentDescription = "试听台词",
                                 tint = HuangguoColors.MangoGold,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -2483,6 +2669,14 @@ Row(
                             }
                         }
                     }
+                    if (wave8MultiSelectMode) {
+                        ChipButton(
+                            label = if (wave8Selection.isSelected(shot.id)) "已选中" else "勾选",
+                            selected = wave8Selection.isSelected(shot.id)
+                        ) {
+                            wave8Selection = wave8Selection.toggle(shot.id)
+                        }
+                    }
                     ChipButton(
                         label = if (dupBusy) "克隆中..." else "克隆分镜",
                         selected = false,
@@ -2490,6 +2684,71 @@ Row(
                     ) {
                         onDuplicateShot(shot.id)
                     }
+                    Wave8ShotCardActionRow(
+                        shotId = shot.id,
+                        canSplit = shot.id !in lockedShotIds,
+                        canMergeNext = fullIndex in 0 until shots.lastIndex &&
+                            shot.id !in lockedShotIds &&
+                            shots[fullIndex + 1].id !in lockedShotIds,
+                        canMoveUp = canMoveUp,
+                        canMoveDown = canMoveDown,
+                        hasPreLipSyncBackup = hasPreLipSyncBackupForShot(shot, takes),
+                        onSplitShot = { id ->
+                            scope.launch {
+                                wave8Busy = true
+                                try {
+                                    wave8Actions.onSplitShot(id)
+                                        .onSuccess { onStatusMessage("分镜已拆分为 2 个镜头") }
+                                        .onFailure { onStatusMessage("拆分失败：${it.message ?: "未知错误"}") }
+                                } finally { wave8Busy = false }
+                            }
+                        },
+                        onMergeWithNext = { id ->
+                            val nextShot = shots.getOrNull(fullIndex + 1)
+                            if (nextShot != null) {
+                                scope.launch {
+                                    wave8Busy = true
+                                    try {
+                                        wave8Actions.onMergeWithNextShot(id, nextShot.id)
+                                            .onSuccess { onStatusMessage("已与下一分镜合并") }
+                                            .onFailure { onStatusMessage("合并失败：${it.message ?: "未知错误"}") }
+                                    } finally { wave8Busy = false }
+                                }
+                            }
+                        },
+                        onMoveUp = {
+                            if (canMoveUp) {
+                                scope.launch {
+                                    wave8Actions.onMoveShot(selectedEpisodeId, shot.id, fullIndex - 1)
+                                        .onFailure { onStatusMessage("上移失败：${it.message ?: "未知错误"}") }
+                                }
+                            }
+                        },
+                        onMoveDown = {
+                            if (canMoveDown) {
+                                scope.launch {
+                                    wave8Actions.onMoveShot(selectedEpisodeId, shot.id, fullIndex + 1)
+                                        .onFailure { onStatusMessage("下移失败：${it.message ?: "未知错误"}") }
+                                }
+                            }
+                        },
+                        onOpenAiRewrite = { id -> wave8Actions.onOpenSingleShotRewrite(id) },
+                        onImportCustomAudio = { id ->
+                            pendingAudioShotId = id
+                            shotAudioPicker.launch("audio/*")
+                        },
+                        onRollbackLipSync = { id ->
+                            scope.launch {
+                                wave8Busy = true
+                                try {
+                                    wave8Actions.onRollbackLipSync(id)
+                                        .onSuccess { onStatusMessage("已回滚到口型同步前原片") }
+                                        .onFailure { onStatusMessage("回滚失败：${it.message ?: "未知错误"}") }
+                                } finally { wave8Busy = false }
+                            }
+                        },
+                        isBusy = wave8Busy
+                    )
                     ChipButton(
                         label = if (localVideoBusy || isCopyingShotVideo) "导入中..." else "导入本地视频",
                         selected = false,
@@ -2915,7 +3174,7 @@ Row(
                             .clickable { editingShot = shot }
                             .padding(horizontal = 10.dp, vertical = 7.dp)
                     )
-                    IconButton(onClick = { onDeleteShot(shot.id) }, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = { onDeleteShot(shot.id) }) {
                         Icon(Icons.Rounded.Delete, contentDescription = "删除分镜", tint = HuangguoColors.TextMuted, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -3297,3 +3556,14 @@ private fun BatchReplacePanel(
 private val SFX_CUE_CYCLE = listOf("", "slap", "boom", "heartbeat", "shatter", "whoosh", "rain", "thunder", "sword", "footsteps", "door", "wind", "none")
 
 private val TRANSITION_TYPE_CYCLE = listOf("cut", "flash_white", "fade_black")
+
+internal fun inferAudioExtensionFromMimeType(mimeType: String?): String {
+    val normalized = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
+    return when {
+        normalized.contains("mpeg") || normalized.contains("mp3") -> ".mp3"
+        normalized.contains("mp4") || normalized.contains("m4a") || normalized.contains("aac") -> ".m4a"
+        normalized.contains("ogg") || normalized.contains("opus") || normalized.contains("vorbis") -> ".ogg"
+        normalized.contains("wav") || normalized.contains("wave") || normalized.contains("x-wav") -> ".wav"
+        else -> ".wav"
+    }
+}

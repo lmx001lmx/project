@@ -1,5 +1,6 @@
 package com.huangguo.drama.media
 
+import com.huangguo.drama.data.local.ShotSfxMixSpec
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -23,6 +24,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.round
 
 class JianyingDraftExporter {
 
@@ -35,7 +37,8 @@ class JianyingDraftExporter {
         shots: List<StoryboardShot>,
         outputDir: File,
         bgmFile: File? = null,
-        aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
+        aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
+        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
     ): File {
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         val draftDir = File(outputDir, "jianying_$safeEpisodeId").apply { mkdirs() }
@@ -191,12 +194,21 @@ class JianyingDraftExporter {
                         put("duration", sfxDurationUs)
                         put("cue", cue.id)
                     }
+                    val sfxMixSpec = sfxMixSpecs[shot.id]
+                    val sfxOffsetUs = ((sfxMixSpec?.sfxOffsetMs ?: 0L).coerceAtLeast(0L) * 1000L)
+                        .coerceAtMost((effectiveShotDurationUs - 1L).coerceAtLeast(0L))
+                    val sfxStartUs = (segmentStartUs + sfxOffsetUs).coerceAtLeast(0L)
+                    val sfxRemainingUs = (effectiveShotDurationUs - sfxOffsetUs).coerceAtLeast(1L)
+                    val sfxVolume = sfxMixSpec?.sfxGain?.takeIf { it.isFinite() }?.let {
+                        round(it.coerceIn(0f, 2.0f).toDouble() * 1000.0) / 1000.0
+                    }
                     sfxSegments += buildTimelineSegment(
                         segmentId = "seg_sfx_$uniqueShotKey",
                         materialId = sfxMaterialId,
-                        startUs = segmentStartUs,
-                        durationUs = sfxDurationUs.coerceAtMost(effectiveShotDurationUs),
-                        includeSourceRange = true
+                        startUs = sfxStartUs,
+                        durationUs = sfxDurationUs.coerceAtMost(sfxRemainingUs),
+                        includeSourceRange = true,
+                        volume = sfxVolume
                     )
                 }
             }
@@ -426,7 +438,8 @@ class JianyingDraftExporter {
         shots: List<StoryboardShot>,
         outputDir: File,
         bgmFile: File? = null,
-        aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
+        aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
+        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
     ): File {
         val draftDir = exportDraftBundle(
             project = project,
@@ -434,7 +447,8 @@ class JianyingDraftExporter {
             shots = shots,
             outputDir = outputDir,
             bgmFile = bgmFile,
-            aspectRatio = aspectRatio
+            aspectRatio = aspectRatio,
+            sfxMixSpecs = sfxMixSpecs
         )
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         outputDir.mkdirs()
@@ -486,7 +500,8 @@ class JianyingDraftExporter {
         chapters: List<Pair<Episode, List<StoryboardShot>>>,
         outputZipFile: File,
         characters: List<CharacterAsset> = emptyList(),
-        bgmFilesByEpisodeId: Map<String, File> = emptyMap()
+        bgmFilesByEpisodeId: Map<String, File> = emptyMap(),
+        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
     ): File {
         require(chapters.isNotEmpty()) { "至少需要选择一个章节才能导出多章剪映草稿" }
 
@@ -655,12 +670,21 @@ class JianyingDraftExporter {
                                 put("duration", sfxDurationUs)
                                 put("cue", cue.id)
                             }
+                            val sfxMixSpec = sfxMixSpecs[shot.id]
+                            val sfxOffsetUs = ((sfxMixSpec?.sfxOffsetMs ?: 0L).coerceAtLeast(0L) * 1000L)
+                                .coerceAtMost((effectiveShotDurationUs - 1L).coerceAtLeast(0L))
+                            val sfxStartUs = (segmentStartUs + sfxOffsetUs).coerceAtLeast(0L)
+                            val sfxRemainingUs = (effectiveShotDurationUs - sfxOffsetUs).coerceAtLeast(1L)
+                            val sfxVolume = sfxMixSpec?.sfxGain?.takeIf { it.isFinite() }?.let {
+                                round(it.coerceIn(0f, 2.0f).toDouble() * 1000.0) / 1000.0
+                            }
                             sfxSegments += buildTimelineSegment(
                                 segmentId = "seg_sfx_$uniqueShotKey",
                                 materialId = sfxMaterialId,
-                                startUs = segmentStartUs,
-                                durationUs = sfxDurationUs.coerceAtMost(effectiveShotDurationUs),
-                                includeSourceRange = true
+                                startUs = sfxStartUs,
+                                durationUs = sfxDurationUs.coerceAtMost(sfxRemainingUs),
+                                includeSourceRange = true,
+                                volume = sfxVolume
                             )
                         }
                     }
@@ -670,7 +694,10 @@ class JianyingDraftExporter {
                         .orEmpty()
                     val cleanNarration = shot.narration.trim()
                     val rawDialogue = shot.dialogue.trim()
-                    val formattedDialogue = if (rawDialogue.isNotEmpty() && speakerPrefix.isNotEmpty() && !rawDialogue.startsWith("$speakerPrefix：") && !rawDialogue.startsWith("$speakerPrefix:")) {
+                    val alreadyHasSpeakerPrefix = rawDialogue.startsWith("$speakerPrefix：") ||
+                        rawDialogue.startsWith("$speakerPrefix:") ||
+                        hasLeadingSpeakerPrefix(rawDialogue)
+                    val formattedDialogue = if (rawDialogue.isNotEmpty() && speakerPrefix.isNotEmpty() && !alreadyHasSpeakerPrefix) {
                         "$speakerPrefix：$rawDialogue"
                     } else {
                         rawDialogue
@@ -1087,6 +1114,11 @@ class JianyingDraftExporter {
         }.getOrDefault(fallbackUs)
     }
 
+    private fun hasLeadingSpeakerPrefix(dialogue: String): Boolean {
+        val firstLine = dialogue.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return false
+        return LEADING_SPEAKER_PREFIX_REGEX.containsMatchIn(firstLine)
+    }
+
     private fun buildTimelineSegment(
         segmentId: String,
         materialId: String,
@@ -1094,12 +1126,16 @@ class JianyingDraftExporter {
         durationUs: Long,
         includeSourceRange: Boolean,
         sourceStartUs: Long = 0L,
-        extraMaterialRefs: List<String> = emptyList()
+        extraMaterialRefs: List<String> = emptyList(),
+        volume: Double? = null
     ): JsonObject = buildJsonObject {
         put("id", segmentId)
         put("material_id", materialId)
         if (extraMaterialRefs.isNotEmpty()) {
             put("extra_material_refs", buildJsonArray { extraMaterialRefs.forEach { add(it) } })
+        }
+        if (volume != null && volume.isFinite()) {
+            put("volume", volume.coerceIn(0.0, 2.0))
         }
         if (includeSourceRange) {
             put("source_timerange", buildJsonObject {
@@ -1218,6 +1254,9 @@ class JianyingDraftExporter {
     }
 
     companion object {
+        private val LEADING_SPEAKER_PREFIX_REGEX = Regex(
+            "^(?!https?://)([\\u4E00-\\u9FA5A-Za-z][\\u4E00-\\u9FA5A-Za-z0-9_·•\\-\\s]{0,15})(?:[（(][^）)\\r\\n]{1,12}[）)])?[：:]"
+        )
         private const val MIN_TRIM_DURATION_MS = 200L
         private const val MIN_SUBTITLE_PART_US = 450_000L
         private const val DEFAULT_TRANSITION_DURATION_US = 500_000L

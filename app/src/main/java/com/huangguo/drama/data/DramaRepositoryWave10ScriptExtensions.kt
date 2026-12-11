@@ -1,0 +1,380 @@
+package com.huangguo.drama.data
+
+import com.huangguo.drama.data.local.ProjectArcStore
+import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.domain.MarkdownImportPreview
+import com.huangguo.drama.domain.StoryboardMarkdownCodec
+import com.huangguo.drama.domain.model.CameraMovement
+import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.StoryboardShot
+import kotlinx.coroutines.CancellationException
+import okhttp3.OkHttpClient
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+private val projectArcStoreCache = ConcurrentHashMap<String, ProjectArcStore>()
+
+private val fallbackWave10LlmScriptGenerator: LlmScriptGenerator by lazy {
+    LlmScriptGenerator(
+        HttpAdapterSupport(
+            OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        )
+    )
+}
+
+/**
+ * 获取当前仓库对应的项目分卷/故事弧侧车存储（`sidecarRootDir/project_arcs/`）。
+ */
+fun DramaRepository.projectArcStore(): ProjectArcStore {
+    val cacheKey = runCatching { sidecarRootDir.canonicalPath }.getOrElse { sidecarRootDir.absolutePath }
+    return projectArcStoreCache.computeIfAbsent(cacheKey) {
+        ProjectArcStore(sidecarRootDir)
+    }
+}
+
+/**
+ * 零 LLM 成本自动补绑原著忠实度漏绑角色：
+ * 扫描当前章节所有未锁定分镜，若 `visualPrompt` / `dialogue` / `narration` 中出现
+ * `analyzeEpisodeNovelFidelity(episodeId)` 检出的漏绑角色名，则仅更新 `characterIds` 并通过
+ * `dao.upsertShots` 持久化，严格不触碰任何媒体资产字段。
+ *
+ * @return 本次实际更新的分镜数量
+ */
+suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
+    episodeId: String
+): Result<Int> = runWave10Catching {
+    val cleanEpisodeId = episodeId.trim()
+    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+
+    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
+        ?: error("剧集不存在: $cleanEpisodeId")
+    val fidelity = analyzeEpisodeNovelFidelity(cleanEpisodeId).getOrThrow()
+    val missingIds = fidelity.missingCharacterIds.toSet()
+    if (missingIds.isEmpty()) return@runWave10Catching 0
+
+    val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
+    val missingCharacters = characters.filter { it.id in missingIds && it.name.trim().isNotEmpty() }
+    if (missingCharacters.isEmpty()) return@runWave10Catching 0
+
+    val shots = dao.getEpisodeShots(cleanEpisodeId)
+        .map { it.toDomain() }
+        .sortedBy { it.shotIndex }
+    if (shots.isEmpty()) return@runWave10Catching 0
+
+    val now = System.currentTimeMillis()
+    val updatedShots = mutableListOf<StoryboardShot>()
+    for (shot in shots) {
+        if (isShotLocked(shot.id)) continue
+        val corpus = "${shot.visualPrompt}\n${shot.dialogue}\n${shot.narration}"
+        val matchedIds = missingCharacters
+            .asSequence()
+            .filter { character ->
+                character.id !in shot.characterIds && corpus.contains(character.name.trim())
+            }
+            .map { it.id }
+            .toList()
+        if (matchedIds.isNotEmpty()) {
+            updatedShots.add(
+                shot.copy(
+                    characterIds = (shot.characterIds + matchedIds).distinct(),
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    if (updatedShots.isNotEmpty()) {
+        dao.upsertShots(updatedShots.map { it.toEntity() })
+    }
+    updatedShots.size
+}
+
+/**
+ * 一键修复章节缺失的原著对白：
+ * 先通过 `saveEpisodeSnapshot` 创建回滚快照，再调用 `LlmScriptGenerator.repairMissingFidelityDialogues`
+ * 生成补丁（无 API Key 或远程异常时自动降级确定性补丁），跳过已锁定分镜并原子持久化。
+ *
+ * @return 实际应用的补丁条数
+ */
+suspend fun DramaRepository.repairEpisodeFidelityDialogues(
+    episodeId: String
+): Result<Int> = runWave10Catching {
+    val cleanEpisodeId = episodeId.trim()
+    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+
+    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
+        ?: error("剧集不存在: $cleanEpisodeId")
+    val project = dao.getProject(episode.projectId)?.toDomain()
+        ?: error("项目不存在: ${episode.projectId}")
+    val fidelity = analyzeEpisodeNovelFidelity(cleanEpisodeId).getOrThrow()
+    if (fidelity.missingDialogues.isEmpty()) return@runWave10Catching 0
+
+    val existingShots = dao.getEpisodeShots(cleanEpisodeId)
+        .map { it.toDomain() }
+        .sortedBy { it.shotIndex }
+    val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
+    val scenes = dao.getScenes(episode.projectId).map { it.toDomain() }
+    val lockedShotIds = existingShots
+        .filter { isShotLocked(it.id) }
+        .map { it.id }
+        .toSet()
+
+    // 修复前先保存章节版本快照，支持一键回滚
+    runCatching {
+        saveEpisodeSnapshot(
+            projectId = episode.projectId,
+            episodeId = cleanEpisodeId,
+            label = "原著对白修复前备份"
+        )
+    }
+
+    val llmConfig = resolveLlmConfigForProject(episode.projectId)
+    val generator = resolveScriptGeneratorForWave10()
+    val patches = generator.repairMissingFidelityDialogues(
+        config = llmConfig,
+        project = project,
+        episode = episode,
+        existingShots = existingShots,
+        missingDialogues = fidelity.missingDialogues,
+        characters = characters,
+        scenes = scenes,
+        lockedShotIds = lockedShotIds
+    )
+    if (patches.isEmpty()) return@runWave10Catching 0
+
+    val working = existingShots.toMutableList()
+    val now = System.currentTimeMillis()
+    var appliedCount = 0
+
+    for (patch in patches) {
+        val cleanDialogue = patch.dialogue.trim()
+        if (cleanDialogue.isEmpty()) continue
+
+        when (patch.action.trim().uppercase()) {
+            "UPDATE_SHOT" -> {
+                val idx = working.indexOfFirst { it.id == patch.targetShotId }
+                if (idx >= 0) {
+                    val target = working[idx]
+                    if (target.id in lockedShotIds) continue
+                    val mergedDialogue = when {
+                        target.dialogue.isBlank() -> cleanDialogue
+                        target.dialogue.contains(cleanDialogue) -> target.dialogue
+                        else -> "${target.dialogue.trim()}\n$cleanDialogue"
+                    }
+                    val mergedVisual = if (target.visualPrompt.isBlank() && patch.visualPrompt.isNotBlank()) {
+                        patch.visualPrompt.trim()
+                    } else {
+                        target.visualPrompt
+                    }
+                    val mergedNarration = if (target.narration.isBlank() && patch.narration.isNotBlank()) {
+                        patch.narration.trim()
+                    } else {
+                        target.narration
+                    }
+                    val mergedCharacters = (target.characterIds + patch.characterIds).distinct()
+                    working[idx] = target.copy(
+                        dialogue = mergedDialogue,
+                        visualPrompt = mergedVisual,
+                        narration = mergedNarration,
+                        characterIds = mergedCharacters,
+                        updatedAt = now
+                    )
+                    appliedCount++
+                }
+            }
+
+            else -> {
+                // INSERT_AFTER
+                val anchorIdx = if (patch.targetShotId.isNotBlank()) {
+                    working.indexOfFirst { it.id == patch.targetShotId }
+                } else {
+                    -1
+                }
+                val anchorShot = if (anchorIdx >= 0) working[anchorIdx] else working.lastOrNull()
+                val newShot = StoryboardShot(
+                    id = "shot_${UUID.randomUUID().toString().take(8)}",
+                    episodeId = cleanEpisodeId,
+                    projectId = episode.projectId,
+                    shotIndex = working.size + 1,
+                    scale = ShotScale.CU,
+                    cameraMovement = CameraMovement.PUSH_IN,
+                    characterIds = patch.characterIds.ifEmpty { anchorShot?.characterIds.orEmpty() }.distinct(),
+                    visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪张力" },
+                    dialogue = cleanDialogue,
+                    emotionMood = anchorShot?.emotionMood?.ifBlank { "紧张悬念" } ?: "紧张悬念",
+                    durationSeconds = 5,
+                    providerId = project.defaultProviderId,
+                    status = ShotStatus.DRAFT,
+                    updatedAt = now,
+                    sceneId = anchorShot?.sceneId.orEmpty(),
+                    narration = patch.narration.trim()
+                )
+                val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else working.size
+                working.add(insertPos, newShot)
+                appliedCount++
+            }
+        }
+    }
+
+    if (appliedCount > 0) {
+        val renumbered = working.mapIndexed { idx, shot ->
+            val targetIdx = idx + 1
+            if (shot.shotIndex == targetIdx) shot else shot.copy(shotIndex = targetIdx)
+        }
+        replaceEpisodeShotsAtomically(cleanEpisodeId, renumbered)
+    }
+
+    appliedCount
+}
+
+/**
+ * 双向导入分镜脚本 Markdown（兼容新版 9 列与旧版 6 列）：
+ * 导入前自动创建章节快照，按 `shotId` 锚点优先、`shotIndex` 回退对齐，严格保留媒体字段并跳过已锁定分镜，
+ * 随后原子持久化。
+ */
+suspend fun DramaRepository.importStoryboardScriptMarkdown(
+    projectId: String,
+    episodeId: String,
+    markdown: String
+): Result<MarkdownImportPreview> = runWave10Catching {
+    val cleanProjectId = projectId.trim()
+    val cleanEpisodeId = episodeId.trim()
+    require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
+    require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+    require(markdown.isNotBlank()) { "Markdown 分镜脚本内容不能为空" }
+
+    val project = dao.getProject(cleanProjectId)?.toDomain()
+        ?: error("项目不存在: $cleanProjectId")
+    val episode = dao.getEpisode(cleanEpisodeId)?.toDomain()
+        ?: error("剧集不存在: $cleanEpisodeId")
+    require(episode.projectId == cleanProjectId) { "章节不属于指定项目" }
+
+    val existingShots = dao.getEpisodeShots(cleanEpisodeId)
+        .map { it.toDomain() }
+        .sortedBy { it.shotIndex }
+    val characters = dao.getCharacters(cleanProjectId).map { it.toDomain() }
+    val scenes = dao.getScenes(cleanProjectId).map { it.toDomain() }
+    val lockedShotIds = existingShots
+        .filter { isShotLocked(it.id) }
+        .map { it.id }
+        .toSet()
+
+    val preview = StoryboardMarkdownCodec.mergeIntoExistingShots(
+        projectId = cleanProjectId,
+        episodeId = cleanEpisodeId,
+        existingShots = existingShots,
+        markdown = markdown,
+        characters = characters,
+        scenes = scenes,
+        lockedShotIds = lockedShotIds,
+        defaultProviderId = project.defaultProviderId
+    )
+
+    if (preview.updatedShots.isNotEmpty() || existingShots.isNotEmpty()) {
+        runCatching {
+            saveEpisodeSnapshot(
+                projectId = cleanProjectId,
+                episodeId = cleanEpisodeId,
+                label = "Markdown脚本导入前备份"
+            )
+        }
+        replaceEpisodeShotsAtomically(cleanEpisodeId, preview.updatedShots)
+    }
+
+    preview
+}
+
+/**
+ * 按给定完整章节 ID 顺序重排项目章节，校验 ID 集合完全一致后重新连续编号 `episodeNumber = 1..N`
+ * 并通过 `dao.upsertEpisodes` 持久化。
+ */
+suspend fun DramaRepository.reorderEpisodes(
+    projectId: String,
+    orderedEpisodeIds: List<String>
+): Result<Unit> = runWave10Catching {
+    val cleanProjectId = projectId.trim()
+    require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
+
+    val existingEpisodes = dao.getProjectEpisodes(cleanProjectId).map { it.toDomain() }
+    val cleanOrderedIds = orderedEpisodeIds.map { it.trim() }
+    require(cleanOrderedIds.size == existingEpisodes.size) {
+        "重排章节数量不匹配: expected=${existingEpisodes.size}, actual=${cleanOrderedIds.size}"
+    }
+    require(cleanOrderedIds.distinct().size == cleanOrderedIds.size) {
+        "重排章节列表中存在重复 ID"
+    }
+
+    val episodeById = existingEpisodes.associateBy { it.id }
+    require(cleanOrderedIds.all { it in episodeById }) {
+        "重排章节列表包含未知章节 ID，与项目现有章节集合不一致"
+    }
+
+    val renumbered = cleanOrderedIds.mapIndexed { idx, epId ->
+        episodeById.getValue(epId).copy(episodeNumber = idx + 1)
+    }
+    if (renumbered.isNotEmpty()) {
+        dao.upsertEpisodes(renumbered.map { it.toEntity() })
+    }
+}
+
+/**
+ * 将项目内按 `episodeNumber` 排序后的第 [fromIndex] 个章节移动至 [toIndex]（0-based），
+ * 委托 [reorderEpisodes] 重新连续编号并持久化。
+ */
+suspend fun DramaRepository.moveEpisode(
+    projectId: String,
+    fromIndex: Int,
+    toIndex: Int
+): Result<Unit> = runWave10Catching {
+    val cleanProjectId = projectId.trim()
+    require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
+
+    val orderedEpisodes = dao.getProjectEpisodes(cleanProjectId)
+        .map { it.toDomain() }
+        .sortedBy { it.episodeNumber }
+    require(orderedEpisodes.isNotEmpty()) { "当前项目暂无可重排的章节" }
+    require(fromIndex in orderedEpisodes.indices) {
+        "源位置索引越界: fromIndex=$fromIndex, total=${orderedEpisodes.size}"
+    }
+    require(toIndex in orderedEpisodes.indices) {
+        "目标位置索引越界: toIndex=$toIndex, total=${orderedEpisodes.size}"
+    }
+
+    if (fromIndex == toIndex) return@runWave10Catching
+
+    val mutableIds = orderedEpisodes.map { it.id }.toMutableList()
+    val movedId = mutableIds.removeAt(fromIndex)
+    mutableIds.add(toIndex, movedId)
+    reorderEpisodes(cleanProjectId, mutableIds).getOrThrow()
+}
+
+private fun DramaRepository.resolveScriptGeneratorForWave10(): LlmScriptGenerator {
+    for (fieldName in listOf("llmScriptGenerator", "scriptGenerator")) {
+        val resolved = runCatching {
+            val field = DramaRepository::class.java.getDeclaredField(fieldName)
+            field.isAccessible = true
+            field.get(this) as? LlmScriptGenerator
+        }.getOrNull()
+        if (resolved != null) return resolved
+    }
+    return fallbackWave10LlmScriptGenerator
+}
+
+private inline fun <T> runWave10Catching(block: () -> T): Result<T> {
+    return try {
+        Result.success(block())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+}

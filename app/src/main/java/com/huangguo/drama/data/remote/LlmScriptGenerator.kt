@@ -112,6 +112,21 @@ data class SplitNovelBundle(
     val storyMemorySummary: String = ""
 )
 
+@Serializable
+data class FidelityDialoguePatch(
+    val action: String,
+    val targetShotId: String,
+    val dialogue: String,
+    val visualPrompt: String = "",
+    val narration: String = "",
+    val characterIds: List<String> = emptyList()
+)
+
+@Serializable
+private data class FidelityDialoguePatchEnvelope(
+    val patches: List<FidelityDialoguePatch> = emptyList()
+)
+
 class LlmScriptGenerator(
     private val support: HttpAdapterSupport
 ) {
@@ -2743,6 +2758,342 @@ class LlmScriptGenerator(
             characters = generatedCharacters,
             scenes = generatedScenes
         )
+    }
+
+    suspend fun repairMissingFidelityDialogues(
+        config: LlmModelConfig,
+        project: DramaProject,
+        episode: Episode,
+        existingShots: List<StoryboardShot>,
+        missingDialogues: List<String>,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        lockedShotIds: Set<String> = emptySet()
+    ): List<FidelityDialoguePatch> {
+        val cleanMissing = missingDialogues
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cleanMissing.isEmpty()) return emptyList()
+
+        val orderedShots = existingShots.sortedBy { it.shotIndex }
+        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
+            return buildDeterministicFidelityPatches(
+                episode = episode,
+                orderedShots = orderedShots,
+                missingDialogues = cleanMissing,
+                characters = characters,
+                scenes = scenes,
+                lockedShotIds = lockedShotIds
+            )
+        }
+
+        return try {
+            val base = support.normalizeBaseUrl(config.baseUrl)
+            val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
+                base
+            } else {
+                "$base/chat/completions"
+            }
+
+            val charNameById = characters.associate { it.id to it.name.trim() }
+            val sceneNameById = scenes.associate { it.id to it.name.trim() }
+            val compactShotTable = if (orderedShots.isEmpty()) {
+                "（当前章节暂无分镜，请使用 INSERT_AFTER 且 targetShotId 置空）"
+            } else {
+                orderedShots.joinToString("\n") { shot ->
+                    val lockTag = if (shot.id in lockedShotIds) "LOCKED" else "UNLOCKED"
+                    val charNames = shot.characterIds.mapNotNull { charNameById[it] }.joinToString("、").ifBlank { "-" }
+                    val sceneName = sceneNameById[shot.sceneId].orEmpty().ifBlank { "-" }
+                    val dlgSnippet = shot.dialogue.replace("\n", " ").trim().take(40).ifBlank { "(空)" }
+                    val visSnippet = shot.visualPrompt.replace("\n", " ").trim().take(48)
+                    "${shot.id} | #${shot.shotIndex} | [$lockTag] | ${shot.scale.name}/${shot.cameraMovement.name} | 角色:$charNames | 场景:$sceneName | 对白:$dlgSnippet | 画面:$visSnippet"
+                }
+            }
+            val charCatalog = characters.joinToString("；") { "${it.id}:${it.name}(${it.roleTag})" }
+                .ifBlank { "（无预置角色）" }
+            val missingBlock = cleanMissing.mapIndexed { idx, line -> "${idx + 1}. $line" }.joinToString("\n")
+
+            val systemPrompt = """
+                你是短剧分镜忠实度修复编剧。
+                任务：将漏掉的原著关键对白（missingDialogues）以最小改动补齐到现有分镜表中。
+                规则：
+                1. 只能输出两种 action：`UPDATE_SHOT`（修改未锁定分镜的对白）或 `INSERT_AFTER`（在目标分镜后插入新分镜）。
+                2. 严禁对标记为 [LOCKED] 的分镜使用 `UPDATE_SHOT`（可在其后使用 `INSERT_AFTER`）。
+                3. 尽量保留原著对白原意与金句措辞；`characterIds` 必须使用角色表中的角色 ID。
+                4. 仅返回严格 JSON，格式如下：
+                {
+                  "patches": [
+                    {
+                      "action": "UPDATE_SHOT|INSERT_AFTER",
+                      "targetShotId": "shot_xxx",
+                      "dialogue": "「补齐的台词」",
+                      "visualPrompt": "仅在 INSERT_AFTER 或原画面为空时填写中文画面描述",
+                      "narration": "",
+                      "characterIds": ["char_id"]
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val userPrompt = """
+                项目：《${project.title}》（${project.genre.label}）
+                章节：第${episode.episodeNumber}章 ${episode.title}
+                角色表：$charCatalog
+                现有分镜索引表：
+                $compactShotTable
+
+                缺失的原著对白列表（请全部补齐）：
+                $missingBlock
+            """.trimIndent()
+
+            val body = buildJsonObject {
+                put("model", config.modelName.ifBlank { "deepseek-chat" })
+                put("temperature", config.temperature.toDouble().coerceIn(0.1, 0.5))
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                })
+            }.toString()
+
+            val resp = support.postJson(
+                url = endpoint,
+                bodyJson = body,
+                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
+            )
+            if (!resp.isSuccessful) {
+                throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+            }
+
+            val respJson = resp.parsedJson as? JsonObject
+                ?: throw AdapterException(resp.code, "忠实度对白修复返回非 JSON 响应", resp.body)
+            val rawContent = JsonPathExtractor.firstNonBlank(
+                respJson,
+                "choices[0].message.content",
+                "output.text"
+            )
+            val payload = extractJsonPayload(rawContent)
+            if (payload.isBlank()) {
+                return buildDeterministicFidelityPatches(
+                    episode = episode,
+                    orderedShots = orderedShots,
+                    missingDialogues = cleanMissing,
+                    characters = characters,
+                    scenes = scenes,
+                    lockedShotIds = lockedShotIds
+                )
+            }
+
+            val parsedPatches = runCatching {
+                if (payload.trimStart().startsWith("[")) {
+                    lenientJson.decodeFromString<List<FidelityDialoguePatch>>(payload)
+                } else {
+                    lenientJson.decodeFromString<FidelityDialoguePatchEnvelope>(payload).patches
+                }
+            }.getOrNull().orEmpty()
+
+            val sanitized = sanitizeFidelityPatches(
+                rawPatches = parsedPatches,
+                orderedShots = orderedShots,
+                characters = characters,
+                lockedShotIds = lockedShotIds
+            )
+            if (sanitized.isEmpty()) {
+                buildDeterministicFidelityPatches(
+                    episode = episode,
+                    orderedShots = orderedShots,
+                    missingDialogues = cleanMissing,
+                    characters = characters,
+                    scenes = scenes,
+                    lockedShotIds = lockedShotIds
+                )
+            } else {
+                sanitized
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            buildDeterministicFidelityPatches(
+                episode = episode,
+                orderedShots = orderedShots,
+                missingDialogues = cleanMissing,
+                characters = characters,
+                scenes = scenes,
+                lockedShotIds = lockedShotIds
+            )
+        }
+    }
+
+    private fun sanitizeFidelityPatches(
+        rawPatches: List<FidelityDialoguePatch>,
+        orderedShots: List<StoryboardShot>,
+        characters: List<CharacterAsset>,
+        lockedShotIds: Set<String>
+    ): List<FidelityDialoguePatch> {
+        val validShotIds = orderedShots.map { it.id }.toSet()
+        val validCharIds = characters.map { it.id }.toSet()
+        val charIdByName = characters
+            .filter { it.name.trim().isNotEmpty() }
+            .associate { it.name.trim().lowercase() to it.id }
+        val fallbackAnchorId = orderedShots.lastOrNull { it.id !in lockedShotIds }?.id
+            ?: orderedShots.lastOrNull()?.id
+            ?: ""
+
+        return rawPatches.mapNotNull { patch ->
+            val cleanDialogue = patch.dialogue.trim()
+            if (cleanDialogue.isEmpty()) return@mapNotNull null
+
+            val rawAction = patch.action.trim().uppercase()
+            var action = if (rawAction == "UPDATE_SHOT") "UPDATE_SHOT" else "INSERT_AFTER"
+            var targetId = patch.targetShotId.trim()
+
+            if (action == "UPDATE_SHOT") {
+                if (targetId !in validShotIds || targetId in lockedShotIds) {
+                    action = "INSERT_AFTER"
+                    if (targetId !in validShotIds) {
+                        targetId = fallbackAnchorId
+                    }
+                }
+            } else if (targetId.isNotEmpty() && targetId !in validShotIds) {
+                targetId = fallbackAnchorId
+            }
+
+            val resolvedCharIds = patch.characterIds
+                .mapNotNull { raw ->
+                    val token = raw.trim()
+                    when {
+                        token in validCharIds -> token
+                        else -> charIdByName[token.lowercase()]
+                    }
+                }
+                .distinct()
+
+            FidelityDialoguePatch(
+                action = action,
+                targetShotId = targetId,
+                dialogue = cleanDialogue,
+                visualPrompt = patch.visualPrompt.trim(),
+                narration = patch.narration.trim(),
+                characterIds = resolvedCharIds
+            )
+        }
+    }
+
+    internal fun buildDeterministicFidelityPatches(
+        episode: Episode,
+        orderedShots: List<StoryboardShot>,
+        missingDialogues: List<String>,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>,
+        lockedShotIds: Set<String>
+    ): List<FidelityDialoguePatch> {
+        val unlockedShots = orderedShots.filter { it.id !in lockedShotIds }
+        val emptyDialogueUnlocked = unlockedShots
+            .filter { it.dialogue.isBlank() }
+            .toMutableList()
+        val defaultAnchorShot = unlockedShots.lastOrNull() ?: orderedShots.lastOrNull()
+        val fallbackSceneName = defaultAnchorShot?.sceneId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { sid -> scenes.firstOrNull { it.id == sid }?.name }
+            ?: scenes.firstOrNull()?.name.orEmpty()
+        val sourceText = episode.sourceNovelText.ifBlank { episode.synopsis }
+
+        val patches = mutableListOf<FidelityDialoguePatch>()
+        for (rawLine in missingDialogues) {
+            val cleanLine = rawLine.trim()
+            if (cleanLine.isEmpty()) continue
+
+            val formattedDialogue = if (
+                cleanLine.startsWith("「") || cleanLine.startsWith("“") || cleanLine.startsWith("\"")
+            ) {
+                cleanLine
+            } else {
+                "「$cleanLine」"
+            }
+
+            val inferredCharIds = inferCharactersForDialogue(
+                dialogue = cleanLine,
+                sourceNovelText = sourceText,
+                characters = characters
+            )
+
+            val reusableShot = emptyDialogueUnlocked.removeFirstOrNull()
+            if (reusableShot != null) {
+                val mergedChars = (reusableShot.characterIds + inferredCharIds).distinct()
+                patches.add(
+                    FidelityDialoguePatch(
+                        action = "UPDATE_SHOT",
+                        targetShotId = reusableShot.id,
+                        dialogue = formattedDialogue,
+                        visualPrompt = "",
+                        narration = "",
+                        characterIds = mergedChars
+                    )
+                )
+            } else {
+                val anchorId = defaultAnchorShot?.id.orEmpty()
+                val speakerNames = inferredCharIds
+                    .mapNotNull { cid -> characters.firstOrNull { it.id == cid }?.name?.trim() }
+                    .joinToString("、")
+                val visualParts = buildList {
+                    add(if (speakerNames.isNotEmpty()) "${speakerNames}情绪特写镜头，神情凝重说出关键台词" else "人物情绪特写镜头，目光锐利说出关键台词")
+                    if (fallbackSceneName.isNotEmpty()) {
+                        add("场景：$fallbackSceneName")
+                    }
+                    add("自然电影光影，延续前后镜头轴线")
+                }
+                val resolvedChars = inferredCharIds.ifEmpty {
+                    defaultAnchorShot?.characterIds.orEmpty()
+                }
+                patches.add(
+                    FidelityDialoguePatch(
+                        action = "INSERT_AFTER",
+                        targetShotId = anchorId,
+                        dialogue = formattedDialogue,
+                        visualPrompt = visualParts.joinToString("，"),
+                        narration = "",
+                        characterIds = resolvedChars
+                    )
+                )
+            }
+        }
+        return patches
+    }
+
+    private fun inferCharactersForDialogue(
+        dialogue: String,
+        sourceNovelText: String,
+        characters: List<CharacterAsset>
+    ): List<String> {
+        if (characters.isEmpty()) return emptyList()
+        val matched = linkedSetOf<String>()
+        for (character in characters) {
+            val name = character.name.trim()
+            if (name.isNotEmpty() && dialogue.contains(name)) {
+                matched.add(character.id)
+            }
+        }
+        if (sourceNovelText.isNotBlank()) {
+            val idx = sourceNovelText.indexOf(dialogue)
+            if (idx >= 0) {
+                val start = (idx - 24).coerceAtLeast(0)
+                val end = (idx + dialogue.length + 24).coerceAtMost(sourceNovelText.length)
+                val contextWindow = sourceNovelText.substring(start, end)
+                for (character in characters) {
+                    val name = character.name.trim()
+                    if (name.isNotEmpty() && contextWindow.contains(name)) {
+                        matched.add(character.id)
+                    }
+                }
+            }
+        }
+        return matched.toList()
     }
 
     companion object {

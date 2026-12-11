@@ -8,6 +8,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.remote.CloudTtsService
@@ -138,7 +139,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             lipSyncService = lipSyncService,
             mediaComposer = mediaComposer,
             jianyingExporter = jianyingExporter,
-            keyframesDir = keyframesDir
+            keyframesDir = keyframesDir,
+            appContext = this
         )
         if (::ttsHelper.isInitialized) {
             runCatching { ttsHelper.release() }
@@ -154,6 +156,11 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to initialize seed data and media", e)
                 }
+                runCatching { repository.purgeExpiredTrashedProjects(filesDir) }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e
+                        Log.e(TAG, "Failed to purge expired trashed projects", e)
+                    }
             }
         }
     }

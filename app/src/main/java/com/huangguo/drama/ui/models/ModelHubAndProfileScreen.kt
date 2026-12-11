@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -64,6 +65,8 @@ import com.huangguo.drama.data.LedgerGroupSummary
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.data.local.EpisodeEntity
+import com.huangguo.drama.data.local.AudioHostConfig
+import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.data.local.WatchHistoryEntity
 import com.huangguo.drama.data.remote.CircuitState
@@ -155,7 +158,18 @@ fun ModelHubAndProfileScreen(
     activeProject: DramaProject? = null,
     activeEpisodes: List<Episode> = emptyList(),
     activeShots: List<StoryboardShot> = emptyList(),
-    activeContinuityWarnings: List<String> = emptyList()
+    activeContinuityWarnings: List<String> = emptyList(),
+    audioHostConfig: AudioHostConfig = AudioHostConfig(),
+    onSaveAudioHostConfig: (AudioHostConfig) -> Unit = {},
+    costGovernanceConfig: CostGovernanceConfig = CostGovernanceConfig(),
+    onSaveCostGovernanceConfig: (CostGovernanceConfig) -> Unit = {},
+    encryptedBackupState: Wave8EncryptedBackupUiState = Wave8EncryptedBackupUiState(),
+    onExportEncryptedConfig: (CharArray) -> Unit = {},
+    onImportEncryptedConfig: (CharArray) -> Unit = {},
+    storageAndDiagnosticsState: Wave8StorageAndDiagnosticsUiState = Wave8StorageAndDiagnosticsUiState(),
+    onScanOrphanedStorage: () -> Unit = {},
+    onCleanupOrphanedStorage: () -> Unit = {},
+    onExportDiagnosticBundle: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -262,7 +276,12 @@ fun ModelHubAndProfileScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(testNotice.orEmpty(), color = HuangguoColors.MangoGold, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Text("关闭", color = HuangguoColors.TextMuted, fontSize = 11.sp, modifier = Modifier.clickable { testNotice = null })
+                TextButton(
+                    onClick = { testNotice = null },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Text("关闭", color = HuangguoColors.TextMuted, fontSize = 12.sp)
+                }
             }
         }
 
@@ -704,7 +723,8 @@ fun ModelHubAndProfileScreen(
                                             episodes = episodeEntities,
                                             continuityWarnings = continuityWarningPairs,
                                             shots = activeShots,
-                                            circuitBreakerHealths = providerHealthStatuses
+                                            circuitBreakerHealths = providerHealthStatuses,
+                                            audioHostConfig = audioHostConfig
                                         )
                                         preflightReport = report
                                         isPreflightExpanded = true
@@ -1010,6 +1030,48 @@ fun ModelHubAndProfileScreen(
                             deviceCodecReport = probed
                             testNotice = "本机编解码体检完成：${probed.summaryText}"
                         }
+                    )
+                }
+                item(key = "wave8_audio_host_card") {
+                    Wave8AudioHostConfigCard(
+                        config = audioHostConfig,
+                        onSaveAudioHostConfig = {
+                            onSaveAudioHostConfig(it)
+                            testNotice = "公网音频托管配置已保存"
+                        }
+                    )
+                }
+                item(key = "wave8_cost_governance_card") {
+                    Wave8CostGovernanceAndBreakerCard(
+                        costConfig = costGovernanceConfig,
+                        providerStatuses = providerHealthStatuses,
+                        onSaveCostGovernanceConfig = {
+                            onSaveCostGovernanceConfig(it)
+                            testNotice = "预算治理配置已保存"
+                        },
+                        onResetCircuitBreaker = { providerId ->
+                            onResetProviderCircuit(providerId)
+                            testNotice = "已重置厂商熔断状态：$providerId"
+                        },
+                        onResetAllCircuitBreakers = {
+                            onResetProviderCircuit(null)
+                            testNotice = "已重置全部厂商熔断状态"
+                        }
+                    )
+                }
+                item(key = "wave8_encrypted_backup_card") {
+                    Wave8EncryptedBackupCard(
+                        onExportEncryptedConfig = onExportEncryptedConfig,
+                        onImportEncryptedConfig = onImportEncryptedConfig,
+                        state = encryptedBackupState
+                    )
+                }
+                item(key = "wave8_storage_diagnostics_card") {
+                    Wave8StorageAndDiagnosticsCard(
+                        state = storageAndDiagnosticsState,
+                        onScanOrphanedStorage = onScanOrphanedStorage,
+                        onCleanupOrphanedStorage = onCleanupOrphanedStorage,
+                        onExportDiagnosticBundle = onExportDiagnosticBundle
                     )
                 }
             }
@@ -2761,7 +2823,7 @@ private fun ProviderEditDialog(
                             IconButton(onClick = { showSecret = !showSecret }) {
                                 Icon(
                                     imageVector = if (showSecret) HuangguoIcons.VisibilityOff else HuangguoIcons.Visibility,
-                                    contentDescription = null,
+                                    contentDescription = if (showSecret) "隐藏 API Key" else "显示 API Key",
                                     tint = HuangguoColors.TextMuted
                                 )
                             }

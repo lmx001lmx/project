@@ -22,7 +22,8 @@ enum class ContinuityCategory(
     INJURY_MAKEUP("伤妆", "Injury/Makeup"),
     PROP("道具", "Prop"),
     WEATHER_TIME("天气时间", "Weather/Time"),
-    LOCATION_STATE("场景状态", "Location State");
+    LOCATION_STATE("场景状态", "Location State"),
+    AGE_STAGE("年龄阶段", "Age/Stage");
 
     companion object {
         fun fromName(raw: String?): ContinuityCategory =

@@ -24,7 +24,8 @@ data class AutoProductionSummary(
     val videosSucceeded: Int,
     val videosFailed: Int,
     val exportedVideoPath: String?,
-    val lipSyncedShots: Int = 0
+    val lipSyncedShots: Int = 0,
+    val notes: List<String> = emptyList()
 )
 
 data class EpisodeBatchItemResult(
@@ -112,6 +113,9 @@ class AutoEpisodeDirector {
                 )
                 totalShotsSucceeded += summary.videosSucceeded
                 totalVideosFailed += summary.videosFailed
+                if (summary.notes.isNotEmpty()) {
+                    notes.addAll(summary.notes)
+                }
 
                 when {
                     summary.totalShots == 0 -> EpisodeBatchItemResult(
@@ -150,6 +154,11 @@ class AutoEpisodeDirector {
                 )
             }
             episodeResults.add(itemResult)
+            if (itemResult.summary?.notes?.any { isBudgetExceededMessage(it) } == true ||
+                isBudgetExceededMessage(itemResult.errorMessage)
+            ) {
+                break
+            }
             if (safePerEpisodeCost > 0.0) {
                 accumulatedEstimatedCostCny += safePerEpisodeCost
             }
@@ -272,8 +281,9 @@ class AutoEpisodeDirector {
         var videosFailed = 0
         var lipSyncedShots = 0
         var prevShotHasValidVideo = false
+        val notes = mutableListOf<String>()
 
-        orderedShots.forEachIndexed { index, initialShot ->
+        for ((index, initialShot) in orderedShots.withIndex()) {
             currentCoroutineContext().ensureActive()
             var currentShot = initialShot
             val shotLabel = "第 ${index + 1}/${orderedShots.size} 镜"
@@ -291,7 +301,7 @@ class AutoEpisodeDirector {
                 } else {
                     prevShotHasValidVideo = false
                 }
-                return@forEachIndexed
+                continue
             }
 
             // 1) Audio generation when dialogue or narration is present and no valid local audio exists
@@ -357,12 +367,24 @@ class AutoEpisodeDirector {
                 shotVideoReady = true
             } else {
                 val firstAttempt = safeCall { generateVideo(currentShot.id, false) }
+                val firstError = firstAttempt.exceptionOrNull()
+                if (firstAttempt.isFailure && isBudgetExceededError(firstError)) {
+                    val stopReason = firstError?.message?.takeIf { it.isNotBlank() }
+                        ?: "已超出项目预算上限，立即停止本集后续分镜制作"
+                    videosFailed++
+                    prevShotHasValidVideo = false
+                    notes.add(stopReason)
+                    onProgress(
+                        AutoProductionProgress("$shotLabel：已触达预算熔断，立即停止本集制作", currentStep, totalSteps)
+                    )
+                    break
+                }
                 val firstShot = firstAttempt.getOrNull()
                 val firstVideoPath = firstShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
                 val (firstPassed, firstReason) = if (firstShot != null) {
                     evaluateVideo(firstVideoPath)
                 } else {
-                    false to (firstAttempt.exceptionOrNull()?.message.orEmpty())
+                    false to (firstError?.message.orEmpty())
                 }
                 if (firstShot != null && firstPassed) {
                     currentShot = firstShot
@@ -380,6 +402,18 @@ class AutoEpisodeDirector {
                         AutoProductionProgress(retryMsg, currentStep, totalSteps)
                     )
                     val retryAttempt = safeCall { generateVideo(currentShot.id, true) }
+                    val retryError = retryAttempt.exceptionOrNull()
+                    if (retryAttempt.isFailure && isBudgetExceededError(retryError)) {
+                        val stopReason = retryError?.message?.takeIf { it.isNotBlank() }
+                            ?: "已超出项目预算上限，立即停止本集后续分镜制作"
+                        videosFailed++
+                        prevShotHasValidVideo = false
+                        notes.add(stopReason)
+                        onProgress(
+                            AutoProductionProgress("$shotLabel：重试触达预算熔断，立即停止本集制作", currentStep, totalSteps)
+                        )
+                        break
+                    }
                     val retryShot = retryAttempt.getOrNull()
                     val retryVideoPath = retryShot?.let { it.lipSyncedVideoPath.ifBlank { it.localVideoPath } }.orEmpty()
                     if (retryShot != null && evaluateVideo(retryVideoPath).first) {
@@ -434,8 +468,25 @@ class AutoEpisodeDirector {
             videosSucceeded = videosSucceeded,
             videosFailed = videosFailed,
             exportedVideoPath = exportedVideoPath,
-            lipSyncedShots = lipSyncedShots
+            lipSyncedShots = lipSyncedShots,
+            notes = notes
         )
+    }
+
+    private fun isBudgetExceededError(error: Throwable?): Boolean {
+        if (error == null) return false
+        if (error is BudgetExceededException || error.cause is BudgetExceededException) return true
+        return isBudgetExceededMessage(error.message)
+    }
+
+    private fun isBudgetExceededMessage(message: String?): Boolean {
+        val text = message.orEmpty()
+        if (text.isBlank()) return false
+        val lower = text.lowercase(Locale.ROOT)
+        return text.contains("预算") ||
+            lower.contains("budget_guard") ||
+            lower.contains("budget exceeded") ||
+            lower.contains("budgetexceeded")
     }
 
     private fun defaultIsVideoValid(path: String): Boolean {

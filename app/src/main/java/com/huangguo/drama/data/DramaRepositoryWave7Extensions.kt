@@ -640,6 +640,38 @@ fun DramaRepository.projectLifecycleStore(baseDir: File): ProjectLifecycleStore 
 fun DramaRepository.projectModelRoutingStore(baseDir: File): ProjectModelRoutingStore =
     ProjectModelRoutingStore(baseDir)
 
+/**
+ * 自动清理回收站中已超过保留期（默认 14 天）的过期项目：
+ * 逐项删除项目本体与关联资源并清理其生命周期侧车记录，单项失败隔离不中断其余项。
+ */
+suspend fun DramaRepository.purgeExpiredTrashedProjects(
+    baseDir: File,
+    retentionDays: Int = ProjectLifecycleStore.DEFAULT_RETENTION_DAYS
+): Int {
+    val store = projectLifecycleStore(baseDir)
+    val expiredIds = withContext(Dispatchers.IO) {
+        store.listExpiredTrashProjectIds(retentionDays = retentionDays)
+    }
+    if (expiredIds.isEmpty()) return 0
+
+    var purgedCount = 0
+    for (projectId in expiredIds) {
+        currentCoroutineContext().ensureActive()
+        try {
+            deleteProject(projectId)
+            withContext(Dispatchers.IO) {
+                store.purgeRecord(projectId)
+            }
+            purgedCount++
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // 单项失败隔离，继续处理其余过期项目
+        }
+    }
+    return purgedCount
+}
+
 // ==================== Internal helpers ====================
 
 internal fun splitTextByPunctuationOrMidpoint(raw: String): Pair<String, String> {

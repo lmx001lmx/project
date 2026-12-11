@@ -21,6 +21,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.remote.AutoProductionSummary
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.EpisodeBatchItemResult
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import kotlinx.coroutines.CancellationException
@@ -33,8 +34,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 @Serializable
 data class WorkerCheckpoint(
@@ -52,6 +58,7 @@ data class WorkerCheckpoint(
     val enableAutoLipSync: Boolean = false,
     val maxBudgetCny: Double = 0.0,
     val accumulatedCostCny: Double = 0.0,
+    val targetShotCount: Int = 8,
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     fun toJobSpec(): BackgroundJobSpec = BackgroundJobSpec(
@@ -61,7 +68,8 @@ data class WorkerCheckpoint(
         episodeIds = episodeIds,
         burnSubtitles = burnSubtitles,
         enableAutoLipSync = enableAutoLipSync,
-        maxBudgetCny = maxBudgetCny.coerceAtLeast(0.0)
+        maxBudgetCny = maxBudgetCny.coerceAtLeast(0.0),
+        targetShotCount = targetShotCount.coerceAtLeast(1)
     )
 
     fun remainingEpisodeIds(): List<String> {
@@ -180,7 +188,10 @@ class BatchGenerationWorker(
                 notificationManager.createNotificationChannel(channel)
             }
         }
-        val notification = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
+        val cancelPendingIntent = runCatching {
+            WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
+        }.getOrNull()
+        val notificationBuilder = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
             .setContentTitle(safeTitle)
             .setContentText("当前进度：$clampedProgress%")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
@@ -189,7 +200,14 @@ class BatchGenerationWorker(
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setProgress(100, clampedProgress, clampedProgress <= 0)
-            .build()
+        if (cancelPendingIntent != null) {
+            notificationBuilder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "取消任务",
+                cancelPendingIntent
+            )
+        }
+        val notification = notificationBuilder.build()
 
         val fgsType = resolveForegroundServiceType(mode, Build.VERSION.SDK_INT)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && fgsType != 0) {
@@ -257,6 +275,7 @@ class BatchGenerationWorker(
         val burnSubtitles = inputData.getBoolean(KEY_BURN_SUBTITLES, true)
         val enableLipSync = inputData.getBoolean(KEY_ENABLE_LIP_SYNC, false)
         val maxBudgetCny = inputData.getDouble(KEY_MAX_BUDGET_CNY, 0.0).coerceAtLeast(0.0)
+        val targetShotCount = inputData.getInt(KEY_TARGET_SHOT_COUNT, 8).coerceAtLeast(1)
         val workName = inputData.getString(KEY_WORK_NAME)?.trim()?.takeIf { it.isNotEmpty() }
             ?: BackgroundJobSpec(
                 mode = mode,
@@ -265,7 +284,8 @@ class BatchGenerationWorker(
                 episodeIds = targetEpisodeIds,
                 burnSubtitles = burnSubtitles,
                 enableAutoLipSync = enableLipSync,
-                maxBudgetCny = maxBudgetCny
+                maxBudgetCny = maxBudgetCny,
+                targetShotCount = targetShotCount
             ).workName
 
         val existingCheckpoint = checkpointStore.load(workName)
@@ -531,19 +551,20 @@ class BatchGenerationWorker(
 
         if (mode == MODE_BATCH_ADAPT_CHAPTERS) {
             val cleanProjectId = rawProjectId.takeIf { it.isNotEmpty() }
-            val remainingIds = if (existingCheckpoint != null && targetEpisodeIds.isNotEmpty()) {
-                existingCheckpoint.remainingEpisodeIds()
-            } else {
+            val effectiveEpisodeIds = if (targetEpisodeIds.isNotEmpty()) {
                 targetEpisodeIds
+            } else {
+                existingCheckpoint?.episodeIds.orEmpty()
             }
             tryPromoteForeground("后台批量拆解章节中", existingCheckpoint?.progressPercent ?: 0, mode)
             val result = executeBatchAdaptChaptersWork(
                 projectId = cleanProjectId,
-                episodeIds = remainingIds,
+                episodeIds = effectiveEpisodeIds,
                 runAttemptCount = runAttemptCount,
                 startedAtMs = startedAtMs,
                 checkpointStore = checkpointStore,
                 workName = workName,
+                targetShotCount = targetShotCount,
                 onProgress = { progress ->
                     setProgress(progress)
                     val stage = progress.getString(KEY_STAGE)?.takeIf { it.isNotBlank() } ?: "后台批量拆解章节中"
@@ -554,11 +575,12 @@ class BatchGenerationWorker(
                     repository.batchAdaptChaptersFaithfully(
                         projectId = projId,
                         episodeIds = epIds,
+                        targetShotCount = targetShotCount,
                         onProgress = reportStep
                     )
                 }
             )
-            if (result is Result.Success) {
+            if (result is Result.Success && checkpointStore.load(workName)?.paused != true) {
                 checkpointStore.delete(workName)
             }
             return result
@@ -662,6 +684,7 @@ class BatchGenerationWorker(
         const val KEY_BURN_SUBTITLES = "burn_subtitles"
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
         const val KEY_MAX_BUDGET_CNY = "max_budget_cny"
+        const val KEY_TARGET_SHOT_COUNT = "target_shot_count"
         const val KEY_IGNORE_POWER_LIMITS = "ignore_power_limits"
         const val NOTIFICATION_CHANNEL_ID = "novel_ai_production_channel"
         const val KEY_PROGRESS_PERCENT = "progress_percent"
@@ -669,6 +692,16 @@ class BatchGenerationWorker(
         const val KEY_OK_COUNT = "ok_count"
         const val KEY_FAIL_COUNT = "fail_count"
         const val KEY_ERROR_MESSAGE = "error_message"
+        const val KEY_ERROR_CATEGORY = "error_category"
+        const val ERROR_CATEGORY_BUDGET = "budget_exceeded"
+        const val ERROR_CATEGORY_AUTH = "auth_error"
+        const val ERROR_CATEGORY_QUOTA = "quota_exceeded"
+        const val ERROR_CATEGORY_INVALID_INPUT = "invalid_input"
+        const val ERROR_CATEGORY_RATE_LIMIT = "rate_limit"
+        const val ERROR_CATEGORY_TIMEOUT = "timeout"
+        const val ERROR_CATEGORY_NETWORK = "network_error"
+        const val ERROR_CATEGORY_SERVER = "server_error"
+        const val ERROR_CATEGORY_UNKNOWN = "unknown_error"
         const val KEY_STAGE = "stage"
         const val STAGE_RUNNING = "running"
         const val STAGE_COMPLETED = "completed"
@@ -758,6 +791,87 @@ class BatchGenerationWorker(
             }
         }
 
+        private val HTTP_401_403_REGEX = Regex("(?<!\\d)(401|403)(?!\\d)")
+        private val HTTP_402_REGEX = Regex("(?<!\\d)402(?!\\d)")
+        private val HTTP_429_REGEX = Regex("(?<!\\d)429(?!\\d)")
+        private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
+
+        fun classifyWorkerError(throwable: Throwable): Pair<String, Boolean> {
+            val chain = generateSequence(throwable) { it.cause }.take(6).toList()
+            if (chain.any { it is BudgetExceededException }) {
+                return ERROR_CATEGORY_BUDGET to false
+            }
+            if (chain.any { it is IllegalArgumentException }) {
+                return ERROR_CATEGORY_INVALID_INPUT to false
+            }
+
+            val combinedMessage = chain
+                .mapNotNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
+                .joinToString(" | ")
+            val lower = combinedMessage.lowercase(Locale.ROOT)
+
+            if (HTTP_401_403_REGEX.containsMatchIn(lower) ||
+                lower.contains("unauthorized") ||
+                lower.contains("forbidden") ||
+                lower.contains("invalid api key") ||
+                lower.contains("invalid_api_key") ||
+                lower.contains("authentication") ||
+                lower.contains("鉴权") ||
+                lower.contains("未授权")
+            ) {
+                return ERROR_CATEGORY_AUTH to false
+            }
+
+            if (HTTP_402_REGEX.containsMatchIn(lower) ||
+                lower.contains("payment required") ||
+                lower.contains("insufficient_quota") ||
+                lower.contains("insufficient balance") ||
+                lower.contains("quota exceeded") ||
+                lower.contains("余额不足") ||
+                lower.contains("欠费") ||
+                lower.contains("额度不足")
+            ) {
+                return ERROR_CATEGORY_QUOTA to false
+            }
+
+            if (HTTP_429_REGEX.containsMatchIn(lower) ||
+                lower.contains("too many requests") ||
+                lower.contains("rate limit") ||
+                lower.contains("rate_limit") ||
+                lower.contains("限流")
+            ) {
+                return ERROR_CATEGORY_RATE_LIMIT to true
+            }
+
+            if (chain.any { it is SocketTimeoutException || it is TimeoutException } ||
+                lower.contains("timeout") ||
+                lower.contains("timed out") ||
+                lower.contains("超时")
+            ) {
+                return ERROR_CATEGORY_TIMEOUT to true
+            }
+
+            if (HTTP_5XX_REGEX.containsMatchIn(lower) ||
+                lower.contains("internal server error") ||
+                lower.contains("bad gateway") ||
+                lower.contains("service unavailable") ||
+                lower.contains("gateway timeout")
+            ) {
+                return ERROR_CATEGORY_SERVER to true
+            }
+
+            if (chain.any { it is UnknownHostException || it is ConnectException || it is IOException } ||
+                lower.contains("network") ||
+                lower.contains("connection reset") ||
+                lower.contains("unable to resolve host") ||
+                lower.contains("网络")
+            ) {
+                return ERROR_CATEGORY_NETWORK to true
+            }
+
+            return ERROR_CATEGORY_UNKNOWN to true
+        }
+
         internal fun parseEpisodeIds(raw: String?): List<String> {
             if (raw.isNullOrBlank()) return emptyList()
             return raw.split(',')
@@ -816,12 +930,14 @@ class BatchGenerationWorker(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                val (errorCategory, isRetryable) = classifyWorkerError(e)
+                if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                     Result.retry()
                 } else {
                     Result.failure(
                         workDataOf(
                             KEY_EPISODE_ID to cleanEpisodeId,
+                            KEY_ERROR_CATEGORY to errorCategory,
                             KEY_ERROR_MESSAGE to (e.message ?: "batch_generation_failed")
                         )
                     )
@@ -895,12 +1011,14 @@ class BatchGenerationWorker(
                         if (err is SafeTimeoutYieldException) {
                             return@coroutineScope Result.retry()
                         }
-                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val (errorCategory, isRetryable) = classifyWorkerError(err)
+                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
                                 workDataOf(
                                     KEY_EPISODE_ID to cleanEpisodeId,
+                                    KEY_ERROR_CATEGORY to errorCategory,
                                     KEY_ERROR_MESSAGE to (err.message ?: "auto_produce_failed")
                                 )
                             )
@@ -943,12 +1061,14 @@ class BatchGenerationWorker(
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val (errorCategory, isRetryable) = classifyWorkerError(e)
+                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
                             workDataOf(
                                 KEY_EPISODE_ID to cleanEpisodeId,
+                                KEY_ERROR_CATEGORY to errorCategory,
                                 KEY_ERROR_MESSAGE to (e.message ?: "auto_produce_failed")
                             )
                         )
@@ -1032,12 +1152,14 @@ class BatchGenerationWorker(
                         if (err is SafeTimeoutYieldException) {
                             return@coroutineScope Result.retry()
                         }
-                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val (errorCategory, isRetryable) = classifyWorkerError(err)
+                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
                                 workDataOf(
                                     KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_ERROR_CATEGORY to errorCategory,
                                     KEY_ERROR_MESSAGE to (err.message ?: "auto_produce_project_failed")
                                 )
                             )
@@ -1078,12 +1200,14 @@ class BatchGenerationWorker(
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val (errorCategory, isRetryable) = classifyWorkerError(e)
+                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
                             workDataOf(
                                 KEY_PROJECT_ID to cleanProjectId,
+                                KEY_ERROR_CATEGORY to errorCategory,
                                 KEY_ERROR_MESSAGE to (e.message ?: "auto_produce_project_failed")
                             )
                         )
@@ -1164,12 +1288,14 @@ class BatchGenerationWorker(
                     val err = res.exceptionOrNull()
                     if (err != null) {
                         if (err is CancellationException || err is Error) throw err
-                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val (errorCategory, isRetryable) = classifyWorkerError(err)
+                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
                                 workDataOf(
                                     KEY_EPISODE_ID to cleanEpisodeId,
+                                    KEY_ERROR_CATEGORY to errorCategory,
                                     KEY_ERROR_MESSAGE to (err.message ?: "assemble_episode_failed")
                                 )
                             )
@@ -1199,12 +1325,14 @@ class BatchGenerationWorker(
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val (errorCategory, isRetryable) = classifyWorkerError(e)
+                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
                             workDataOf(
                                 KEY_EPISODE_ID to cleanEpisodeId,
+                                KEY_ERROR_CATEGORY to errorCategory,
                                 KEY_ERROR_MESSAGE to (e.message ?: "assemble_episode_failed")
                             )
                         )
@@ -1285,12 +1413,14 @@ class BatchGenerationWorker(
                     val err = res.exceptionOrNull()
                     if (err != null) {
                         if (err is CancellationException || err is Error) throw err
-                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val (errorCategory, isRetryable) = classifyWorkerError(err)
+                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
                                 workDataOf(
                                     KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_ERROR_CATEGORY to errorCategory,
                                     KEY_ERROR_MESSAGE to (err.message ?: "merge_long_film_failed")
                                 )
                             )
@@ -1320,12 +1450,14 @@ class BatchGenerationWorker(
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val (errorCategory, isRetryable) = classifyWorkerError(e)
+                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
                             workDataOf(
                                 KEY_PROJECT_ID to cleanProjectId,
+                                KEY_ERROR_CATEGORY to errorCategory,
                                 KEY_ERROR_MESSAGE to (e.message ?: "merge_long_film_failed")
                             )
                         )
@@ -1345,6 +1477,7 @@ class BatchGenerationWorker(
             safeTimeoutMs: Long = SAFE_TIMEOUT_MS,
             checkpointStore: WorkerCheckpointStore? = null,
             workName: String = "",
+            targetShotCount: Int = 8,
             onProgress: suspend (Data) -> Unit = {},
             adapter: suspend (
                 projectId: String,
@@ -1353,19 +1486,48 @@ class BatchGenerationWorker(
             ) -> kotlin.Result<Int>
         ): Result {
             val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "missing_project_id"))
+                ?: return Result.failure(
+                    workDataOf(
+                        KEY_ERROR_CATEGORY to ERROR_CATEGORY_INVALID_INPUT,
+                        KEY_ERROR_MESSAGE to "missing_project_id"
+                    )
+                )
             val safeAttemptCount = runAttemptCount.coerceAtLeast(0)
+            val safeTargetShotCount = targetShotCount.coerceAtLeast(1)
             val resolvedWorkName = workName.ifBlank { "batch_adapt_$cleanProjectId" }
+            val existingCheckpoint = checkpointStore?.load(resolvedWorkName)
+            val allEpisodeIds = existingCheckpoint?.episodeIds?.takeIf { it.isNotEmpty() } ?: episodeIds
+            val doneIds = existingCheckpoint?.completedEpisodeIds?.toMutableList() ?: mutableListOf()
+
+            if (existingCheckpoint?.paused == true) {
+                return Result.success(
+                    workDataOf(
+                        KEY_PROJECT_ID to cleanProjectId,
+                        KEY_WORK_NAME to resolvedWorkName,
+                        KEY_STAGE to STAGE_PAUSED,
+                        KEY_PROGRESS_PERCENT to existingCheckpoint.progressPercent,
+                        KEY_OK_COUNT to doneIds.size
+                    )
+                )
+            }
 
             if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
+                val pct = if (allEpisodeIds.isNotEmpty()) {
+                    ((doneIds.size.toFloat() / allEpisodeIds.size.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                } else {
+                    existingCheckpoint?.progressPercent ?: 0
+                }
                 checkpointStore?.save(
                     WorkerCheckpoint(
                         workName = resolvedWorkName,
                         mode = MODE_BATCH_ADAPT_CHAPTERS,
                         projectId = cleanProjectId,
-                        episodeIds = episodeIds,
-                        progressPercent = 0,
-                        lastStage = STAGE_TIMEOUT_CHECKPOINT
+                        episodeIds = allEpisodeIds,
+                        completedEpisodeIds = doneIds.toList(),
+                        currentIndex = doneIds.size,
+                        progressPercent = pct,
+                        lastStage = STAGE_TIMEOUT_CHECKPOINT,
+                        targetShotCount = safeTargetShotCount
                     )
                 )
                 return Result.retry()
@@ -1384,18 +1546,161 @@ class BatchGenerationWorker(
                     }
                 }
                 try {
+                    val initialPercent = if (allEpisodeIds.isNotEmpty()) {
+                        ((doneIds.size.toFloat() / allEpisodeIds.size.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                    } else {
+                        existingCheckpoint?.progressPercent ?: 0
+                    }
                     progressChannel.trySend(
                         workDataOf(
                             KEY_PROJECT_ID to cleanProjectId,
                             KEY_STAGE to STAGE_RUNNING,
-                            KEY_PROGRESS_PERCENT to 0
+                            KEY_PROGRESS_PERCENT to initialPercent,
+                            KEY_OK_COUNT to doneIds.size
                         )
                     )
+
+                    if (checkpointStore != null && episodeIds.isNotEmpty()) {
+                        val pendingIds = episodeIds.filterNot { it in doneIds }
+                        val total = allEpisodeIds.size.coerceAtLeast(episodeIds.size)
+                        var adaptedTotal = doneIds.size
+
+                        for (epId in pendingIds) {
+                            currentCoroutineContext().ensureActive()
+                            if (checkpointStore.load(resolvedWorkName)?.paused == true) {
+                                val pausedPct = ((doneIds.size.toFloat() / total.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                progressChannel.close()
+                                progressJob.join()
+                                return@coroutineScope Result.success(
+                                    workDataOf(
+                                        KEY_PROJECT_ID to cleanProjectId,
+                                        KEY_WORK_NAME to resolvedWorkName,
+                                        KEY_STAGE to STAGE_PAUSED,
+                                        KEY_PROGRESS_PERCENT to pausedPct,
+                                        KEY_OK_COUNT to adaptedTotal
+                                    )
+                                )
+                            }
+                            if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
+                                val timeoutPct = ((doneIds.size.toFloat() / total.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                checkpointStore.save(
+                                    WorkerCheckpoint(
+                                        workName = resolvedWorkName,
+                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                        projectId = cleanProjectId,
+                                        episodeIds = allEpisodeIds,
+                                        completedEpisodeIds = doneIds.toList(),
+                                        currentIndex = doneIds.size,
+                                        progressPercent = timeoutPct,
+                                        lastStage = STAGE_TIMEOUT_CHECKPOINT,
+                                        targetShotCount = safeTargetShotCount
+                                    )
+                                )
+                                progressChannel.close()
+                                progressJob.join()
+                                return@coroutineScope Result.retry()
+                            }
+
+                            val chapterOrdinal = doneIds.size + 1
+                            val stepRes = adapter(cleanProjectId, listOf(epId)) { _, _, msg ->
+                                val pct = (((chapterOrdinal - 0.5f) / total.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                progressChannel.trySend(
+                                    workDataOf(
+                                        KEY_PROJECT_ID to cleanProjectId,
+                                        KEY_STAGE to msg.ifBlank { "批量拆解章节中 ($chapterOrdinal/$total)" },
+                                        KEY_PROGRESS_PERCENT to pct,
+                                        KEY_OK_COUNT to adaptedTotal
+                                    )
+                                )
+                            }
+                            val stepErr = stepRes.exceptionOrNull()
+                            if (stepErr != null) {
+                                if (stepErr is CancellationException || stepErr is Error) throw stepErr
+                                progressChannel.close()
+                                progressJob.join()
+                                val (errorCategory, isRetryable) = classifyWorkerError(stepErr)
+                                return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                                    Result.retry()
+                                } else {
+                                    Result.failure(
+                                        workDataOf(
+                                            KEY_PROJECT_ID to cleanProjectId,
+                                            KEY_ERROR_CATEGORY to errorCategory,
+                                            KEY_ERROR_MESSAGE to (stepErr.message ?: "batch_adapt_chapters_failed")
+                                        )
+                                    )
+                                }
+                            }
+                            val stepCount = stepRes.getOrThrow().coerceAtLeast(1)
+                            adaptedTotal += stepCount
+                            if (epId !in doneIds) {
+                                doneIds += epId
+                            }
+                            val completedPct = ((doneIds.size.toFloat() / total.toFloat()) * 100f)
+                                .toInt()
+                                .coerceIn(0, 100)
+                            val stageText = "已完成拆解 ${doneIds.size}/$total 章"
+                            checkpointStore.save(
+                                WorkerCheckpoint(
+                                    workName = resolvedWorkName,
+                                    mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                    projectId = cleanProjectId,
+                                    episodeIds = allEpisodeIds,
+                                    completedEpisodeIds = doneIds.toList(),
+                                    currentIndex = doneIds.size,
+                                    progressPercent = completedPct,
+                                    lastStage = stageText,
+                                    targetShotCount = safeTargetShotCount
+                                )
+                            )
+                            progressChannel.trySend(
+                                workDataOf(
+                                    KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_STAGE to stageText,
+                                    KEY_PROGRESS_PERCENT to completedPct,
+                                    KEY_OK_COUNT to adaptedTotal
+                                )
+                            )
+                        }
+
+                        progressChannel.close()
+                        progressJob.join()
+                        return@coroutineScope Result.success(
+                            workDataOf(
+                                KEY_PROJECT_ID to cleanProjectId,
+                                KEY_STAGE to STAGE_COMPLETED,
+                                KEY_PROGRESS_PERCENT to 100,
+                                KEY_OK_COUNT to adaptedTotal
+                            )
+                        )
+                    }
+
                     val res = adapter(cleanProjectId, episodeIds) { current, total, msg ->
                         val pct = if (total > 0) {
                             ((current.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
                         } else {
                             0
+                        }
+                        if (checkpointStore != null && current > 0) {
+                            checkpointStore.save(
+                                WorkerCheckpoint(
+                                    workName = resolvedWorkName,
+                                    mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                    projectId = cleanProjectId,
+                                    episodeIds = allEpisodeIds,
+                                    completedEpisodeIds = doneIds.toList(),
+                                    currentIndex = current.coerceAtLeast(0),
+                                    progressPercent = pct,
+                                    lastStage = msg.ifBlank { "批量拆解章节中" },
+                                    targetShotCount = safeTargetShotCount
+                                )
+                            )
                         }
                         progressChannel.trySend(
                             workDataOf(
@@ -1412,12 +1717,14 @@ class BatchGenerationWorker(
                     val err = res.exceptionOrNull()
                     if (err != null) {
                         if (err is CancellationException || err is Error) throw err
-                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val (errorCategory, isRetryable) = classifyWorkerError(err)
+                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
                             Result.failure(
                                 workDataOf(
                                     KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_ERROR_CATEGORY to errorCategory,
                                     KEY_ERROR_MESSAGE to (err.message ?: "batch_adapt_chapters_failed")
                                 )
                             )
@@ -1439,12 +1746,14 @@ class BatchGenerationWorker(
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val (errorCategory, isRetryable) = classifyWorkerError(e)
+                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         Result.failure(
                             workDataOf(
                                 KEY_PROJECT_ID to cleanProjectId,
+                                KEY_ERROR_CATEGORY to errorCategory,
                                 KEY_ERROR_MESSAGE to (e.message ?: "batch_adapt_chapters_failed")
                             )
                         )
@@ -1470,7 +1779,8 @@ data class BackgroundJobSpec(
     val episodeIds: List<String> = emptyList(),
     val burnSubtitles: Boolean = true,
     val enableAutoLipSync: Boolean = false,
-    val maxBudgetCny: Double = 0.0
+    val maxBudgetCny: Double = 0.0,
+    val targetShotCount: Int = 8
 ) {
 
     val workName: String
@@ -1493,6 +1803,7 @@ data class BackgroundJobSpec(
         add("$TAG_PREFIX_BURN${if (burnSubtitles) 1 else 0}")
         add("$TAG_PREFIX_LIP_SYNC${if (enableAutoLipSync) 1 else 0}")
         if (maxBudgetCny > 0.0) add("$TAG_PREFIX_BUDGET$maxBudgetCny")
+        add("$TAG_PREFIX_TARGET_SHOT_COUNT${targetShotCount.coerceAtLeast(1)}")
     }
 
     companion object {
@@ -1503,6 +1814,7 @@ data class BackgroundJobSpec(
         const val TAG_PREFIX_BURN = "hg_burn="
         const val TAG_PREFIX_LIP_SYNC = "hg_lipsync="
         const val TAG_PREFIX_BUDGET = "hg_budget="
+        const val TAG_PREFIX_TARGET_SHOT_COUNT = "hg_target_shots="
 
         /** 从 WorkInfo.tags 还原入队参数；无法识别时返回 null。 */
         fun fromTags(tags: Collection<String>): BackgroundJobSpec? {
@@ -1568,7 +1880,8 @@ data class BackgroundJobSpec(
                     .orEmpty(),
                 burnSubtitles = value(TAG_PREFIX_BURN) != "0",
                 enableAutoLipSync = value(TAG_PREFIX_LIP_SYNC) == "1",
-                maxBudgetCny = value(TAG_PREFIX_BUDGET)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                maxBudgetCny = value(TAG_PREFIX_BUDGET)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                targetShotCount = value(TAG_PREFIX_TARGET_SHOT_COUNT)?.toIntOrNull()?.coerceAtLeast(1) ?: 8
             )
         }
     }
@@ -1702,6 +2015,7 @@ object BatchGenerationScheduler {
         context: Context,
         projectId: String,
         episodeIds: List<String> = emptyList(),
+        targetShotCount: Int = 8,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
         ignorePowerLimits: Boolean = false
     ): String {
@@ -1714,7 +2028,8 @@ object BatchGenerationScheduler {
             spec = BackgroundJobSpec(
                 mode = BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS,
                 projectId = cleanProjectId,
-                episodeIds = cleanedEpisodeIds
+                episodeIds = cleanedEpisodeIds,
+                targetShotCount = targetShotCount.coerceAtLeast(1)
             ),
             policy = policy,
             ignorePowerLimits = ignorePowerLimits
@@ -1746,6 +2061,7 @@ object BatchGenerationScheduler {
                     BatchGenerationWorker.KEY_BURN_SUBTITLES to spec.burnSubtitles,
                     BatchGenerationWorker.KEY_ENABLE_LIP_SYNC to spec.enableAutoLipSync,
                     BatchGenerationWorker.KEY_MAX_BUDGET_CNY to spec.maxBudgetCny.coerceAtLeast(0.0),
+                    BatchGenerationWorker.KEY_TARGET_SHOT_COUNT to spec.targetShotCount.coerceAtLeast(1),
                     BatchGenerationWorker.KEY_IGNORE_POWER_LIMITS to ignorePowerLimits
                 )
             )
@@ -1793,7 +2109,8 @@ object BatchGenerationScheduler {
                     lastStage = "已手动暂停并保存断点",
                     burnSubtitles = spec.burnSubtitles,
                     enableAutoLipSync = spec.enableAutoLipSync,
-                    maxBudgetCny = spec.maxBudgetCny
+                    maxBudgetCny = spec.maxBudgetCny,
+                    targetShotCount = spec.targetShotCount.coerceAtLeast(1)
                 )
                 store.save(cp)
                 cp

@@ -8,10 +8,13 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +65,24 @@ import androidx.navigation.navArgument
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.huangguo.drama.data.ActualCostLedgerSummary
+import com.huangguo.drama.data.DiagnosticBundleExporter
+import com.huangguo.drama.data.ProjectLifecycleRecord
+import com.huangguo.drama.data.ProjectModelRoutingConfig
+import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.data.cleanupOrphanedStorage
+import com.huangguo.drama.data.inspectOrphanedStorage
+import com.huangguo.drama.data.projectLifecycleStore
+import com.huangguo.drama.data.projectModelRoutingStore
+import com.huangguo.drama.data.local.AudioHostConfig
+import com.huangguo.drama.data.local.CostGovernanceConfig
+import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
+import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
+import com.huangguo.drama.ui.workbench.Wave8StudioModalHost
+import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
+import com.huangguo.drama.ui.workbench.discardWorkerCheckpoint
+import com.huangguo.drama.ui.workbench.loadWorkerCheckpointUiItems
+import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ContinuityCategory
 import com.huangguo.drama.data.ContinuityEntry
@@ -93,6 +114,7 @@ import com.huangguo.drama.data.exportCurrentProjectAsTemplate
 import com.huangguo.drama.data.lintEpisodePrompts
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.media.AssSubtitleExporter
+import com.huangguo.drama.media.ExportDeliveryHelper
 import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.workbench.ContinuityCategoryUi
 import com.huangguo.drama.ui.workbench.ContinuityStateUiItem
@@ -130,9 +152,9 @@ import com.huangguo.drama.ui.workbench.ProjectStudioWave2Actions
 import com.huangguo.drama.ui.workbench.WorkbenchProjectsScreen
 import com.huangguo.drama.work.BackgroundDeviceProbe
 import com.huangguo.drama.work.BackgroundDeviceState
+import com.huangguo.drama.work.BackgroundJobSpec
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
-import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.work.QueueWaitingReasonResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -373,36 +395,59 @@ private fun WorkInfo.toQueueTaskItem(
     policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
     deviceState: BackgroundDeviceState = BackgroundDeviceState.UNKNOWN
 ): QueueTaskItem {
+    val jobSpec = BackgroundJobSpec.fromTags(tags)
+    val workName = jobSpec?.workName
+        ?: progress.getString(BatchGenerationWorker.KEY_WORK_NAME)
+        ?: outputData.getString(BatchGenerationWorker.KEY_WORK_NAME)
+        ?: ""
     val rawMode = progress.getString(BatchGenerationWorker.KEY_MODE)
         ?: outputData.getString(BatchGenerationWorker.KEY_MODE)
+        ?: jobSpec?.mode
         ?: ""
-    val isAutoProduceProject = rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
-        tags.any {
-            it == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
-                it.startsWith("auto_produce_project_") ||
-                it.startsWith("auto_project_")
-        }
-    val isAutoProduceEpisode = !isAutoProduceProject && (
-        rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE ||
-            tags.any { it.startsWith("auto_produce_") }
-        )
     val resolvedMode = when {
-        isAutoProduceProject -> BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
-        isAutoProduceEpisode -> BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE
+        rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+            tags.any {
+                it == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+                    it.startsWith("auto_produce_project_") ||
+                    it.startsWith("auto_project_")
+            } -> BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT
+        rawMode == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
+            tags.any { it.startsWith("merge_long_film_") } -> BatchGenerationWorker.MODE_MERGE_LONG_FILM
+        rawMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
+            tags.any { it.startsWith("batch_adapt_") } -> BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
+        rawMode == BatchGenerationWorker.MODE_ASSEMBLE_EPISODE ||
+            tags.any { it.startsWith("assemble_ep_") } -> BatchGenerationWorker.MODE_ASSEMBLE_EPISODE
+        rawMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE ||
+            tags.any { it.startsWith("auto_produce_") } -> BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE
         else -> BatchGenerationWorker.MODE_SHOTS_ONLY
     }
-    val targetId = progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)
-        ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)
-        ?: tags.firstOrNull {
-            it.startsWith("auto_produce_project_") ||
-                it.startsWith("auto_project_") ||
-                it.startsWith("batch_ep_") ||
-                it.startsWith("auto_produce_")
-        }
-            ?.removePrefix("auto_produce_project_")
-            ?.removePrefix("auto_project_")
-            ?.removePrefix("batch_ep_")
-            ?.removePrefix("auto_produce_")
+    val isProjectScoped = resolvedMode == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
+        resolvedMode == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
+        resolvedMode == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS
+    val targetId = if (isProjectScoped) {
+        jobSpec?.projectId?.takeIf { it.isNotBlank() }
+            ?: progress.getString(BatchGenerationWorker.KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
+            ?: outputData.getString(BatchGenerationWorker.KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
+    } else {
+        jobSpec?.episodeId?.takeIf { it.isNotBlank() }
+            ?: progress.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
+            ?: outputData.getString(BatchGenerationWorker.KEY_EPISODE_ID)?.takeIf { it.isNotBlank() }
+    } ?: tags.firstOrNull {
+        it.startsWith("auto_produce_project_") ||
+            it.startsWith("auto_project_") ||
+            it.startsWith("merge_long_film_") ||
+            it.startsWith("batch_adapt_") ||
+            it.startsWith("assemble_ep_") ||
+            it.startsWith("batch_ep_") ||
+            it.startsWith("auto_produce_")
+    }
+        ?.removePrefix("auto_produce_project_")
+        ?.removePrefix("auto_project_")
+        ?.removePrefix("merge_long_film_")
+        ?.removePrefix("batch_adapt_")
+        ?.removePrefix("assemble_ep_")
+        ?.removePrefix("batch_ep_")
+        ?.removePrefix("auto_produce_")
         ?: id.toString().take(8)
     val stage = progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
     val defaultProgress = if (state == WorkInfo.State.SUCCEEDED) 100 else 0
@@ -427,20 +472,25 @@ private fun WorkInfo.toQueueTaskItem(
         WorkInfo.State.BLOCKED -> "等待依赖"
         WorkInfo.State.CANCELLED -> "已取消"
     }
-    val title = when {
-        isAutoProduceProject -> {
-            val projLabel = projectTitleById[targetId]
-                ?: episodeTitleById[targetId]
-                ?: "项目 #${targetId.removePrefix("proj_").take(8)}"
-            "全书后台多章连制 · $projLabel"
-        }
-        isAutoProduceEpisode -> {
-            "全自动出片 · ${episodeTitleById[targetId] ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"}"
-        }
-        else -> {
-            "批量分镜生成 · ${episodeTitleById[targetId] ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"}"
-        }
+    val projLabel = projectTitleById[targetId]
+        ?: episodeTitleById[targetId]
+        ?: "项目 #${targetId.removePrefix("proj_").take(8)}"
+    val epLabel = episodeTitleById[targetId]
+        ?: "剧集 #${targetId.removePrefix("ep_").take(8)}"
+    val title = when (resolvedMode) {
+        BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> "全书后台多章连制 · $projLabel"
+        BatchGenerationWorker.MODE_MERGE_LONG_FILM -> "后台长片合集 · $projLabel"
+        BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编 · $projLabel"
+        BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> "后台单集成片 · $epLabel"
+        BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "全自动出片 · $epLabel"
+        else -> "批量分镜生成 · $epLabel"
     }
+    val errorMessage = outputData.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE)
+        ?: progress.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE)
+        ?: ""
+    val errorCategory = outputData.getString(BatchGenerationWorker.KEY_ERROR_CATEGORY)
+        ?: progress.getString(BatchGenerationWorker.KEY_ERROR_CATEGORY)
+        ?: ""
     return QueueTaskItem(
         id = id.toString(),
         title = title,
@@ -449,7 +499,10 @@ private fun WorkInfo.toQueueTaskItem(
         isRunning = isRunning,
         workMode = resolvedMode,
         waitingReason = waitingReason,
-        canRunNow = canRunNow
+        canRunNow = canRunNow,
+        workName = workName,
+        errorMessage = errorMessage,
+        errorCategory = errorCategory
     )
 }
 
@@ -587,6 +640,16 @@ fun HuangguoRootApp(
                 .padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
         ) {
             composable(TopTab.WORKBENCH.route) {
+                var lifecycleRecords by remember {
+                    mutableStateOf<Map<String, ProjectLifecycleRecord>>(
+                        runCatching { repository.projectLifecycleStore(context.filesDir).loadAll() }.getOrElse { emptyMap() }
+                    )
+                }
+                fun refreshLifecycleRecords() {
+                    lifecycleRecords = runCatching {
+                        repository.projectLifecycleStore(context.filesDir).loadAll()
+                    }.getOrElse { emptyMap() }
+                }
                 WorkbenchProjectsScreen(
                     projects = projects,
                     videoConfigs = videoConfigs,
@@ -709,11 +772,42 @@ fun HuangguoRootApp(
                                 }
                             }
                         }
+                    },
+                    lifecycleRecords = lifecycleRecords,
+                    onTogglePinProject = { projectId, pinned ->
+                        runCatching { repository.projectLifecycleStore(context.filesDir).setPinned(projectId, pinned) }
+                        refreshLifecycleRecords()
+                    },
+                    onToggleArchiveProject = { projectId, archived ->
+                        runCatching { repository.projectLifecycleStore(context.filesDir).setArchived(projectId, archived) }
+                        refreshLifecycleRecords()
+                    },
+                    onSoftDeleteProject = { projectId ->
+                        runCatching { repository.projectLifecycleStore(context.filesDir).softDeleteProject(projectId) }
+                        refreshLifecycleRecords()
+                    },
+                    onRestoreProject = { projectId ->
+                        runCatching { repository.projectLifecycleStore(context.filesDir).restoreProject(projectId) }
+                        refreshLifecycleRecords()
+                    },
+                    onPurgeTrashedProject = { projectId ->
+                        scope.launch {
+                            runCatching { repository.deleteProject(projectId) }
+                            runCatching { repository.projectLifecycleStore(context.filesDir).purgeRecord(projectId) }
+                            refreshLifecycleRecords()
+                        }
+                    },
+                    onUpdateProjectTags = { projectId, tags ->
+                        runCatching { repository.projectLifecycleStore(context.filesDir).setTags(projectId, tags) }
+                        refreshLifecycleRecords()
                     }
                 )
             }
 
             composable(TopTab.QUEUE.route) {
+                var checkpointItems by remember(batchWorkInfos.map { it.id to it.state }) {
+                    mutableStateOf(loadWorkerCheckpointUiItems(context))
+                }
                 GenerationQueueScreen(
                     activeTasks = queueTasks,
                     taskLogs = taskLogs,
@@ -771,6 +865,58 @@ fun HuangguoRootApp(
                                 "已忽略充电与电量限制重新排队（网络策略仍然生效）"
                             }
                         }
+                    },
+                    onRetryTask = { taskId ->
+                        val workInfo = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
+                        if (workInfo == null) {
+                            backgroundNotice = "未找到该失败任务，可能已被系统回收"
+                        } else {
+                            val workName = BatchGenerationScheduler.runNowIgnoringPowerLimits(
+                                context = context,
+                                tags = workInfo.tags,
+                                policy = backgroundPolicy
+                            )
+                            backgroundNotice = if (workName == null) {
+                                "无法还原该任务参数，请重新发起后台任务"
+                            } else {
+                                "已重新入队后台任务：$workName"
+                            }
+                        }
+                    },
+                    pausedCheckpoints = checkpointItems,
+                    onPauseActiveBatch = { targetKey ->
+                        val matchedWork = batchWorkInfos.firstOrNull { info ->
+                            info.id.toString() == targetKey ||
+                                BackgroundJobSpec.fromTags(info.tags)?.workName == targetKey ||
+                                info.tags.contains(targetKey)
+                        }
+                        val fallbackSpec = matchedWork?.let { BackgroundJobSpec.fromTags(it.tags) }
+                        val resolvedWorkName = fallbackSpec?.workName?.ifBlank { targetKey } ?: targetKey
+                        runCatching {
+                            BatchGenerationScheduler.pauseWork(
+                                context = context,
+                                workName = resolvedWorkName,
+                                fallbackSpec = fallbackSpec
+                            )
+                        }
+                        checkpointItems = loadWorkerCheckpointUiItems(context)
+                        backgroundNotice = "已暂停后台任务并保存断点：$resolvedWorkName"
+                    },
+                    onResumeCheckpoint = { item ->
+                        runCatching {
+                            BatchGenerationScheduler.resumeWork(
+                                context = context,
+                                workName = item.workName,
+                                policy = backgroundPolicy
+                            )
+                        }
+                        checkpointItems = loadWorkerCheckpointUiItems(context)
+                        backgroundNotice = "已从断点恢复后台任务：${item.workName}"
+                    },
+                    onDiscardCheckpoint = { workName ->
+                        discardWorkerCheckpoint(context, workName)
+                        checkpointItems = loadWorkerCheckpointUiItems(context)
+                        backgroundNotice = "已丢弃后台断点：$workName"
                     }
                 )
             }
@@ -806,6 +952,59 @@ fun HuangguoRootApp(
                 var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
                 var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
                 var maxVideoConcurrency by remember { mutableIntStateOf(2) }
+                val wave8ConfigStore = remember(context) { SecureConfigStore(context) }
+                val audioHostConfig by repository.audioHostConfigFlow.collectAsState(initial = AudioHostConfig())
+                val costGovernanceConfig by repository.costGovernanceConfigFlow.collectAsState(initial = CostGovernanceConfig())
+                var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
+                var storageDiagnosticsState by remember { mutableStateOf(Wave8StorageAndDiagnosticsUiState()) }
+                var pendingImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        pendingImportPassphrase?.fill('\u0000')
+                        pendingImportPassphrase = null
+                    }
+                }
+                val encryptedConfigImportLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    val heldPassphrase = pendingImportPassphrase
+                    pendingImportPassphrase = null
+                    if (uri == null || heldPassphrase == null) {
+                        heldPassphrase?.fill('\u0000')
+                        return@rememberLauncherForActivityResult
+                    }
+                    scope.launch {
+                        encryptedBackupState = encryptedBackupState.copy(isImporting = true, isError = false, statusMessage = null)
+                        val result = try {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        ?: throw IllegalStateException("无法读取所选的 .hgcfg 备份文件")
+                                    require(bytes.isNotEmpty()) { "所选 .hgcfg 备份文件为空" }
+                                    wave8ConfigStore.importEncryptedConfigBytes(bytes, String(heldPassphrase)).getOrThrow()
+                                }
+                            }
+                        } finally {
+                            heldPassphrase.fill('\u0000')
+                        }
+                        encryptedBackupState = result.fold(
+                            onSuccess = { count ->
+                                encryptedBackupState.copy(
+                                    isImporting = false,
+                                    isError = false,
+                                    statusMessage = "已恢复加密配置（导入 $count 项）"
+                                )
+                            },
+                            onFailure = { err ->
+                                encryptedBackupState.copy(
+                                    isImporting = false,
+                                    isError = true,
+                                    statusMessage = "导入失败：${err.message ?: "口令错误或文件损坏"}"
+                                )
+                            }
+                        )
+                    }
+                }
                 var providerHealthStatuses by remember {
                     mutableStateOf<List<ProviderHealthStatus>>(
                         runCatching { repository.getVideoProviderHealthStatuses() }.getOrElse { emptyList() }
@@ -903,7 +1102,150 @@ fun HuangguoRootApp(
                     activeProject = preflightProject,
                     activeEpisodes = preflightEpisodes,
                     activeShots = preflightShots,
-                    activeContinuityWarnings = preflightContinuityWarnings
+                    activeContinuityWarnings = preflightContinuityWarnings,
+                    audioHostConfig = audioHostConfig,
+                    onSaveAudioHostConfig = { cfg ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { repository.saveAudioHostConfig(cfg) }
+                            }
+                        }
+                    },
+                    costGovernanceConfig = costGovernanceConfig,
+                    onSaveCostGovernanceConfig = { cfg ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { repository.saveCostGovernanceConfig(cfg) }
+                            }
+                        }
+                    },
+                    encryptedBackupState = encryptedBackupState,
+                    onExportEncryptedConfig = { passphrase ->
+                        scope.launch {
+                            encryptedBackupState = encryptedBackupState.copy(isExporting = true, isError = false, statusMessage = null)
+                            val result = try {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val bytes = wave8ConfigStore.exportEncryptedConfigBytes(String(passphrase)).getOrThrow()
+                                        val outDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                        val outFile = File(outDir, "config_backup_${System.currentTimeMillis()}.hgcfg")
+                                        outFile.writeBytes(bytes)
+                                        outFile
+                                    }
+                                }
+                            } finally {
+                                passphrase.fill('\u0000')
+                            }
+                            encryptedBackupState = result.fold(
+                                onSuccess = { f ->
+                                    ExportDeliveryHelper.shareFile(context, f, "分享加密配置备份")
+                                    encryptedBackupState.copy(
+                                        isExporting = false,
+                                        isError = false,
+                                        lastExportFileName = f.name,
+                                        statusMessage = "已导出加密配置：${f.name}"
+                                    )
+                                },
+                                onFailure = { err ->
+                                    encryptedBackupState.copy(
+                                        isExporting = false,
+                                        isError = true,
+                                        statusMessage = "导出失败：${err.message ?: "未知错误"}"
+                                    )
+                                }
+                            )
+                        }
+                    },
+                    onImportEncryptedConfig = { passphrase ->
+                        pendingImportPassphrase?.fill('\u0000')
+                        pendingImportPassphrase = passphrase.copyOf()
+                        passphrase.fill('\u0000')
+                        encryptedConfigImportLauncher.launch(arrayOf("*/*"))
+                    },
+                    storageAndDiagnosticsState = storageDiagnosticsState,
+                    onScanOrphanedStorage = {
+                        scope.launch {
+                            storageDiagnosticsState = storageDiagnosticsState.copy(isScanningStorage = true, isError = false)
+                            val report = withContext(Dispatchers.IO) {
+                                runCatching { repository.inspectOrphanedStorage(includeCacheDir = true) }
+                            }
+                            storageDiagnosticsState = report.fold(
+                                onSuccess = { r ->
+                                    storageDiagnosticsState.copy(
+                                        isScanningStorage = false,
+                                        storageReport = r,
+                                        statusMessage = "扫描完成：发现 ${r.orphanedFileCount} 个孤儿文件"
+                                    )
+                                },
+                                onFailure = { err ->
+                                    storageDiagnosticsState.copy(
+                                        isScanningStorage = false,
+                                        isError = true,
+                                        statusMessage = "扫描失败：${err.message ?: "未知错误"}"
+                                    )
+                                }
+                            )
+                        }
+                    },
+                    onCleanupOrphanedStorage = {
+                        scope.launch {
+                            storageDiagnosticsState = storageDiagnosticsState.copy(isCleaningStorage = true, isError = false)
+                            val cleaned = withContext(Dispatchers.IO) {
+                                repository.cleanupOrphanedStorage(includeCacheDir = true)
+                            }
+                            storageDiagnosticsState = cleaned.fold(
+                                onSuccess = { res ->
+                                    val refreshed = withContext(Dispatchers.IO) {
+                                        runCatching { repository.inspectOrphanedStorage(includeCacheDir = true) }.getOrNull()
+                                    }
+                                    storageDiagnosticsState.copy(
+                                        isCleaningStorage = false,
+                                        storageReport = refreshed,
+                                        lastCleanupResult = res,
+                                        statusMessage = "已清理 ${res.deletedFileCount} 个孤儿文件"
+                                    )
+                                },
+                                onFailure = { err ->
+                                    storageDiagnosticsState.copy(
+                                        isCleaningStorage = false,
+                                        isError = true,
+                                        statusMessage = "清理失败：${err.message ?: "未知错误"}"
+                                    )
+                                }
+                            )
+                        }
+                    },
+                    onExportDiagnosticBundle = {
+                        scope.launch {
+                            storageDiagnosticsState = storageDiagnosticsState.copy(isExportingDiagnostics = true, isError = false)
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    DiagnosticBundleExporter.exportDiagnosticBundle(
+                                        context = context,
+                                        configStore = wave8ConfigStore,
+                                        taskLogs = taskLogs
+                                    ).getOrThrow()
+                                }
+                            }
+                            storageDiagnosticsState = res.fold(
+                                onSuccess = { bundle ->
+                                    ExportDeliveryHelper.shareFile(context, bundle.zipFile, "分享脱敏诊断包")
+                                    storageDiagnosticsState.copy(
+                                        isExportingDiagnostics = false,
+                                        lastDiagnosticResult = bundle,
+                                        statusMessage = "已导出脱敏诊断包：${bundle.zipFile.name}"
+                                    )
+                                },
+                                onFailure = { err ->
+                                    storageDiagnosticsState.copy(
+                                        isExportingDiagnostics = false,
+                                        isError = true,
+                                        statusMessage = "导出诊断包失败：${err.message ?: "未知错误"}"
+                                    )
+                                }
+                            )
+                        }
+                    }
                 )
             }
         }
@@ -1085,12 +1427,37 @@ private fun StudioRouteContent(
     }
     var unusedProjectAssets by remember(projectId) { mutableStateOf<UnusedProjectAssets?>(null) }
     var projectGlossary by remember(projectId) { mutableStateOf<ProjectGlossaryConfig?>(null) }
+    var showWave8GlobalSearch by remember(projectId) { mutableStateOf(false) }
+    var wave8RewriteShotId by remember(projectId) { mutableStateOf<String?>(null) }
+    var showWave8ModelRouting by remember(projectId) { mutableStateOf(false) }
+    var wave8JumpTarget by remember(projectId) { mutableStateOf<Pair<String, String>?>(null) }
+    var wave8ProjectRouting by remember(projectId) {
+        mutableStateOf(
+            if (projectId.isNotBlank()) {
+                runCatching { repository.projectModelRoutingStore(context.filesDir).getEffectiveRouting(projectId) }
+                    .getOrElse { ProjectModelRoutingConfig(projectId = projectId) }
+            } else ProjectModelRoutingConfig(projectId = projectId)
+        )
+    }
+    var reviewNotesByShotId by remember(projectId) {
+        mutableStateOf<Map<String, List<ShotReviewNote>>>(emptyMap())
+    }
+    val studioLlmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
+    val studioImageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
     val initialEpisodeId = remember(projectId) {
         if (projectId.isNotBlank()) repository.getLastActiveEpisodeId(projectId) else null
     }
 
     DisposableEffect(projectId) {
         onDispose { onRenderingActiveChanged(false) }
+    }
+
+    LaunchedEffect(projectId, showWave8GlobalSearch, shots.size) {
+        if (projectId.isNotBlank()) {
+            reviewNotesByShotId = runCatching {
+                repository.getShotReviewNotesForProject(projectId).groupBy { it.shotId }
+            }.getOrElse { emptyMap() }
+        }
     }
 
     LaunchedEffect(projectId, eps.size, shots.size, chars.size, scenes.size) {
@@ -1161,7 +1528,8 @@ private fun StudioRouteContent(
                         ContinuityCategory.INJURY_MAKEUP -> ContinuityCategoryUi.INJURY
                         ContinuityCategory.PROP -> ContinuityCategoryUi.PROP
                         ContinuityCategory.WEATHER_TIME -> ContinuityCategoryUi.WEATHER
-                        ContinuityCategory.LOCATION_STATE -> ContinuityCategoryUi.OTHER
+                        ContinuityCategory.LOCATION_STATE,
+                        ContinuityCategory.AGE_STAGE -> ContinuityCategoryUi.OTHER
                     },
                     subject = entry.subjectName,
                     description = entry.description,
@@ -1725,7 +2093,51 @@ private fun StudioRouteContent(
                     wave5PacingScore = score
                     wave5PacingSummary = summaryText
                 }
-            )
+            ),
+            wave8Actions = buildStudioWave8Actions(
+                context = context,
+                repo = repository,
+                allShotsProvider = { shots },
+                onOpenGlobalSearch = { showWave8GlobalSearch = true },
+                onOpenSingleShotRewrite = { shotId -> wave8RewriteShotId = shotId },
+                onOpenProjectModelRouting = { showWave8ModelRouting = true },
+                backgroundPolicy = backgroundPolicy
+            ),
+            projectRoutingConfig = wave8ProjectRouting,
+            jumpToEpisodeAndShot = wave8JumpTarget,
+            onConsumedJumpTarget = { wave8JumpTarget = null },
+            onEnqueueBackgroundBatchAdapt = { projId, episodeIds, targetShotCount ->
+                repository.enqueueBatchAdaptChaptersWork(
+                    projectId = projId,
+                    episodeIds = episodeIds,
+                    targetShotCount = targetShotCount,
+                    policy = backgroundPolicy
+                )
+            }
+        )
+        Wave8StudioModalHost(
+            context = context,
+            repo = repository,
+            scope = scope,
+            project = activeProj,
+            episodes = eps,
+            allShots = shots,
+            characters = chars,
+            scenes = scenes,
+            llmConfig = studioLlmConfig,
+            globalDefaultVideoProviderId = videoConfigs.firstOrNull { it.isEnabled }?.providerType?.id.orEmpty(),
+            globalDefaultImageModel = studioImageConfig.modelName,
+            showGlobalSearch = showWave8GlobalSearch,
+            onDismissGlobalSearch = { showWave8GlobalSearch = false },
+            onJumpToEpisodeShot = { epId, shotId -> wave8JumpTarget = epId to shotId },
+            rewriteTargetShotId = wave8RewriteShotId,
+            onDismissSingleShotRewrite = { wave8RewriteShotId = null },
+            showModelRouting = showWave8ModelRouting,
+            projectRoutingConfig = wave8ProjectRouting,
+            onProjectRoutingUpdated = { updated -> wave8ProjectRouting = updated },
+            onDismissModelRouting = { showWave8ModelRouting = false },
+            reviewNotesByShotId = reviewNotesByShotId,
+            onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
         )
     } else {
         Box(
@@ -1758,6 +2170,9 @@ private fun buildStudioWave2Actions(
         },
         onAddShotReviewNote = { projId, epId, shotId, tag, comment ->
             repository.addShotReviewNote(projId, epId, shotId, tag, comment)
+        },
+        onAddShotReviewNoteWithTimestamp = { projId, epId, shotId, tag, comment, timestampMs ->
+            repository.addShotReviewNote(projId, epId, shotId, tag, comment, timestampMs)
         },
         onToggleShotReviewNoteResolved = { noteId, resolved ->
             repository.toggleShotReviewNoteResolved(noteId, resolved)

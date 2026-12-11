@@ -43,6 +43,7 @@ import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.work.BatchGenerationWorker
+import com.huangguo.drama.work.WorkerCheckpoint
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,16 +58,158 @@ data class QueueTaskItem(
     val isRunning: Boolean,
     val workMode: String = "",
     val waitingReason: String = "",
-    val canRunNow: Boolean = false
+    val canRunNow: Boolean = false,
+    val workName: String = "",
+    val errorMessage: String = "",
+    val errorCategory: String = ""
 )
 
+data class BatchCheckpointUiItem(
+    val workName: String,
+    val mode: String,
+    val title: String = "",
+    val projectId: String = "",
+    val episodeId: String = "",
+    val completedCount: Int = 0,
+    val totalCount: Int = 0,
+    val progressPercent: Int = 0,
+    val lastStage: String = "",
+    val paused: Boolean = true,
+    val updatedAtMs: Long = 0L
+)
+
+typealias BatchCheckpointSummary = BatchCheckpointUiItem
+
+fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpointUiItem {
+    val total = episodeIds.size.coerceAtLeast(if (episodeId.isNotBlank()) 1 else 0)
+    val completed = if (total > 0) {
+        completedEpisodeIds.size.coerceIn(0, total)
+    } else {
+        completedEpisodeIds.size.coerceAtLeast(0)
+    }
+    return BatchCheckpointUiItem(
+        workName = workName,
+        mode = mode,
+        title = title.trim().ifEmpty { workName },
+        projectId = projectId,
+        episodeId = episodeId,
+        completedCount = completed,
+        totalCount = total,
+        progressPercent = progressPercent.coerceIn(0, 100),
+        lastStage = lastStage,
+        paused = paused,
+        updatedAtMs = updatedAtMs
+    )
+}
+
+fun formatWorkModeLabel(workMode: String, fallback: String = "后台批处理"): String {
+    return when (workMode.trim().lowercase(Locale.ROOT)) {
+        BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> "全书后台多章连制"
+        BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "单章全自动出片"
+        BatchGenerationWorker.MODE_SHOTS_ONLY -> "批量分镜生成"
+        BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> "后台单集成片"
+        BatchGenerationWorker.MODE_MERGE_LONG_FILM -> "后台长片合集"
+        BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> "后台批量改编"
+        else -> fallback.trim().ifEmpty { "后台批处理" }
+    }
+}
+
+fun computeCheckpointProgressFraction(
+    completedCount: Int,
+    totalCount: Int,
+    progressPercent: Int = 0
+): Float {
+    val clampedPercentFraction = (progressPercent.coerceIn(0, 100) / 100f)
+    if (totalCount > 0) {
+        val safeCompleted = completedCount.coerceIn(0, totalCount)
+        if (safeCompleted > 0 || progressPercent <= 0) {
+            return (safeCompleted.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+        }
+        return clampedPercentFraction
+    }
+    return clampedPercentFraction
+}
+
+fun computeCheckpointProgressFraction(checkpoint: BatchCheckpointUiItem): Float {
+    return computeCheckpointProgressFraction(
+        completedCount = checkpoint.completedCount,
+        totalCount = checkpoint.totalCount,
+        progressPercent = checkpoint.progressPercent
+    )
+}
+
+fun extractActiveRunningWorkNames(tasks: List<QueueTaskItem>): Set<String> {
+    return tasks
+        .asSequence()
+        .filter { it.isRunning }
+        .map { it.workName.ifBlank { it.id }.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+}
+
+fun isResumableCheckpoint(
+    checkpoint: BatchCheckpointUiItem,
+    activeRunningWorkNames: Set<String> = emptySet()
+): Boolean {
+    val cleanName = checkpoint.workName.trim()
+    if (cleanName.isEmpty() || checkpoint.mode.isBlank()) return false
+    if (cleanName in activeRunningWorkNames) return false
+    if (checkpoint.lastStage.trim().equals(BatchGenerationWorker.STAGE_COMPLETED, ignoreCase = true)) {
+        return false
+    }
+    return if (checkpoint.totalCount > 0) {
+        checkpoint.completedCount.coerceAtLeast(0) < checkpoint.totalCount
+    } else {
+        checkpoint.progressPercent.coerceIn(0, 100) < 100
+    }
+}
+
+private data class QueueModeBadgeStyle(
+    val accentColor: Color,
+    val softBg: Color
+)
+
+private fun resolveQueueModeBadgeStyle(workMode: String, modeLabel: String = ""): QueueModeBadgeStyle {
+    return when (workMode.trim().lowercase(Locale.ROOT)) {
+        BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT -> QueueModeBadgeStyle(
+            accentColor = HuangguoColors.MangoGold,
+            softBg = HuangguoColors.AccentSoftBg
+        )
+        BatchGenerationWorker.MODE_ASSEMBLE_EPISODE -> QueueModeBadgeStyle(
+            accentColor = HuangguoColors.EmeraldDone,
+            softBg = HuangguoColors.SuccessSoftBg
+        )
+        BatchGenerationWorker.MODE_MERGE_LONG_FILM -> QueueModeBadgeStyle(
+            accentColor = HuangguoColors.MangoAmber,
+            softBg = HuangguoColors.AccentSoftBg
+        )
+        BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS -> QueueModeBadgeStyle(
+            accentColor = HuangguoColors.FlameOrange,
+            softBg = HuangguoColors.WarningSoftBg
+        )
+        else -> when (modeLabel) {
+            "全书后台多章连制" -> QueueModeBadgeStyle(HuangguoColors.MangoGold, HuangguoColors.AccentSoftBg)
+            "后台单集成片" -> QueueModeBadgeStyle(HuangguoColors.EmeraldDone, HuangguoColors.SuccessSoftBg)
+            "后台长片合集" -> QueueModeBadgeStyle(HuangguoColors.MangoAmber, HuangguoColors.AccentSoftBg)
+            "后台批量改编" -> QueueModeBadgeStyle(HuangguoColors.FlameOrange, HuangguoColors.WarningSoftBg)
+            else -> QueueModeBadgeStyle(HuangguoColors.SkyProcessing, HuangguoColors.InfoSoftBg)
+        }
+    }
+}
+
 internal fun resolveQueueTaskModeLabel(workMode: String, title: String = ""): String? {
-    val normalized = workMode.trim()
+    val normalized = workMode.trim().lowercase(Locale.ROOT)
     return when {
         normalized == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
             title.contains("全书后台多章连制") -> "全书后台多章连制"
         normalized == BatchGenerationWorker.MODE_AUTO_PRODUCE_EPISODE -> "单章全自动出片"
         normalized == BatchGenerationWorker.MODE_SHOTS_ONLY -> "批量分镜生成"
+        normalized == BatchGenerationWorker.MODE_ASSEMBLE_EPISODE ||
+            title.contains("后台单集成片") -> "后台单集成片"
+        normalized == BatchGenerationWorker.MODE_MERGE_LONG_FILM ||
+            title.contains("后台长片合集") -> "后台长片合集"
+        normalized == BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS ||
+            title.contains("后台批量改编") -> "后台批量改编"
         else -> null
     }
 }
@@ -110,7 +253,12 @@ fun GenerationQueueScreen(
     onRunNowTask: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onRetryAllFailed: (() -> Unit)? = null,
-    onExportCostLedgerCsv: (() -> String)? = null
+    onExportCostLedgerCsv: (() -> String)? = null,
+    pausedCheckpoints: List<BatchCheckpointUiItem> = emptyList(),
+    onPauseActiveBatch: (String) -> Unit = {},
+    onResumeCheckpoint: (BatchCheckpointUiItem) -> Unit = {},
+    onDiscardCheckpoint: (String) -> Unit = {},
+    onRetryTask: ((String) -> Unit)? = null
 ) {
     var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
@@ -119,6 +267,12 @@ fun GenerationQueueScreen(
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     val runningCount = remember(activeTasks) { activeTasks.count { it.isRunning } }
+    val activeRunningWorkNames = remember(activeTasks) {
+        extractActiveRunningWorkNames(activeTasks)
+    }
+    val resumableCheckpoints = remember(pausedCheckpoints, activeRunningWorkNames) {
+        pausedCheckpoints.filter { isResumableCheckpoint(it, activeRunningWorkNames) }
+    }
     val failedTaskCount = remember(activeTasks) { activeTasks.count { isQueueTaskFailed(it) } }
     val successCount = remember(taskLogs) { taskLogs.count { it.success } }
     val failedCount = remember(taskLogs) { taskLogs.count { !it.success } }
@@ -531,8 +685,7 @@ fun GenerationQueueScreen(
             items(filteredTasks, key = { "task_${it.id}" }) { task ->
                 val clamped = task.progressPercent.coerceIn(0, 100)
                 val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
-                val isProjectBatchMode = task.workMode.trim() == BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT ||
-                    modeLabel == "全书后台多章连制"
+                val modeStyle = resolveQueueModeBadgeStyle(task.workMode, modeLabel.orEmpty())
                 val isFailedTask = isQueueTaskFailed(task)
                 Column(
                     modifier = Modifier
@@ -544,8 +697,7 @@ fun GenerationQueueScreen(
                             1.dp,
                             when {
                                 isFailedTask -> HuangguoColors.CrimsonHot.copy(alpha = 0.5f)
-                                isProjectBatchMode && task.isRunning -> HuangguoColors.MangoGold.copy(alpha = 0.5f)
-                                task.isRunning -> HuangguoColors.SkyProcessing.copy(alpha = 0.5f)
+                                task.isRunning -> modeStyle.accentColor.copy(alpha = 0.5f)
                                 else -> HuangguoColors.BorderSubtle
                             },
                             RoundedCornerShape(14.dp)
@@ -569,8 +721,7 @@ fun GenerationQueueScreen(
                                     .background(
                                         when {
                                             isFailedTask -> HuangguoColors.CrimsonHot
-                                            isProjectBatchMode && task.isRunning -> HuangguoColors.MangoGold
-                                            task.isRunning -> HuangguoColors.SkyProcessing
+                                            task.isRunning -> modeStyle.accentColor
                                             else -> HuangguoColors.EmeraldDone
                                         }
                                     )
@@ -580,19 +731,15 @@ fun GenerationQueueScreen(
                                 if (modeLabel != null) {
                                     Text(
                                         text = modeLabel,
-                                        color = if (isProjectBatchMode) HuangguoColors.MangoGold else HuangguoColors.SkyProcessing,
+                                        color = modeStyle.accentColor,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isProjectBatchMode) HuangguoColors.AccentSoftBg else HuangguoColors.InfoSoftBg)
+                                            .background(modeStyle.softBg)
                                             .border(
                                                 1.dp,
-                                                if (isProjectBatchMode) {
-                                                    HuangguoColors.MangoGold.copy(alpha = 0.35f)
-                                                } else {
-                                                    HuangguoColors.SkyProcessing.copy(alpha = 0.3f)
-                                                },
+                                                modeStyle.accentColor.copy(alpha = 0.35f),
                                                 RoundedCornerShape(6.dp)
                                             )
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -620,6 +767,34 @@ fun GenerationQueueScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                if (isFailedTask && task.errorCategory.isNotBlank()) {
+                                    Text(
+                                        text = "错误分类：${task.errorCategory}",
+                                        color = HuangguoColors.CrimsonHot,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .testTag("queue_error_category_${task.id}")
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(HuangguoColors.ErrorSoftBg)
+                                            .border(
+                                                1.dp,
+                                                HuangguoColors.CrimsonHot.copy(alpha = 0.35f),
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (isFailedTask && task.errorMessage.isNotBlank()) {
+                                    Text(
+                                        text = task.errorMessage,
+                                        color = HuangguoColors.CrimsonHot,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("queue_error_message_${task.id}")
+                                    )
+                                }
                             }
                         }
 
@@ -642,6 +817,23 @@ fun GenerationQueueScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                 }
                                 Text(
+                                    text = "暂停并保存断点",
+                                    color = HuangguoColors.WarningInk,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .testTag("queue_pause_batch_${task.id}")
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(HuangguoColors.WarningSoftBg)
+                                        .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onPauseActiveBatch(task.workName.ifBlank { task.id })
+                                            queueNotice = "已请求暂停并保存断点：${task.title}"
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
                                     text = "取消",
                                     color = HuangguoColors.CrimsonHot,
                                     fontSize = 12.sp,
@@ -654,6 +846,24 @@ fun GenerationQueueScreen(
                                         .padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
+                        } else if (isFailedTask && onRetryTask != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "重试任务",
+                                color = HuangguoColors.FlameOrange,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .testTag("queue_retry_task_${task.id}")
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(HuangguoColors.WarningSoftBg)
+                                    .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onRetryTask(task.id)
+                                        queueNotice = "已重新入队失败任务：${task.title}"
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
                         }
                     }
 
@@ -666,6 +876,196 @@ fun GenerationQueueScreen(
                         color = if (task.isRunning) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
                         trackColor = HuangguoColors.SurfaceElevated
                     )
+                }
+            }
+        }
+
+        // Resumable Background Checkpoints Section
+        if (resumableCheckpoints.isNotEmpty()) {
+            item(key = "resumable_checkpoints_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = HuangguoIcons.History,
+                            contentDescription = null,
+                            tint = HuangguoColors.FlameOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "可续传后台断点 (${resumableCheckpoints.size})",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "支持断点续跑",
+                        color = HuangguoColors.FlameOrange,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            items(resumableCheckpoints, key = { "checkpoint_${it.workName}" }) { checkpoint ->
+                val modeLabel = formatWorkModeLabel(checkpoint.mode)
+                val modeStyle = resolveQueueModeBadgeStyle(checkpoint.mode, modeLabel)
+                val progressFraction = computeCheckpointProgressFraction(checkpoint)
+                val progressPercent = (progressFraction * 100f).toInt().coerceIn(0, 100)
+                val progressSummary = if (checkpoint.totalCount > 0) {
+                    "已完成 ${checkpoint.completedCount.coerceIn(0, checkpoint.totalCount)}/${checkpoint.totalCount} · $progressPercent%"
+                } else {
+                    "当前进度 $progressPercent%"
+                }
+                val displayTitle = checkpoint.title.trim().ifEmpty { checkpoint.workName }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("queue_checkpoint_card_${checkpoint.workName}")
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = modeLabel,
+                                color = modeStyle.accentColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(modeStyle.softBg)
+                                    .border(1.dp, modeStyle.accentColor.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                text = if (checkpoint.paused) "已暂停" else "已中断",
+                                color = HuangguoColors.WarningInk,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(HuangguoColors.WarningSoftBg)
+                                    .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = progressSummary,
+                            color = HuangguoColors.FlameOrange,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = displayTitle,
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (displayTitle != checkpoint.workName) {
+                            Text(
+                                text = checkpoint.workName,
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (checkpoint.lastStage.isNotBlank()) {
+                            Text(
+                                text = checkpoint.lastStage,
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = HuangguoColors.FlameOrange,
+                        trackColor = HuangguoColors.SurfaceElevated
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("queue_resume_checkpoint_${checkpoint.workName}")
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.AccentSoftBg)
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onResumeCheckpoint(checkpoint)
+                                    queueNotice = "已从断点恢复执行：$displayTitle"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "继续执行",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("queue_discard_checkpoint_${checkpoint.workName}")
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.ErrorSoftBg)
+                                .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onDiscardCheckpoint(checkpoint.workName)
+                                    queueNotice = "已丢弃断点：$displayTitle"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "丢弃断点",
+                                color = HuangguoColors.CrimsonHot,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }

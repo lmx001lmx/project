@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -75,6 +77,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.ui.PlayerView
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.media.resolveVoiceDuckedBgmGain
 import com.huangguo.drama.ui.components.HuangguoIcons
@@ -87,6 +90,7 @@ import kotlin.math.roundToLong
 
 private val PORTRAIT_PREVIEW_MAX_HEIGHT = 260.dp
 private const val SEEK_STEP_MS = 5_000L
+internal const val FRAME_STEP_MS = 40L
 private val PLAYBACK_SPEED_OPTIONS = listOf(
     0.75f to "0.75x",
     1.0f to "1.0x",
@@ -113,6 +117,12 @@ fun InlineCinemaPreviewPlayer(
     seekRequest: Pair<Long, Long>? = null,
     onPositionChanged: (Long) -> Unit = {},
     onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
+    reviewNotes: List<ShotReviewNote> = emptyList(),
+    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
+    subtitleText: String = "",
+    clips: List<PreviewClip> = emptyList(),
+    activeShotStartOffsetMs: Long = 0L,
+    activeShotTrimStartMs: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val resolvedRatio = remember(aspectRatio) { VideoAspectRatio.fromRatio(aspectRatio) }
@@ -202,7 +212,13 @@ fun InlineCinemaPreviewPlayer(
                 onAddQuickReviewNote = onAddQuickReviewNote,
                 seekRequest = seekRequest,
                 onPositionChanged = onPositionChanged,
-                onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp
+                onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
+                reviewNotes = reviewNotes,
+                onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame,
+                subtitleText = subtitleText,
+                clips = clips,
+                activeShotStartOffsetMs = activeShotStartOffsetMs,
+                activeShotTrimStartMs = activeShotTrimStartMs
             )
         }
     }
@@ -212,6 +228,7 @@ fun InlineCinemaPreviewPlayer(
  * 直接串联已出片分镜的无渲染整集预演。
  * 每段视频按时间轴裁剪，并在存在配音时合并对应 WAV/MP4 音频源。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InlineCinemaPreviewPlaylist(
     clips: List<PreviewClip>,
@@ -223,6 +240,8 @@ fun InlineCinemaPreviewPlaylist(
     seekRequest: Pair<Long, Long>? = null,
     onPositionChanged: (Long) -> Unit = {},
     onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
+    reviewNotes: List<ShotReviewNote> = emptyList(),
+    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
@@ -254,6 +273,9 @@ fun InlineCinemaPreviewPlaylist(
     var currentClipIndex by remember(validClips) { mutableIntStateOf(0) }
     var playbackSpeed by remember(validClips) { mutableFloatStateOf(1.0f) }
     var showQuickReviewBar by remember(validClips) { mutableStateOf(false) }
+    var subtitlesEnabled by remember(validClips) { mutableStateOf(true) }
+    var abLoopState by remember(validClips) { mutableStateOf(AbLoopState()) }
+    var isFullscreen by remember(validClips) { mutableStateOf(false) }
     val clipDurationsMs = remember(validClips) { validClips.map { resolvePreviewClipDurationMs(it) } }
     val clipOffsetsMs = remember(clipDurationsMs) {
         var acc = 0L
@@ -389,7 +411,7 @@ fun InlineCinemaPreviewPlaylist(
         }
     }
 
-    LaunchedEffect(validClips, player, playerFallback) {
+    LaunchedEffect(validClips, player, playerFallback, abLoopState) {
         if (player == null || playerFallback) return@LaunchedEffect
         while (true) {
             runCatching {
@@ -400,12 +422,22 @@ fun InlineCinemaPreviewPlaylist(
                 durationMs = dur
                 currentClipIndex = idx
                 val globalPos = clipOffsetsMs.getOrElse(idx) { 0L } + pos
-                if (globalPos != lastReportedGlobalPosMs) {
+                val loopStart = abLoopState.loopStartMs
+                val loopEnd = abLoopState.loopEndMs
+                if (abLoopState.isActive && loopStart != null && loopEnd != null && globalPos >= loopEnd) {
+                    val (targetClipIdx, localPosMs) = resolvePlaylistSeekTarget(clipDurationsMs, loopStart)
+                    currentClipIndex = targetClipIdx.coerceIn(0, validClips.lastIndex)
+                    currentPositionMs = localPosMs
+                    player.seekTo(currentClipIndex, localPosMs)
+                    seekLoopingPlayer(bgmPlayer, loopStart)
+                    lastReportedGlobalPosMs = loopStart
+                    onPositionChanged(loopStart)
+                } else if (globalPos != lastReportedGlobalPosMs) {
                     lastReportedGlobalPosMs = globalPos
                     onPositionChanged(globalPos)
                 }
             }
-            delay(250L)
+            delay(if (abLoopState.isActive) 100L else 250L)
         }
     }
 
@@ -467,6 +499,12 @@ fun InlineCinemaPreviewPlaylist(
                         color = HuangguoColors.TextSecondary,
                         fontSize = 12.sp
                     )
+                } else if (isFullscreen) {
+                    Text(
+                        text = "全屏审片中",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
                 } else {
                     AndroidView(
                         factory = { ctx ->
@@ -488,7 +526,9 @@ fun InlineCinemaPreviewPlaylist(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                    PreviewSubtitleOverlay(clip = validClips[currentClipIndex])
+                    if (subtitlesEnabled) {
+                        PreviewSubtitleOverlay(clip = validClips[currentClipIndex])
+                    }
                 }
             }
         }
@@ -509,29 +549,80 @@ fun InlineCinemaPreviewPlaylist(
                 maxLines = 1
             )
         }
-        Slider(
-            value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
-            onValueChange = { fraction ->
-                val target = (durationMs * fraction).roundToLong()
-                currentPositionMs = target
-                runCatching { player?.seekTo(target) }
-                val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + target
-                seekLoopingPlayer(bgmPlayer, globalTarget)
-                lastReportedGlobalPosMs = globalTarget
-                onPositionChanged(globalTarget)
-            },
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(
-                thumbColor = HuangguoColors.MangoGold,
-                activeTrackColor = HuangguoColors.MangoGold,
-                inactiveTrackColor = HuangguoColors.BorderSubtle
-            ),
-            modifier = Modifier.fillMaxWidth().height(26.dp)
-        )
+        val stepFrame: (Long) -> Unit = { deltaMs ->
+            runCatching {
+                player?.pause()
+                bgmPlayer?.pause()
+            }
+            isPlaying = false
+            val basePos = if (player != null && !playerFallback) {
+                runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+            } else {
+                currentPositionMs
+            }
+            val clipDur = durationMs.takeIf { it > 0L } ?: clipDurationsMs.getOrElse(currentClipIndex) { 0L }
+            val targetLocalMs = computeFrameStepMs(basePos, deltaMs, clipDur)
+            currentPositionMs = targetLocalMs
+            runCatching { player?.seekTo(targetLocalMs) }
+            val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + targetLocalMs
+            seekLoopingPlayer(bgmPlayer, globalTarget)
+            lastReportedGlobalPosMs = globalTarget
+            onPositionChanged(globalTarget)
+        }
+        val jumpToGlobalMs: (Long) -> Unit = { targetGlobalMs ->
+            val safeGlobalMs = targetGlobalMs.coerceAtLeast(0L)
+            val (targetClipIdx, localPosMs) = resolvePlaylistSeekTarget(clipDurationsMs, safeGlobalMs)
+            currentClipIndex = targetClipIdx.coerceIn(0, validClips.lastIndex)
+            currentPositionMs = localPosMs
+            if (player != null && !playerFallback) {
+                runCatching { player.seekTo(currentClipIndex, localPosMs) }
+            }
+            seekLoopingPlayer(bgmPlayer, safeGlobalMs)
+            lastReportedGlobalPosMs = safeGlobalMs
+            onPositionChanged(safeGlobalMs)
+        }
+        val playlistTimeLabel = if (!isPlaying) {
+            "${formatPreciseTimecodeMs(currentPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}"
+        } else {
+            "${formatPlayerTimeMmSs(currentPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Slider(
+                value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                onValueChange = { fraction ->
+                    val target = (durationMs * fraction).roundToLong()
+                    currentPositionMs = target
+                    runCatching { player?.seekTo(target) }
+                    val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + target
+                    seekLoopingPlayer(bgmPlayer, globalTarget)
+                    lastReportedGlobalPosMs = globalTarget
+                    onPositionChanged(globalTarget)
+                },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = HuangguoColors.MangoGold,
+                    activeTrackColor = HuangguoColors.MangoGold,
+                    inactiveTrackColor = HuangguoColors.BorderSubtle
+                ),
+                modifier = Modifier.weight(1f).height(26.dp)
+            )
+            Text(
+                text = playlistTimeLabel,
+                color = HuangguoColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+        val globalPositionMs = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + currentPositionMs
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             MinimalControlChip(
                 label = if (isPlaying) "暂停" else "播放",
@@ -540,6 +631,18 @@ fun InlineCinemaPreviewPlaylist(
                 onClick = {
                     if (isPlaying) player?.pause() else player?.play()
                 }
+            )
+            MinimalControlChip(
+                label = "-1帧",
+                icon = null,
+                isActive = false,
+                onClick = { stepFrame(-FRAME_STEP_MS) }
+            )
+            MinimalControlChip(
+                label = "+1帧",
+                icon = null,
+                isActive = false,
+                onClick = { stepFrame(FRAME_STEP_MS) }
             )
             MinimalControlChip(
                 label = "重播",
@@ -555,6 +658,35 @@ fun InlineCinemaPreviewPlaylist(
                     player?.play()
                 }
             )
+            MinimalControlChip(
+                label = if (subtitlesEnabled) "字幕开" else "字幕关",
+                icon = null,
+                isActive = subtitlesEnabled,
+                onClick = { subtitlesEnabled = !subtitlesEnabled }
+            )
+            MinimalControlChip(
+                label = formatAbLoopLabel(abLoopState),
+                icon = null,
+                isActive = abLoopState.hasOnlyStart || abLoopState.isActive,
+                onClick = { abLoopState = nextAbLoopState(abLoopState, globalPositionMs) }
+            )
+            MinimalControlChip(
+                label = if (isFullscreen) "退出全屏" else "全屏",
+                icon = null,
+                isActive = isFullscreen,
+                onClick = { isFullscreen = !isFullscreen }
+            )
+            if (onCaptureCurrentFrameAsNextFirstFrame != null) {
+                MinimalControlChip(
+                    label = "抓当前帧→下镜首帧",
+                    icon = null,
+                    isActive = false,
+                    onClick = {
+                        val sourceMs = resolveSourceFrameTimestampMs(currentClip.trimStartMs, currentPositionMs)
+                        onCaptureCurrentFrameAsNextFirstFrame(currentClip.shotId, sourceMs)
+                    }
+                )
+            }
             val hasQuickReviewCallback = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
             if (hasQuickReviewCallback) {
                 MinimalControlChip(
@@ -564,7 +696,6 @@ fun InlineCinemaPreviewPlaylist(
                     onClick = { showQuickReviewBar = !showQuickReviewBar }
                 )
             }
-            Spacer(modifier = Modifier.weight(1f))
             PLAYBACK_SPEED_OPTIONS.forEach { (speed, label) ->
                 MinimalControlChip(
                     label = label,
@@ -580,8 +711,11 @@ fun InlineCinemaPreviewPlaylist(
                 )
             }
         }
+        ReviewNoteTimelineRow(
+            reviewNotes = reviewNotes,
+            onJumpToTimestamp = jumpToGlobalMs
+        )
         val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
-        val globalPositionMs = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + currentPositionMs
         if (showQuickReviewBar && hasQuickReviewHandler) {
             Spacer(modifier = Modifier.height(8.dp))
             InlineQuickReviewNoteBar(
@@ -597,6 +731,176 @@ fun InlineCinemaPreviewPlaylist(
                 },
                 onCancel = { showQuickReviewBar = false }
             )
+        }
+    }
+
+    if (isFullscreen && player != null && !playerFallback) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$title · 镜头 ${currentClipIndex + 1}/${validClips.size}",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MinimalControlChip(
+                        label = "退出全屏",
+                        icon = null,
+                        isActive = true,
+                        onClick = { isFullscreen = false }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            runCatching {
+                                PlayerView(ctx).apply {
+                                    this.player = player
+                                    useController = false
+                                }
+                            }.getOrElse {
+                                playerFallback = true
+                                View(ctx)
+                            }
+                        },
+                        update = { view ->
+                            if (view is PlayerView && view.player !== player) view.player = player
+                        },
+                        onRelease = { view ->
+                            if (view is PlayerView) view.player = null
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (subtitlesEnabled) {
+                        PreviewSubtitleOverlay(clip = validClips[currentClipIndex])
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Slider(
+                            value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                            onValueChange = { fraction ->
+                                val target = (durationMs * fraction).roundToLong()
+                                currentPositionMs = target
+                                runCatching { player.seekTo(target) }
+                                val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + target
+                                seekLoopingPlayer(bgmPlayer, globalTarget)
+                                lastReportedGlobalPosMs = globalTarget
+                                onPositionChanged(globalTarget)
+                            },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = HuangguoColors.MangoGold,
+                                activeTrackColor = HuangguoColors.MangoGold,
+                                inactiveTrackColor = HuangguoColors.BorderSubtle
+                            ),
+                            modifier = Modifier.weight(1f).height(26.dp)
+                        )
+                        Text(
+                            text = if (!isPlaying) {
+                                "${formatPreciseTimecodeMs(currentPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}"
+                            } else {
+                                "${formatPlayerTimeMmSs(currentPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}"
+                            },
+                            color = Color.White,
+                            fontSize = 11.sp
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MinimalControlChip(
+                            label = if (isPlaying) "暂停" else "播放",
+                            icon = if (isPlaying) HuangguoIcons.Pause else HuangguoIcons.PlayCircle,
+                            isActive = isPlaying,
+                            onClick = { if (isPlaying) player.pause() else player.play() }
+                        )
+                        MinimalControlChip(
+                            label = "-1帧",
+                            icon = null,
+                            isActive = false,
+                            onClick = {
+                                runCatching {
+                                    player.pause()
+                                    bgmPlayer?.pause()
+                                }
+                                isPlaying = false
+                                val clipDur = durationMs.takeIf { it > 0L } ?: clipDurationsMs.getOrElse(currentClipIndex) { 0L }
+                                val target = computeFrameStepMs(currentPositionMs, -FRAME_STEP_MS, clipDur)
+                                currentPositionMs = target
+                                runCatching { player.seekTo(target) }
+                                val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + target
+                                seekLoopingPlayer(bgmPlayer, globalTarget)
+                                lastReportedGlobalPosMs = globalTarget
+                                onPositionChanged(globalTarget)
+                            }
+                        )
+                        MinimalControlChip(
+                            label = "+1帧",
+                            icon = null,
+                            isActive = false,
+                            onClick = {
+                                runCatching {
+                                    player.pause()
+                                    bgmPlayer?.pause()
+                                }
+                                isPlaying = false
+                                val clipDur = durationMs.takeIf { it > 0L } ?: clipDurationsMs.getOrElse(currentClipIndex) { 0L }
+                                val target = computeFrameStepMs(currentPositionMs, FRAME_STEP_MS, clipDur)
+                                currentPositionMs = target
+                                runCatching { player.seekTo(target) }
+                                val globalTarget = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + target
+                                seekLoopingPlayer(bgmPlayer, globalTarget)
+                                lastReportedGlobalPosMs = globalTarget
+                                onPositionChanged(globalTarget)
+                            }
+                        )
+                        MinimalControlChip(
+                            label = if (subtitlesEnabled) "字幕开" else "字幕关",
+                            icon = null,
+                            isActive = subtitlesEnabled,
+                            onClick = { subtitlesEnabled = !subtitlesEnabled }
+                        )
+                        MinimalControlChip(
+                            label = formatAbLoopLabel(abLoopState),
+                            icon = null,
+                            isActive = abLoopState.hasOnlyStart || abLoopState.isActive,
+                            onClick = {
+                                val currentGlobal = clipOffsetsMs.getOrElse(currentClipIndex) { 0L } + currentPositionMs
+                                abLoopState = nextAbLoopState(abLoopState, currentGlobal)
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -764,13 +1068,21 @@ private fun PreviewSubtitleOverlay(clip: PreviewClip) {
     val subtitle = listOf(clip.speakerName.trim(), clip.dialogue.trim(), clip.narration.trim())
         .filter { it.isNotBlank() }
         .joinToString("：")
-    if (subtitle.isBlank()) return
+    PreviewSubtitleTextOverlay(subtitleText = subtitle)
+}
+
+@Composable
+private fun PreviewSubtitleTextOverlay(subtitleText: String) {
+    val normalized = subtitleText.trim()
+    if (normalized.isBlank()) return
     Box(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 16.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Text(
-            text = subtitle,
+            text = normalized,
             color = Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -859,7 +1171,13 @@ private fun ActiveCinemaPreviewStage(
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     seekRequest: Pair<Long, Long>? = null,
     onPositionChanged: (Long) -> Unit = {},
-    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null
+    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
+    reviewNotes: List<ShotReviewNote> = emptyList(),
+    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
+    subtitleText: String = "",
+    clips: List<PreviewClip> = emptyList(),
+    activeShotStartOffsetMs: Long = 0L,
+    activeShotTrimStartMs: Long = 0L
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -872,6 +1190,9 @@ private fun ActiveCinemaPreviewStage(
     var seekDraftPositionMs by remember(videoPath) { mutableLongStateOf(0L) }
     var playbackSpeed by remember(videoPath) { mutableFloatStateOf(1.0f) }
     var showQuickReviewBar by remember(videoPath) { mutableStateOf(false) }
+    var subtitlesEnabled by remember(videoPath) { mutableStateOf(true) }
+    var abLoopState by remember(videoPath) { mutableStateOf(AbLoopState()) }
+    var isFullscreen by remember(videoPath) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoPath) {
         runCatching {
@@ -943,7 +1264,7 @@ private fun ActiveCinemaPreviewStage(
         onPositionChanged(targetMs)
     }
 
-    LaunchedEffect(videoPath, exoPlayer, useStaticFallback) {
+    LaunchedEffect(videoPath, exoPlayer, useStaticFallback, abLoopState) {
         if (useStaticFallback || exoPlayer == null) return@LaunchedEffect
         while (true) {
             runCatching {
@@ -953,15 +1274,31 @@ private fun ActiveCinemaPreviewStage(
                 }
                 if (!isSeeking) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    if (pos != currentPositionMs) {
+                    val loopStart = abLoopState.loopStartMs
+                    val loopEnd = abLoopState.loopEndMs
+                    if (abLoopState.isActive && loopStart != null && loopEnd != null && pos >= loopEnd) {
+                        exoPlayer.seekTo(loopStart)
+                        currentPositionMs = loopStart
+                        onPositionChanged(loopStart)
+                    } else if (pos != currentPositionMs) {
                         currentPositionMs = pos
                         onPositionChanged(pos)
                     }
                 }
             }
-            delay(250L)
+            delay(if (abLoopState.isActive) 100L else 250L)
         }
     }
+
+    val displayPositionMs = if (isSeeking) seekDraftPositionMs else currentPositionMs
+    val activeShotContext = resolveActiveShotAtEpisodePosition(
+        clips = clips,
+        episodePositionMs = displayPositionMs,
+        fallbackShotId = currentShotId,
+        fallbackSubtitleText = subtitleText,
+        fallbackShotStartOffsetMs = activeShotStartOffsetMs,
+        fallbackShotTrimStartMs = activeShotTrimStartMs
+    )
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -980,6 +1317,12 @@ private fun ActiveCinemaPreviewStage(
                     fileSizeLabel = formatCompactFileSize(videoFile.length()),
                     aspectRatioLabel = resolvedRatio.ratio,
                     isPlaying = isPlaying
+                )
+            } else if (isFullscreen) {
+                Text(
+                    text = "全屏审片中",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 12.sp
                 )
             } else {
                 AndroidView(
@@ -1007,12 +1350,13 @@ private fun ActiveCinemaPreviewStage(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+            if (subtitlesEnabled && !isFullscreen && activeShotContext.subtitleText.isNotBlank()) {
+                PreviewSubtitleTextOverlay(subtitleText = activeShotContext.subtitleText)
+            }
         }
     }
 
     Spacer(modifier = Modifier.height(10.dp))
-
-    val displayPositionMs = if (isSeeking) seekDraftPositionMs else currentPositionMs
     val sliderMaxMs = durationMs.coerceAtLeast(1L)
     val sliderFraction = (displayPositionMs.toFloat() / sliderMaxMs.toFloat()).coerceIn(0f, 1f)
 
@@ -1022,15 +1366,36 @@ private fun ActiveCinemaPreviewStage(
         } else {
             currentPositionMs
         }
-        val maxTarget = if (durationMs > 0L) durationMs else Long.MAX_VALUE
-        val targetMs = (basePos + deltaMs).coerceIn(0L, maxTarget)
+        val targetMs = computeFrameStepMs(basePos, deltaMs, durationMs)
         currentPositionMs = targetMs
         seekDraftPositionMs = targetMs
         runCatching { exoPlayer?.seekTo(targetMs) }
         onPositionChanged(targetMs)
     }
 
-    // 底部审片控制区：进度条 + 时间显示 + 播放/快进退/静音 + 倍速切换
+    val stepByFrame: (Long) -> Unit = { deltaMs ->
+        runCatching { exoPlayer?.pause() }
+        isPlaying = false
+        seekByDelta(deltaMs)
+    }
+
+    val jumpToTimestamp: (Long) -> Unit = { targetMs ->
+        val maxTarget = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val clamped = targetMs.coerceIn(0L, maxTarget)
+        currentPositionMs = clamped
+        seekDraftPositionMs = clamped
+        isSeeking = false
+        runCatching { exoPlayer?.seekTo(clamped) }
+        onPositionChanged(clamped)
+    }
+
+    val timecodeText = if (!isPlaying) {
+        "${formatPreciseTimecodeMs(displayPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}"
+    } else {
+        "${formatPlayerTimeMmSs(displayPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}"
+    }
+
+    // 底部审片控制区：进度条 + 时间显示 + 播放/快进退/逐帧/字幕/A-B/全屏 + 倍速切换
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1040,7 +1405,7 @@ private fun ActiveCinemaPreviewStage(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // 进度拖动条 + MM:SS / MM:SS
+        // 进度拖动条 + MM:SS(.mmm 暂停时) / MM:SS
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1070,7 +1435,7 @@ private fun ActiveCinemaPreviewStage(
                     .height(26.dp)
             )
             Text(
-                text = "${formatPlayerTimeMmSs(displayPositionMs)} / ${formatPlayerTimeMmSs(durationMs)}",
+                text = timecodeText,
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
@@ -1078,7 +1443,7 @@ private fun ActiveCinemaPreviewStage(
             )
         }
 
-        // 主播放控制行：播放/暂停 + -5s / +5s + 静音 + 体积
+        // 主播放控制行：播放/暂停 + ±1帧 + -5s / +5s + 静音 + 字幕 + A-B + 全屏 + 体积
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1106,6 +1471,18 @@ private fun ActiveCinemaPreviewStage(
                     }
                 )
                 MinimalControlChip(
+                    label = "-1帧",
+                    icon = null,
+                    isActive = false,
+                    onClick = { stepByFrame(-FRAME_STEP_MS) }
+                )
+                MinimalControlChip(
+                    label = "+1帧",
+                    icon = null,
+                    isActive = false,
+                    onClick = { stepByFrame(FRAME_STEP_MS) }
+                )
+                MinimalControlChip(
                     label = "-5s",
                     icon = null,
                     isActive = false,
@@ -1129,6 +1506,42 @@ private fun ActiveCinemaPreviewStage(
                         }
                     }
                 )
+                MinimalControlChip(
+                    label = if (subtitlesEnabled) "字幕开" else "字幕关",
+                    icon = null,
+                    isActive = subtitlesEnabled,
+                    onClick = { subtitlesEnabled = !subtitlesEnabled }
+                )
+                MinimalControlChip(
+                    label = formatAbLoopLabel(abLoopState),
+                    icon = null,
+                    isActive = abLoopState.hasOnlyStart || abLoopState.isActive,
+                    onClick = { abLoopState = nextAbLoopState(abLoopState, displayPositionMs) }
+                )
+                MinimalControlChip(
+                    label = if (isFullscreen) "退出全屏" else "全屏",
+                    icon = null,
+                    isActive = isFullscreen,
+                    onClick = { isFullscreen = !isFullscreen }
+                )
+                if (onCaptureCurrentFrameAsNextFirstFrame != null) {
+                    MinimalControlChip(
+                        label = "抓当前帧→下镜首帧",
+                        icon = null,
+                        isActive = false,
+                        onClick = {
+                            val sourceTimestampMs = resolveShotLocalFrameTimestampMs(
+                                episodePositionMs = displayPositionMs,
+                                shotStartOffsetMs = activeShotContext.shotStartOffsetMs,
+                                shotTrimStartMs = activeShotContext.shotTrimStartMs
+                            )
+                            onCaptureCurrentFrameAsNextFirstFrame(
+                                activeShotContext.shotId,
+                                sourceTimestampMs
+                            )
+                        }
+                    )
+                }
                 val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
                 if (hasQuickReviewHandler) {
                     MinimalControlChip(
@@ -1177,6 +1590,10 @@ private fun ActiveCinemaPreviewStage(
                 )
             }
         }
+        ReviewNoteTimelineRow(
+            reviewNotes = reviewNotes,
+            onJumpToTimestamp = jumpToTimestamp
+        )
         val hasQuickReviewHandler = onAddQuickReviewNote != null || onAddQuickReviewNoteWithTimestamp != null
         if (showQuickReviewBar && hasQuickReviewHandler) {
             val baseLabel = if (currentShotId.isNotBlank()) "当前镜头" else "成片审片"
@@ -1193,6 +1610,153 @@ private fun ActiveCinemaPreviewStage(
                 },
                 onCancel = { showQuickReviewBar = false }
             )
+        }
+    }
+
+    if (isFullscreen && !useStaticFallback && exoPlayer != null) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = videoFile.name,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MinimalControlChip(
+                        label = "退出全屏",
+                        icon = null,
+                        isActive = true,
+                        onClick = { isFullscreen = false }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            runCatching {
+                                PlayerView(ctx).apply {
+                                    this.player = exoPlayer
+                                    useController = false
+                                }
+                            }.getOrElse {
+                                playerFallback = true
+                                View(ctx)
+                            }
+                        },
+                        update = { view ->
+                            if (view is PlayerView && view.player !== exoPlayer) {
+                                view.player = exoPlayer
+                            }
+                        },
+                        onRelease = { view ->
+                            if (view is PlayerView) {
+                                view.player = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (subtitlesEnabled && activeShotContext.subtitleText.isNotBlank()) {
+                        PreviewSubtitleTextOverlay(subtitleText = activeShotContext.subtitleText)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Slider(
+                            value = sliderFraction,
+                            onValueChange = { fraction ->
+                                isSeeking = true
+                                seekDraftPositionMs = (fraction * durationMs.coerceAtLeast(0L)).roundToLong()
+                            },
+                            onValueChangeFinished = {
+                                val targetMs = seekDraftPositionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+                                currentPositionMs = targetMs
+                                isSeeking = false
+                                runCatching { exoPlayer.seekTo(targetMs) }
+                                onPositionChanged(targetMs)
+                            },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = HuangguoColors.MangoGold,
+                                activeTrackColor = HuangguoColors.MangoGold,
+                                inactiveTrackColor = HuangguoColors.BorderSubtle
+                            ),
+                            modifier = Modifier.weight(1f).height(26.dp)
+                        )
+                        Text(
+                            text = timecodeText,
+                            color = Color.White,
+                            fontSize = 11.sp
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MinimalControlChip(
+                            label = if (isPlaying) "暂停" else "播放",
+                            icon = if (isPlaying) HuangguoIcons.Pause else HuangguoIcons.PlayCircle,
+                            isActive = isPlaying,
+                            onClick = {
+                                val nextPlaying = !isPlaying
+                                isPlaying = nextPlaying
+                                runCatching {
+                                    if (nextPlaying) exoPlayer.play() else exoPlayer.pause()
+                                }
+                            }
+                        )
+                        MinimalControlChip(
+                            label = "-1帧",
+                            icon = null,
+                            isActive = false,
+                            onClick = { stepByFrame(-FRAME_STEP_MS) }
+                        )
+                        MinimalControlChip(
+                            label = "+1帧",
+                            icon = null,
+                            isActive = false,
+                            onClick = { stepByFrame(FRAME_STEP_MS) }
+                        )
+                        MinimalControlChip(
+                            label = if (subtitlesEnabled) "字幕开" else "字幕关",
+                            icon = null,
+                            isActive = subtitlesEnabled,
+                            onClick = { subtitlesEnabled = !subtitlesEnabled }
+                        )
+                        MinimalControlChip(
+                            label = formatAbLoopLabel(abLoopState),
+                            icon = null,
+                            isActive = abLoopState.hasOnlyStart || abLoopState.isActive,
+                            onClick = { abLoopState = nextAbLoopState(abLoopState, displayPositionMs) }
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1382,4 +1946,153 @@ private fun formatCompactFileSize(bytes: Long): String {
         safeBytes >= 1024L -> String.format(Locale.US, "%.1f KB", safeBytes / 1024.0)
         else -> "$safeBytes B"
     }
+}
+
+@Composable
+private fun ReviewNoteTimelineRow(
+    reviewNotes: List<ShotReviewNote>,
+    onJumpToTimestamp: (Long) -> Unit
+) {
+    val timestampedNotes = remember(reviewNotes) {
+        reviewNotes.filter { it.timestampMs >= 0L }.sortedBy { it.timestampMs }
+    }
+    if (timestampedNotes.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "批注定位",
+            color = HuangguoColors.TextMuted,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+        timestampedNotes.forEach { note ->
+            MinimalControlChip(
+                label = "${formatPlayerTimeMmSs(note.timestampMs)} · ${note.tag.label}",
+                icon = null,
+                isActive = !note.resolved,
+                onClick = { onJumpToTimestamp(note.timestampMs) }
+            )
+        }
+    }
+}
+
+internal data class AbLoopState(
+    val loopStartMs: Long? = null,
+    val loopEndMs: Long? = null
+) {
+    val isActive: Boolean
+        get() = loopStartMs != null && loopEndMs != null && loopEndMs > loopStartMs
+
+    val hasOnlyStart: Boolean
+        get() = loopStartMs != null && loopEndMs == null
+}
+
+internal fun computeFrameStepMs(
+    currentMs: Long,
+    deltaMs: Long,
+    durationMs: Long
+): Long {
+    val safeCurrent = currentMs.coerceAtLeast(0L)
+    val raw = safeCurrent + deltaMs
+    return if (durationMs > 0L) {
+        raw.coerceIn(0L, durationMs)
+    } else {
+        raw.coerceAtLeast(0L)
+    }
+}
+
+internal fun formatPreciseTimecodeMs(timeMs: Long): String {
+    val safeMs = timeMs.coerceAtLeast(0L)
+    val totalSeconds = safeMs / 1000L
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    val millis = safeMs % 1000L
+    return String.format(Locale.US, "%02d:%02d.%03d", minutes, seconds, millis)
+}
+
+internal fun nextAbLoopState(
+    current: AbLoopState,
+    currentPositionMs: Long
+): AbLoopState {
+    val pos = currentPositionMs.coerceAtLeast(0L)
+    val start = current.loopStartMs
+    val end = current.loopEndMs
+    return when {
+        start == null -> AbLoopState(loopStartMs = pos, loopEndMs = null)
+        end == null -> when {
+            pos > start -> AbLoopState(loopStartMs = start, loopEndMs = pos)
+            pos < start -> AbLoopState(loopStartMs = pos, loopEndMs = start)
+            else -> AbLoopState(loopStartMs = start, loopEndMs = start + FRAME_STEP_MS)
+        }
+        else -> AbLoopState(loopStartMs = null, loopEndMs = null)
+    }
+}
+
+internal data class ResolvedActiveShotContext(
+    val shotId: String,
+    val subtitleText: String,
+    val shotStartOffsetMs: Long,
+    val shotTrimStartMs: Long
+)
+
+internal fun resolveActiveShotAtEpisodePosition(
+    clips: List<PreviewClip>,
+    episodePositionMs: Long,
+    fallbackShotId: String = "",
+    fallbackSubtitleText: String = "",
+    fallbackShotStartOffsetMs: Long = 0L,
+    fallbackShotTrimStartMs: Long = 0L
+): ResolvedActiveShotContext {
+    if (clips.isEmpty()) {
+        return ResolvedActiveShotContext(
+            shotId = fallbackShotId,
+            subtitleText = fallbackSubtitleText.trim(),
+            shotStartOffsetMs = fallbackShotStartOffsetMs.coerceAtLeast(0L),
+            shotTrimStartMs = fallbackShotTrimStartMs.coerceAtLeast(0L)
+        )
+    }
+    val durations = clips.map { resolvePreviewClipDurationMs(it) }
+    val (clipIndex, _) = resolvePlaylistSeekTarget(durations, episodePositionMs)
+    val safeIndex = clipIndex.coerceIn(0, clips.lastIndex)
+    val clip = clips[safeIndex]
+    var startOffsetMs = 0L
+    for (i in 0 until safeIndex) {
+        startOffsetMs += durations[i].coerceAtLeast(0L)
+    }
+    val clipSubtitle = listOf(clip.speakerName.trim(), clip.dialogue.trim(), clip.narration.trim())
+        .filter { it.isNotBlank() }
+        .joinToString("：")
+    return ResolvedActiveShotContext(
+        shotId = clip.shotId.ifBlank { fallbackShotId },
+        subtitleText = clipSubtitle.ifBlank { fallbackSubtitleText.trim() },
+        shotStartOffsetMs = startOffsetMs,
+        shotTrimStartMs = clip.trimStartMs.coerceAtLeast(0L)
+    )
+}
+
+internal fun resolveShotLocalFrameTimestampMs(
+    episodePositionMs: Long,
+    shotStartOffsetMs: Long,
+    shotTrimStartMs: Long = 0L
+): Long {
+    val shotLocalOffsetMs = (episodePositionMs.coerceAtLeast(0L) - shotStartOffsetMs.coerceAtLeast(0L))
+        .coerceAtLeast(0L)
+    return resolveSourceFrameTimestampMs(shotTrimStartMs, shotLocalOffsetMs)
+}
+
+internal fun resolveSourceFrameTimestampMs(
+    trimStartMs: Long,
+    currentPositionMs: Long
+): Long = trimStartMs.coerceAtLeast(0L) + currentPositionMs.coerceAtLeast(0L)
+
+private fun formatAbLoopLabel(state: AbLoopState): String = when {
+    state.isActive -> "A-B ${formatPlayerTimeMmSs(state.loopStartMs!!)}-${formatPlayerTimeMmSs(state.loopEndMs!!)}"
+    state.hasOnlyStart -> "A:${formatPlayerTimeMmSs(state.loopStartMs!!)} · 设B"
+    else -> "A-B"
 }

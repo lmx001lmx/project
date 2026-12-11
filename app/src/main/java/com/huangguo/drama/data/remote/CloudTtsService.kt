@@ -27,6 +27,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -158,7 +159,8 @@ enum class CanonicalTtsEmotion(
 data class TtsSynthesisResult(
     val audioFile: File,
     val durationMs: Long,
-    val usedRemote: Boolean
+    val usedRemote: Boolean,
+    val cacheHit: Boolean = false
 )
 
 class CloudTtsService(
@@ -190,8 +192,33 @@ class CloudTtsService(
             .ifBlank { "tts_${System.currentTimeMillis()}" }
         val resolvedVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
         val canonicalEmotion = normalizeEmotion(emotion, cleanedText)
+        val isRemoteProvider = config.providerType != TtsProviderType.LOCAL_SYNTH_TTS && config.apiKey.isNotBlank()
+        val useCache = isRemoteProvider || config.providerType == TtsProviderType.LOCAL_SYNTH_TTS
+        val fingerprint = if (useCache) {
+            computeSynthesisFingerprint(
+                config = config,
+                voiceId = resolvedVoice,
+                canonicalEmotion = canonicalEmotion,
+                text = text,
+                referenceAudioPath = referenceAudioPath,
+                referenceAudioUrl = referenceAudioUrl
+            )
+        } else {
+            ""
+        }
 
-        return when {
+        if (useCache && fingerprint.isNotBlank()) {
+            tryReadFromCache(
+                fingerprint = fingerprint,
+                outputBaseName = safeBaseName,
+                cleanedText = cleanedText,
+                usedRemote = isRemoteProvider
+            )?.let { cached ->
+                return cached
+            }
+        }
+
+        val result = when {
             config.providerType == TtsProviderType.OPENAI_COMPAT_TTS && config.apiKey.isNotBlank() -> {
                 synthesizeOpenAiCompat(
                     config = config,
@@ -235,12 +262,149 @@ class CloudTtsService(
             }
 
             else -> {
+                val pauseSegments = parsePauseSegments(text)
                 if (canUseAndroidDeviceTts()) {
-                    synthesizeWithAndroidTts(cleanedText, safeBaseName, config.speed)
-                        ?: synthesizeLocalWav(cleanedText, safeBaseName)
+                    synthesizeWithAndroidTtsSegmented(
+                        cleanedText = cleanedText,
+                        pauseSegments = pauseSegments,
+                        outputBaseName = safeBaseName,
+                        speed = config.speed
+                    ) ?: synthesizeLocalWav(cleanedText, safeBaseName, pauseSegments)
                 } else {
-                    synthesizeLocalWav(cleanedText, safeBaseName)
+                    synthesizeLocalWav(cleanedText, safeBaseName, pauseSegments)
                 }
+            }
+        }
+
+        if (useCache && fingerprint.isNotBlank()) {
+            saveToCacheAndPrune(fingerprint, result.audioFile)
+        }
+        return result
+    }
+
+    internal fun computeSynthesisFingerprint(
+        config: TtsModelConfig,
+        voiceId: String,
+        canonicalEmotion: CanonicalTtsEmotion,
+        text: String,
+        referenceAudioPath: String = "",
+        referenceAudioUrl: String = ""
+    ): String {
+        val trimmedRefPath = referenceAudioPath.trim()
+        val refFileMeta = if (trimmedRefPath.isNotEmpty()) {
+            val refFile = File(trimmedRefPath)
+            if (refFile.exists() && refFile.isFile) {
+                "${refFile.length()}:${refFile.lastModified()}"
+            } else {
+                "missing"
+            }
+        } else {
+            ""
+        }
+        val payload = buildString {
+            append(config.providerType.id).append('\n')
+            append(httpSupport.normalizeBaseUrl(config.baseUrl)).append('\n')
+            append(config.modelName.trim()).append('\n')
+            append(voiceId.trim()).append('\n')
+            append(String.format(Locale.US, "%.3f", config.speed)).append('\n')
+            append(canonicalEmotion.apiTag).append('\n')
+            append(referenceAudioUrl.trim()).append('\n')
+            append(trimmedRefPath).append('|').append(refFileMeta).append('\n')
+            append(text.trim())
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { byte ->
+            String.format(Locale.US, "%02x", byte.toInt() and 0xFF)
+        }
+    }
+
+    private fun ttsCacheDir(): File = File(audioDir, TTS_CACHE_DIR_NAME)
+
+    private suspend fun tryReadFromCache(
+        fingerprint: String,
+        outputBaseName: String,
+        cleanedText: String,
+        usedRemote: Boolean
+    ): TtsSynthesisResult? = withContext(Dispatchers.IO) {
+        val cacheDir = ttsCacheDir()
+        if (!cacheDir.exists() || !cacheDir.isDirectory) return@withContext null
+        val matchedExtAndFile = TTS_CACHE_EXTENSIONS.firstNotNullOfOrNull { ext ->
+            val candidate = File(cacheDir, "$fingerprint.$ext")
+            if (candidate.exists() && candidate.isFile && candidate.length() > 0L) {
+                ext to candidate
+            } else {
+                null
+            }
+        } ?: return@withContext null
+
+        val (ext, cachedFile) = matchedExtAndFile
+        runCatching {
+            val isolatedCopy = writeAudioAtomically(outputBaseName, ext) { tmpFile ->
+                cachedFile.copyTo(tmpFile, overwrite = true)
+            }
+            runCatching { cachedFile.setLastModified(System.currentTimeMillis()) }
+            TtsSynthesisResult(
+                audioFile = isolatedCopy,
+                durationMs = resolveAudioDurationMs(isolatedCopy, cleanedText),
+                usedRemote = usedRemote,
+                cacheHit = true
+            )
+        }.getOrNull()
+    }
+
+    private suspend fun saveToCacheAndPrune(fingerprint: String, sourceFile: File) = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) return@runCatching
+            val ext = sourceFile.extension.lowercase(Locale.ROOT)
+                .takeIf { it in TTS_CACHE_EXTENSIONS }
+                ?: "wav"
+            val cacheDir = ttsCacheDir()
+            if (!cacheDir.exists()) {
+                cacheDir.mkdirs()
+            }
+            val targetFile = File(cacheDir, "$fingerprint.$ext")
+            val tmpFile = File(cacheDir, ".$fingerprint.$ext.${System.nanoTime()}.tmp")
+            try {
+                sourceFile.copyTo(tmpFile, overwrite = true)
+                if (targetFile.exists() && !targetFile.delete()) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                } else if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+            pruneTtsCacheLocked(cacheDir, protectedFile = targetFile)
+        }
+    }
+
+    private fun pruneTtsCacheLocked(cacheDir: File, protectedFile: File) {
+        val entries = cacheDir.listFiles { file ->
+            file.isFile && !file.name.endsWith(".tmp")
+        }?.toList().orEmpty()
+        if (entries.isEmpty()) return
+
+        var totalBytes = entries.sumOf { it.length() }
+        var remainingCount = entries.size
+        if (remainingCount <= TTS_CACHE_MAX_FILES && totalBytes <= TTS_CACHE_MAX_BYTES) {
+            return
+        }
+
+        val protectedCanonical = runCatching { protectedFile.canonicalPath }.getOrDefault(protectedFile.absolutePath)
+        val sortedOldest = entries.sortedBy { it.lastModified() }
+        for (candidate in sortedOldest) {
+            if (remainingCount <= TTS_CACHE_MAX_FILES && totalBytes <= TTS_CACHE_MAX_BYTES) break
+            val candidateCanonical = runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
+            if (candidateCanonical == protectedCanonical) continue
+            val len = candidate.length()
+            if (runCatching { candidate.delete() }.getOrDefault(false)) {
+                remainingCount--
+                totalBytes -= len
             }
         }
     }
@@ -289,6 +453,81 @@ class CloudTtsService(
             .trim()
     }
 
+    /**
+     * 将含停顿/气口标签的台词解析为 `(台词片段, 句后停顿毫秒)` 列表：
+     * - 保留 `[停顿500ms]`、`[pause=1.2s]` 等显式数值停顿并安全钳位至 `100L..5000L` ms；
+     * - `[气口]`/`[breath]` 等呼吸标注映射为短停顿（200ms）；
+     * - 无停顿标签时返回单段 `(cleanedText, 0L)`。
+     */
+    fun parsePauseSegments(text: String): List<Pair<String, Long>> {
+        val withoutQuotes = text.replace("「", "").replace("」", "")
+        if (withoutQuotes.isBlank()) return emptyList()
+
+        val segments = mutableListOf<Pair<String, Long>>()
+        var lastEnd = 0
+
+        for (match in PAUSE_TAG_REGEX.findAll(withoutQuotes)) {
+            val start = match.range.first
+            val end = match.range.last + 1
+            val rawChunk = normalizeSegmentText(withoutQuotes.substring(lastEnd, start))
+            val pauseMs = parsePauseDurationMs(match.value)
+
+            if (rawChunk.isNotEmpty()) {
+                segments.add(rawChunk to pauseMs)
+            } else if (segments.isNotEmpty() && pauseMs > 0L) {
+                val lastIdx = segments.lastIndex
+                val (prevText, prevPause) = segments[lastIdx]
+                segments[lastIdx] = prevText to (prevPause + pauseMs).coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS)
+            }
+            lastEnd = end
+        }
+
+        val tail = normalizeSegmentText(withoutQuotes.substring(lastEnd))
+        if (tail.isNotEmpty()) {
+            segments.add(tail to 0L)
+        }
+
+        return segments
+    }
+
+    private fun normalizeSegmentText(raw: String): String =
+        raw.replace(Regex("[ \\t\\u3000]+"), " ")
+            .replace(Regex(" *([，。！？；：、]) *"), "$1")
+            .trim()
+
+    private fun parsePauseDurationMs(tag: String): Long {
+        val inner = tag.trim()
+            .removePrefix("[")
+            .removePrefix("【")
+            .removeSuffix("]")
+            .removeSuffix("】")
+            .trim()
+            .lowercase(Locale.ROOT)
+
+        if (inner == "气口" || inner == "换气" || inner == "吸气" || inner == "叹气" || inner == "breath") {
+            return SHORT_BREATH_PAUSE_MS
+        }
+
+        val numMatch = PAUSE_NUMERIC_VALUE_REGEX.find(inner)
+        if (numMatch != null) {
+            val rawNum = numMatch.groupValues[1]
+            val value = rawNum.toDoubleOrNull() ?: return DEFAULT_PAUSE_MS
+            val unit = numMatch.groupValues[2].lowercase(Locale.ROOT)
+            val rawMs = when (unit) {
+                "s", "秒" -> (value * 1000.0).toLong()
+                "ms", "毫秒" -> value.toLong()
+                else -> if (rawNum.contains('.') && value <= 10.0) {
+                    (value * 1000.0).toLong()
+                } else {
+                    value.toLong()
+                }
+            }
+            return rawMs.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS)
+        }
+
+        return DEFAULT_PAUSE_MS
+    }
+
     internal fun inferEmotionFromDialogue(text: String): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return "neutral"
@@ -316,6 +555,81 @@ class CloudTtsService(
         if (context == null) return false
         val fingerprint = Build.FINGERPRINT.orEmpty()
         return fingerprint.isNotBlank() && !fingerprint.equals("robolectric", ignoreCase = true)
+    }
+
+    private suspend fun synthesizeWithAndroidTtsSegmented(
+        cleanedText: String,
+        pauseSegments: List<Pair<String, Long>>,
+        outputBaseName: String,
+        speed: Float
+    ): TtsSynthesisResult? {
+        val hasPauseGaps = pauseSegments.size > 1 || pauseSegments.any { it.second > 0L }
+        if (!hasPauseGaps || pauseSegments.isEmpty()) {
+            return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+        }
+        val tempFiles = mutableListOf<File>()
+        return try {
+            val pcmChunks = mutableListOf<ByteArray>()
+            var sampleRate = 0
+            var channels = 0
+            var bitsPerSample = 0
+
+            for ((index, segment) in pauseSegments.withIndex()) {
+                val (segText, pauseMs) = segment
+                val partName = "${outputBaseName}_seg_$index"
+                val partResult = synthesizeWithAndroidTts(segText, partName, speed)
+                    ?: return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                tempFiles.add(partResult.audioFile)
+
+                val parsed = parsePcmWav(partResult.audioFile)
+                    ?: return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                if (sampleRate == 0) {
+                    sampleRate = parsed.sampleRate
+                    channels = parsed.channels
+                    bitsPerSample = parsed.bitsPerSample
+                } else if (parsed.sampleRate != sampleRate ||
+                    parsed.channels != channels ||
+                    parsed.bitsPerSample != bitsPerSample
+                ) {
+                    return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+                }
+                pcmChunks.add(parsed.pcmData)
+                if (pauseMs > 0L) {
+                    val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
+                    val silenceFrames = ((sampleRate.toLong() * pauseMs) / 1000L).toInt().coerceAtLeast(1)
+                    pcmChunks.add(ByteArray(silenceFrames * channels * bytesPerSample))
+                }
+            }
+
+            if (sampleRate <= 0 || channels <= 0 || bitsPerSample <= 0) {
+                return synthesizeWithAndroidTts(cleanedText, outputBaseName, speed)
+            }
+            val totalDataSize = pcmChunks.sumOf { it.size }
+            val outFile = writeAudioAtomically(outputBaseName, "wav") { tmpFile ->
+                writeWavFromPcmChunks(
+                    targetFile = tmpFile,
+                    sampleRate = sampleRate,
+                    channels = channels,
+                    bitsPerSample = bitsPerSample,
+                    chunks = pcmChunks
+                )
+            }
+            val bytesPerSecond = sampleRate.toLong() * channels * (bitsPerSample / 8).coerceAtLeast(1)
+            val durationMs = if (bytesPerSecond > 0L) {
+                (totalDataSize.toLong() * 1000L / bytesPerSecond).coerceAtLeast(1L)
+            } else {
+                resolveAudioDurationMs(outFile, cleanedText)
+            }
+            TtsSynthesisResult(
+                audioFile = outFile,
+                durationMs = durationMs,
+                usedRemote = false
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            tempFiles.forEach { file -> runCatching { if (file.exists()) file.delete() } }
+        }
     }
 
     private suspend fun synthesizeWithAndroidTts(
@@ -950,20 +1264,186 @@ class CloudTtsService(
 
     private suspend fun synthesizeLocalWav(
         cleanedText: String,
-        outputBaseName: String
+        outputBaseName: String,
+        pauseSegments: List<Pair<String, Long>> = emptyList()
     ): TtsSynthesisResult = withContext(Dispatchers.IO) {
         if (!audioDir.exists()) {
             audioDir.mkdirs()
         }
-        val durationMs = estimateDurationMs(cleanedText)
+        val hasPauseGaps = pauseSegments.size > 1 || pauseSegments.any { it.second > 0L }
+        if (!hasPauseGaps) {
+            val durationMs = estimateDurationMs(cleanedText)
+            val outFile = writeAudioAtomically(outputBaseName, "wav") { tmpFile ->
+                writePcm16MonoWav(tmpFile, durationMs)
+            }
+            return@withContext TtsSynthesisResult(
+                audioFile = outFile,
+                durationMs = durationMs,
+                usedRemote = false
+            )
+        }
+
+        val segmentPlan = pauseSegments.map { (segText, pauseMs) ->
+            val segDurationMs = if (pauseSegments.size == 1) {
+                estimateDurationMs(segText)
+            } else {
+                estimateSegmentDurationMs(segText)
+            }
+            segDurationMs to pauseMs.coerceAtLeast(0L)
+        }
+        val totalDurationMs = segmentPlan.sumOf { it.first + it.second }.coerceAtLeast(1L)
         val outFile = writeAudioAtomically(outputBaseName, "wav") { tmpFile ->
-            writePcm16MonoWav(tmpFile, durationMs)
+            writePcm16MonoWavWithPauses(tmpFile, segmentPlan)
         }
         TtsSynthesisResult(
             audioFile = outFile,
-            durationMs = durationMs,
+            durationMs = totalDurationMs,
             usedRemote = false
         )
+    }
+
+    private fun estimateSegmentDurationMs(segmentText: String): Long =
+        (segmentText.length * 260L).coerceIn(400L, 9000L)
+
+    private fun writePcm16MonoWavWithPauses(
+        targetFile: File,
+        segments: List<Pair<Long, Long>>
+    ) {
+        val sampleRate = 16_000
+        val channels = 1
+        val bitsPerSample = 16
+        val bytesPerSample = bitsPerSample / 8
+        val chunks = mutableListOf<ByteArray>()
+
+        for ((speechMs, pauseMs) in segments) {
+            val speechSamples = ((sampleRate * speechMs) / 1000L).toInt().coerceAtLeast(1)
+            chunks.add(generateSoftTonePcm16(speechSamples, sampleRate))
+            if (pauseMs > 0L) {
+                val silenceSamples = ((sampleRate * pauseMs) / 1000L).toInt().coerceAtLeast(1)
+                chunks.add(ByteArray(silenceSamples * channels * bytesPerSample))
+            }
+        }
+
+        writeWavFromPcmChunks(
+            targetFile = targetFile,
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = bitsPerSample,
+            chunks = chunks
+        )
+    }
+
+    private fun generateSoftTonePcm16(numSamples: Int, sampleRate: Int): ByteArray {
+        val pcmBytes = ByteArray(numSamples * 2)
+        val pcmBuffer = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val fadeSamples = min(numSamples / 10, 800).coerceAtLeast(1)
+        val baseAmplitude = 180.0
+        val freqHz = 220.0
+
+        for (i in 0 until numSamples) {
+            val env = when {
+                i < fadeSamples -> i.toDouble() / fadeSamples
+                i > numSamples - fadeSamples -> (numSamples - i).toDouble() / fadeSamples
+                else -> 1.0
+            }
+            val sample = (sin(2.0 * PI * freqHz * i / sampleRate) * baseAmplitude * env)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+            pcmBuffer.putShort(sample)
+        }
+        return pcmBytes
+    }
+
+    private data class ParsedPcmWav(
+        val sampleRate: Int,
+        val channels: Int,
+        val bitsPerSample: Int,
+        val pcmData: ByteArray
+    )
+
+    private fun parsePcmWav(file: File): ParsedPcmWav? {
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (bytes.size < 44) return null
+        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
+        val wave = String(bytes, 8, 4, Charsets.US_ASCII)
+        if (riff != "RIFF" || wave != "WAVE") return null
+
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        var audioFormat = 0
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample = 0
+        var dataOffset = -1
+        var dataSize = 0
+
+        while (offset + 8 <= bytes.size) {
+            val chunkId = String(bytes, offset, 4, Charsets.US_ASCII)
+            val chunkSize = buf.getInt(offset + 4)
+            val chunkStart = offset + 8
+            if (chunkSize < 0 || chunkStart + chunkSize > bytes.size) break
+            when (chunkId) {
+                "fmt " -> if (chunkSize >= 16) {
+                    audioFormat = buf.getShort(chunkStart).toInt() and 0xFFFF
+                    channels = buf.getShort(chunkStart + 2).toInt() and 0xFFFF
+                    sampleRate = buf.getInt(chunkStart + 4)
+                    bitsPerSample = buf.getShort(chunkStart + 14).toInt() and 0xFFFF
+                }
+                "data" -> {
+                    dataOffset = chunkStart
+                    dataSize = chunkSize
+                    break
+                }
+            }
+            offset = chunkStart + chunkSize + (chunkSize and 1)
+        }
+
+        if (audioFormat != 1 || channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0 || dataOffset < 0) {
+            return null
+        }
+        return ParsedPcmWav(
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = bitsPerSample,
+            pcmData = bytes.copyOfRange(dataOffset, dataOffset + dataSize)
+        )
+    }
+
+    private fun writeWavFromPcmChunks(
+        targetFile: File,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+        chunks: List<ByteArray>
+    ) {
+        val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
+        val dataSize = chunks.sumOf { it.size }
+        val byteRate = sampleRate * channels * bytesPerSample
+        val blockAlign = channels * bytesPerSample
+
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1.toShort())
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign.toShort())
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }.array()
+
+        FileOutputStream(targetFile).use { fos ->
+            fos.write(header)
+            for (chunk in chunks) {
+                fos.write(chunk)
+            }
+        }
     }
 
     private fun writePcm16MonoWav(targetFile: File, durationMs: Long) {
@@ -1035,8 +1515,17 @@ class CloudTtsService(
 
     companion object {
         private const val ANDROID_TTS_TIMEOUT_MS = 8000L
+        private const val TTS_CACHE_DIR_NAME = "tts_cache"
+        private const val TTS_CACHE_MAX_FILES = 200
+        private const val TTS_CACHE_MAX_BYTES = 150L * 1024L * 1024L
+        private val TTS_CACHE_EXTENSIONS = listOf("wav", "mp3", "ogg")
         private const val WAV_HEADER_SIZE_BYTES = 44L
         private const val MAX_REFERENCE_AUDIO_BYTES = 5_000_000L
+        private const val MIN_PAUSE_MS = 100L
+        private const val MAX_PAUSE_MS = 5000L
+        private const val SHORT_BREATH_PAUSE_MS = 200L
+        private const val DEFAULT_PAUSE_MS = 400L
+        private val PAUSE_NUMERIC_VALUE_REGEX = Regex("""(\d+(?:\.\d+)?)\s*(ms|s|毫秒|秒)?""", RegexOption.IGNORE_CASE)
         private val ANGRY_KEYWORDS = listOf("滚", "闭嘴", "住手", "放肆", "杀", "愤怒")
         private val SURPRISED_KEYWORDS = listOf("什么", "不可能", "竟然", "怎么会")
         private val SAD_KEYWORDS = listOf("对不起", "哭", "再见", "离开", "原谅", "痛")

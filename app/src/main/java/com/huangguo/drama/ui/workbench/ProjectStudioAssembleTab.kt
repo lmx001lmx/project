@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,11 +29,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import com.huangguo.drama.ui.components.HuangguoIcons
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +63,7 @@ import androidx.core.content.FileProvider
 import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ProjectBackupSummary
+import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
@@ -67,9 +74,16 @@ import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.EpisodeQaReport
+import com.huangguo.drama.media.ExportDeliveryHelper
 import com.huangguo.drama.media.ExportQualityPreset
 import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.PublishPlatformPreset
+import com.huangguo.drama.media.CoverAspectPreset
+import com.huangguo.drama.media.ReframeMode
+import com.huangguo.drama.media.SubtitleBurnInConfig
+import com.huangguo.drama.media.TransitionDurationPreset
+import com.huangguo.drama.media.WatermarkConfig
+import com.huangguo.drama.media.WatermarkCorner
 import com.huangguo.drama.ui.components.MangoGradientButton
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
@@ -79,7 +93,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 
 @Composable
@@ -132,7 +149,16 @@ internal fun ProjectStudioAssembleTabHost(
     session: ProjectStudioSessionState,
     episodeState: ProjectStudioEpisodeState,
     selectedEpisodeId: String,
-    selectEpisode: (String) -> Unit
+    selectEpisode: (String) -> Unit,
+    onReframeEpisodeVideo: (targetAspect: String) -> Unit = {},
+    onReframeEpisodeVideoWithMode: ((targetAspect: String, mode: ReframeMode) -> Unit)? = null,
+    onExportFcpXmlPackageZip: () -> Unit = {},
+    onEnqueueBackgroundAssemble: () -> Unit = {},
+    onEnqueueBackgroundMergeLongFilm: () -> Unit = {},
+    onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
+    onUpdateEpisodeDefaultTransition: (suspend (episodeId: String, transitionType: String) -> Unit)? = null,
+    onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
+    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null
 ) {
     val clipboardManager = LocalClipboardManager.current
     var activeExportJob by remember { mutableStateOf<Job?>(null) }
@@ -929,6 +955,44 @@ internal fun ProjectStudioAssembleTabHost(
                 }
             }
         },
+        reviewNotes = episodeState.episodeReviewNotes,
+        onAddQuickReviewNoteWithTimestamp = wave2Actions.onAddShotReviewNoteWithTimestamp?.let { addReviewNoteWithTs ->
+            { shotId, tag, comment, timestampMs ->
+                if (selectedEpisodeId.isNotBlank()) {
+                    scope.launch {
+                        try {
+                            val created = addReviewNoteWithTs(project.id, selectedEpisodeId, shotId, tag, comment, timestampMs)
+                            episodeState.episodeReviewNotes = listOf(created) + episodeState.episodeReviewNotes.filterNot { it.id == created.id }
+                            session.statusBanner = "已添加审片批注（${tag.label} · ${timestampMs}ms）"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            session.statusBanner = "添加批注失败：${e.message ?: "未知错误"}"
+                        }
+                    }
+                }
+            }
+        },
+        onCaptureCurrentFrameAsNextFirstFrame = wave2Actions.onExtractShotFrameAtMs?.let { extractFrame ->
+            { shotId, sourceTimestampMs ->
+                scope.launch {
+                    try {
+                        extractFrame(shotId, sourceTimestampMs, true).fold(
+                            onSuccess = { file ->
+                                session.statusBanner = "已截取当前帧设为下一镜首帧：${file.name}"
+                            },
+                            onFailure = { err ->
+                                session.statusBanner = "截帧设为下一镜首帧失败：${err.message ?: "未知错误"}"
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "截帧设为下一镜首帧失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
         proExportStatus = session.proExportStatus,
         selectedPublishPlatform = wave3Actions.selectedPublishPlatform,
         onSelectPublishPlatform = wave3Actions.onSelectPublishPlatform,
@@ -1191,7 +1255,57 @@ internal fun ProjectStudioAssembleTabHost(
                 }
             }
         },
-        onOpenTheater = onOpenTheater
+        onOpenTheater = onOpenTheater,
+        onReframeEpisodeVideo = onReframeEpisodeVideo,
+        onReframeEpisodeVideoWithMode = onReframeEpisodeVideoWithMode,
+        lastWave8ExportFile = session.lastWave8ExportFile,
+        lastWave8ExportLabel = session.lastWave8ExportLabel,
+        onExportFcpXmlPackageZip = onExportFcpXmlPackageZip,
+        onEnqueueBackgroundAssemble = onEnqueueBackgroundAssemble,
+        onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
+        onBatchAssembleAndArchiveEpisodes = onBatchAssembleAndArchiveEpisodes,
+        onUpdateEpisodeDefaultTransition = onUpdateEpisodeDefaultTransition?.let { updater ->
+            { epId, transitionType ->
+                scope.launch {
+                    try {
+                        updater(epId, transitionType)
+                        session.statusBanner = "已应用全集默认转场：$transitionType"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.statusBanner = "更新全集默认转场失败：${e.message ?: "未知错误"}"
+                    }
+                }
+            }
+        },
+        onGenerateCoverPosterWithAspect = onGenerateCoverPosterWithAspect?.let { generator ->
+            { epId, preset ->
+                if (!session.isGeneratingCover) {
+                    scope.launch {
+                        session.isGeneratingCover = true
+                        session.statusBanner = "正在生成 ${preset.ratio} 封面海报..."
+                        try {
+                            generator(epId, preset).fold(
+                                onSuccess = { file ->
+                                    session.lastCoverPosterFile = file
+                                    session.statusBanner = "${preset.ratio} 封面海报已生成：${file.name}"
+                                },
+                                onFailure = { err ->
+                                    session.statusBanner = "生成 ${preset.ratio} 封面海报失败：${err.message ?: "未知错误"}"
+                                }
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            session.statusBanner = "生成 ${preset.ratio} 封面海报失败：${e.message ?: "未知错误"}"
+                        } finally {
+                            session.isGeneratingCover = false
+                        }
+                    }
+                }
+            }
+        },
+        onFinishingConfigChanged = onFinishingConfigChanged
     )
 }
 
@@ -1283,6 +1397,9 @@ private fun AssembleAndPublishTab(
     isBuildingPublishKit: Boolean = false,
     onBuildPublishMetadataKit: (episodeIds: List<String>) -> Unit = {},
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    reviewNotes: List<ShotReviewNote> = emptyList(),
+    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
+    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     proExportStatus: ProExportStatusUi = ProExportStatusUi(),
     selectedPublishPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
     onSelectPublishPlatform: ((PublishPlatformPreset) -> Unit)? = null,
@@ -1295,7 +1412,18 @@ private fun AssembleAndPublishTab(
     onExportBilingualSubtitles: (episodeId: String) -> Unit = {},
     onGeneratePublishPack: (episodeId: String) -> Unit = {},
     onExportStoryboardPdf: (episodeId: String) -> Unit = {},
-    onOpenTheater: () -> Unit
+    onOpenTheater: () -> Unit,
+    onReframeEpisodeVideo: (targetAspect: String) -> Unit = {},
+    onReframeEpisodeVideoWithMode: ((targetAspect: String, mode: ReframeMode) -> Unit)? = null,
+    lastWave8ExportFile: File? = null,
+    lastWave8ExportLabel: String = "",
+    onExportFcpXmlPackageZip: () -> Unit = {},
+    onEnqueueBackgroundAssemble: () -> Unit = {},
+    onEnqueueBackgroundMergeLongFilm: () -> Unit = {},
+    onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
+    onUpdateEpisodeDefaultTransition: ((episodeId: String, transitionType: String) -> Unit)? = null,
+    onGenerateCoverPosterWithAspect: ((episodeId: String, preset: CoverAspectPreset) -> Unit)? = null,
+    onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     val readyClips = shots.filter { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() && File(it.localVideoPath).exists() }
@@ -1305,11 +1433,13 @@ private fun AssembleAndPublishTab(
     var enableChapterTitleCard by remember(currentEp?.id) { mutableStateOf(true) }
     var selectedColorGrade by remember(currentEp?.id) { mutableStateOf(FilmColorGrade.NATURAL) }
     var selectedQualityPreset by remember(currentEp?.id) { mutableStateOf(ExportQualityPreset.CINEMA_1080P) }
+    var selectedReframeMode by remember(currentEp?.id) { mutableStateOf(ReframeMode.CENTER_CROP) }
     var watermarkText by remember(currentEp?.id) { mutableStateOf("") }
     var reuseCachedIfUnchanged by remember(currentEp?.id) { mutableStateOf(true) }
     var showImportSrtPanel by remember(currentEp?.id) { mutableStateOf(false) }
     var importSrtDraft by remember(currentEp?.id) { mutableStateOf("") }
     var showCustomCoverPanel by remember(projectTitle) { mutableStateOf(false) }
+    var showBatchArchiveDialog by remember(projectTitle) { mutableStateOf(false) }
     var customCoverTitle by remember(projectTitle) { mutableStateOf(projectTitle) }
     var customCoverSubtitle by remember(projectTitle, episodes.size) { mutableStateOf("共 ${episodes.size} 章完整合集") }
     var customCoverBadge by remember(projectTitle) { mutableStateOf("影视级合集") }
@@ -1318,6 +1448,30 @@ private fun AssembleAndPublishTab(
     var bgmVolume by remember(currentEp?.id) { mutableFloatStateOf(0.30f) }
     var selectedTimelineShotId by remember(currentEp?.id) { mutableStateOf(shots.firstOrNull()?.id) }
     var previewPositionMs by remember(currentEp?.id) { mutableLongStateOf(0L) }
+    var inlineSeekRequest by remember(currentEp?.id) { mutableStateOf<Pair<Long, Long>?>(null) }
+    var inlineSeekToken by remember(currentEp?.id) { mutableLongStateOf(0L) }
+    var showFinishingControls by remember(currentEp?.id) { mutableStateOf(false) }
+    var subtitleBurnInConfig by remember(currentEp?.id) { mutableStateOf(SubtitleBurnInConfig()) }
+    var selectedTransitionPreset by remember(currentEp?.id) { mutableStateOf(TransitionDurationPreset.STANDARD) }
+    var episodeDefaultTransition by remember(currentEp?.id) { mutableStateOf("cut") }
+    var watermarkCorner by remember(currentEp?.id) { mutableStateOf(WatermarkCorner.BOTTOM_RIGHT) }
+    var selectedCoverAspect by remember(currentEp?.id, projectAspectRatio) {
+        mutableStateOf(CoverAspectPreset.fromRatio(projectAspectRatio))
+    }
+    LaunchedEffect(
+        subtitleBurnInConfig,
+        selectedTransitionPreset,
+        watermarkText,
+        watermarkCorner,
+        selectedCoverAspect
+    ) {
+        onFinishingConfigChanged?.invoke(
+            subtitleBurnInConfig.normalized(),
+            selectedTransitionPreset,
+            WatermarkConfig(text = watermarkText.trim(), corner = watermarkCorner),
+            selectedCoverAspect
+        )
+    }
     LaunchedEffect(shots) {
         if (selectedTimelineShotId == null || shots.none { it.id == selectedTimelineShotId }) {
             selectedTimelineShotId = shots.firstOrNull()?.id
@@ -1463,7 +1617,15 @@ private fun AssembleAndPublishTab(
                         "第${currentEp.episodeNumber}集 ${currentEp.title}"
                     },
                     currentShotId = resolvedCurrentShotId,
-                    onAddQuickReviewNote = onAddQuickReviewNote
+                    onAddQuickReviewNote = onAddQuickReviewNote,
+                    seekRequest = inlineSeekRequest,
+                    onPositionChanged = { posMs ->
+                        previewPositionMs = posMs
+                        selectedTimelineShotId = resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
+                    },
+                    onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
+                    reviewNotes = reviewNotes,
+                    onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame
                 )
             }
             item(key = "long_film_and_cache_actions") {
@@ -1618,7 +1780,10 @@ private fun AssembleAndPublishTab(
                         hasBgm = selectedBgmFile != null,
                         onSelectShot = { shotId ->
                             selectedTimelineShotId = shotId
-                            previewPositionMs = resolveShotStartPositionMs(shots, shotId)
+                            val startMs = resolveShotStartPositionMs(shots, shotId)
+                            previewPositionMs = startMs
+                            inlineSeekToken += 1L
+                            inlineSeekRequest = startMs to inlineSeekToken
                         },
                         onUpdateTrimAndOffset = { shotId, trimStartMs, trimEndMs, audioOffsetMs ->
                             onUpdateShotTimeline(shotId, trimStartMs, trimEndMs, audioOffsetMs)
@@ -1626,7 +1791,16 @@ private fun AssembleAndPublishTab(
                         onMoveShot = { fromIndex, toIndex ->
                             onReorderShots(currentEp.id, fromIndex, toIndex)
                         },
-                        lockedShotIds = lockedShotIds
+                        lockedShotIds = lockedShotIds,
+                        currentPositionMs = previewPositionMs,
+                        onSeekToMs = { posMs ->
+                            previewPositionMs = posMs
+                            selectedTimelineShotId = resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
+                            inlineSeekToken += 1L
+                            inlineSeekRequest = posMs to inlineSeekToken
+                        },
+                        bgmFile = selectedBgmFile,
+                        bgmVolume = bgmVolume
                     )
                 }
             }
@@ -1689,6 +1863,214 @@ private fun AssembleAndPublishTab(
                         colors = studioFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showFinishingControls = !showFinishingControls },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "精修交付参数（字幕微调 · 转场 · 水印角位 · 封面比例）",
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "字号 ${String.format(Locale.US, "%.2fx", subtitleBurnInConfig.fontScale)} · ${selectedTransitionPreset.label} · 水印${watermarkCorner.label} · 封面 ${selectedCoverAspect.ratio}",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (showFinishingControls) "收起" else "展开",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (showFinishingControls) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "字幕烧录微调",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "字号 0.85x" to 0.85f,
+                                        "字号 1.0x" to 1.0f,
+                                        "字号 1.15x" to 1.15f,
+                                        "字号 1.30x" to 1.30f
+                                    ).forEach { (label, scale) ->
+                                        ChipButton(
+                                            label = label,
+                                            selected = abs(subtitleBurnInConfig.fontScale - scale) < 0.02f
+                                        ) {
+                                            subtitleBurnInConfig = subtitleBurnInConfig.copy(fontScale = scale).normalized()
+                                        }
+                                    }
+                                    listOf(
+                                        "细描边 0.7x" to 0.7f,
+                                        "标准描边 1.0x" to 1.0f,
+                                        "粗描边 1.4x" to 1.4f
+                                    ).forEach { (label, stroke) ->
+                                        ChipButton(
+                                            label = label,
+                                            selected = abs(subtitleBurnInConfig.strokeWidthScale - stroke) < 0.05f
+                                        ) {
+                                            subtitleBurnInConfig = subtitleBurnInConfig.copy(strokeWidthScale = stroke).normalized()
+                                        }
+                                    }
+                                    listOf(
+                                        "位置偏上" to -0.10f,
+                                        "位置默认" to 0f,
+                                        "位置偏下" to 0.10f
+                                    ).forEach { (label, offset) ->
+                                        ChipButton(
+                                            label = label,
+                                            selected = abs(subtitleBurnInConfig.verticalOffsetNdc - offset) < 0.02f
+                                        ) {
+                                            subtitleBurnInConfig = subtitleBurnInConfig.copy(verticalOffsetNdc = offset).normalized()
+                                        }
+                                    }
+                                    ChipButton(
+                                        label = if (subtitleBurnInConfig.respectVerticalSafeArea) "竖屏安全区：开" else "竖屏安全区：关",
+                                        selected = subtitleBurnInConfig.respectVerticalSafeArea
+                                    ) {
+                                        subtitleBurnInConfig = subtitleBurnInConfig.copy(
+                                            respectVerticalSafeArea = !subtitleBurnInConfig.respectVerticalSafeArea
+                                        )
+                                    }
+                                    ChipButton(
+                                        label = if (subtitleBurnInConfig.showSpeakerBadge) "角色名角标：开" else "角色名角标：关",
+                                        selected = subtitleBurnInConfig.showSpeakerBadge
+                                    ) {
+                                        subtitleBurnInConfig = subtitleBurnInConfig.copy(
+                                            showSpeakerBadge = !subtitleBurnInConfig.showSpeakerBadge
+                                        )
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "转场时长预设与全集默认转场",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TransitionDurationPreset.entries.forEach { preset ->
+                                        ChipButton(
+                                            label = preset.label,
+                                            selected = selectedTransitionPreset == preset
+                                        ) {
+                                            selectedTransitionPreset = preset
+                                            onStatusMessage("转场节奏预设已切换：${preset.label}")
+                                        }
+                                    }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "硬切" to "cut",
+                                        "闪白" to "flash_white",
+                                        "黑场淡入" to "fade_black",
+                                        "左推" to "slide_left",
+                                        "擦除" to "wipe_left"
+                                    ).forEach { (label, transId) ->
+                                        ChipButton(
+                                            label = "默认：$label",
+                                            selected = episodeDefaultTransition == transId
+                                        ) {
+                                            episodeDefaultTransition = transId
+                                            if (onUpdateEpisodeDefaultTransition != null) {
+                                                onUpdateEpisodeDefaultTransition(currentEp.id, transId)
+                                            } else {
+                                                onStatusMessage("本集默认转场已设为：$label")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "水印角位",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    WatermarkCorner.entries.forEach { corner ->
+                                        ChipButton(
+                                            label = corner.label,
+                                            selected = watermarkCorner == corner
+                                        ) {
+                                            watermarkCorner = corner
+                                            onStatusMessage("水印角位已切换：${corner.label}")
+                                        }
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "封面海报画幅",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CoverAspectPreset.entries.forEach { preset ->
+                                        ChipButton(
+                                            label = preset.ratio,
+                                            selected = selectedCoverAspect == preset
+                                        ) {
+                                            selectedCoverAspect = preset
+                                            onStatusMessage("封面海报画幅已选：${preset.ratio}（${preset.width}x${preset.height}）")
+                                        }
+                                    }
+                                    ChipButton(
+                                        label = if (isGeneratingCover) "生成海报中..." else "生成 ${selectedCoverAspect.ratio} 封面",
+                                        selected = true,
+                                        enabled = !isGeneratingCover
+                                    ) {
+                                        if (onGenerateCoverPosterWithAspect != null) {
+                                            onGenerateCoverPosterWithAspect(currentEp.id, selectedCoverAspect)
+                                        } else {
+                                            onGenerateCoverPoster(currentEp.id)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2382,6 +2764,218 @@ private fun AssembleAndPublishTab(
                 }
             }
 
+            item(key = "wave8_advanced_export_and_queue_${currentEp.id}") {
+                val oppositeAspect = remember(projectAspectRatio) {
+                    resolveOppositeReframeAspect(projectAspectRatio)
+                }
+                val isPortraitTargetRecommended = oppositeAspect == VideoAspectRatio.PORTRAIT_9_16.ratio
+                val isExportBusy = isMerging || isMergingLongFilm
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "高级导出与后台成片",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "当前画幅 $projectAspectRatio → 推荐 $oppositeAspect",
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    // 16:9 <-> 9:16 智能重构图导出
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "16:9 ↔ 9:16 智能重构图导出（免重绘跨画幅适配，自动虚化填充或居中裁剪）",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                ReframeMode.CENTER_CROP to "居中裁剪",
+                                ReframeMode.BLUR_PILLARBOX to "模糊背景",
+                                ReframeMode.OFFSET_CROP to "偏移裁剪"
+                            ).forEach { (mode, label) ->
+                                ChipButton(
+                                    label = label,
+                                    selected = selectedReframeMode == mode,
+                                    enabled = !isExportBusy
+                                ) {
+                                    selectedReframeMode = mode
+                                }
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ChipButton(
+                                label = if (isPortraitTargetRecommended) {
+                                    "推荐：转 9:16 竖屏成片"
+                                } else {
+                                    "导出 9:16 竖屏成片"
+                                },
+                                selected = isPortraitTargetRecommended,
+                                enabled = !isExportBusy
+                            ) {
+                                onStatusMessage("正在启动 9:16 竖屏智能重构图导出...")
+                                if (onReframeEpisodeVideoWithMode != null) {
+                                    onReframeEpisodeVideoWithMode(VideoAspectRatio.PORTRAIT_9_16.ratio, selectedReframeMode)
+                                } else {
+                                    onReframeEpisodeVideo(VideoAspectRatio.PORTRAIT_9_16.ratio)
+                                }
+                            }
+                            ChipButton(
+                                label = if (!isPortraitTargetRecommended) {
+                                    "推荐：转 16:9 横屏成片"
+                                } else {
+                                    "导出 16:9 横屏成片"
+                                },
+                                selected = !isPortraitTargetRecommended,
+                                enabled = !isExportBusy
+                            ) {
+                                onStatusMessage("正在启动 16:9 横屏智能重构图导出...")
+                                if (onReframeEpisodeVideoWithMode != null) {
+                                    onReframeEpisodeVideoWithMode(VideoAspectRatio.LANDSCAPE_16_9.ratio, selectedReframeMode)
+                                } else {
+                                    onReframeEpisodeVideo(VideoAspectRatio.LANDSCAPE_16_9.ratio)
+                                }
+                            }
+                        }
+                    }
+
+                    // FCPXML + 素材自包含 ZIP 包
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "剪映 / 达芬奇 / FCPX 一键导入包（FCPXML + 相对路径 media/ 素材自包含 ZIP）",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ChipButton(
+                                label = "导出 FCPXML + 素材自包含 ZIP",
+                                selected = false,
+                                enabled = shots.isNotEmpty() && !isExportBusy
+                            ) {
+                                onStatusMessage("正在打包 FCPXML + 素材自包含 ZIP...")
+                                onExportFcpXmlPackageZip()
+                            }
+                        }
+                    }
+
+                    // 后台队列与多集批量成片归档
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "WorkManager 后台渲染队列（切后台或锁屏不中断）与多集批量归档",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ChipButton(
+                                label = "后台单集成片入队",
+                                selected = false,
+                                enabled = shots.isNotEmpty()
+                            ) {
+                                onStatusMessage("已提交当前集至后台 WorkManager 成片队列")
+                                onEnqueueBackgroundAssemble()
+                            }
+                            ChipButton(
+                                label = "后台长片合集入队",
+                                selected = false,
+                                enabled = episodes.isNotEmpty()
+                            ) {
+                                onStatusMessage("已提交长片合集至后台 WorkManager 合并队列")
+                                onEnqueueBackgroundMergeLongFilm()
+                            }
+                            ChipButton(
+                                label = "多集批量成片与归档导出 (${episodes.size}集)",
+                                selected = showBatchArchiveDialog,
+                                enabled = episodes.isNotEmpty() && !isExportBusy
+                            ) {
+                                showBatchArchiveDialog = true
+                            }
+                        }
+                    }
+
+                    val recentWave8File = lastWave8ExportFile?.takeIf { it.exists() && it.isFile }
+                    if (recentWave8File != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "最近导出交付：${lastWave8ExportLabel.ifBlank { "Wave-8 导出文件" }} · ${recentWave8File.name}",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ChipButton(
+                                    label = "系统分享",
+                                    selected = true
+                                ) {
+                                    ExportDeliveryHelper.shareFile(
+                                        context = context,
+                                        file = recentWave8File,
+                                        chooserTitle = "分享 ${recentWave8File.name}"
+                                    ).onFailure { err ->
+                                        onStatusMessage("系统分享失败：${err.message ?: "未知错误"}")
+                                    }
+                                }
+                                ChipButton(
+                                    label = "保存到下载",
+                                    selected = false
+                                ) {
+                                    scope.launch {
+                                        val savedResult = withContext(Dispatchers.IO) {
+                                            ExportDeliveryHelper.saveFileToPublicDownloads(context, recentWave8File)
+                                        }
+                                        savedResult.fold(
+                                            onSuccess = { onStatusMessage("已保存到系统下载目录：${recentWave8File.name}") },
+                                            onFailure = { err -> onStatusMessage("保存到下载失败：${err.message ?: "未知错误"}") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "wave3_pro_export_${currentEp.id}") {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -2426,6 +3020,330 @@ private fun AssembleAndPublishTab(
             }
         }
     }
+
+    if (showBatchArchiveDialog) {
+        val sortedEpisodes = remember(episodes) {
+            episodes.sortedBy { it.episodeNumber }
+        }
+        val availableEpisodeIds = remember(sortedEpisodes) {
+            sortedEpisodes.map { it.id }
+        }
+        var selectedBatchIdSet by remember(availableEpisodeIds) {
+            mutableStateOf(availableEpisodeIds.toSet())
+        }
+        val orderedSelectedIds = sortedEpisodes
+            .map { it.id }
+            .filter { it in selectedBatchIdSet }
+        val validation = remember(orderedSelectedIds, availableEpisodeIds) {
+            validateBatchEpisodeSelection(
+                selectedEpisodeIds = orderedSelectedIds,
+                availableEpisodeIds = availableEpisodeIds
+            )
+        }
+        val archivePreviewName = remember(projectTitle, validation.validEpisodeIds.size) {
+            buildBatchArchiveFileName(
+                projectTitle = projectTitle,
+                episodeCount = validation.validEpisodeIds.size
+            )
+        }
+        val exportedIdSet = remember(sortedEpisodes) {
+            sortedEpisodes.filter { it.exportedVideoPath.isNotBlank() }.map { it.id }.toSet()
+        }
+
+        AlertDialog(
+            onDismissRequest = { showBatchArchiveDialog = false },
+            containerColor = HuangguoColors.SurfaceDark,
+            title = {
+                Text(
+                    text = "多集批量成片与归档导出",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "勾选需要批量成片并打包归档的剧集，完成后将导出归档 ZIP：",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "归档文件名预览：$archivePreviewName",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ChipButton(
+                            label = "全选 (${sortedEpisodes.size})",
+                            selected = sortedEpisodes.isNotEmpty() && selectedBatchIdSet.size == sortedEpisodes.size
+                        ) {
+                            selectedBatchIdSet = availableEpisodeIds.toSet()
+                        }
+                        if (exportedIdSet.isNotEmpty()) {
+                            ChipButton(
+                                label = "仅选已成片 (${exportedIdSet.size})",
+                                selected = selectedBatchIdSet == exportedIdSet
+                            ) {
+                                selectedBatchIdSet = exportedIdSet
+                            }
+                        }
+                        ChipButton(
+                            label = "清空",
+                            selected = selectedBatchIdSet.isEmpty()
+                        ) {
+                            selectedBatchIdSet = emptySet()
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        sortedEpisodes.forEach { ep ->
+                            val isChecked = ep.id in selectedBatchIdSet
+                            val isExported = ep.exportedVideoPath.isNotBlank()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isChecked) HuangguoColors.SurfaceElevated else HuangguoColors.InsetSurface
+                                    )
+                                    .clickable {
+                                        selectedBatchIdSet = if (isChecked) {
+                                            selectedBatchIdSet - ep.id
+                                        } else {
+                                            selectedBatchIdSet + ep.id
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        selectedBatchIdSet = if (checked) {
+                                            selectedBatchIdSet + ep.id
+                                        } else {
+                                            selectedBatchIdSet - ep.id
+                                        }
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = HuangguoColors.MangoGold,
+                                        uncheckedColor = HuangguoColors.TextMuted,
+                                        checkmarkColor = Color.Black
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "第${ep.episodeNumber}集 · ${ep.title.ifBlank { "未命名剧集" }}",
+                                        color = HuangguoColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isExported) "已成片（可直接归档或重渲）" else "待成片（将自动合成后归档）",
+                                        color = if (isExported) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val errorMsg = validation.errorMessage
+                    if (errorMsg != null) {
+                        Text(
+                            text = errorMsg,
+                            color = HuangguoColors.WarningInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text(
+                            text = "已选 ${validation.validEpisodeIds.size} 集，确认后开始批量成片与归档导出",
+                            color = HuangguoColors.EmeraldDone,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = validation.isValid,
+                    onClick = {
+                        val ids = validation.validEpisodeIds
+                        showBatchArchiveDialog = false
+                        onStatusMessage("已启动 ${ids.size} 集批量成片与归档导出...")
+                        onBatchAssembleAndArchiveEpisodes(ids)
+                    }
+                ) {
+                    Text(
+                        text = "开始批量导出 (${validation.validEpisodeIds.size})",
+                        color = if (validation.isValid) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchArchiveDialog = false }) {
+                    Text("取消", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+internal const val MAX_BATCH_ARCHIVE_EPISODES: Int = 50
+
+internal data class BatchEpisodeSelectionValidation(
+    val isValid: Boolean,
+    val validEpisodeIds: List<String>,
+    val missingEpisodeIds: List<String> = emptyList(),
+    val errorMessage: String? = null
+)
+
+/**
+ * 解析智能重构图的目标画幅：
+ * - 竖屏画幅（如 "9:16"、"3:4"、"PORTRAIT_9_16"）返回 "16:9"；
+ * - 横屏或默认画幅（如 "16:9"、"21:9"、"LANDSCAPE_16_9"、空白）返回 "9:16"。
+ */
+internal fun resolveOppositeReframeAspect(currentAspect: String?): String {
+    val normalized = currentAspect
+        ?.trim()
+        ?.replace(" ", "")
+        .orEmpty()
+        .lowercase(Locale.US)
+    if (normalized.isEmpty()) return VideoAspectRatio.PORTRAIT_9_16.ratio
+    if (normalized == "9:16" ||
+        normalized.contains("9:16") ||
+        normalized.contains("9x16") ||
+        normalized.contains("portrait") ||
+        normalized.contains("vertical") ||
+        normalized.contains("竖")
+    ) {
+        return VideoAspectRatio.LANDSCAPE_16_9.ratio
+    }
+    if (normalized == "16:9" ||
+        normalized.contains("16:9") ||
+        normalized.contains("21:9") ||
+        normalized.contains("landscape") ||
+        normalized.contains("horizontal") ||
+        normalized.contains("横")
+    ) {
+        return VideoAspectRatio.PORTRAIT_9_16.ratio
+    }
+    val ratioParts = normalized.split(":")
+    if (ratioParts.size == 2) {
+        val w = ratioParts[0].toDoubleOrNull()
+        val h = ratioParts[1].toDoubleOrNull()
+        if (w != null && h != null && w > 0.0 && h > 0.0) {
+            return if (h > w) {
+                VideoAspectRatio.LANDSCAPE_16_9.ratio
+            } else {
+                VideoAspectRatio.PORTRAIT_9_16.ratio
+            }
+        }
+    }
+    return VideoAspectRatio.PORTRAIT_9_16.ratio
+}
+
+/**
+ * 构建多集批量成片与归档导出的安全 ZIP 文件名（UTC 时间戳，过滤路径非法字符）。
+ */
+internal fun buildBatchArchiveFileName(
+    projectTitle: String?,
+    episodeCount: Int,
+    timestampMillis: Long = System.currentTimeMillis()
+): String {
+    val safeCount = episodeCount.coerceAtLeast(0)
+    val sanitizedTitle = projectTitle
+        ?.trim()
+        ?.replace(Regex("""[\\/:*?"<>|\r\n\t\s]+"""), "_")
+        ?.replace(Regex("""\.{2,}"""), "_")
+        ?.replace(Regex("""_+"""), "_")
+        ?.trim('_', '.')
+        ?.take(40)
+        ?.trim('_', '.')
+        .orEmpty()
+        .ifBlank { "huangguo_drama" }
+    val safeTimestamp = timestampMillis.coerceAtLeast(0L)
+    val formatter = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    val formattedTime = formatter.format(Date(safeTimestamp))
+    return "${sanitizedTitle}_batch_${safeCount}ep_${formattedTime}.zip"
+}
+
+/**
+ * 校验多集批量成片与归档导出的剧集勾选结果（去重、保序、过滤失效 ID、限制单批上限）。
+ */
+internal fun validateBatchEpisodeSelection(
+    selectedEpisodeIds: List<String>,
+    availableEpisodeIds: List<String>,
+    maxBatchSize: Int = MAX_BATCH_ARCHIVE_EPISODES
+): BatchEpisodeSelectionValidation {
+    val availableSet = availableEpisodeIds
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    if (availableSet.isEmpty()) {
+        return BatchEpisodeSelectionValidation(
+            isValid = false,
+            validEpisodeIds = emptyList(),
+            missingEpisodeIds = selectedEpisodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            errorMessage = "当前项目暂无可批量导出的剧集"
+        )
+    }
+    val cleanedSelected = selectedEpisodeIds
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    if (cleanedSelected.isEmpty()) {
+        return BatchEpisodeSelectionValidation(
+            isValid = false,
+            validEpisodeIds = emptyList(),
+            missingEpisodeIds = emptyList(),
+            errorMessage = "请至少选择 1 集进行批量成片与归档"
+        )
+    }
+    val validIds = cleanedSelected.filter { it in availableSet }
+    val missingIds = cleanedSelected.filter { it !in availableSet }
+    if (validIds.isEmpty()) {
+        return BatchEpisodeSelectionValidation(
+            isValid = false,
+            validEpisodeIds = emptyList(),
+            missingEpisodeIds = missingIds,
+            errorMessage = "所选剧集均不存在或已失效，请重新勾选"
+        )
+    }
+    if (maxBatchSize > 0 && validIds.size > maxBatchSize) {
+        return BatchEpisodeSelectionValidation(
+            isValid = false,
+            validEpisodeIds = validIds,
+            missingEpisodeIds = missingIds,
+            errorMessage = "单次批量归档最多支持 $maxBatchSize 集（当前已选 ${validIds.size} 集）"
+        )
+    }
+    return BatchEpisodeSelectionValidation(
+        isValid = true,
+        validEpisodeIds = validIds,
+        missingEpisodeIds = missingIds,
+        errorMessage = null
+    )
 }
 
 private fun BgmMoodPreset.uiLabel(): String = when (this) {
@@ -2474,15 +3392,8 @@ private fun formatQaFileSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-private fun resolveShotEffectiveDurationMs(shot: StoryboardShot): Long {
-    val rawDurationMs = shot.durationSeconds.coerceAtLeast(1) * 1000L
-    val trimmed = when {
-        shot.trimEndMs > shot.trimStartMs -> shot.trimEndMs - shot.trimStartMs
-        shot.trimStartMs in 1L until rawDurationMs -> rawDurationMs - shot.trimStartMs
-        else -> rawDurationMs
-    }
-    return trimmed.coerceAtLeast(500L)
-}
+private fun resolveShotEffectiveDurationMs(shot: StoryboardShot): Long =
+    effectiveShotDurationMs(shot)
 
 private fun resolveShotStartPositionMs(shots: List<StoryboardShot>, targetShotId: String): Long {
     var cumulativeMs = 0L

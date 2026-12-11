@@ -19,7 +19,7 @@ import java.util.UUID
  */
 @Serializable
 data class ProjectModelRoutingConfig(
-    val projectId: String,
+    val projectId: String = "",
     val videoProviderId: String = "",
     val videoModelName: String = "",
     val videoResolution: String = "",

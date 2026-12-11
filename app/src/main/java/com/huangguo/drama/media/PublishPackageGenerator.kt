@@ -137,7 +137,8 @@ data class PublishPackageRequest(
     val subtitleFiles: List<File> = emptyList(),
     val platform: PublishPlatformPreset,
     val includeAiDisclosure: Boolean = true,
-    val customTags: List<String> = emptyList()
+    val customTags: List<String> = emptyList(),
+    val coverFilesByAspect: Map<String, File> = emptyMap()
 )
 
 /**
@@ -336,7 +337,13 @@ object PublishPackageGenerator {
             })
             put("assets", buildJsonObject {
                 val videoName = request.videoFile?.takeIf { it.isFile }?.name
-                val coverName = request.coverFile?.takeIf { it.isFile }?.name
+                val (preferredCover, _) = resolvePreferredCoverFile(
+                    platform = request.platform,
+                    fallbackCoverFile = request.coverFile,
+                    coverFilesByAspect = request.coverFilesByAspect,
+                    projectAspectRatio = request.project.aspectRatio
+                )
+                val coverName = preferredCover?.takeIf { it.isFile }?.name
                 if (videoName != null) put("video", videoName) else put("video", "")
                 if (coverName != null) put("cover", coverName) else put("cover", "")
                 put("subtitles", buildJsonArray {
@@ -360,7 +367,8 @@ object PublishPackageGenerator {
     fun generatePublishPackage(
         request: PublishPackageRequest,
         outputRootDir: File,
-        createZip: Boolean = true
+        createZip: Boolean = true,
+        coverFilesByAspect: Map<String, File> = emptyMap()
     ): PublishPackageResult {
         require(!outputRootDir.exists() || outputRootDir.isDirectory) {
             "Output root path must be a directory: ${outputRootDir.path}"
@@ -392,15 +400,34 @@ object PublishPackageGenerator {
             copiedAssets++
         }
 
-        val coverFile = request.coverFile
-        if (coverFile != null && coverFile.exists() && coverFile.isFile) {
+        val mergedCoversByAspect = if (coverFilesByAspect.isEmpty()) {
+            request.coverFilesByAspect
+        } else {
+            request.coverFilesByAspect + coverFilesByAspect
+        }
+        val effectiveRequest = if (mergedCoversByAspect === request.coverFilesByAspect) {
+            request
+        } else {
+            request.copy(coverFilesByAspect = mergedCoversByAspect)
+        }
+        val (selectedCoverFile, isNativeAspectCover) = resolvePreferredCoverFile(
+            platform = effectiveRequest.platform,
+            fallbackCoverFile = effectiveRequest.coverFile,
+            coverFilesByAspect = effectiveRequest.coverFilesByAspect,
+            projectAspectRatio = effectiveRequest.project.aspectRatio
+        )
+        if (selectedCoverFile != null && selectedCoverFile.exists() && selectedCoverFile.isFile) {
             val coverDir = File(packageDir, "cover")
-            val targetCover = uniqueTargetFile(coverDir, coverFile.name)
-            adaptCoverImageAtomically(
-                source = coverFile,
-                target = targetCover,
-                coverAspectRatioSpec = request.platform.coverAspectRatio
-            )
+            val targetCover = uniqueTargetFile(coverDir, selectedCoverFile.name)
+            if (isNativeAspectCover) {
+                copyFileAtomically(selectedCoverFile, targetCover)
+            } else {
+                adaptCoverImageAtomically(
+                    source = selectedCoverFile,
+                    target = targetCover,
+                    coverAspectRatioSpec = effectiveRequest.platform.coverAspectRatio
+                )
+            }
             copiedAssets++
         }
 
@@ -413,7 +440,7 @@ object PublishPackageGenerator {
         }
 
         val metadataJsonFile = File(packageDir, METADATA_FILE_NAME)
-        writeTextAtomically(buildMetadataJson(request), metadataJsonFile)
+        writeTextAtomically(buildMetadataJson(effectiveRequest), metadataJsonFile)
 
         val publishCopyFile = File(packageDir, PUBLISH_COPY_FILE_NAME)
         writeTextAtomically(buildPublishCopy(request), publishCopyFile)
@@ -675,6 +702,64 @@ object PublishPackageGenerator {
             if (!succeeded && tmpFile.exists()) {
                 runCatching { tmpFile.delete() }
             }
+        }
+    }
+
+    internal fun resolvePreferredCoverFile(
+        platform: PublishPlatformPreset,
+        fallbackCoverFile: File?,
+        coverFilesByAspect: Map<String, File>,
+        projectAspectRatio: String = ""
+    ): Pair<File?, Boolean> {
+        if (coverFilesByAspect.isNotEmpty()) {
+            val normalizedMap = LinkedHashMap<String, File>(coverFilesByAspect.size)
+            for ((rawKey, file) in coverFilesByAspect) {
+                if (file.exists() && file.isFile && file.length() > 0L) {
+                    val key = normalizeAspectKey(rawKey)
+                    if (key.isNotEmpty()) {
+                        normalizedMap[key] = file
+                    }
+                }
+            }
+            if (normalizedMap.isNotEmpty()) {
+                val candidateKeys = buildList {
+                    ASPECT_RATIO_REGEX.findAll(platform.coverAspectRatio).forEach { match ->
+                        add("${match.groupValues[1]}:${match.groupValues[2]}")
+                    }
+                    ASPECT_RATIO_REGEX.findAll(platform.aspectRatio).forEach { match ->
+                        val ratio = "${match.groupValues[1]}:${match.groupValues[2]}"
+                        if (ratio !in this) add(ratio)
+                    }
+                    if (platform == PublishPlatformPreset.UNIVERSAL_ARCHIVE && projectAspectRatio.isNotBlank()) {
+                        val normalizedProj = normalizeAspectKey(projectAspectRatio)
+                        if (normalizedProj.isNotEmpty() && normalizedProj !in this) {
+                            add(normalizedProj)
+                        }
+                    }
+                }
+                for (key in candidateKeys) {
+                    val matched = normalizedMap[key]
+                    if (matched != null) {
+                        return matched to true
+                    }
+                }
+                if (platform == PublishPlatformPreset.UNIVERSAL_ARCHIVE &&
+                    (fallbackCoverFile == null || !fallbackCoverFile.exists() || !fallbackCoverFile.isFile)
+                ) {
+                    return normalizedMap.values.first() to true
+                }
+            }
+        }
+        val validFallback = fallbackCoverFile?.takeIf { it.exists() && it.isFile }
+        return validFallback to false
+    }
+
+    private fun normalizeAspectKey(raw: String): String {
+        val match = ASPECT_RATIO_REGEX.find(raw)
+        return if (match != null) {
+            "${match.groupValues[1]}:${match.groupValues[2]}"
+        } else {
+            raw.trim().lowercase(Locale.US)
         }
     }
 

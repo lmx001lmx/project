@@ -76,3 +76,15 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 -keep class com.huangguo.drama.work.** { *; }
+
+# =========================================================
+# DramaRepository Reflective / Internal Members (Wave-7/8 Extensions)
+# =========================================================
+-keepclassmembers class com.huangguo.drama.data.DramaRepository {
+    android.content.Context appContext;
+    com.huangguo.drama.media.EpisodeMediaComposer mediaComposer;
+    java.io.File exportsDir;
+    java.io.File audioDir;
+    java.io.File shotsDir;
+    java.io.File sidecarRootDir;
+}

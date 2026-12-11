@@ -24,8 +24,31 @@ data class AssStyleConfig(
     val fontName: String = "Noto Sans CJK SC",
     val fontSize: Int = 52,
     val bilingualFontSize: Int = 36,
-    val colorByCharacter: Boolean = true
-)
+    val colorByCharacter: Boolean = true,
+    val outlineWidth: Float = 2.0f,
+    val marginVOffsetRatio: Float = 0f
+) {
+    companion object {
+        fun fromBurnInConfig(
+            base: AssStyleConfig,
+            burnIn: SubtitleBurnInConfig
+        ): AssStyleConfig {
+            val safe = burnIn.normalized()
+            val scaledFontSize = (base.fontSize * safe.fontScale).toInt().coerceAtLeast(16)
+            val scaledBilingualSize = (base.bilingualFontSize * safe.fontScale).toInt().coerceAtLeast(12)
+            val baseOutline = if (base.outlineWidth.isFinite()) base.outlineWidth.coerceIn(0.5f, 8.0f) else 2.0f
+            val scaledOutline = (baseOutline * safe.strokeWidthScale).coerceIn(0.5f, 8.0f)
+            val baseMarginShift = if (base.marginVOffsetRatio.isFinite()) base.marginVOffsetRatio else 0f
+            val shiftedMarginRatio = (baseMarginShift + safe.verticalOffsetNdc * 0.5f).coerceIn(-0.15f, 0.25f)
+            return base.copy(
+                fontSize = scaledFontSize,
+                bilingualFontSize = scaledBilingualSize,
+                outlineWidth = scaledOutline,
+                marginVOffsetRatio = shiftedMarginRatio
+            )
+        }
+    }
+}
 
 /**
  * 影视级 ASS (Advanced SubStation Alpha v4+) 及双语 SRT / WebVTT 字幕导出器。
@@ -102,11 +125,21 @@ object AssSubtitleExporter {
         builder.appendLine()
 
         // [V4+ Styles]
-        val dialogueMarginV = (safeResY * 0.068f).toInt().coerceAtLeast(36)
-        val bilingualMarginV = (safeResY * 0.022f).toInt().coerceAtLeast(14)
-        val narrationMarginV = (safeResY * 0.072f).toInt().coerceAtLeast(40)
+        val safeOutline = if (config.outlineWidth.isFinite()) config.outlineWidth.coerceIn(0.5f, 8.0f) else 2.0f
+        val safeMarginOffsetRatio = if (config.marginVOffsetRatio.isFinite()) {
+            config.marginVOffsetRatio.coerceIn(-0.15f, 0.25f)
+        } else {
+            0f
+        }
+        val marginVDelta = (safeResY * safeMarginOffsetRatio).toInt()
+        val dialogueMarginV = ((safeResY * 0.068f).toInt() + marginVDelta).coerceIn(16, (safeResY / 2).coerceAtLeast(36))
+        val bilingualMarginV = ((safeResY * 0.022f).toInt() + marginVDelta).coerceIn(8, (safeResY / 2).coerceAtLeast(14))
+        val narrationMarginV = ((safeResY * 0.072f).toInt() + marginVDelta).coerceIn(16, (safeResY / 2).coerceAtLeast(40))
         val titleMarginV = (safeResY * 0.055f).toInt().coerceAtLeast(32)
         val sideMargin = (safeResX * 0.05f).toInt().coerceAtLeast(32)
+        val dialogueOutlineStr = formatAssFloat(safeOutline)
+        val narrationOutlineStr = formatAssFloat((safeOutline * 0.85f).coerceAtLeast(0.5f))
+        val bilingualOutlineStr = formatAssFloat((safeOutline * 0.70f).coerceAtLeast(0.5f))
 
         builder.appendLine("[V4+ Styles]")
         builder.appendLine(
@@ -117,12 +150,12 @@ object AssSubtitleExporter {
         // Dialogue: 底部居中、白字黑边
         builder.appendLine(
             "Style: Dialogue,$safeFontName,$safeFontSize,&H00FFFFFF,&H000000FF,&H00000000,&H80000000," +
-                "0,0,0,0,100,100,0,0,1,3,1.5,2,$sideMargin,$sideMargin,$dialogueMarginV,1"
+                "0,0,0,0,100,100,0,0,1,$dialogueOutlineStr,1.5,2,$sideMargin,$sideMargin,$dialogueMarginV,1"
         )
         // Narration: 斜体暖黄区分旁白
         builder.appendLine(
             "Style: Narration,$safeFontName,${(safeFontSize * 0.92f).toInt().coerceAtLeast(16)},&H00A8E4FF,&H000000FF,&H00000000,&H80000000," +
-                "0,-1,0,0,100,100,0,0,1,2.5,1.5,2,$sideMargin,$sideMargin,$narrationMarginV,1"
+                "0,-1,0,0,100,100,0,0,1,$narrationOutlineStr,1.5,2,$sideMargin,$sideMargin,$narrationMarginV,1"
         )
         // ChapterTitle: 顶部居中大号粗体章节标题
         builder.appendLine(
@@ -132,7 +165,7 @@ object AssSubtitleExporter {
         // BilingualSub: 双语第二语言小号副字幕（位于主字幕下方）
         builder.appendLine(
             "Style: BilingualSub,$safeFontName,$safeBilingualFontSize,&H00E0E0E0,&H000000FF,&H00000000,&H80000000," +
-                "0,0,0,0,100,100,0,0,1,2,1,2,$sideMargin,$sideMargin,$bilingualMarginV,1"
+                "0,0,0,0,100,100,0,0,1,$bilingualOutlineStr,1,2,$sideMargin,$sideMargin,$bilingualMarginV,1"
         )
         builder.appendLine()
 
@@ -583,6 +616,11 @@ object AssSubtitleExporter {
         text
             .replace("{", "｛")
             .replace("}", "｝")
+
+    private fun formatAssFloat(value: Float): String {
+        val formatted = String.format(Locale.US, "%.2f", value)
+        return formatted.trimEnd('0').trimEnd('.')
+    }
 
     private fun sanitizeAssName(name: String): String =
         name.replace(",", " ").replace("\r", "").replace("\n", "").trim()

@@ -37,20 +37,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.media.ExportDeliveryHelper
 import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Wave-3 工作室可插拔面板统一测试标签，便于 Robolectric Compose UI 测试与主代理集成验收。
@@ -1027,6 +1034,15 @@ fun ProExportAndPublishPanel(
     onExportProjectFcpxml: (() -> Unit)? = null
 ) {
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var deliveryFeedback by remember(status.lastOutputPath) { mutableStateOf<String?>(null) }
+    val existingOutputFile = remember(status.lastOutputPath) {
+        status.lastOutputPath.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.isFile }
+    }
     val actionsEnabled = canExport && !status.isBusy
     val statusBadge = when {
         status.isBusy -> "导出中..."
@@ -1188,6 +1204,64 @@ fun ProExportAndPublishPanel(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (!status.isBusy && existingOutputFile != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                ExportDeliveryHelper.shareFile(
+                                    context = context,
+                                    file = existingOutputFile,
+                                    chooserTitle = "分享 ${existingOutputFile.name}"
+                                ).onFailure { err ->
+                                    deliveryFeedback = "系统分享失败：${err.message ?: "未知错误"}"
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = HuangguoColors.SurfaceCard,
+                                contentColor = HuangguoColors.MangoGold
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(text = "系统分享", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val savedResult = withContext(Dispatchers.IO) {
+                                        ExportDeliveryHelper.saveFileToPublicDownloads(context, existingOutputFile)
+                                    }
+                                    deliveryFeedback = savedResult.fold(
+                                        onSuccess = { "已保存到下载目录：${existingOutputFile.name}" },
+                                        onFailure = { err -> "保存到下载失败：${err.message ?: "未知错误"}" }
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = HuangguoColors.SurfaceCard,
+                                contentColor = HuangguoColors.TextPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(text = "保存到下载", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (!deliveryFeedback.isNullOrBlank()) {
+                        Text(
+                            text = deliveryFeedback.orEmpty(),
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
                 }
             }
         }

@@ -11,10 +11,17 @@ data class NovelFidelityReport(
     val estimatedTotalDurationSec: Int,
     val shotCount: Int,
     val suggestions: List<String>,
-    val summary: String
+    val summary: String,
+    val missingDialogues: List<String> = emptyList(),
+    val missingCharacterIds: List<String> = emptyList()
 )
 
 object NovelFidelityChecker {
+
+    private data class ExtractedQuote(
+        val raw: String,
+        val core: String
+    )
 
     private val QUOTED_DIALOGUE_REGEX = Regex(
         "“([^”\\r\\n]+)”|「([^」\\r\\n]+)」|『([^』\\r\\n]+)』|\"([^\"\\r\\n]+)\""
@@ -41,7 +48,7 @@ object NovelFidelityChecker {
         }.filter { it.isNotEmpty() }
         val storyboardCorpus = shotCoreTexts.joinToString("")
 
-        val dialogueCoveragePercent = computeDialogueCoveragePercent(
+        val (dialogueCoveragePercent, missingDialogues) = evaluateDialogueCoverage(
             extractedQuotes = extractedQuotes,
             shotCoreTexts = shotCoreTexts,
             storyboardCorpus = storyboardCorpus,
@@ -49,7 +56,7 @@ object NovelFidelityChecker {
         )
 
         val boundCharacterIds = shots.flatMap { it.characterIds }.toSet()
-        val missingCharacterNames = projectCharacters
+        val missingCharacters = projectCharacters
             .asSequence()
             .filter { character ->
                 val name = character.name.trim()
@@ -57,9 +64,14 @@ object NovelFidelityChecker {
                     sourceText.contains(name) &&
                     character.id !in boundCharacterIds
             }
+            .distinctBy { it.id }
+            .toList()
+        val missingCharacterNames = missingCharacters
             .map { it.name.trim() }
             .distinct()
-            .toList()
+        val missingCharacterIds = missingCharacters
+            .map { it.id }
+            .distinct()
 
         val suggestions = buildSuggestions(
             sourceText = sourceText,
@@ -83,13 +95,15 @@ object NovelFidelityChecker {
             estimatedTotalDurationSec = estimatedTotalDurationSec,
             shotCount = shotCount,
             suggestions = suggestions,
-            summary = summary
+            summary = summary,
+            missingDialogues = missingDialogues,
+            missingCharacterIds = missingCharacterIds
         )
     }
 
-    private fun extractQuotedDialogues(sourceText: String): List<String> {
+    private fun extractQuotedDialogues(sourceText: String): List<ExtractedQuote> {
         if (sourceText.isBlank()) return emptyList()
-        val quotes = mutableListOf<String>()
+        val quotes = mutableListOf<ExtractedQuote>()
         for (match in QUOTED_DIALOGUE_REGEX.findAll(sourceText)) {
             val rawQuote = (1..4)
                 .asSequence()
@@ -99,25 +113,30 @@ object NovelFidelityChecker {
                 .orEmpty()
             val core = normalizeCoreText(rawQuote)
             if (core.length >= 2) {
-                quotes.add(core)
+                quotes.add(ExtractedQuote(raw = rawQuote, core = core))
             }
         }
         return quotes
     }
 
-    private fun computeDialogueCoveragePercent(
-        extractedQuotes: List<String>,
+    private fun evaluateDialogueCoverage(
+        extractedQuotes: List<ExtractedQuote>,
         shotCoreTexts: List<String>,
         storyboardCorpus: String,
         shotCount: Int
-    ): Int {
+    ): Pair<Int, List<String>> {
         if (extractedQuotes.isEmpty()) {
-            return if (shotCount > 0 && storyboardCorpus.isNotEmpty()) 100 else 0
+            val percent = if (shotCount > 0 && storyboardCorpus.isNotEmpty()) 100 else 0
+            return percent to emptyList()
         }
-        if (storyboardCorpus.isEmpty()) return 0
+        if (storyboardCorpus.isEmpty()) {
+            return 0 to extractedQuotes.map { it.raw }.distinct()
+        }
 
         var totalScore = 0.0
-        for (quoteCore in extractedQuotes) {
+        val missing = mutableListOf<String>()
+        for (quote in extractedQuotes) {
+            val quoteCore = quote.core
             val score = when {
                 storyboardCorpus.contains(quoteCore) -> 1.0
                 else -> {
@@ -133,12 +152,16 @@ object NovelFidelityChecker {
                     if (best >= 0.35) best else 0.0
                 }
             }
+            if (score < 0.35) {
+                missing.add(quote.raw)
+            }
             totalScore += score
         }
 
-        return ((totalScore / extractedQuotes.size.toDouble()) * 100.0)
+        val percent = ((totalScore / extractedQuotes.size.toDouble()) * 100.0)
             .roundToInt()
             .coerceIn(0, 100)
+        return percent to missing.distinct()
     }
 
     private fun buildSuggestions(

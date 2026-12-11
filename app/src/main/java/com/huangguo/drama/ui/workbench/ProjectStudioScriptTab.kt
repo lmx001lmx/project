@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,7 +110,12 @@ internal fun ProjectStudioScriptTabHost(
     session: ProjectStudioSessionState,
     selectedEpisodeId: String,
     selectEpisode: (String) -> Unit,
-    onSelectTab: (Int) -> Unit
+    onSelectTab: (Int) -> Unit,
+    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onAutoBindMissingCharacters: (() -> Unit)? = null,
+    onRepairMissingDialogues: (() -> Unit)? = null,
+    onImportStoryboardMarkdown: ((String) -> Unit)? = null,
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
 ) {
     ScriptAndAiSplitTab(
         project = project,
@@ -621,7 +627,18 @@ internal fun ProjectStudioScriptTabHost(
         onJumpToStoryboard = { epId ->
             selectEpisode(epId)
             onSelectTab(2)
-        }
+        },
+        onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt?.let { enqueuer ->
+            { episodeIds, targetShots ->
+                enqueuer(episodeIds, targetShots)
+                val scopeLabel = if (episodeIds.isEmpty()) "未拆章节" else "所选 ${episodeIds.size} 章"
+                session.statusBanner = "已将${scopeLabel}加入后台拆解队列（每章目标 ${targetShots} 镜），切后台/锁屏也能继续拆解！"
+            }
+        },
+        onAutoBindMissingCharacters = onAutoBindMissingCharacters,
+        onRepairMissingDialogues = onRepairMissingDialogues,
+        onImportStoryboardMarkdown = onImportStoryboardMarkdown,
+        onMoveEpisode = onMoveEpisode
     )
 
 }
@@ -679,7 +696,12 @@ private fun ScriptAndAiSplitTab(
     isExportingStyleTemplate: Boolean = false,
     onApplyStyleTemplate: (templateId: String, templateName: String) -> Unit = { _, _ -> },
     onExportCurrentTemplate: ((templateName: String) -> Unit)? = null,
-    onJumpToStoryboard: (String) -> Unit
+    onJumpToStoryboard: (String) -> Unit,
+    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onAutoBindMissingCharacters: (() -> Unit)? = null,
+    onRepairMissingDialogues: (() -> Unit)? = null,
+    onImportStoryboardMarkdown: ((String) -> Unit)? = null,
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -691,6 +713,8 @@ private fun ScriptAndAiSplitTab(
     var epCount by remember { mutableIntStateOf(2) }
     var shotsPerEp by remember { mutableIntStateOf(4) }
     var isCopyingNovelFile by remember(project.id) { mutableStateOf(false) }
+    var isReadingMarkdownFile by remember(project.id) { mutableStateOf(false) }
+    var showMissingDialoguesPreview by remember(currentEp?.id, fidelityReport) { mutableStateOf(false) }
     var faithfulTargetShots by remember(project.id) { mutableIntStateOf(8) }
     var maxBudgetCny by remember(project.id) { mutableStateOf(0.0) }
     val activeAspectRatio = VideoAspectRatio.fromRatio(project.aspectRatio)
@@ -796,6 +820,33 @@ private fun ScriptAndAiSplitTab(
                     runCatching { tempFile?.delete() }
                 }
                 isCopyingNovelFile = false
+            }
+        }
+    }
+
+    val markdownFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || isReadingMarkdownFile) return@rememberLauncherForActivityResult
+        scope.launch {
+            isReadingMarkdownFile = true
+            try {
+                val markdownText = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                        reader.readText()
+                    }
+                }
+                if (!markdownText.isNullOrBlank()) {
+                    onImportStoryboardMarkdown?.invoke(markdownText)
+                } else {
+                    onStatusMessage("回导失败：所选分镜脚本 (.md) 内容为空或无法读取")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onStatusMessage("读取分镜脚本 (.md) 失败：${e.message ?: "未知错误"}")
+            } finally {
+                isReadingMarkdownFile = false
             }
         }
     }
@@ -1195,6 +1246,24 @@ private fun ScriptAndAiSplitTab(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    if (onEnqueueBackgroundBatchAdapt != null) {
+                        ChipButton(
+                            label = "后台队列批量拆解",
+                            selected = false,
+                            enabled = episodes.isNotEmpty() && !isGenerating && !isImportingNovel && !isImportingNovelFile
+                        ) {
+                            onEnqueueBackgroundBatchAdapt(emptyList(), faithfulTargetShots)
+                        }
+                    }
+                    if (onImportStoryboardMarkdown != null) {
+                        ChipButton(
+                            label = if (isReadingMarkdownFile) "读取脚本中..." else "回导分镜脚本 (.md)",
+                            selected = false,
+                            enabled = !isReadingMarkdownFile
+                        ) {
+                            markdownFileLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*"))
+                        }
+                    }
                     ChipButton(
                         label = "后台多章连制",
                         selected = false,
@@ -1423,6 +1492,85 @@ private fun ScriptAndAiSplitTab(
                                     color = HuangguoColors.TextSecondary,
                                     fontSize = 11.sp
                                 )
+                            }
+                            if (fidelityReport.missingDialogues.isNotEmpty()) {
+                                val missingCount = fidelityReport.missingDialogues.size
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(HuangguoColors.SurfaceCard)
+                                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showMissingDialoguesPreview = !showMissingDialoguesPreview },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "遗漏对白预览（共 $missingCount 条）",
+                                            color = HuangguoColors.WarningInk,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (showMissingDialoguesPreview) "收起 ▲" else "展开 ▼",
+                                            color = HuangguoColors.SkyProcessing,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (showMissingDialoguesPreview) {
+                                        fidelityReport.missingDialogues.take(5).forEachIndexed { idx, line ->
+                                            Text(
+                                                text = "${idx + 1}. $line",
+                                                color = HuangguoColors.TextSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (missingCount > 5) {
+                                            Text(
+                                                text = "… 另有 ${missingCount - 5} 条遗漏对白",
+                                                color = HuangguoColors.TextMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (onAutoBindMissingCharacters != null || onRepairMissingDialogues != null) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (onAutoBindMissingCharacters != null) {
+                                        ChipButton(
+                                            label = "一键补绑角色（免费）",
+                                            selected = fidelityReport.missingCharacterNames.isNotEmpty() || fidelityReport.missingCharacterIds.isNotEmpty(),
+                                            enabled = true
+                                        ) {
+                                            onAutoBindMissingCharacters()
+                                        }
+                                    }
+                                    if (onRepairMissingDialogues != null) {
+                                        ChipButton(
+                                            label = "AI 补齐遗漏对白",
+                                            selected = fidelityReport.missingDialogues.isNotEmpty(),
+                                            enabled = true
+                                        ) {
+                                            onRepairMissingDialogues()
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2085,8 +2233,20 @@ private fun ScriptAndAiSplitTab(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (onEnqueueBackgroundBatchAdapt != null) {
+                            ChipButton(
+                                label = "后台队列批量拆解",
+                                selected = selectedDeleteEpIds.isNotEmpty(),
+                                enabled = selectedDeleteEpIds.isNotEmpty() && !isBatchDeletingEpisodes
+                            ) {
+                                val ids = selectedDeleteEpIds.toList()
+                                selectedDeleteEpIds = emptySet()
+                                onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
+                            }
+                        }
                         ChipButton(
                             label = if (isBatchDeletingEpisodes) "删除中..." else "批量删除所选章节",
                             selected = selectedDeleteEpIds.isNotEmpty(),
@@ -2101,7 +2261,7 @@ private fun ScriptAndAiSplitTab(
             }
         }
 
-        items(episodes, key = { it.id }) { ep ->
+        itemsIndexed(episodes, key = { _, ep -> ep.id }) { epIndex, ep ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2124,6 +2284,28 @@ private fun ScriptAndAiSplitTab(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
+                    if (onMoveEpisode != null && episodes.size > 1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            ChipButton(
+                                label = "↑",
+                                selected = false,
+                                enabled = epIndex > 0
+                            ) {
+                                onMoveEpisode(epIndex, epIndex - 1)
+                            }
+                            ChipButton(
+                                label = "↓",
+                                selected = false,
+                                enabled = epIndex < episodes.lastIndex
+                            ) {
+                                onMoveEpisode(epIndex, epIndex + 1)
+                            }
+                        }
+                    }
                     Text(
                         text = "去生成分镜 >",
                         color = HuangguoColors.SkyProcessing,

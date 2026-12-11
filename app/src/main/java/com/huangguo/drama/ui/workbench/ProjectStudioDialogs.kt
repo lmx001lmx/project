@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.huangguo.drama.data.ReviewIssueTag
+import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
@@ -271,6 +272,9 @@ internal fun VideoSequencePreviewDialog(
     bgmPath: String,
     bgmVolume: Float,
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
+    reviewNotes: List<ShotReviewNote> = emptyList(),
+    onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
+    onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
@@ -306,6 +310,9 @@ internal fun VideoSequencePreviewDialog(
                     bgmPath = bgmPath,
                     bgmVolume = bgmVolume,
                     onAddQuickReviewNote = onAddQuickReviewNote,
+                    onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
+                    reviewNotes = reviewNotes,
+                    onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

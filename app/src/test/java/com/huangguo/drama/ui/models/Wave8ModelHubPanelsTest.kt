@@ -1,0 +1,293 @@
+package com.huangguo.drama.ui.models
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import com.huangguo.drama.data.DiagnosticBundleResult
+import com.huangguo.drama.data.OrphanedStorageCleanupResult
+import com.huangguo.drama.data.OrphanedStorageReport
+import com.huangguo.drama.data.local.AudioHostConfig
+import com.huangguo.drama.data.local.CostGovernanceConfig
+import com.huangguo.drama.data.remote.CircuitState
+import com.huangguo.drama.data.remote.ProviderHealthStatus
+import com.huangguo.drama.ui.theme.HuangguoTheme
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w412dp-h915dp")
+class Wave8ModelHubPanelsTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    // ==================== Pure Helper Unit Tests ====================
+
+    @Test
+    fun formatByteSize_formatsAcrossUnits() {
+        assertEquals("0 B", formatByteSize(-128L))
+        assertEquals("0 B", formatByteSize(0L))
+        assertEquals("512 B", formatByteSize(512L))
+        assertEquals("1.0 KB", formatByteSize(1024L))
+        assertEquals("1.5 KB", formatByteSize(1536L))
+        assertEquals("2.50 MB", formatByteSize((2.5 * 1024 * 1024).toLong()))
+        assertEquals("1.25 GB", formatByteSize((1.25 * 1024 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun validatePassphrasePair_enforcesLengthAndMatch() {
+        val empty = validatePassphrasePair("", "")
+        assertFalse(empty.isValid)
+        assertNotNull(empty.errorMessage)
+
+        val tooShort = validatePassphrasePair("12345", "12345")
+        assertFalse(tooShort.isValid)
+        assertTrue(tooShort.errorMessage.orEmpty().contains("6"))
+
+        val missingConfirm = validatePassphrasePair("secret123", "")
+        assertFalse(missingConfirm.isValid)
+        assertNotNull(missingConfirm.errorMessage)
+
+        val mismatch = validatePassphrasePair("secret123", "secret456")
+        assertFalse(mismatch.isValid)
+        assertEquals("两次输入的口令不一致", mismatch.errorMessage)
+
+        val valid = validatePassphrasePair("secret123", "secret123")
+        assertTrue(valid.isValid)
+        assertNull(valid.errorMessage)
+    }
+
+    @Test
+    fun parseBudgetInput_handlesCurrencyFormattingAndInvalidInputs() {
+        assertEquals(0.0, parseBudgetInput("")!!, 0.0001)
+        assertEquals(0.0, parseBudgetInput("   ")!!, 0.0001)
+        assertEquals(0.0, parseBudgetInput("0")!!, 0.0001)
+        assertEquals(250.0, parseBudgetInput("250")!!, 0.0001)
+        assertEquals(1234.56, parseBudgetInput("¥1,234.56")!!, 0.0001)
+        assertEquals(99.5, parseBudgetInput("CNY 99.5")!!, 0.0001)
+
+        assertNull(parseBudgetInput("-10"))
+        assertNull(parseBudgetInput("abc"))
+        assertNull(parseBudgetInput("NaN"))
+        assertNull(parseBudgetInput("Infinity"))
+    }
+
+    @Test
+    fun formatCooldownDuration_formatsSecondsAndMinutes() {
+        assertEquals("0秒", formatCooldownDuration(0L))
+        assertEquals("0秒", formatCooldownDuration(-500L))
+        assertEquals("15秒", formatCooldownDuration(15_000L))
+        assertEquals("2分", formatCooldownDuration(120_000L))
+        assertEquals("2分5秒", formatCooldownDuration(125_000L))
+    }
+
+    // ==================== Composable UI Tests ====================
+
+    @Test
+    fun encryptedBackupCard_validatesAndInvokesExportAndImportCallbacks() {
+        var exportedChars: CharArray? = null
+        var importedChars: CharArray? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                Wave8EncryptedBackupCard(
+                    onExportEncryptedConfig = { exportedChars = it },
+                    onImportEncryptedConfig = { importedChars = it },
+                    state = Wave8EncryptedBackupUiState(lastExportFileName = "backup_2026.hgcfg")
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("加密配置备份 (.hgcfg)").assertIsDisplayed()
+        composeRule.onNodeWithText("最近导出：backup_2026.hgcfg").assertIsDisplayed()
+
+        // Mismatch should block export
+        composeRule.onNodeWithText("设置加密口令（至少 6 位）").performTextInput("pass1234")
+        composeRule.onNodeWithText("确认加密口令").performTextInput("pass9999")
+        composeRule.onNodeWithText("导出加密配置 (.hgcfg)").performClick()
+        composeRule.waitForIdle()
+        assertNull(exportedChars)
+        composeRule.onNodeWithText("两次输入的口令不一致").assertIsDisplayed()
+
+        // Fix confirm passphrase and export
+        composeRule.onNodeWithText("确认加密口令").performTextClearance()
+        composeRule.onNodeWithText("确认加密口令").performTextInput("pass1234")
+        composeRule.onNodeWithText("导出加密配置 (.hgcfg)").performClick()
+        composeRule.waitForIdle()
+        assertArrayEquals("pass1234".toCharArray(), exportedChars)
+
+        // Switch to import tab and submit
+        composeRule.onNodeWithText("导入恢复").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("输入 .hgcfg 解密口令").performTextInput("restoreKey88")
+        composeRule.onNodeWithText("选择并导入 .hgcfg").performClick()
+        composeRule.waitForIdle()
+        assertArrayEquals("restoreKey88".toCharArray(), importedChars)
+    }
+
+    @Test
+    fun audioHostConfigCard_savesConfig() {
+        var savedConfig: AudioHostConfig? = null
+
+        composeRule.setContent {
+            HuangguoTheme {
+                Wave8AudioHostConfigCard(
+                    config = AudioHostConfig(
+                        enabled = true,
+                        uploadUrl = "https://cdn.example.com/upload",
+                        apiKey = "tok_123",
+                        responseUrlJsonPath = "result.url"
+                    ),
+                    onSaveAudioHostConfig = { savedConfig = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("公网音频托管 (LipSync)").assertIsDisplayed()
+        composeRule.onNodeWithText("已就绪").assertIsDisplayed()
+        composeRule.onNodeWithText("保存音频托管配置").performClick()
+        composeRule.waitForIdle()
+
+        assertNotNull(savedConfig)
+        assertTrue(savedConfig!!.enabled)
+        assertEquals("https://cdn.example.com/upload", savedConfig!!.uploadUrl)
+        assertEquals("tok_123", savedConfig!!.apiKey)
+        assertEquals("result.url", savedConfig!!.responseUrlJsonPath)
+    }
+
+    @Test
+    fun costGovernanceAndBreakerCard_savesBudgetAndResetsCircuitBreaker() {
+        var savedCost: CostGovernanceConfig? = null
+        var resetProviderId: String? = null
+
+        val statuses = listOf(
+            ProviderHealthStatus(
+                providerId = "seedance",
+                state = CircuitState.OPEN,
+                consecutiveFailures = 3,
+                remainingCooldownMs = 125_000L,
+                lastError = "HTTP 429 rate limit exceeded"
+            ),
+            ProviderHealthStatus(
+                providerId = "kling",
+                state = CircuitState.HALF_OPEN,
+                consecutiveFailures = 1,
+                remainingCooldownMs = 0L,
+                lastError = ""
+            ),
+            ProviderHealthStatus(
+                providerId = "local_demo",
+                state = CircuitState.CLOSED,
+                consecutiveFailures = 0,
+                remainingCooldownMs = 0L,
+                lastError = ""
+            )
+        )
+
+        composeRule.setContent {
+            HuangguoTheme {
+                Wave8CostGovernanceAndBreakerCard(
+                    costConfig = CostGovernanceConfig(
+                        monthlyBudgetCapCny = 300.0,
+                        projectBudgetCapCny = 50.0,
+                        warningThresholdPercent = 80,
+                        hardStopEnabled = true
+                    ),
+                    providerStatuses = statuses,
+                    onSaveCostGovernanceConfig = { savedCost = it },
+                    onResetCircuitBreaker = { resetProviderId = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("成本治理与熔断保护").assertIsDisplayed()
+        composeRule.onNodeWithText("健康 1 · 半开 1 · 熔断 1").assertIsDisplayed()
+        composeRule.onNodeWithText("seedance").assertIsDisplayed()
+        composeRule.onNodeWithText("冷却熔断").assertIsDisplayed()
+        composeRule.onNodeWithText("半开试探").assertIsDisplayed()
+        composeRule.onNodeWithText("HTTP 429", substring = true).assertIsDisplayed()
+
+        composeRule.onNodeWithText("保存成本治理配置").performClick()
+        composeRule.waitForIdle()
+        assertNotNull(savedCost)
+        assertEquals(300.0, savedCost!!.monthlyBudgetCapCny, 0.0001)
+        assertEquals(50.0, savedCost!!.projectBudgetCapCny, 0.0001)
+        assertEquals(80, savedCost!!.warningThresholdPercent)
+        assertTrue(savedCost!!.hardStopEnabled)
+
+        composeRule.onAllNodesWithText("重置熔断")[0].performClick()
+        composeRule.waitForIdle()
+        assertEquals("seedance", resetProviderId)
+    }
+
+    @Test
+    fun storageAndDiagnosticsCard_rendersMetricsAndTriggersActions() {
+        var scanCount = 0
+        var cleanupCount = 0
+        var exportCount = 0
+
+        val state = Wave8StorageAndDiagnosticsUiState(
+            storageReport = OrphanedStorageReport(
+                orphanedFilePaths = listOf("/tmp/a.mp4", "/tmp/b.tmp"),
+                orphanedFileCount = 2,
+                orphanedTotalBytes = 1024L * 1024L,
+                tempFileCount = 1,
+                tempTotalBytes = 512L * 1024L,
+                cacheFileCount = 0,
+                cacheTotalBytes = 0L,
+                reclaimableBytes = 1536L * 1024L
+            ),
+            lastCleanupResult = OrphanedStorageCleanupResult(
+                deletedFileCount = 3,
+                freedBytes = 2L * 1024L * 1024L
+            ),
+            lastDiagnosticResult = DiagnosticBundleResult(
+                zipFile = File("/data/user/0/com.huangguo.drama/files/diagnostics/huangguo_diag_20261211.zip"),
+                includedEntries = listOf("manifest.json", "codec_diagnostics.json", "failed_task_logs.json"),
+                crashLogCount = 1,
+                failedTaskCount = 4,
+                totalBytes = 4096L
+            )
+        )
+
+        composeRule.setContent {
+            HuangguoTheme {
+                Wave8StorageAndDiagnosticsCard(
+                    state = state,
+                    onScanOrphanedStorage = { scanCount++ },
+                    onCleanupOrphanedStorage = { cleanupCount++ },
+                    onExportDiagnosticBundle = { exportCount++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("1.50 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("2 个").assertIsDisplayed()
+        composeRule.onNodeWithText("上次清理：已删除 3 个文件，释放 2.00 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("已导出：huangguo_diag_20261211.zip (4.0 KB)").assertIsDisplayed()
+        composeRule.onNodeWithText("包含 3 个条目 · 1 份崩溃日志 · 4 条失败任务").assertIsDisplayed()
+
+        composeRule.onNodeWithText("扫描孤立文件").performClick()
+        composeRule.onNodeWithText("一键清理").performClick()
+        composeRule.onNodeWithText("导出诊断包 (.zip)").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, scanCount)
+        assertEquals(1, cleanupCount)
+        assertEquals(1, exportCount)
+    }
+}

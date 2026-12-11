@@ -1,6 +1,6 @@
 # 小说 AI 影视工作台 — 项目交接文档 (Handoff)
 
-> 更新时间：2026-12-10 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · 当前状态：远端 `main`（`c9c5d91` / CI [#48512021640](https://github.com/lmx001lmx/project/actions/runs/48512021640) `405 / 405` 通过）之上，本地工作区已完成 **12 项高价值工程与导演工作流深化能力**（Wave-1 五项工程基座 + Wave-2 七项导演核心工具：审片批注与返修清单、角色三视图设定表与多角度锚定、分镜版本快照与一键回滚、跨集/全书批量查找替换、项目风格情绪板与全局 Seed、视频引擎熔断器与实时健康路由、角色独立语速与任意时间戳精准抽帧），全部通过静态语法与跨文件契约审计（**暂未提交与推送，待指令后统一推送触发 CI 验收**）。
+> 更新时间：2026-12-11 · 仓库：`https://github.com/lmx001lmx/project` (`main`) · 已验证绿灯基线：Wave-7 提交 `adc7d1e5776c588f284bed945b7f20fff988423d` / GitHub Actions CI [#48641787359](https://github.com/lmx001lmx/project/actions/runs/48641787359) （`707 / 707` tests passed，Debug APK `18,341,500` bytes，`lintDebug` & `assembleRelease` 全绿，Room 保持 `version = 5`）。当前正在推进 **Wave-8 模块化架构（10 条并行轨道）**，覆盖 Wave-7 P0 能力 UI 接线与 P1 导演高频能力（全局检索、单镜 AI 改写、多集批量归档、分镜拖拽重排与自定义音频导入）；按用户明确决定，**双语字幕 LLM 自动翻译继续显式排除**。
 
 ## 1. 项目概览
 
@@ -95,6 +95,12 @@ app/src/main/java/com/huangguo/drama/
 
 ## 5. 最新 CI 验收记录
 
+* **最新远端绿灯基线（Wave-7 全链路验收）**：
+  * **提交哈希**：`adc7d1e5776c588f284bed945b7f20fff988423d`（2026-12-11）
+  * **CI Run**：[Android CI & APK Build #48641787359](https://github.com/lmx001lmx/project/actions/runs/48641787359) — `success`
+  * **测试结果**：`707 / 707` tests passed（0 failed, 0 skipped）
+  * **构建与门禁**：`lintDebug` & `assembleRelease` 全绿，Room 数据库严格保持 `version = 5`
+  * **CI 产物**：`huangguo-drama-debug-apk`（`18,341,500` bytes）
 * **最新远端绿灯 CI 验收（Wave-4 方案 H~M 全链路集成验收）**：
   * **提交哈希**：`9713ad43a512a9b7ba1b3d76079ee98be658e847`（2026-12-10）
   * **CI Run**：[Android CI & APK Build #48605022380](https://github.com/lmx001lmx/project/actions/runs/48605022380) — `success`
@@ -185,3 +191,19 @@ app/src/main/java/com/huangguo/drama/
 - **Lane 9（仓库核心 P0 修复、备份 SHA-256 与连续性缓存/优先级）**：`DramaRepository.kt` 修复 `selectShotTake` 口型假回滚与重配音回退、`splitEpisodeInHalf` 事务迁分镜、`importAudioFirstChapter` 预解码、`generateAllShotsInEpisode` 尾帧衔接与锁镜跳过、`restoreEpisodeSnapshot` 媒体路径校验降级、`assembleEpisodeVideo` 缓存复用与空间守卫；`DramaRepositoryWave4Extensions.kt` 消除跨项目全表扫描；`ProjectBackupManager.kt` 补齐流式 SHA-256 校验与失败孤儿清理；`ContinuityStateStore.kt` 写通内存缓存与降序截断优先；`PromptCompiler.kt` 服装覆盖优先级与 Runway 纯英文连续性标签。
 - **Lane 10（时间线双向同步、连续性停用 UI、Coil 内存防爆与 CI/Release 门禁）**：`VisualTimelineEditor.kt` & `InlineCinemaPreviewPlayer.kt` 实现播放头拖拽 Seek ↔ 预览双向同步、时间戳批注透传与口型偏移锁定；`Wave3StudioPanels.kt` 补齐连续性 `endEpisodeIndex` 与 `isActive` 停用切换；`HuangguoApp.kt` 接入 Coil 18% 内存上限 + RGB_565 与 5 份滚动脱敏崩溃日志；`app/proguard-rules.pro` 扩展至全包序列化保护；`app/build.gradle.kts` & `.github/workflows/android-build.yml` 补齐严格 Release 签名门禁、`work-testing` 依赖与 `lintDebug assembleRelease` 验证。
 - **新增 10 组 Wave-7 单元测试与 UI 测试**：`Wave7NovelAndLlmResilienceTest`、`Wave7VideoAdapterMatrixTest`、`Wave7ResilienceAndFrameUploadTest`、`Wave7AudioLufsAndTtsTest`、`Wave7ComposerReframeAndCacheTest`、`Wave7ProExportersTest`、`Wave7SecurityAndWorkerTest`、`Wave7LifecycleRoutingAndBatchTest`、`Wave7RepoCoreFixesTest`、`Wave7TimelineAndUiTest`。
+
+## Wave-8 模块化架构与推进记录（10 条并行轨道，保持 Room `version = 5`）
+
+- **架构防膨胀设计 (`ui/workbench/Wave8StudioActions.kt`)**：沿用 `ProjectStudioWave2Actions` / `ProjectStudioWave3Actions` 独立动作聚合包模式，新增 `StudioWave8Actions` 数据类封装全部 17 项 Wave-8 UI 回调（内置全默认 no-op Lambda、`StudioWave8Actions.noop()` 与 `hasAnyCustomHandler()` 诊断辅助，并配齐 `Wave8StudioActionsTest` 单元测试），避免 `MainActivity.kt` / `ProjectStudioScreen.kt` 参数与字节码膨胀触发 `MethodTooLargeException`。
+- **10 条并行推进轨道（P0 UI 接线 + P1 核心工作流深化）**：
+  1. **P0 分镜拆合与批量编排 UI 接线**：打通分镜拆分 (`onSplitShot`)、相邻分镜合并 (`onMergeWithNextShot`)、多选批量锁镜/换引擎/改时长/删镜 (`onBatchLockShots` / `onBatchChangeProvider` / `onBatchChangeDuration` / `onBatchDeleteShots`) 与口型同步回滚 (`onRollbackLipSync`)。
+  2. **P0 项目级模型路由与生命周期管理 UI 接线**：接入 `ProjectModelRoutingStore` 配置面板 (`onOpenProjectModelRouting`) 以及 `ProjectLifecycleStore` 软删除回收站/冷归档/置顶管理。
+  3. **P0 智能重构图与自包含 FCPXML ZIP 导出 UI 接线**：接入 `EpisodeMediaComposer.reframeVideo` (`onReframeEpisodeVideo`) 与 `FcpXmlTimelineExporter.exportFcpXmlPackageZip` (`onExportFcpXmlZip`)。
+  4. **P0 后台成片合成与长片合集入队 UI 接线**：接入 `BatchGenerationWorker.enqueueAssembleEpisode` (`onEnqueueBackgroundAssemble`) 与 `enqueueMergeLongFilm` (`onEnqueueBackgroundMergeLongFilm`)。
+  5. **P0 加密 `.hgcfg` 换机与一键脱敏诊断包 / 孤儿存储清理 UI 接线**：在模型与设置中心贯通 Wave-7 安全与运维工具。
+  6. **P1 全工程全局检索（Global Search）**：跨集检索分镜台词、旁白、画面提示词、角色与审片批注并支持直达定位 (`onOpenGlobalSearch`)。
+  7. **P1 单镜 AI 改写（Single-Shot AI Rewrite）**：面向单个未锁定分镜的定向台词/画面提示词 AI 精修与改写预览 (`onOpenSingleShotRewrite`)。
+  8. **P1 多集批量归档（Multi-Episode Archive）**：支持按选定剧集批量打包导出成片/字幕/工程归档包 (`onBatchArchiveEpisodes`)。
+  9. **P1 分镜重排与自定义音频导入（Shot Reorder & Custom Audio）**：支持同集分镜顺序重排 (`onMoveShot`) 与单镜导入本地自定义音频 (`onImportShotAudio`)。
+  10. **P0/P1 动作包契约与交接基线（本轨道）**：落地 `Wave8StudioActions.kt`、`Wave8StudioActionsTest.kt` 与 `HANDOFF.md` 基线同步。
+- **范围排除声明**：按用户明确决定，**双语字幕 LLM 自动翻译（Bilingual Subtitle LLM Translation）继续显式排除**，不纳入 Wave-8 实现范围。
