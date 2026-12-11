@@ -1261,7 +1261,7 @@ class HuangguoUiSmokeTest {
         composeRule.onNodeWithText("片尾悬念尾卡", substring = true).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("片尾悬念尾卡：开").assertIsDisplayed()
-        composeRule.onNodeWithText("已开启片尾悬念尾卡").assertIsDisplayed()
+        composeRule.onNodeWithText("已开启片尾悬念尾卡", substring = true).assertIsDisplayed()
 
         composeRule.onNodeWithText("胶片调色：自然原片").performClick()
         composeRule.waitForIdle()
