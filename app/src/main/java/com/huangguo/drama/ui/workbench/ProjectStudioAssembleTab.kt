@@ -3228,6 +3228,18 @@ internal fun resolveOppositeReframeAspect(currentAspect: String?): String {
         .orEmpty()
         .lowercase(Locale.US)
     if (normalized.isEmpty()) return VideoAspectRatio.PORTRAIT_9_16.ratio
+    val ratioParts = normalized.split(":")
+    if (ratioParts.size == 2) {
+        val w = ratioParts[0].toDoubleOrNull()
+        val h = ratioParts[1].toDoubleOrNull()
+        if (w != null && h != null) {
+            return if (w > 0.0 && h > 0.0 && h > w) {
+                VideoAspectRatio.LANDSCAPE_16_9.ratio
+            } else {
+                VideoAspectRatio.PORTRAIT_9_16.ratio
+            }
+        }
+    }
     if (normalized == "9:16" ||
         normalized.contains("9:16") ||
         normalized.contains("9x16") ||
@@ -3245,18 +3257,6 @@ internal fun resolveOppositeReframeAspect(currentAspect: String?): String {
         normalized.contains("横")
     ) {
         return VideoAspectRatio.PORTRAIT_9_16.ratio
-    }
-    val ratioParts = normalized.split(":")
-    if (ratioParts.size == 2) {
-        val w = ratioParts[0].toDoubleOrNull()
-        val h = ratioParts[1].toDoubleOrNull()
-        if (w != null && h != null && w > 0.0 && h > 0.0) {
-            return if (h > w) {
-                VideoAspectRatio.LANDSCAPE_16_9.ratio
-            } else {
-                VideoAspectRatio.PORTRAIT_9_16.ratio
-            }
-        }
     }
     return VideoAspectRatio.PORTRAIT_9_16.ratio
 }

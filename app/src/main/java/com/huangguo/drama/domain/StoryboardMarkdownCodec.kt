@@ -225,10 +225,6 @@ object StoryboardMarkdownCodec {
                     flushCurrentBlock()
                 }
                 pendingEpisodeId = epAnchorMatch.groupValues[1].trim()
-                if (!hasStartedBlock) {
-                    hasStartedBlock = true
-                    currentEpisodeId = pendingEpisodeId
-                }
                 continue
             }
 
@@ -528,9 +524,10 @@ object StoryboardMarkdownCodec {
     }
 
     private fun isHeaderRow(firstCellPlain: String, cells: List<String>): Boolean {
-        val joined = cells.joinToString("|")
+        if (SHOT_INDEX_REGEX.matches(firstCellPlain)) return false
+        val normalizedCells = cells.map { ANY_HTML_COMMENT_REGEX.replace(it, "").trim() }
         return firstCellPlain.contains("镜号") ||
-            (joined.contains("画面描述") && (joined.contains("时长") || joined.contains("对白")))
+            (normalizedCells.any { it == "画面描述" } && normalizedCells.any { it == "时长" || it == "对白" })
     }
 
     private fun parseNineColumnRow(cells: List<String>): ParsedMarkdownShotRow? {
