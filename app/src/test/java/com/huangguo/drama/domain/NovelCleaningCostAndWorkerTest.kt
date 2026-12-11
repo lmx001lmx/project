@@ -489,7 +489,7 @@ class NovelCleaningCostAndWorkerTest {
             求月票求推荐票，正文内容在这里继续展开，长街灯火通明。
         """.trimIndent()
 
-        val parsed = NovelChapterParser.parseRawText(rawNovel, defaultTitle = "雪夜记")
+        val parsed = NovelChapterParser.parseRawText(rawNovel, fallbackTitle = "雪夜记")
         assertEquals(3, parsed.chapters.size)
         assertTrue("Short preamble (<40 chars) should be preserved", parsed.chapters[0].content.contains("雪夜归人"))
         assertTrue("Tiny chapter should not be merged by default", parsed.chapters[1].content.contains("门开了"))

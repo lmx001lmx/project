@@ -336,8 +336,8 @@ class DynamicSubtitleAndSrtTest {
 
     @Test
     fun mergeChapterSrtFilesAccountsForIntroOutroAndExtendedAudioDuration() {
-        val ep1 = Episode(id = "ep1", projectId = "p1", episodeNumber = 1, title = "第一章")
-        val ep2 = Episode(id = "ep2", projectId = "p1", episodeNumber = 2, title = "第二章")
+        val ep1 = Episode(id = "ep1", projectId = "p1", episodeNumber = 1, title = "第一章", synopsis = "第一章简介")
+        val ep2 = Episode(id = "ep2", projectId = "p1", episodeNumber = 2, title = "第二章", synopsis = "第二章简介")
         val shot1 = StoryboardShot(
             id = "s1",
             episodeId = "ep1",

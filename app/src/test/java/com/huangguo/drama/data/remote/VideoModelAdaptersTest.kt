@@ -332,7 +332,7 @@ class VideoModelAdaptersTest {
     }
 
     @Test
-    fun `runway maps >5s to 10s and falls back to referenceImageUrls when firstFrameUrl is blank`() = runTest {
+    fun `runway maps over 5s to 10s and falls back to referenceImageUrls when firstFrameUrl is blank`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"rw_ref_1"}"""))
         val runway = RunwayVideoAdapter(support)
         val cfg = VideoModelConfig(

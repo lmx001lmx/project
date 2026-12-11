@@ -203,11 +203,10 @@ class PromptCompilerTest {
         val longContinuity = "连贯性约束" + "乙".repeat(650) + "尾标CONT"
         val prompt = PromptCompiler.compileVideoPrompt(
             providerType = VideoProviderType.SEEDANCE,
-            project = sampleProject.copy(aspectRatio = "16:9"),
+            project = sampleProject.copy(aspectRatio = "16:9", storyBibleNotes = longStoryBible),
             shot = sampleShot,
             characters = sampleCharacters,
             scene = sampleScene,
-            storyBibleNotes = longStoryBible,
             continuityDirectives = longContinuity
         )
         assertTrue(prompt.contains("尾标BIBLE"))

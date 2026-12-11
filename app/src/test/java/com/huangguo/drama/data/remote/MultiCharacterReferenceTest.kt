@@ -600,7 +600,7 @@ class MultiCharacterReferenceTest {
     }
 
     @Test
-    fun `kling adapter preserves single reference image, lastFrame fallback, and >5s duration`() = runTest {
+    fun `kling adapter preserves single reference image, lastFrame fallback, and over 5s duration`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":0,"data":{"task_id":"kling_1ref_only"}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":0,"data":{"task_id":"kling_1ref_plus_first"}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":0,"data":{"task_id":"kling_last_plus_ref"}}"""))

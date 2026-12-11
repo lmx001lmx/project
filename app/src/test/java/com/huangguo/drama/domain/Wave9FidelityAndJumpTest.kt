@@ -201,23 +201,29 @@ class Wave9FidelityAndJumpTest {
             他走上前去拾起最上面的一页，指尖触到纸角残留的干涸墨迹。
         """.trimIndent()
 
+        val narrEp = Episode(
+            id = "ep_narr",
+            projectId = "proj_narr",
+            episodeNumber = 1,
+            title = "深秋细雨",
+            synopsis = "纯旁白章节",
+            sourceNovelText = narrationOnlyNovel
+        )
         val emptyShots = listOf(
             StoryboardShot(
                 id = "shot_1",
                 episodeId = "ep_narr",
                 projectId = "proj_narr",
                 shotIndex = 1,
-                scale = ShotScale.WS,
-                cameraMovement = CameraMovement.FIXED,
                 visualPrompt = "完全无关的太空飞船画面",
                 dialogue = "",
                 narration = "无关的测试旁白内容。"
             )
         )
         val reportUncovered = NovelFidelityChecker.analyze(
-            sourceNovelText = narrationOnlyNovel,
+            episode = narrEp,
             shots = emptyShots,
-            characters = emptyList()
+            projectCharacters = emptyList()
         )
         assertTrue(
             "Quote-less chapter with uncovered narration must not return 100%, actual=${reportUncovered.dialogueCoveragePercent}",
@@ -233,17 +239,15 @@ class Wave9FidelityAndJumpTest {
                 episodeId = "ep_narr",
                 projectId = "proj_narr",
                 shotIndex = 1,
-                scale = ShotScale.WS,
-                cameraMovement = CameraMovement.FIXED,
                 visualPrompt = longFiller,
                 dialogue = "",
                 narration = narrationOnlyNovel
             )
         )
         val reportCovered = NovelFidelityChecker.analyze(
-            sourceNovelText = narrationOnlyNovel,
+            episode = narrEp,
             shots = coveredShots,
-            characters = emptyList()
+            projectCharacters = emptyList()
         )
         assertEquals(100, reportCovered.narrationCoveragePercent)
         assertEquals(100, reportCovered.overallFidelityPercent)

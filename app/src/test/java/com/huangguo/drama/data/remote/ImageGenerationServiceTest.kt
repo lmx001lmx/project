@@ -655,7 +655,8 @@ class ImageGenerationServiceTest {
         val result = service.generateKeyframe(
             config = config,
             prompt = "测试首帧",
-            outputFileName = "kf_filtered",
+            shotLabel = "S01",
+            outputName = "kf_filtered",
             referenceImageUrls = listOf("/data/user/0/app/files/local_only.png", remoteRef)
         )
         assertTrue(result.usedRemote)
@@ -680,7 +681,8 @@ class ImageGenerationServiceTest {
             projectId = "proj_neg",
             name = "沈砚",
             roleTag = "主角",
-            appearancePrompt = "清瘦书生"
+            appearancePrompt = "清瘦书生",
+            wardrobePrompt = "青色直裰长衫"
         )
         val prompt = service.buildCharacterPortraitPrompt(
             character = character,
