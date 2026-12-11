@@ -63,8 +63,10 @@ class DramaTtsHelper(context: Context) {
             }
             if (shouldShutdown) {
                 shutdownQuietly(engine)
-            } else if (bufferedStatus != null) {
-                applyInitStatus(engine, bufferedStatus!!)
+            } else {
+                bufferedStatus?.let { status ->
+                    applyInitStatus(engine, status)
+                }
             }
         }.onFailure {
             synchronized(lock) {

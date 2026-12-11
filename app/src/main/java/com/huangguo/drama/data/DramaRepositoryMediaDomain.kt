@@ -30,6 +30,7 @@ import androidx.media3.common.util.UnstableApi
 import com.huangguo.drama.media.FrameExtractorHelper
 import com.huangguo.drama.media.GainAndFadeAudioProcessor
 import android.media.MediaMetadataRetriever
+import com.huangguo.drama.media.EpisodeMediaComposer
 import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.StorageSpaceGuard
@@ -926,6 +927,12 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     val resolvedAspectRatio = project?.aspectRatio?.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio }
         ?: VideoAspectRatio.LANDSCAPE_16_9.ratio
     val resolvedWatermark = watermarkText.trim()
+    val watermarkSignature = EpisodeMediaComposer.buildWatermarkSignature(
+        watermarkText = resolvedWatermark
+    )
+    val chapterCardSignature = EpisodeMediaComposer.buildChapterCardSignature(
+        titleText = resolvedColdOpenTitle
+    )
 
     if (reuseCachedIfUnchanged) {
         val reusableFile = withContext(Dispatchers.IO) {
@@ -946,7 +953,9 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
                 watermarkText = resolvedWatermark,
                 qualityPreset = qualityPreset,
                 introVideoFile = introVideoFile,
-                outroVideoFile = outroVideoFile
+                outroVideoFile = outroVideoFile,
+                watermarkSignature = watermarkSignature,
+                chapterCardSignature = chapterCardSignature
             )
             RenderFingerprintCache.findReusableOutputByFingerprint(exportsDir, fingerprint)
         }

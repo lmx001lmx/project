@@ -67,7 +67,8 @@ data class WorkerCheckpoint(
     val maxBudgetCny: Double = 0.0,
     val accumulatedCostCny: Double = 0.0,
     val targetShotCount: Int = 8,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val transientFailureCount: Int = 0
 ) {
     fun toJobSpec(): BackgroundJobSpec = BackgroundJobSpec(
         mode = mode,
@@ -190,7 +191,8 @@ class WorkerCheckpointStore(
         existing?.copy(
             paused = paused,
             lastStage = if (paused) "已手动暂停并保存断点" else "准备从断点恢复执行",
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            transientFailureCount = if (paused) existing.transientFailureCount else 0
         )
     }
 
@@ -269,9 +271,31 @@ class WorkerPayloadManifestStore(
         return File(manifestsDir, "${safeName}_${nonce}_episodes.json")
     }
 
-    fun writeEpisodeIds(workName: String, episodeIds: List<String>): File = lock.withLock {
+    private fun deleteUnlocked(workName: String): Boolean {
+        val safeName = WorkerCheckpointStore.sanitizeWorkName(workName)
+        val legacyFile = manifestFile(workName)
+        var allDeleted = !legacyFile.exists() || legacyFile.delete()
+        val prefix = "${safeName}_"
+        manifestsDir.listFiles { file ->
+            file.isFile && file.name.startsWith(prefix) && file.name.endsWith("_episodes.json")
+        }?.forEach { file ->
+            if (!file.delete()) {
+                allDeleted = false
+            }
+        }
+        return allDeleted
+    }
+
+    fun writeEpisodeIds(
+        workName: String,
+        episodeIds: List<String>,
+        replaceExisting: Boolean = false
+    ): File = lock.withLock {
         if (!manifestsDir.exists()) {
             manifestsDir.mkdirs()
+        }
+        if (replaceExisting) {
+            deleteUnlocked(workName)
         }
         val cleaned = episodeIds
             .map { it.trim() }
@@ -297,24 +321,41 @@ class WorkerPayloadManifestStore(
     }
 
     fun delete(workName: String): Boolean = lock.withLock {
-        val safeName = WorkerCheckpointStore.sanitizeWorkName(workName)
-        val legacyFile = manifestFile(workName)
-        var allDeleted = !legacyFile.exists() || legacyFile.delete()
-        val prefix = "${safeName}_"
+        deleteUnlocked(workName)
+    }
+
+    fun pruneOrphanedManifests(
+        maxAgeMs: Long = DEFAULT_ORPHAN_MANIFEST_MAX_AGE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int = lock.withLock {
+        if (!manifestsDir.exists() || !manifestsDir.isDirectory) return@withLock 0
+        val safeMaxAgeMs = maxAgeMs.coerceAtLeast(0L)
+        val cutoffMs = nowMs - safeMaxAgeMs
+        var deletedCount = 0
         manifestsDir.listFiles { file ->
-            file.isFile && file.name.startsWith(prefix) && file.name.endsWith("_episodes.json")
+            file.isFile && file.name.endsWith("_episodes.json")
         }?.forEach { file ->
-            if (!file.delete()) {
-                allDeleted = false
+            val createdAtMs = runCatching {
+                json.decodeFromString<EpisodeListManifest>(file.readText(Charsets.UTF_8)).createdAtMs
+            }.getOrNull()
+            val lastMod = file.lastModified()
+            val fileTimestampMs = when {
+                createdAtMs != null && lastMod > 0L -> minOf(createdAtMs, lastMod)
+                createdAtMs != null -> createdAtMs
+                else -> lastMod
+            }
+            if (fileTimestampMs <= cutoffMs && file.delete()) {
+                deletedCount++
             }
         }
-        allDeleted
+        deletedCount
     }
 
     companion object {
         const val MANIFEST_DIR_NAME = "queue_manifests"
         internal const val OFFLOAD_ITEM_THRESHOLD = 100
         internal const val OFFLOAD_BYTE_THRESHOLD = 4 * 1024
+        internal const val DEFAULT_ORPHAN_MANIFEST_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
         private val dirLocks = ConcurrentHashMap<String, ReentrantLock>()
         private val defaultJson = Json {
             ignoreUnknownKeys = true
@@ -575,246 +616,52 @@ class BatchGenerationWorker(
         if (mode == MODE_AUTO_PRODUCE_PROJECT) {
             val cleanProjectId = rawProjectId.takeIf { it.isNotEmpty() }
             tryPromoteForeground("多章自动制片中", existingCheckpoint?.progressPercent ?: 0, mode)
-
-            val doneIds = existingCheckpoint?.completedEpisodeIds?.toMutableList() ?: mutableListOf()
-            var accumulatedEstimatedCostCny = existingCheckpoint?.accumulatedCostCny ?: 0.0
-            var timedOutForContinuation = false
-            var pausedMidBatch = false
-            var pausedPercent = existingCheckpoint?.progressPercent ?: 0
-            var pausedOkCount = doneIds.size
-            var pausedFailCount = 0
-
-            val result = executeAutoProduceProjectWork(
+            return runAutoProduceProjectWithCheckpoint(
                 projectId = cleanProjectId,
                 episodeIds = targetEpisodeIds,
                 burnSubtitles = burnSubtitles,
                 enableLipSync = enableLipSync,
+                maxBudgetCny = maxBudgetCny,
                 runAttemptCount = runAttemptCount,
+                startedAtMs = startedAtMs,
+                checkpointStore = checkpointStore,
+                workName = workName,
+                manifestPath = inputData.getString(KEY_EPISODE_IDS_MANIFEST),
                 onProgress = { progress ->
                     setProgress(progress)
                     val stage = progress.getString(KEY_STAGE)?.takeIf { it.isNotBlank() } ?: "多章自动制片中"
                     val percent = progress.getInt(KEY_PROGRESS_PERCENT, 0)
                     tryPromoteForeground(stage, percent, mode)
                 },
-                producer = { projId, epIds, burn, lipSync, reportStepProgress ->
-                    if (epIds.isEmpty()) {
-                        if (isSafeTimeoutExceeded(startedAtMs)) {
-                            timedOutForContinuation = true
-                            checkpointStore.update(workName) { current ->
-                                WorkerCheckpoint(
-                                    workName = workName,
-                                    mode = mode,
-                                    projectId = projId,
-                                    episodeIds = epIds,
-                                    completedEpisodeIds = doneIds.toList(),
-                                    progressPercent = 0,
-                                    lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
-                                    paused = current?.paused == true,
-                                    burnSubtitles = burn,
-                                    enableAutoLipSync = lipSync,
-                                    maxBudgetCny = maxBudgetCny,
-                                    accumulatedCostCny = accumulatedEstimatedCostCny
-                                )
-                            }
-                            return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
-                        }
-                        repository.autoProduceAllEpisodes(
-                            projectId = projId,
-                            burnSubtitles = burn,
-                            enableAutoLipSync = lipSync,
-                            maxBudgetCny = maxBudgetCny,
-                            onProgress = { p ->
-                                val percent = if (p.totalSteps > 0) {
-                                    ((p.currentStep.toFloat() / p.totalSteps.toFloat()) * 100f)
-                                        .toInt()
-                                        .coerceIn(0, 100)
-                                } else {
-                                    0
-                                }
-                                reportStepProgress(p.stage, percent, 0, 0)
-                            }
-                        )
-                    } else {
-                        val itemResults = mutableListOf<EpisodeBatchItemResult>()
-                        val notes = mutableListOf<String>()
-                        var totalShotsSucceeded = 0
-                        var totalVideosFailed = 0
-                        var succeededEpisodes = doneIds.size
-                        var failedEpisodes = 0
-
-                        for ((index, epId) in epIds.withIndex()) {
-                            currentCoroutineContext().ensureActive()
-                            if (epId in doneIds) {
-                                continue
-                            }
-                            if (checkpointStore.load(workName)?.paused == true) {
-                                pausedMidBatch = true
-                                pausedPercent = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
+                produceAllEpisodes = { projId, burn, lipSync, budgetCap, reportStepProgress ->
+                    repository.autoProduceAllEpisodes(
+                        projectId = projId,
+                        burnSubtitles = burn,
+                        enableAutoLipSync = lipSync,
+                        maxBudgetCny = budgetCap,
+                        onProgress = { p ->
+                            val percent = if (p.totalSteps > 0) {
+                                ((p.currentStep.toFloat() / p.totalSteps.toFloat()) * 100f)
                                     .toInt()
                                     .coerceIn(0, 100)
-                                pausedOkCount = succeededEpisodes
-                                pausedFailCount = failedEpisodes
-                                notes.add("任务已暂停并保存断点，已完成 ${doneIds.size}/${epIds.size} 章")
-                                break
-                            }
-                            if (isSafeTimeoutExceeded(startedAtMs)) {
-                                timedOutForContinuation = true
-                                val pct = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
-                                    .toInt()
-                                    .coerceIn(0, 100)
-                                checkpointStore.update(workName) { current ->
-                                    WorkerCheckpoint(
-                                        workName = workName,
-                                        mode = mode,
-                                        projectId = projId,
-                                        episodeIds = epIds,
-                                        completedEpisodeIds = doneIds.toList(),
-                                        currentIndex = index,
-                                        progressPercent = pct,
-                                        lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
-                                        paused = current?.paused == true,
-                                        burnSubtitles = burn,
-                                        enableAutoLipSync = lipSync,
-                                        maxBudgetCny = maxBudgetCny,
-                                        accumulatedCostCny = accumulatedEstimatedCostCny
-                                    )
-                                }
-                                return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
-                            }
-                            if (maxBudgetCny > 0.0 && accumulatedEstimatedCostCny >= maxBudgetCny) {
-                                val budgetNote = "已触达预算熔断上限（¥${String.format(Locale.US, "%.2f", maxBudgetCny)}），已安全暂停并保留已完成章节"
-                                notes.add(budgetNote)
-                                val pausedPercent = ((index.toFloat() / epIds.size.toFloat()) * 100f)
-                                    .toInt()
-                                    .coerceIn(0, 100)
-                                reportStepProgress(
-                                    budgetNote,
-                                    pausedPercent,
-                                    succeededEpisodes,
-                                    failedEpisodes
-                                )
-                                break
-                            }
-                            val res = repository.produceEpisodeAuto(
-                                episodeId = epId,
-                                burnSubtitles = burn,
-                                enableAutoLipSync = lipSync,
-                                onProgress = { p ->
-                                    val epFraction = if (p.totalSteps > 0) {
-                                        (p.currentStep.toFloat() / p.totalSteps.toFloat()).coerceIn(0f, 1f)
-                                    } else {
-                                        0f
-                                    }
-                                    val overallPercent = (((index + epFraction) / epIds.size.toFloat()) * 100f)
-                                        .toInt()
-                                        .coerceIn(0, 100)
-                                    reportStepProgress(
-                                        "第${index + 1}/${epIds.size}章 · ${p.stage}",
-                                        overallPercent,
-                                        succeededEpisodes,
-                                        failedEpisodes
-                                    )
-                                }
-                            )
-                            val err = res.exceptionOrNull()
-                            if (err is CancellationException || err is Error) {
-                                throw err
-                            }
-                            if (res.isSuccess) {
-                                val summary = res.getOrThrow()
-                                totalShotsSucceeded += summary.videosSucceeded
-                                totalVideosFailed += summary.videosFailed
-                                accumulatedEstimatedCostCny +=
-                                    summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY
-                                val epSuccess = !summary.exportedVideoPath.isNullOrBlank()
-                                if (epSuccess) {
-                                    succeededEpisodes++
-                                    doneIds += epId
-                                } else {
-                                    failedEpisodes++
-                                }
-                                itemResults.add(
-                                    EpisodeBatchItemResult(
-                                        episodeId = epId,
-                                        success = epSuccess,
-                                        summary = summary,
-                                        errorMessage = if (epSuccess) "" else "未产出导出成片"
-                                    )
-                                )
                             } else {
-                                failedEpisodes++
-                                itemResults.add(
-                                    EpisodeBatchItemResult(
-                                        episodeId = epId,
-                                        success = false,
-                                        summary = null,
-                                        errorMessage = err?.message ?: "章节自动成片失败"
-                                    )
-                                )
+                                0
                             }
-                            val completedPercent = (((index + 1).toFloat() / epIds.size.toFloat()) * 100f)
-                                .toInt()
-                                .coerceIn(0, 100)
-                            checkpointStore.update(workName) { current ->
-                                WorkerCheckpoint(
-                                    workName = workName,
-                                    mode = mode,
-                                    projectId = projId,
-                                    episodeIds = epIds,
-                                    completedEpisodeIds = doneIds.toList(),
-                                    currentIndex = index + 1,
-                                    progressPercent = completedPercent,
-                                    lastStage = if (current?.paused == true) current.lastStage else "已完成 ${index + 1}/${epIds.size} 章",
-                                    paused = current?.paused == true,
-                                    burnSubtitles = burn,
-                                    enableAutoLipSync = lipSync,
-                                    maxBudgetCny = maxBudgetCny,
-                                    accumulatedCostCny = accumulatedEstimatedCostCny
-                                )
-                            }
-                            reportStepProgress(
-                                "已完成 ${index + 1}/${epIds.size} 章",
-                                completedPercent,
-                                succeededEpisodes,
-                                failedEpisodes
-                            )
+                            reportStepProgress(p.stage, percent, 0, 0)
                         }
-
-                        kotlin.Result.success(
-                            MultiEpisodeProductionReport(
-                                totalEpisodes = epIds.size,
-                                succeededEpisodes = succeededEpisodes,
-                                failedEpisodes = failedEpisodes,
-                                totalShotsSucceeded = totalShotsSucceeded,
-                                totalVideosFailed = totalVideosFailed,
-                                episodeResults = itemResults,
-                                notes = notes
-                            )
-                        )
-                    }
+                    )
+                },
+                produceEpisode = { epId, burn, lipSync, reportEpProgress ->
+                    repository.produceEpisodeAuto(
+                        episodeId = epId,
+                        burnSubtitles = burn,
+                        enableAutoLipSync = lipSync,
+                        onProgress = { p ->
+                            reportEpProgress(p.stage, p.currentStep, p.totalSteps)
+                        }
+                    )
                 }
             )
-            if (timedOutForContinuation) {
-                return Result.retry()
-            }
-            if (pausedMidBatch) {
-                return Result.success(
-                    workDataOf(
-                        KEY_PROJECT_ID to rawProjectId,
-                        KEY_WORK_NAME to workName,
-                        KEY_STAGE to STAGE_PAUSED,
-                        KEY_PROGRESS_PERCENT to pausedPercent,
-                        KEY_OK_COUNT to pausedOkCount,
-                        KEY_FAIL_COUNT to pausedFailCount
-                    )
-                )
-            }
-            if (result is Result.Success && checkpointStore.deleteIfNotPaused(workName)) {
-                WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
-            } else if (result is Result.Failure && checkpointStore.load(workName)?.paused != true) {
-                WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
-            }
-            return result
         }
 
         if (mode == MODE_MERGE_LONG_FILM) {
@@ -1007,6 +854,7 @@ class BatchGenerationWorker(
         const val ERROR_CATEGORY_SERVER = "server_error"
         const val ERROR_CATEGORY_UNKNOWN = "unknown_error"
         const val KEY_STAGE = "stage"
+        const val KEY_STATUS_MESSAGE = "status_message"
         const val STAGE_RUNNING = "running"
         const val STAGE_COMPLETED = "completed"
         const val STAGE_PAUSED = "paused"
@@ -1422,12 +1270,353 @@ class BatchGenerationWorker(
             }
         }
 
+        private fun resetTransientFailureCount(
+            checkpointStore: WorkerCheckpointStore?,
+            workName: String,
+            mode: String,
+            projectId: String = "",
+            episodeId: String = "",
+            episodeIds: List<String> = emptyList()
+        ) {
+            if (checkpointStore == null || workName.isBlank()) return
+            checkpointStore.update(workName) { existing ->
+                if (existing != null) {
+                    if (existing.transientFailureCount == 0) existing
+                    else existing.copy(transientFailureCount = 0)
+                } else {
+                    WorkerCheckpoint(
+                        workName = workName,
+                        mode = mode,
+                        projectId = projectId,
+                        episodeId = episodeId,
+                        episodeIds = episodeIds,
+                        transientFailureCount = 0
+                    )
+                }
+            }
+        }
+
+        private fun recordTransientFailureAndShouldRetry(
+            checkpointStore: WorkerCheckpointStore?,
+            workName: String,
+            mode: String,
+            safeAttemptCount: Int,
+            projectId: String = "",
+            episodeId: String = "",
+            episodeIds: List<String> = emptyList()
+        ): Boolean {
+            if (checkpointStore == null || workName.isBlank()) {
+                return safeAttemptCount < MAX_RETRY_ATTEMPTS
+            }
+            var previousCount = 0
+            checkpointStore.update(workName) { existing ->
+                previousCount = existing?.transientFailureCount?.coerceAtLeast(0) ?: 0
+                val nextCount = previousCount + 1
+                existing?.copy(transientFailureCount = nextCount) ?: WorkerCheckpoint(
+                    workName = workName,
+                    mode = mode,
+                    projectId = projectId,
+                    episodeId = episodeId,
+                    episodeIds = episodeIds,
+                    transientFailureCount = nextCount
+                )
+            }
+            return previousCount < MAX_RETRY_ATTEMPTS
+        }
+
+        internal suspend fun runAutoProduceProjectWithCheckpoint(
+            projectId: String?,
+            episodeIds: List<String>,
+            burnSubtitles: Boolean = true,
+            enableLipSync: Boolean = false,
+            maxBudgetCny: Double = 0.0,
+            runAttemptCount: Int = 0,
+            startedAtMs: Long = System.currentTimeMillis(),
+            nowProvider: () -> Long = { System.currentTimeMillis() },
+            safeTimeoutMs: Long = SAFE_TIMEOUT_MS,
+            checkpointStore: WorkerCheckpointStore,
+            workName: String,
+            manifestPath: String? = null,
+            onProgress: suspend (Data) -> Unit = {},
+            produceAllEpisodes: suspend (
+                projectId: String,
+                burnSubtitles: Boolean,
+                enableLipSync: Boolean,
+                maxBudgetCny: Double,
+                reportStepProgress: (stage: String, percent: Int, okCount: Int, failCount: Int) -> Unit
+            ) -> kotlin.Result<MultiEpisodeProductionReport> = { _, _, _, _, _ ->
+                kotlin.Result.failure(IllegalStateException("produceAllEpisodes_not_provided"))
+            },
+            produceEpisode: suspend (
+                episodeId: String,
+                burnSubtitles: Boolean,
+                enableLipSync: Boolean,
+                reportEpisodeProgress: (stage: String, currentStep: Int, totalSteps: Int) -> Unit
+            ) -> kotlin.Result<AutoProductionSummary>
+        ): Result {
+            val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
+            val rawProjectId = cleanProjectId.orEmpty()
+            val existingCheckpoint = checkpointStore.load(workName)
+            val doneIds = existingCheckpoint?.completedEpisodeIds?.toMutableList() ?: mutableListOf()
+            var accumulatedEstimatedCostCny = existingCheckpoint?.accumulatedCostCny ?: 0.0
+            var timedOutForContinuation = false
+            var pausedMidBatch = false
+            var pausedByBudget = false
+            var pausedPercent = existingCheckpoint?.progressPercent ?: 0
+            var pausedOkCount = doneIds.size
+            var pausedFailCount = 0
+            var pausedStatusMessage = ""
+
+            val result = executeAutoProduceProjectWork(
+                projectId = cleanProjectId,
+                episodeIds = episodeIds,
+                burnSubtitles = burnSubtitles,
+                enableLipSync = enableLipSync,
+                runAttemptCount = runAttemptCount,
+                checkpointStore = checkpointStore,
+                workName = workName,
+                onProgress = onProgress,
+                producer = { projId, epIds, burn, lipSync, reportStepProgress ->
+                    if (epIds.isEmpty()) {
+                        if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
+                            timedOutForContinuation = true
+                            checkpointStore.update(workName) { current ->
+                                WorkerCheckpoint(
+                                    workName = workName,
+                                    mode = MODE_AUTO_PRODUCE_PROJECT,
+                                    projectId = projId,
+                                    episodeIds = epIds,
+                                    completedEpisodeIds = doneIds.toList(),
+                                    progressPercent = 0,
+                                    lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
+                                    paused = current?.paused == true,
+                                    burnSubtitles = burn,
+                                    enableAutoLipSync = lipSync,
+                                    maxBudgetCny = maxBudgetCny,
+                                    accumulatedCostCny = accumulatedEstimatedCostCny,
+                                    transientFailureCount = 0
+                                )
+                            }
+                            return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
+                        }
+                        produceAllEpisodes(projId, burn, lipSync, maxBudgetCny, reportStepProgress)
+                    } else {
+                        val itemResults = mutableListOf<EpisodeBatchItemResult>()
+                        val notes = mutableListOf<String>()
+                        var totalShotsSucceeded = 0
+                        var totalVideosFailed = 0
+                        var succeededEpisodes = doneIds.size
+                        var failedEpisodes = 0
+
+                        for ((index, epId) in epIds.withIndex()) {
+                            currentCoroutineContext().ensureActive()
+                            if (epId in doneIds) {
+                                continue
+                            }
+                            if (checkpointStore.load(workName)?.paused == true) {
+                                pausedMidBatch = true
+                                pausedPercent = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                pausedOkCount = succeededEpisodes
+                                pausedFailCount = failedEpisodes
+                                pausedStatusMessage = "任务已暂停并保存断点，已完成 ${doneIds.size}/${epIds.size} 章"
+                                notes.add(pausedStatusMessage)
+                                break
+                            }
+                            if (isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs)) {
+                                timedOutForContinuation = true
+                                val pct = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                checkpointStore.update(workName) { current ->
+                                    WorkerCheckpoint(
+                                        workName = workName,
+                                        mode = MODE_AUTO_PRODUCE_PROJECT,
+                                        projectId = projId,
+                                        episodeIds = epIds,
+                                        completedEpisodeIds = doneIds.toList(),
+                                        currentIndex = index,
+                                        progressPercent = pct,
+                                        lastStage = if (current?.paused == true) current.lastStage else STAGE_TIMEOUT_CHECKPOINT,
+                                        paused = current?.paused == true,
+                                        burnSubtitles = burn,
+                                        enableAutoLipSync = lipSync,
+                                        maxBudgetCny = maxBudgetCny,
+                                        accumulatedCostCny = accumulatedEstimatedCostCny,
+                                        transientFailureCount = 0
+                                    )
+                                }
+                                return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
+                            }
+                            if (maxBudgetCny > 0.0 && accumulatedEstimatedCostCny >= maxBudgetCny) {
+                                val budgetNote = "已触达预算熔断上限（¥${String.format(Locale.US, "%.2f", maxBudgetCny)}），已安全暂停并保留已完成章节"
+                                notes.add(budgetNote)
+                                val budgetPausedPercent = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                checkpointStore.update(workName) { _ ->
+                                    WorkerCheckpoint(
+                                        workName = workName,
+                                        mode = MODE_AUTO_PRODUCE_PROJECT,
+                                        projectId = projId,
+                                        episodeIds = epIds,
+                                        completedEpisodeIds = doneIds.toList(),
+                                        currentIndex = index,
+                                        progressPercent = budgetPausedPercent,
+                                        lastStage = budgetNote,
+                                        paused = true,
+                                        burnSubtitles = burn,
+                                        enableAutoLipSync = lipSync,
+                                        maxBudgetCny = maxBudgetCny,
+                                        accumulatedCostCny = accumulatedEstimatedCostCny,
+                                        transientFailureCount = 0
+                                    )
+                                }
+                                pausedMidBatch = true
+                                pausedByBudget = true
+                                pausedPercent = budgetPausedPercent
+                                pausedOkCount = succeededEpisodes
+                                pausedFailCount = failedEpisodes
+                                pausedStatusMessage = budgetNote
+                                reportStepProgress(
+                                    budgetNote,
+                                    budgetPausedPercent,
+                                    succeededEpisodes,
+                                    failedEpisodes
+                                )
+                                break
+                            }
+                            val res = produceEpisode(epId, burn, lipSync) { epStage, currentStep, totalSteps ->
+                                val epFraction = if (totalSteps > 0) {
+                                    (currentStep.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val overallPercent = (((index + epFraction) / epIds.size.toFloat()) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                                reportStepProgress(
+                                    "第${index + 1}/${epIds.size}章 · $epStage",
+                                    overallPercent,
+                                    succeededEpisodes,
+                                    failedEpisodes
+                                )
+                            }
+                            val err = res.exceptionOrNull()
+                            if (err is CancellationException || err is Error) {
+                                throw err
+                            }
+                            if (res.isSuccess) {
+                                val summary = res.getOrThrow()
+                                totalShotsSucceeded += summary.videosSucceeded
+                                totalVideosFailed += summary.videosFailed
+                                accumulatedEstimatedCostCny +=
+                                    summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY
+                                val epSuccess = !summary.exportedVideoPath.isNullOrBlank()
+                                if (epSuccess) {
+                                    succeededEpisodes++
+                                    doneIds += epId
+                                } else {
+                                    failedEpisodes++
+                                }
+                                itemResults.add(
+                                    EpisodeBatchItemResult(
+                                        episodeId = epId,
+                                        success = epSuccess,
+                                        summary = summary,
+                                        errorMessage = if (epSuccess) "" else "未产出导出成片"
+                                    )
+                                )
+                            } else {
+                                failedEpisodes++
+                                itemResults.add(
+                                    EpisodeBatchItemResult(
+                                        episodeId = epId,
+                                        success = false,
+                                        summary = null,
+                                        errorMessage = err?.message ?: "章节自动成片失败"
+                                    )
+                                )
+                            }
+                            val completedPercent = (((index + 1).toFloat() / epIds.size.toFloat()) * 100f)
+                                .toInt()
+                                .coerceIn(0, 100)
+                            checkpointStore.update(workName) { current ->
+                                WorkerCheckpoint(
+                                    workName = workName,
+                                    mode = MODE_AUTO_PRODUCE_PROJECT,
+                                    projectId = projId,
+                                    episodeIds = epIds,
+                                    completedEpisodeIds = doneIds.toList(),
+                                    currentIndex = index + 1,
+                                    progressPercent = completedPercent,
+                                    lastStage = if (current?.paused == true) current.lastStage else "已完成 ${index + 1}/${epIds.size} 章",
+                                    paused = current?.paused == true,
+                                    burnSubtitles = burn,
+                                    enableAutoLipSync = lipSync,
+                                    maxBudgetCny = maxBudgetCny,
+                                    accumulatedCostCny = accumulatedEstimatedCostCny,
+                                    transientFailureCount = 0
+                                )
+                            }
+                            reportStepProgress(
+                                "已完成 ${index + 1}/${epIds.size} 章",
+                                completedPercent,
+                                succeededEpisodes,
+                                failedEpisodes
+                            )
+                        }
+
+                        kotlin.Result.success(
+                            MultiEpisodeProductionReport(
+                                totalEpisodes = epIds.size,
+                                succeededEpisodes = succeededEpisodes,
+                                failedEpisodes = failedEpisodes,
+                                totalShotsSucceeded = totalShotsSucceeded,
+                                totalVideosFailed = totalVideosFailed,
+                                episodeResults = itemResults,
+                                notes = notes
+                            )
+                        )
+                    }
+                }
+            )
+            if (timedOutForContinuation) {
+                return Result.retry()
+            }
+            if (pausedMidBatch) {
+                val pauseData = Data.Builder()
+                    .putString(KEY_PROJECT_ID, rawProjectId)
+                    .putString(KEY_WORK_NAME, workName)
+                    .putString(KEY_STAGE, STAGE_PAUSED)
+                    .putInt(KEY_PROGRESS_PERCENT, pausedPercent)
+                    .putInt(KEY_OK_COUNT, pausedOkCount)
+                    .putInt(KEY_FAIL_COUNT, pausedFailCount)
+                if (pausedStatusMessage.isNotBlank()) {
+                    pauseData.putString(KEY_STATUS_MESSAGE, pausedStatusMessage)
+                }
+                if (pausedByBudget) {
+                    pauseData.putString(KEY_ERROR_CATEGORY, ERROR_CATEGORY_BUDGET)
+                }
+                return Result.success(pauseData.build())
+            }
+            if (result is Result.Success && checkpointStore.deleteIfNotPaused(workName)) {
+                WorkerPayloadManifestStore.deleteManifestAtPath(manifestPath)
+            } else if (result is Result.Failure && checkpointStore.load(workName)?.paused != true) {
+                WorkerPayloadManifestStore.deleteManifestAtPath(manifestPath)
+            }
+            return result
+        }
+
         internal suspend fun executeAutoProduceProjectWork(
             projectId: String?,
             episodeIds: List<String> = emptyList(),
             burnSubtitles: Boolean = true,
             enableLipSync: Boolean = false,
             runAttemptCount: Int,
+            checkpointStore: WorkerCheckpointStore? = null,
+            workName: String = "",
             onProgress: suspend (Data) -> Unit = {},
             producer: suspend (
                 projectId: String,
@@ -1442,6 +1631,7 @@ class BatchGenerationWorker(
                     workDataOf(KEY_ERROR_MESSAGE to "missing_project_id")
                 )
             val safeAttemptCount = runAttemptCount.coerceAtLeast(0)
+            val resolvedWorkName = workName.ifBlank { "auto_produce_project_$cleanProjectId" }
 
             val progressChannel = Channel<Data>(Channel.UNLIMITED)
             return coroutineScope {
@@ -1493,10 +1683,25 @@ class BatchGenerationWorker(
                             throw err
                         }
                         if (err is SafeTimeoutYieldException) {
+                            resetTransientFailureCount(
+                                checkpointStore = checkpointStore,
+                                workName = resolvedWorkName,
+                                mode = MODE_AUTO_PRODUCE_PROJECT,
+                                projectId = cleanProjectId,
+                                episodeIds = episodeIds
+                            )
                             return@coroutineScope Result.retry()
                         }
                         val (errorCategory, isRetryable) = classifyWorkerError(err)
-                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                            checkpointStore = checkpointStore,
+                            workName = resolvedWorkName,
+                            mode = MODE_AUTO_PRODUCE_PROJECT,
+                            safeAttemptCount = safeAttemptCount,
+                            projectId = cleanProjectId,
+                            episodeIds = episodeIds
+                        )
+                        return@coroutineScope if (shouldRetry) {
                             Result.retry()
                         } else {
                             Result.failure(
@@ -1513,7 +1718,16 @@ class BatchGenerationWorker(
                     val okCount = report.succeededEpisodes.coerceAtLeast(0)
                     val failCount = report.failedEpisodes.coerceAtLeast(0)
                     if (okCount == 0 && failCount > 0) {
-                        return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val shouldRetry = checkpointStore?.load(resolvedWorkName)?.paused != true &&
+                            recordTransientFailureAndShouldRetry(
+                                checkpointStore = checkpointStore,
+                                workName = resolvedWorkName,
+                                mode = MODE_AUTO_PRODUCE_PROJECT,
+                                safeAttemptCount = safeAttemptCount,
+                                projectId = cleanProjectId,
+                                episodeIds = episodeIds
+                            )
+                        return@coroutineScope if (shouldRetry) {
                             Result.retry()
                         } else {
                             Result.failure(
@@ -1543,10 +1757,28 @@ class BatchGenerationWorker(
                 } catch (e: Exception) {
                     progressChannel.close()
                     progressJob.join()
-                    val (errorCategory, isRetryable) = classifyWorkerError(e)
-                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    if (e is SafeTimeoutYieldException) {
+                        resetTransientFailureCount(
+                            checkpointStore = checkpointStore,
+                            workName = resolvedWorkName,
+                            mode = MODE_AUTO_PRODUCE_PROJECT,
+                            projectId = cleanProjectId,
+                            episodeIds = episodeIds
+                        )
                         Result.retry()
                     } else {
+                        val (errorCategory, isRetryable) = classifyWorkerError(e)
+                        val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                            checkpointStore = checkpointStore,
+                            workName = resolvedWorkName,
+                            mode = MODE_AUTO_PRODUCE_PROJECT,
+                            safeAttemptCount = safeAttemptCount,
+                            projectId = cleanProjectId,
+                            episodeIds = episodeIds
+                        )
+                        if (shouldRetry) {
+                            Result.retry()
+                        } else {
                         Result.failure(
                             workDataOf(
                                 KEY_PROJECT_ID to cleanProjectId,
@@ -1554,6 +1786,7 @@ class BatchGenerationWorker(
                                 KEY_ERROR_MESSAGE to (e.message ?: "auto_produce_project_failed")
                             )
                         )
+                        }
                     }
                 } finally {
                     progressChannel.close()
@@ -1633,7 +1866,14 @@ class BatchGenerationWorker(
                     if (err != null) {
                         if (err is CancellationException || err is Error) throw err
                         val (errorCategory, isRetryable) = classifyWorkerError(err)
-                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                            checkpointStore = checkpointStore,
+                            workName = resolvedWorkName,
+                            mode = MODE_ASSEMBLE_EPISODE,
+                            safeAttemptCount = safeAttemptCount,
+                            episodeId = cleanEpisodeId
+                        )
+                        return@coroutineScope if (shouldRetry) {
                             Result.retry()
                         } else {
                             Result.failure(
@@ -1670,7 +1910,14 @@ class BatchGenerationWorker(
                     progressChannel.close()
                     progressJob.join()
                     val (errorCategory, isRetryable) = classifyWorkerError(e)
-                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                        checkpointStore = checkpointStore,
+                        workName = resolvedWorkName,
+                        mode = MODE_ASSEMBLE_EPISODE,
+                        safeAttemptCount = safeAttemptCount,
+                        episodeId = cleanEpisodeId
+                    )
+                    if (shouldRetry) {
                         Result.retry()
                     } else {
                         Result.failure(
@@ -1759,7 +2006,15 @@ class BatchGenerationWorker(
                     if (err != null) {
                         if (err is CancellationException || err is Error) throw err
                         val (errorCategory, isRetryable) = classifyWorkerError(err)
-                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                            checkpointStore = checkpointStore,
+                            workName = resolvedWorkName,
+                            mode = MODE_MERGE_LONG_FILM,
+                            safeAttemptCount = safeAttemptCount,
+                            projectId = cleanProjectId,
+                            episodeIds = episodeIds
+                        )
+                        return@coroutineScope if (shouldRetry) {
                             Result.retry()
                         } else {
                             Result.failure(
@@ -1796,7 +2051,15 @@ class BatchGenerationWorker(
                     progressChannel.close()
                     progressJob.join()
                     val (errorCategory, isRetryable) = classifyWorkerError(e)
-                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                        checkpointStore = checkpointStore,
+                        workName = resolvedWorkName,
+                        mode = MODE_MERGE_LONG_FILM,
+                        safeAttemptCount = safeAttemptCount,
+                        projectId = cleanProjectId,
+                        episodeIds = episodeIds
+                    )
+                    if (shouldRetry) {
                         Result.retry()
                     } else {
                         Result.failure(
@@ -1972,7 +2235,15 @@ class BatchGenerationWorker(
                                 progressChannel.close()
                                 progressJob.join()
                                 val (errorCategory, isRetryable) = classifyWorkerError(stepErr)
-                                return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                                val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                                    checkpointStore = checkpointStore,
+                                    workName = resolvedWorkName,
+                                    mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                    safeAttemptCount = safeAttemptCount,
+                                    projectId = cleanProjectId,
+                                    episodeIds = allEpisodeIds
+                                )
+                                return@coroutineScope if (shouldRetry) {
                                     Result.retry()
                                 } else {
                                     Result.failure(
@@ -2068,7 +2339,15 @@ class BatchGenerationWorker(
                     if (err != null) {
                         if (err is CancellationException || err is Error) throw err
                         val (errorCategory, isRetryable) = classifyWorkerError(err)
-                        return@coroutineScope if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                            checkpointStore = checkpointStore,
+                            workName = resolvedWorkName,
+                            mode = MODE_BATCH_ADAPT_CHAPTERS,
+                            safeAttemptCount = safeAttemptCount,
+                            projectId = cleanProjectId,
+                            episodeIds = allEpisodeIds
+                        )
+                        return@coroutineScope if (shouldRetry) {
                             Result.retry()
                         } else {
                             Result.failure(
@@ -2097,7 +2376,15 @@ class BatchGenerationWorker(
                     progressChannel.close()
                     progressJob.join()
                     val (errorCategory, isRetryable) = classifyWorkerError(e)
-                    if (isRetryable && safeAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    val shouldRetry = isRetryable && recordTransientFailureAndShouldRetry(
+                        checkpointStore = checkpointStore,
+                        workName = resolvedWorkName,
+                        mode = MODE_BATCH_ADAPT_CHAPTERS,
+                        safeAttemptCount = safeAttemptCount,
+                        projectId = cleanProjectId,
+                        episodeIds = allEpisodeIds
+                    )
+                    if (shouldRetry) {
                         Result.retry()
                     } else {
                         Result.failure(
@@ -2408,16 +2695,25 @@ object BatchGenerationScheduler {
     internal fun buildInputDataAndManifestRef(
         spec: BackgroundJobSpec,
         ignorePowerLimits: Boolean = false,
-        manifestStore: WorkerPayloadManifestStore
+        manifestStore: WorkerPayloadManifestStore,
+        existingWorkPolicy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP
     ): Pair<Data, String?> {
         val workName = spec.workName
         val cleanedEpisodeIds = spec.episodeIds
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+        val isReplace = existingWorkPolicy == ExistingWorkPolicy.REPLACE
         val manifestPath = if (WorkerPayloadManifestStore.shouldOffloadEpisodeIds(cleanedEpisodeIds)) {
-            manifestStore.writeEpisodeIds(workName, cleanedEpisodeIds).absolutePath
+            manifestStore.writeEpisodeIds(
+                workName = workName,
+                episodeIds = cleanedEpisodeIds,
+                replaceExisting = isReplace
+            ).absolutePath
         } else {
+            if (isReplace) {
+                manifestStore.delete(workName)
+            }
             null
         }
         val data = workDataOf(
@@ -2450,7 +2746,8 @@ object BatchGenerationScheduler {
         val (inputData, manifestPath) = buildInputDataAndManifestRef(
             spec = spec,
             ignorePowerLimits = ignorePowerLimits,
-            manifestStore = manifestStore
+            manifestStore = manifestStore,
+            existingWorkPolicy = existingWorkPolicy
         )
 
         val builder = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
@@ -2562,6 +2859,9 @@ object BatchGenerationScheduler {
     fun pruneCompletedWork(context: Context) {
         runCatching {
             WorkManager.getInstance(context).pruneWork()
+        }
+        runCatching {
+            WorkerPayloadManifestStore(context).pruneOrphanedManifests()
         }
     }
 

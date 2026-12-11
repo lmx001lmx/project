@@ -1,4 +1,4 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:Suppress("UnsafeOptInUsageError")
 
 package com.huangguo.drama.ui.workbench
 
@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -259,7 +260,7 @@ fun InlineCinemaPreviewPlaylist(
     onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var validClips by remember(clips) { mutableStateOf<List<PreviewClip>>(emptyList()) }
+    var validClips by remember { mutableStateOf<List<PreviewClip>>(emptyList()) }
     LaunchedEffect(clips) {
         validClips = if (clips.isEmpty()) {
             emptyList()
@@ -290,16 +291,16 @@ fun InlineCinemaPreviewPlaylist(
     }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var isPlaying by remember(validClips) { mutableStateOf(false) }
-    var playerFallback by remember(validClips) { mutableStateOf(false) }
-    var currentPositionMs by remember(validClips) { mutableLongStateOf(0L) }
-    var durationMs by remember(validClips) { mutableLongStateOf(0L) }
-    var currentClipIndex by remember(validClips) { mutableIntStateOf(0) }
-    var playbackSpeed by remember(validClips) { mutableFloatStateOf(1.0f) }
-    var showQuickReviewBar by remember(validClips) { mutableStateOf(false) }
-    var subtitlesEnabled by remember(validClips) { mutableStateOf(true) }
-    var abLoopState by remember(validClips) { mutableStateOf(AbLoopState()) }
-    var isFullscreen by remember(validClips) { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var playerFallback by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var currentClipIndex by remember { mutableIntStateOf(0) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var showQuickReviewBar by remember { mutableStateOf(false) }
+    var subtitlesEnabled by remember { mutableStateOf(true) }
+    var abLoopState by remember { mutableStateOf(AbLoopState()) }
+    var isFullscreen by remember { mutableStateOf(false) }
     val clipDurationsMs = remember(validClips) { validClips.map { resolvePreviewClipDurationMs(it) } }
     val clipOffsetsMs = remember(clipDurationsMs) {
         var acc = 0L
@@ -309,11 +310,38 @@ fun InlineCinemaPreviewPlaylist(
             start
         }
     }
-    var lastReportedGlobalPosMs by remember(validClips) { mutableLongStateOf(-1L) }
+    var lastReportedGlobalPosMs by remember { mutableLongStateOf(-1L) }
+    val latestValidClips by rememberUpdatedState(validClips)
 
-    val player = remember(validClips) {
+    val player = remember {
         var createdPlayer: ExoPlayer? = null
         try {
+            ExoPlayer.Builder(context).build().also { createdPlayer = it }.apply {
+                repeatMode = Player.REPEAT_MODE_ALL
+                playWhenReady = false
+            }
+        } catch (_: Throwable) {
+            runCatching { createdPlayer?.release() }
+            null
+        }
+    }
+
+    LaunchedEffect(validClips) {
+        val activePlayer = player ?: return@LaunchedEffect
+        runCatching {
+            val hadExistingItems = activePlayer.mediaItemCount > 0
+            val savedIndex = if (hadExistingItems) {
+                activePlayer.currentMediaItemIndex.coerceAtLeast(0)
+            } else {
+                currentClipIndex.coerceAtLeast(0)
+            }
+            val savedPositionMs = if (hadExistingItems) {
+                activePlayer.currentPosition.coerceAtLeast(0L)
+            } else {
+                currentPositionMs.coerceAtLeast(0L)
+            }
+            val wasPlaying = if (hadExistingItems) activePlayer.playWhenReady else isPlaying
+
             val factory: MediaSource.Factory = DefaultMediaSourceFactory(context)
             val sources = validClips.mapNotNull { clip ->
                 val videoItem = buildPreviewVideoItem(clip) ?: return@mapNotNull null
@@ -325,16 +353,28 @@ fun InlineCinemaPreviewPlaylist(
                     videoSource
                 }
             }
-            if (sources.isEmpty()) return@remember null
-            ExoPlayer.Builder(context).build().also { createdPlayer = it }.apply {
-                setMediaSources(sources)
-                repeatMode = Player.REPEAT_MODE_ALL
-                prepare()
-                playWhenReady = false
+            if (sources.isEmpty()) {
+                activePlayer.clearMediaItems()
+                playerFallback = true
+                return@LaunchedEffect
             }
-        } catch (_: Throwable) {
-            runCatching { createdPlayer?.release() }
-            null
+            val targetIndex = savedIndex.coerceIn(0, sources.lastIndex)
+            val targetClipDurationMs = clipDurationsMs.getOrNull(targetIndex)?.coerceAtLeast(0L) ?: 0L
+            val targetPositionMs = if (targetClipDurationMs > 0L) {
+                savedPositionMs.coerceIn(0L, targetClipDurationMs)
+            } else {
+                savedPositionMs
+            }
+            playerFallback = false
+            activePlayer.setMediaSources(sources, targetIndex, targetPositionMs)
+            activePlayer.setPlaybackParameters(PlaybackParameters(playbackSpeed))
+            activePlayer.prepare()
+            activePlayer.playWhenReady = wasPlaying
+            currentClipIndex = targetIndex
+            currentPositionMs = targetPositionMs
+        }.onFailure {
+            playerFallback = true
+            isPlaying = false
         }
     }
 
@@ -349,7 +389,7 @@ fun InlineCinemaPreviewPlaylist(
             }
         }
     }
-    val bgmPlayer = remember(validClips, bgmFile) {
+    val bgmPlayer = remember(bgmFile) {
         val file = bgmFile ?: return@remember null
         var createdPlayer: ExoPlayer? = null
         try {
@@ -366,16 +406,21 @@ fun InlineCinemaPreviewPlaylist(
         }
     }
 
-    DisposableEffect(validClips, player) {
+    DisposableEffect(Unit) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                currentClipIndex = runCatching {
-                    player?.currentMediaItemIndex?.coerceIn(0, validClips.lastIndex) ?: 0
-                }.getOrDefault(0)
+                val lastIdx = latestValidClips.lastIndex
+                currentClipIndex = if (lastIdx >= 0) {
+                    runCatching {
+                        player?.currentMediaItemIndex?.coerceIn(0, lastIdx) ?: 0
+                    }.getOrDefault(0)
+                } else {
+                    0
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1387,33 +1432,35 @@ private fun ActiveCinemaPreviewStage(
 
     val useStaticFallback = exoPlayer == null || playerFallback
 
-    LaunchedEffect(seekRequest, exoPlayer, useStaticFallback) {
+    LaunchedEffect(seekRequest, exoPlayer, playerFallback) {
         val request = seekRequest ?: return@LaunchedEffect
         val maxTarget = if (durationMs > 0L) durationMs else Long.MAX_VALUE
         val targetMs = request.first.coerceIn(0L, maxTarget)
         currentPositionMs = targetMs
         seekDraftPositionMs = targetMs
         isSeeking = false
-        if (!useStaticFallback && exoPlayer != null) {
-            runCatching { exoPlayer.seekTo(targetMs) }
+        val activePlayer = exoPlayer
+        if (!playerFallback && activePlayer != null) {
+            runCatching { activePlayer.seekTo(targetMs) }
         }
         onPositionChanged(targetMs)
     }
 
-    LaunchedEffect(videoPath, exoPlayer, useStaticFallback, abLoopState) {
-        if (useStaticFallback || exoPlayer == null) return@LaunchedEffect
+    LaunchedEffect(videoPath, exoPlayer, playerFallback, abLoopState) {
+        val activePlayer = exoPlayer
+        if (playerFallback || activePlayer == null) return@LaunchedEffect
         while (true) {
             runCatching {
-                val dur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+                val dur = activePlayer.duration.takeIf { it > 0L } ?: 0L
                 if (dur != durationMs) {
                     durationMs = dur
                 }
                 if (!isSeeking) {
-                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val pos = activePlayer.currentPosition.coerceAtLeast(0L)
                     val loopStart = abLoopState.loopStartMs
                     val loopEnd = abLoopState.loopEndMs
                     if (abLoopState.isActive && loopStart != null && loopEnd != null && pos >= loopEnd) {
-                        exoPlayer.seekTo(loopStart)
+                        activePlayer.seekTo(loopStart)
                         currentPositionMs = loopStart
                         onPositionChanged(loopStart)
                     } else if (pos != currentPositionMs) {
@@ -1426,9 +1473,10 @@ private fun ActiveCinemaPreviewStage(
         }
     }
 
+    val clipTimelineEntries = remember(clips) { buildPreviewClipTimelineEntries(clips) }
     val displayPositionMs = if (isSeeking) seekDraftPositionMs else currentPositionMs
-    val activeShotContext = resolveActiveShotAtEpisodePosition(
-        clips = clips,
+    val activeShotContext = resolveActiveShotFromTimelineEntries(
+        timelineEntries = clipTimelineEntries,
         episodePositionMs = displayPositionMs,
         fallbackShotId = currentShotId,
         fallbackSubtitleText = subtitleText,
@@ -1497,8 +1545,9 @@ private fun ActiveCinemaPreviewStage(
     val sliderFraction = (displayPositionMs.toFloat() / sliderMaxMs.toFloat()).coerceIn(0f, 1f)
 
     val seekByDelta: (Long) -> Unit = { deltaMs ->
-        val basePos = if (!useStaticFallback && exoPlayer != null) {
-            runCatching { exoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+        val activePlayer = exoPlayer
+        val basePos = if (!playerFallback && activePlayer != null) {
+            runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
         } else {
             currentPositionMs
         }
@@ -1749,7 +1798,7 @@ private fun ActiveCinemaPreviewStage(
         }
     }
 
-    if (isFullscreen && !useStaticFallback && exoPlayer != null) {
+    if (isFullscreen && !playerFallback && exoPlayer != null) {
         Dialog(
             onDismissRequest = { isFullscreen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2177,15 +2226,44 @@ internal data class ResolvedActiveShotContext(
     val shotTrimStartMs: Long
 )
 
-internal fun resolveActiveShotAtEpisodePosition(
-    clips: List<PreviewClip>,
+internal data class PreviewClipTimelineEntry(
+    val clip: PreviewClip,
+    val startOffsetMs: Long,
+    val endOffsetMs: Long,
+    val subtitleText: String
+)
+
+internal fun buildPreviewClipTimelineEntries(
+    clips: List<PreviewClip>
+): List<PreviewClipTimelineEntry> {
+    if (clips.isEmpty()) return emptyList()
+    var cursorMs = 0L
+    return clips.map { clip ->
+        val durationMs = resolvePreviewClipDurationMs(clip).coerceAtLeast(0L)
+        val startMs = cursorMs
+        val endMs = startMs + durationMs
+        cursorMs = endMs
+        val clipSubtitle = listOf(clip.speakerName.trim(), clip.dialogue.trim(), clip.narration.trim())
+            .filter { it.isNotBlank() }
+            .joinToString("：")
+        PreviewClipTimelineEntry(
+            clip = clip,
+            startOffsetMs = startMs,
+            endOffsetMs = endMs,
+            subtitleText = clipSubtitle
+        )
+    }
+}
+
+internal fun resolveActiveShotFromTimelineEntries(
+    timelineEntries: List<PreviewClipTimelineEntry>,
     episodePositionMs: Long,
     fallbackShotId: String = "",
     fallbackSubtitleText: String = "",
     fallbackShotStartOffsetMs: Long = 0L,
     fallbackShotTrimStartMs: Long = 0L
 ): ResolvedActiveShotContext {
-    if (clips.isEmpty()) {
+    if (timelineEntries.isEmpty()) {
         return ResolvedActiveShotContext(
             shotId = fallbackShotId,
             subtitleText = fallbackSubtitleText.trim(),
@@ -2193,24 +2271,43 @@ internal fun resolveActiveShotAtEpisodePosition(
             shotTrimStartMs = fallbackShotTrimStartMs.coerceAtLeast(0L)
         )
     }
-    val durations = clips.map { resolvePreviewClipDurationMs(it) }
-    val (clipIndex, _) = resolvePlaylistSeekTarget(durations, episodePositionMs)
-    val safeIndex = clipIndex.coerceIn(0, clips.lastIndex)
-    val clip = clips[safeIndex]
-    var startOffsetMs = 0L
-    for (i in 0 until safeIndex) {
-        startOffsetMs += durations[i].coerceAtLeast(0L)
+    val safePos = episodePositionMs.coerceAtLeast(0L)
+    var low = 0
+    var high = timelineEntries.lastIndex
+    var matchedIndex = timelineEntries.lastIndex
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        if (safePos < timelineEntries[mid].endOffsetMs) {
+            matchedIndex = mid
+            high = mid - 1
+        } else {
+            low = mid + 1
+        }
     }
-    val clipSubtitle = listOf(clip.speakerName.trim(), clip.dialogue.trim(), clip.narration.trim())
-        .filter { it.isNotBlank() }
-        .joinToString("：")
+    val entry = timelineEntries[matchedIndex]
     return ResolvedActiveShotContext(
-        shotId = clip.shotId.ifBlank { fallbackShotId },
-        subtitleText = clipSubtitle.ifBlank { fallbackSubtitleText.trim() },
-        shotStartOffsetMs = startOffsetMs,
-        shotTrimStartMs = clip.trimStartMs.coerceAtLeast(0L)
+        shotId = entry.clip.shotId.ifBlank { fallbackShotId },
+        subtitleText = entry.subtitleText.ifBlank { fallbackSubtitleText.trim() },
+        shotStartOffsetMs = entry.startOffsetMs,
+        shotTrimStartMs = entry.clip.trimStartMs.coerceAtLeast(0L)
     )
 }
+
+internal fun resolveActiveShotAtEpisodePosition(
+    clips: List<PreviewClip>,
+    episodePositionMs: Long,
+    fallbackShotId: String = "",
+    fallbackSubtitleText: String = "",
+    fallbackShotStartOffsetMs: Long = 0L,
+    fallbackShotTrimStartMs: Long = 0L
+): ResolvedActiveShotContext = resolveActiveShotFromTimelineEntries(
+    timelineEntries = buildPreviewClipTimelineEntries(clips),
+    episodePositionMs = episodePositionMs,
+    fallbackShotId = fallbackShotId,
+    fallbackSubtitleText = fallbackSubtitleText,
+    fallbackShotStartOffsetMs = fallbackShotStartOffsetMs,
+    fallbackShotTrimStartMs = fallbackShotTrimStartMs
+)
 
 internal fun resolveShotLocalFrameTimestampMs(
     episodePositionMs: Long,

@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1475,11 +1476,18 @@ private fun CharacterAssetsTab(
 
     val turnaroundPreviewTarget = previewTurnaroundChar
     if (turnaroundPreviewTarget != null) {
-        val turnaroundModel = remember(turnaroundPreviewTarget.id, turnaroundFilePaths) {
-            resolveTurnaroundImageModel(
-                filesDir = context.filesDir,
+        val explicitTurnaroundPath = turnaroundFilePaths[turnaroundPreviewTarget.id]
+        val turnaroundModel by produceState<Any?>(
+            initialValue = null,
+            key1 = turnaroundPreviewTarget.id,
+            key2 = explicitTurnaroundPath,
+            key3 = turnaroundPreviewTarget.referenceImageUrl
+        ) {
+            val filesDir = withContext(Dispatchers.IO) { context.filesDir }
+            value = resolveTurnaroundImageModel(
+                filesDir = filesDir,
                 character = turnaroundPreviewTarget,
-                explicitPath = turnaroundFilePaths[turnaroundPreviewTarget.id]
+                explicitPath = explicitTurnaroundPath
             )
         }
         val turnaroundBusy = "turnaround:${turnaroundPreviewTarget.id}" in busyAssetActions
@@ -1554,23 +1562,23 @@ private fun CharacterAssetsTab(
     }
 }
 
-private fun resolveTurnaroundImageModel(
+internal suspend fun resolveTurnaroundImageModel(
     filesDir: File,
     character: CharacterAsset,
     explicitPath: String?
-): Any? {
+): Any? = withContext(Dispatchers.IO) {
     val explicit = explicitPath?.trim().orEmpty()
     if (explicit.isNotEmpty()) {
         val file = File(explicit)
-        if (file.exists() && file.isFile) return file
+        if (file.exists() && file.isFile) return@withContext file
     }
     val safeCharId = character.id
         .trim()
         .replace(Regex("[^a-zA-Z0-9_-]"), "_")
         .ifBlank { "character" }
     val localSheet = File(File(filesDir, "character_turnarounds"), "$safeCharId.png")
-    if (localSheet.exists() && localSheet.isFile) return localSheet
-    return resolveImageModel(character.referenceImageUrl)
+    if (localSheet.exists() && localSheet.isFile) return@withContext localSheet
+    resolveImageModel(character.referenceImageUrl)
 }
 
 private fun resolveImageModel(raw: String): Any? {

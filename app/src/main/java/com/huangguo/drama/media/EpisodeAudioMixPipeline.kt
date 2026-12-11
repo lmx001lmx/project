@@ -29,7 +29,7 @@ import kotlin.math.abs
 internal object EpisodeAudioMixPipeline {
 
     private const val MAX_SILENCE_DURATION_MS = 600_000L
-    private const val MAX_BGM_LOOP_SEGMENTS = 120
+    internal const val MAX_BGM_LOOP_SEGMENTS = 2000
     private const val MAX_AUDIO_OFFSET_MS = 1000L
     internal const val MIN_AUDIO_GAP_PADDING_MS = 10L
     private const val MAX_DECODE_EMPTY_POLLS = 200
@@ -65,6 +65,18 @@ internal object EpisodeAudioMixPipeline {
         }
     }
 
+    internal fun resolveMaxBgmLoopSegments(
+        bgmDurationMs: Long,
+        totalVideoDurationMs: Long
+    ): Int {
+        if (bgmDurationMs <= 0L || totalVideoDurationMs <= 0L) return 0
+        val fullLoops = totalVideoDurationMs / bgmDurationMs
+        val hasRemainder = (totalVideoDurationMs % bgmDurationMs) > 0L
+        return (fullLoops + if (hasRemainder) 1L else 0L)
+            .coerceIn(1L, MAX_BGM_LOOP_SEGMENTS.toLong())
+            .toInt()
+    }
+
     internal fun buildBgmClipDurationsMs(
         bgmDurationMs: Long,
         totalVideoDurationMs: Long
@@ -72,9 +84,10 @@ internal object EpisodeAudioMixPipeline {
         if (bgmDurationMs <= 0L || totalVideoDurationMs <= 0L) return emptyList()
         if (bgmDurationMs >= totalVideoDurationMs) return listOf(totalVideoDurationMs)
 
-        val clips = mutableListOf<Long>()
+        val maxSegments = resolveMaxBgmLoopSegments(bgmDurationMs, totalVideoDurationMs)
+        val clips = ArrayList<Long>(maxSegments)
         var remaining = totalVideoDurationMs
-        while (remaining > 0L && clips.size < MAX_BGM_LOOP_SEGMENTS) {
+        while (remaining > 0L && clips.size < maxSegments) {
             val clip = minOf(bgmDurationMs, remaining)
             clips += clip
             remaining -= clip
@@ -203,7 +216,14 @@ internal object EpisodeAudioMixPipeline {
             val generatedSfxFile = if (sfxCue != SfxCueType.NONE) {
                 val rawSfxFile = File(gapDir, "sfx_${index}_${sfxCue.id}_${System.nanoTime()}.wav")
                 generatedGapFiles += rawSfxFile
-                BuiltInSfxSynthesizer.generateSfxWav(sfxCue, rawSfxFile)
+                val producedSfx = BuiltInSfxSynthesizer.generateSfxWav(sfxCue, rawSfxFile)
+                cleanupSupersededTempWav(
+                    candidate = rawSfxFile,
+                    retainedFile = producedSfx,
+                    originalAudio = readableAudio,
+                    generatedGapFiles = generatedGapFiles
+                )
+                producedSfx
             } else {
                 null
             }
@@ -231,36 +251,86 @@ internal object EpisodeAudioMixPipeline {
                     val normalizedAudio = if (isWorkingWav) {
                         val normFile = File(gapDir, "norm_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += normFile
-                        WavLoudnessNormalizer.normalizeWavRms(
+                        val producedNorm = WavLoudnessNormalizer.normalizeWavRms(
                             inputWav = workingAudio,
                             outputWav = normFile
                         )
+                        cleanupSupersededTempWav(
+                            candidate = workingAudio,
+                            retainedFile = producedNorm,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        cleanupSupersededTempWav(
+                            candidate = normFile,
+                            retainedFile = producedNorm,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        producedNorm
                     } else {
                         workingAudio
                     }
                     val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && normalizedAudio.extension.equals("wav", ignoreCase = true)) {
                         val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += offsetFile
-                        applyAudioOffsetToWav(
+                        val producedOffset = applyAudioOffsetToWav(
                             inputWav = normalizedAudio,
                             outputWav = offsetFile,
                             offsetMs = segment.audioOffsetMs
                         )
+                        cleanupSupersededTempWav(
+                            candidate = normalizedAudio,
+                            retainedFile = producedOffset,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        cleanupSupersededTempWav(
+                            candidate = offsetFile,
+                            retainedFile = producedOffset,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        producedOffset
                     } else {
                         normalizedAudio
                     }
                     if (generatedSfxFile != null && offsetAdjustedAudio.extension.equals("wav", ignoreCase = true)) {
                         val mixedFile = File(gapDir, "sfx_mix_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += mixedFile
-                        BuiltInSfxSynthesizer.mixSfxIntoWav(
+                        val producedMix = BuiltInSfxSynthesizer.mixSfxIntoWav(
                             baseWav = offsetAdjustedAudio,
                             sfxWav = generatedSfxFile,
                             outputFile = mixedFile,
                             sfxGain = segment.sfxGain,
                             sfxOffsetMs = segment.sfxOffsetMs
                         )
-                        mixedFile
+                        cleanupSupersededTempWav(
+                            candidate = offsetAdjustedAudio,
+                            retainedFile = producedMix,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        cleanupSupersededTempWav(
+                            candidate = generatedSfxFile,
+                            retainedFile = producedMix,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        cleanupSupersededTempWav(
+                            candidate = mixedFile,
+                            retainedFile = producedMix,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        producedMix
                     } else {
+                        cleanupSupersededTempWav(
+                            candidate = generatedSfxFile,
+                            retainedFile = offsetAdjustedAudio,
+                            originalAudio = readableAudio,
+                            generatedGapFiles = generatedGapFiles
+                        )
                         offsetAdjustedAudio
                     }
                 }
@@ -271,14 +341,32 @@ internal object EpisodeAudioMixPipeline {
                         generatedGapFiles += silenceBase
                         generatedGapFiles += mixedFile
                         writeSilenceWav(silenceBase, videoDurMs)
-                        BuiltInSfxSynthesizer.mixSfxIntoWav(
+                        val producedMix = BuiltInSfxSynthesizer.mixSfxIntoWav(
                             baseWav = silenceBase,
                             sfxWav = generatedSfxFile,
                             outputFile = mixedFile,
                             sfxGain = segment.sfxGain,
                             sfxOffsetMs = segment.sfxOffsetMs
                         )
-                        mixedFile
+                        cleanupSupersededTempWav(
+                            candidate = silenceBase,
+                            retainedFile = producedMix,
+                            originalAudio = null,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        cleanupSupersededTempWav(
+                            candidate = generatedSfxFile,
+                            retainedFile = producedMix,
+                            originalAudio = null,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        cleanupSupersededTempWav(
+                            candidate = mixedFile,
+                            retainedFile = producedMix,
+                            originalAudio = null,
+                            generatedGapFiles = generatedGapFiles
+                        )
+                        producedMix
                     } else {
                         generatedSfxFile
                     }
@@ -365,6 +453,21 @@ internal object EpisodeAudioMixPipeline {
             audioItems = audioItems,
             voiceDurationsMs = voiceDurationsMs
         )
+    }
+
+    internal fun cleanupSupersededTempWav(
+        candidate: File?,
+        retainedFile: File?,
+        originalAudio: File?,
+        generatedGapFiles: MutableList<File>
+    ) {
+        if (candidate == null) return
+        if (candidate == retainedFile || candidate == originalAudio) return
+        if (generatedGapFiles.remove(candidate)) {
+            runCatching {
+                if (candidate.exists()) candidate.delete()
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)

@@ -79,8 +79,11 @@ class LocalDramaVideoSynthesizer {
             val supportedColors = caps.colorFormats.toSet()
 
             val useFlexible = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible in supportedColors
+            @Suppress("DEPRECATION")
             val useSemiPlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar in supportedColors
+            @Suppress("DEPRECATION")
             val usePlanar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar in supportedColors
+            @Suppress("DEPRECATION")
             val chosenColorFormat = when {
                 useSemiPlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
                 usePlanar -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
@@ -638,8 +641,7 @@ class LocalDramaVideoSynthesizer {
         }
 
         fun drawFrame(canvas: Canvas, progress: Float, frameIdx: Int) {
-            val hasKeyframe = keyframeBitmap != null && !keyframeBitmap.isRecycled
-            if (hasKeyframe && keyframeBitmap != null) {
+            if (keyframeBitmap != null && !keyframeBitmap.isRecycled) {
                 canvas.drawColor(Color.BLACK)
                 val kb = computeKenBurnsTransform(
                     progress = progress,

@@ -8,6 +8,7 @@ import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -16,18 +17,25 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
+import java.io.BufferedWriter
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.DigestInputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -296,6 +304,7 @@ object ProjectBackupManager {
         )
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     fun exportProjectToFile(
         project: DramaProject,
         characters: List<CharacterAsset>,
@@ -334,9 +343,11 @@ object ProjectBackupManager {
         )
 
         val tempFile = File(outputFile.parentFile ?: File("."), "${outputFile.name}.tmp")
-        val encoded = backupJson.encodeToString(payload)
         try {
-            tempFile.writeText(encoded, Charsets.UTF_8)
+            BufferedOutputStream(FileOutputStream(tempFile)).use { bos ->
+                backupJson.encodeToStream(payload, bos)
+                bos.flush()
+            }
             if (outputFile.exists()) {
                 outputFile.delete()
             }
@@ -363,6 +374,7 @@ object ProjectBackupManager {
         )
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     fun exportPortableProjectArchive(
         project: DramaProject,
         characters: List<CharacterAsset>,
@@ -792,11 +804,11 @@ object ProjectBackupManager {
         try {
             val entrySha256 = LinkedHashMap<String, String>()
             ZipOutputStream(BufferedOutputStream(outputStreamFactory(tempZipFile))).use { zos ->
-                val jsonBytes = backupJson.encodeToString(payload).toByteArray(Charsets.UTF_8)
-                zos.putNextEntry(ZipEntry(ARCHIVE_JSON_ENTRY))
-                zos.write(jsonBytes)
-                zos.closeEntry()
-                entrySha256[ARCHIVE_JSON_ENTRY] = sha256Hex(jsonBytes)
+                entrySha256[ARCHIVE_JSON_ENTRY] = writeZipJsonEntryWithSha256(
+                    zos = zos,
+                    entryName = ARCHIVE_JSON_ENTRY,
+                    value = payload
+                )
 
                 for ((entryPath, sourceFile) in relativeToFile) {
                     zos.putNextEntry(ZipEntry(entryPath))
@@ -808,11 +820,11 @@ object ProjectBackupManager {
                 }
 
                 for ((entryPath, textContent) in sidecarTextEntriesToPack) {
-                    val textBytes = textContent.toByteArray(Charsets.UTF_8)
-                    zos.putNextEntry(ZipEntry(entryPath))
-                    zos.write(textBytes)
-                    zos.closeEntry()
-                    entrySha256[entryPath] = sha256Hex(textBytes)
+                    entrySha256[entryPath] = writeZipUtf8TextEntryWithSha256(
+                        zos = zos,
+                        entryName = entryPath,
+                        textContent = textContent
+                    )
                 }
 
                 for ((entryPath, sourceFile) in sidecarFilesToPack) {
@@ -828,9 +840,10 @@ object ProjectBackupManager {
                     minSupportedArchiveVersion = ARCHIVE_VERSION_V2,
                     entrySha256 = entrySha256
                 )
-                val manifestBytes = backupJson.encodeToString(finalizedManifest).toByteArray(Charsets.UTF_8)
                 zos.putNextEntry(ZipEntry(ARCHIVE_SIDECAR_MANIFEST_ENTRY))
-                zos.write(manifestBytes)
+                val manifestBos = BufferedOutputStream(zos)
+                backupJson.encodeToStream(finalizedManifest, manifestBos)
+                manifestBos.flush()
                 zos.closeEntry()
             }
             val movedAtomically = try {
@@ -922,6 +935,7 @@ object ProjectBackupManager {
         assetsTargetDir = assetsTargetDir
     )
 
+    @OptIn(ExperimentalSerializationApi::class)
     fun importPortableArchiveZip(
         zipFile: File,
         assetsTargetDir: File
@@ -938,8 +952,8 @@ object ProjectBackupManager {
             if (path.endsWith(File.separator)) path else path + File.separator
         }
 
-        var rawBackupJson: String? = null
-        var rawSidecarManifestJson: String? = null
+        var parsedPayloadFromZip: ProjectBackupPayload? = null
+        var parsedSidecarManifest: PortableArchiveSidecarManifest? = null
         val extractedAssets = LinkedHashMap<String, String>()
         val extractedSidecarFiles = LinkedHashMap<String, File>()
         val extractedSidecarTexts = LinkedHashMap<String, String>()
@@ -964,13 +978,25 @@ object ProjectBackupManager {
 
                     when {
                         normalizedName == ARCHIVE_JSON_ENTRY -> {
-                            val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(zis, entry, normalizedName)
-                            rawBackupJson = text
+                            val (payload, digestHex) = decodeZipJsonEntryBoundedWithSha256<ProjectBackupPayload>(
+                                zis = zis,
+                                entry = entry,
+                                entryName = normalizedName,
+                                emptyErrorMessage = "工程包缺少有效的 $ARCHIVE_JSON_ENTRY",
+                                corruptErrorPrefix = "工程包 JSON 格式损坏或字段缺失"
+                            )
+                            parsedPayloadFromZip = payload
                             actualEntrySha256[normalizedName] = digestHex
                         }
                         normalizedName == ARCHIVE_SIDECAR_MANIFEST_ENTRY -> {
-                            val (text, _) = readZipEntryUtf8BoundedWithSha256(zis, entry, normalizedName)
-                            rawSidecarManifestJson = text
+                            val (manifest, _) = decodeZipJsonEntryBoundedWithSha256<PortableArchiveSidecarManifest>(
+                                zis = zis,
+                                entry = entry,
+                                entryName = normalizedName,
+                                emptyErrorMessage = null,
+                                corruptErrorPrefix = "工程包 sidecar 清单格式损坏"
+                            )
+                            parsedSidecarManifest = manifest
                         }
                         normalizedName == ARCHIVE_SIDECAR_GLOSSARY_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_COST_LEDGER_ENTRY ||
@@ -1022,33 +1048,12 @@ object ProjectBackupManager {
                 }
             }
 
-            val jsonText = rawBackupJson?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            val parsedPayload = parsedPayloadFromZip
                 ?: throw IllegalArgumentException("工程包缺少有效的 $ARCHIVE_JSON_ENTRY")
-
-            val parsedPayload = try {
-                backupJson.decodeFromString<ProjectBackupPayload>(jsonText)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                throw IllegalArgumentException("工程包 JSON 格式损坏或字段缺失: ${t.message}", t)
-            }
 
             if (parsedPayload.schemaVersion !in 1..SCHEMA_VERSION) {
                 throw IllegalArgumentException("不支持的备份 schemaVersion: ${parsedPayload.schemaVersion}")
             }
-
-            val parsedSidecarManifest = rawSidecarManifestJson?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { manifestText ->
-                    try {
-                        backupJson.decodeFromString<PortableArchiveSidecarManifest>(manifestText)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        throw IllegalArgumentException("工程包 sidecar 清单格式损坏: ${t.message}", t)
-                    }
-                }
 
             val effectiveArchiveVersion = maxOf(
                 parsedPayload.archiveVersion,
@@ -1505,18 +1510,33 @@ object ProjectBackupManager {
     fun importProjectFromFile(backupFile: File): RemappedProjectBackup =
         importProjectBackup(backupFile)
 
+    @OptIn(ExperimentalSerializationApi::class)
     fun importProjectBackup(backupFile: File): RemappedProjectBackup {
         if (!backupFile.exists() || !backupFile.isFile) {
             throw IllegalArgumentException("备份文件不存在: ${backupFile.absolutePath}")
         }
-        val raw = backupFile.readText(Charsets.UTF_8).trim()
-        if (raw.isEmpty()) {
+        if (backupFile.length() == 0L) {
             throw IllegalArgumentException("备份文件内容为空")
         }
 
         val payload = try {
-            backupJson.decodeFromString<ProjectBackupPayload>(raw)
+            FileInputStream(backupFile).use { fis ->
+                val tracking = BoundedInputStream(fis, Long.MAX_VALUE, backupFile.name)
+                val bis = BufferedInputStream(tracking)
+                try {
+                    backupJson.decodeFromStream<ProjectBackupPayload>(bis)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    if (!tracking.sawNonWhitespace) {
+                        throw IllegalArgumentException("备份文件内容为空")
+                    }
+                    throw IllegalArgumentException("备份文件 JSON 格式损坏或字段缺失: ${t.message}", t)
+                }
+            }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
             throw e
         } catch (t: Throwable) {
             throw IllegalArgumentException("备份文件 JSON 格式损坏或字段缺失: ${t.message}", t)
@@ -2342,6 +2362,141 @@ object ProjectBackupManager {
         maxBytes: Long = MAX_ZIP_TEXT_ENTRY_BYTES
     ): String = readZipEntryUtf8BoundedWithSha256(zis, entry, entryName, maxBytes).first
 
+    private class BoundedInputStream(
+        input: InputStream,
+        private val maxBytes: Long,
+        private val entryName: String
+    ) : FilterInputStream(input) {
+        var totalBytesRead: Long = 0L
+            private set
+        var sawNonWhitespace: Boolean = false
+            private set
+
+        private fun checkLimit(added: Int) {
+            if (added <= 0) return
+            totalBytesRead += added
+            if (totalBytesRead > maxBytes) {
+                throw IOException("ZIP 条目大小超过安全上限 (${maxBytes} bytes): $entryName")
+            }
+        }
+
+        private fun inspectByte(b: Int) {
+            if (!sawNonWhitespace && b != ' '.code && b != '\t'.code && b != '\r'.code && b != '\n'.code) {
+                sawNonWhitespace = true
+            }
+        }
+
+        override fun read(): Int {
+            val b = `in`.read()
+            if (b >= 0) {
+                checkLimit(1)
+                inspectByte(b)
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val read = `in`.read(b, off, len)
+            if (read > 0) {
+                checkLimit(read)
+                if (!sawNonWhitespace) {
+                    for (i in off until off + read) {
+                        val v = b[i].toInt() and 0xFF
+                        if (v != ' '.code && v != '\t'.code && v != '\r'.code && v != '\n'.code) {
+                            sawNonWhitespace = true
+                            break
+                        }
+                    }
+                }
+            }
+            return read
+        }
+
+        override fun close() {
+            // Do not close the underlying stream (e.g. ZipInputStream) when closing wrappers.
+        }
+    }
+
+    private inline fun <reified E : Throwable> findCause(t: Throwable): E? {
+        var current: Throwable? = t
+        while (current != null) {
+            if (current is E) return current
+            current = current.cause
+        }
+        return null
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private inline fun <reified T> writeZipJsonEntryWithSha256(
+        zos: ZipOutputStream,
+        entryName: String,
+        value: T
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        zos.putNextEntry(ZipEntry(entryName))
+        val dos = DigestOutputStream(zos, digest)
+        val bos = BufferedOutputStream(dos)
+        backupJson.encodeToStream(value, bos)
+        bos.flush()
+        dos.flush()
+        zos.closeEntry()
+        return digest.digest().toHexLower()
+    }
+
+    private fun writeZipUtf8TextEntryWithSha256(
+        zos: ZipOutputStream,
+        entryName: String,
+        textContent: String
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        zos.putNextEntry(ZipEntry(entryName))
+        val dos = DigestOutputStream(zos, digest)
+        val writer = BufferedWriter(OutputStreamWriter(dos, Charsets.UTF_8))
+        writer.write(textContent)
+        writer.flush()
+        dos.flush()
+        zos.closeEntry()
+        return digest.digest().toHexLower()
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private inline fun <reified T> decodeZipJsonEntryBoundedWithSha256(
+        zis: ZipInputStream,
+        entry: ZipEntry,
+        entryName: String,
+        maxBytes: Long = MAX_ZIP_TEXT_ENTRY_BYTES,
+        emptyErrorMessage: String?,
+        corruptErrorPrefix: String
+    ): Pair<T?, String> {
+        if (entry.size > maxBytes) {
+            throw IOException("ZIP 条目大小超过安全上限 (${maxBytes} bytes): $entryName")
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val bounded = BoundedInputStream(zis, maxBytes, entryName)
+        val dis = DigestInputStream(bounded, digest)
+        val bis = BufferedInputStream(dis)
+        val decoded: T? = try {
+            backupJson.decodeFromStream<T>(bis)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            findCause<IOException>(t)?.let { throw it }
+            if (!bounded.sawNonWhitespace) {
+                if (emptyErrorMessage != null) {
+                    throw IllegalArgumentException(emptyErrorMessage)
+                }
+                null
+            } else {
+                throw IllegalArgumentException("$corruptErrorPrefix: ${t.message}", t)
+            }
+        }
+        val drainBuf = ByteArray(8192)
+        while (dis.read(drainBuf) >= 0) {
+            // Drain remaining bytes so SHA-256 and maxBytes cover the full ZIP entry
+        }
+        return decoded to digest.digest().toHexLower()
+    }
+
     private fun readZipEntryUtf8BoundedWithSha256(
         zis: ZipInputStream,
         entry: ZipEntry,
@@ -2352,21 +2507,21 @@ object ProjectBackupManager {
             throw IOException("ZIP 条目大小超过安全上限 (${maxBytes} bytes): $entryName")
         }
         val digest = MessageDigest.getInstance("SHA-256")
-        val baos = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        var totalRead = 0L
+        val bounded = BoundedInputStream(zis, maxBytes, entryName)
+        val dis = DigestInputStream(bounded, digest)
+        val reader = InputStreamReader(BufferedInputStream(dis), Charsets.UTF_8)
+        val sb = StringBuilder()
+        val charBuf = CharArray(8192)
         while (true) {
-            val read = zis.read(buffer)
+            val read = reader.read(charBuf)
             if (read < 0) break
-            totalRead += read
-            if (totalRead > maxBytes) {
-                throw IOException("ZIP 条目大小超过安全上限 (${maxBytes} bytes): $entryName")
-            }
-            digest.update(buffer, 0, read)
-            baos.write(buffer, 0, read)
+            sb.append(charBuf, 0, read)
         }
-        val text = baos.toByteArray().toString(Charsets.UTF_8)
-        return text to digest.digest().toHexLower()
+        val drainBuf = ByteArray(1024)
+        while (dis.read(drainBuf) >= 0) {
+            // Ensure full digest coverage
+        }
+        return sb.toString() to digest.digest().toHexLower()
     }
 
     private fun copyStreamWithSha256(input: InputStream, output: OutputStream): String {
@@ -2381,9 +2536,6 @@ object ProjectBackupManager {
         return digest.digest().toHexLower()
     }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).toHexLower()
-
     private fun ByteArray.toHexLower(): String =
         joinToString(separator = "") { byte -> "%02x".format(Locale.US, byte.toInt() and 0xFF) }
 
@@ -2392,19 +2544,16 @@ object ProjectBackupManager {
         maxBytes: Long = MAX_ZIP_TEXT_ENTRY_BYTES,
         entryName: String = ""
     ): String {
-        val baos = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        var totalRead = 0L
+        val bounded = BoundedInputStream(input, maxBytes, entryName)
+        val reader = InputStreamReader(BufferedInputStream(bounded), Charsets.UTF_8)
+        val sb = StringBuilder()
+        val charBuf = CharArray(8192)
         while (true) {
-            val read = input.read(buffer)
+            val read = reader.read(charBuf)
             if (read < 0) break
-            totalRead += read
-            if (totalRead > maxBytes) {
-                throw IOException("ZIP 条目大小超过安全上限 (${maxBytes} bytes): $entryName")
-            }
-            baos.write(buffer, 0, read)
+            sb.append(charBuf, 0, read)
         }
-        return baos.toByteArray().toString(Charsets.UTF_8)
+        return sb.toString()
     }
 
     private fun readFileUtf8Bounded(

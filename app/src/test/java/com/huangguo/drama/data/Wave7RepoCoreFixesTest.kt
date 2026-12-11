@@ -86,6 +86,7 @@ import java.util.zip.ZipOutputStream
 class Wave7RepoCoreFixesTest {
 
     private val mainDispatcher = UnconfinedTestDispatcher()
+    private val lenientJson = Json { ignoreUnknownKeys = true }
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
     private lateinit var testRootDir: File
@@ -612,7 +613,7 @@ class Wave7RepoCoreFixesTest {
         val manifestText = ZipFile(zipFile).use { zf ->
             zf.getInputStream(zf.getEntry("sidecar/manifest.json")).readBytes().toString(Charsets.UTF_8)
         }
-        val manifest = Json { ignoreUnknownKeys = true }.decodeFromString<PortableArchiveSidecarManifest>(manifestText)
+        val manifest = lenientJson.decodeFromString<PortableArchiveSidecarManifest>(manifestText)
         assertEquals(ProjectBackupManager.ARCHIVE_VERSION_V2, manifest.minSupportedArchiveVersion)
         assertTrue(manifest.entrySha256.containsKey("project_backup.json"))
         assertTrue(manifest.entrySha256.keys.any { it.startsWith("assets/") })

@@ -172,7 +172,8 @@ suspend fun DramaRepository.applyPromptPresetToEpisodeShots(
     if (shots.isEmpty()) return 0
 
     val lockedShotIds = getLockedShotIds()
-    val presetHelper = presetStore(File(System.getProperty("java.io.tmpdir", ".")))
+    val tmpDirPath = System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() } ?: "."
+    val presetHelper = presetStore(File(tmpDirPath))
     val modifiedShots = shots.mapNotNull { shot ->
         val isLocked = shot.id in lockedShotIds
         if (isLocked) {

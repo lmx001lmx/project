@@ -38,7 +38,10 @@ import com.huangguo.drama.data.PromptPreset
 import com.huangguo.drama.data.analyzeProjectCharacterRelations
 import com.huangguo.drama.data.applyPromptPresetToEpisodeShots
 import com.huangguo.drama.data.autoCastProjectVoices
+import com.huangguo.drama.data.buildProjectProducerDashboard
 import com.huangguo.drama.data.buildProjectPublishPackage
+import com.huangguo.drama.domain.ProjectProducerDashboardReport
+import com.huangguo.drama.ui.workbench.ProjectProducerDashboardSheet
 import com.huangguo.drama.data.cleanupObsoleteShotTakes
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportEpisodeAssSubtitles
@@ -137,6 +140,12 @@ internal fun StudioRouteContent(
     var wave8RewriteShotId by remember(projectId) { mutableStateOf<String?>(null) }
     var showWave8ModelRouting by remember(projectId) { mutableStateOf(false) }
     var wave8JumpTarget by remember(projectId) { mutableStateOf<Pair<String, String>?>(null) }
+    var showProducerDashboard by remember(projectId) { mutableStateOf(false) }
+    var producerDashboardReport by remember(projectId) { mutableStateOf<ProjectProducerDashboardReport?>(null) }
+    var isProducerDashboardLoading by remember(projectId) { mutableStateOf(false) }
+    var producerDashboardError by remember(projectId) { mutableStateOf<String?>(null) }
+    var producerDashboardRefreshTick by remember(projectId) { mutableIntStateOf(0) }
+    var producerJumpTarget by remember(projectId) { mutableStateOf<Triple<Int, String?, String?>?>(null) }
     var wave8ProjectRouting by remember(projectId) {
         mutableStateOf(ProjectModelRoutingConfig(projectId = projectId))
     }
@@ -168,6 +177,24 @@ internal fun StudioRouteContent(
 
     DisposableEffect(projectId) {
         onDispose { onRenderingActiveChanged(false) }
+    }
+
+    LaunchedEffect(projectId, showProducerDashboard, producerDashboardRefreshTick) {
+        if (showProducerDashboard && projectId.isNotBlank()) {
+            isProducerDashboardLoading = true
+            producerDashboardError = null
+            try {
+                producerDashboardReport = withContext(Dispatchers.IO) {
+                    repository.buildProjectProducerDashboard(projectId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                producerDashboardError = e.message ?: "加载制片人总览失败"
+            } finally {
+                isProducerDashboardLoading = false
+            }
+        }
     }
 
     LaunchedEffect(projectId, showWave8GlobalSearch, shots.size) {
@@ -219,6 +246,11 @@ internal fun StudioRouteContent(
         LaunchedEffect(projectId, initialEpisodeId) {
             if (activeStudioEpisodeId.isBlank() && !initialEpisodeId.isNullOrBlank()) {
                 activeStudioEpisodeId = initialEpisodeId.orEmpty()
+            }
+        }
+        LaunchedEffect(projectId, eps) {
+            if (eps.isNotEmpty() && activeStudioEpisodeId.isNotBlank() && eps.none { it.id == activeStudioEpisodeId }) {
+                activeStudioEpisodeId = eps.first().id
             }
         }
         var finishingSubtitleConfig by remember(projectId) { mutableStateOf(SubtitleBurnInConfig()) }
@@ -957,7 +989,10 @@ internal fun StudioRouteContent(
                             ).show()
                         }
                 }
-            }
+            },
+            onOpenProducerDashboard = { showProducerDashboard = true },
+            jumpToStudioTarget = producerJumpTarget,
+            onConsumedStudioTarget = { producerJumpTarget = null }
         )
         Wave8StudioModalHost(
             context = context,
@@ -983,6 +1018,22 @@ internal fun StudioRouteContent(
             reviewNotesByShotId = reviewNotesByShotId,
             onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
         )
+        if (showProducerDashboard) {
+            ProjectProducerDashboardSheet(
+                report = producerDashboardReport,
+                isLoading = isProducerDashboardLoading,
+                errorMessage = producerDashboardError,
+                onRefresh = { producerDashboardRefreshTick++ },
+                onDismiss = { showProducerDashboard = false },
+                onJumpToTarget = { targetTab, episodeId, shotId ->
+                    showProducerDashboard = false
+                    if (!episodeId.isNullOrBlank()) {
+                        activeStudioEpisodeId = episodeId
+                    }
+                    producerJumpTarget = Triple(targetTab, episodeId, shotId)
+                }
+            )
+        }
     } else {
         Box(
             modifier = Modifier
@@ -1572,7 +1623,8 @@ internal fun mapContinuityCategoryFromUi(categoryUi: ContinuityCategoryUi): Cont
 internal fun resolveActiveEpisodeIdForUndo(
     activeEpisodeId: String,
     episodes: List<Episode>
-): String = activeEpisodeId.trim().ifBlank { episodes.firstOrNull()?.id.orEmpty() }
+): String = activeEpisodeId.trim().takeIf { id -> episodes.any { it.id == id } }
+    ?: episodes.firstOrNull()?.id.orEmpty()
 
 internal fun formatPromptPresetCameraSpec(
     lensSpec: String,

@@ -34,6 +34,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -523,8 +526,10 @@ class EpisodeVideoAssembler(private val context: Context) {
         internal fun finalizeMergedOutputFile(
             workingOutputFile: File,
             outputFile: File,
-            renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+            renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+            copyAction: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) }
         ): File {
+            var stagedFile: File? = null
             try {
                 check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
                     "视频拼接输出文件缺失或为空: ${workingOutputFile.absolutePath}"
@@ -533,20 +538,43 @@ class EpisodeVideoAssembler(private val context: Context) {
                     workingOutputFile.canonicalFile == outputFile.canonicalFile
                 }.getOrDefault(false)
                 if (!sameFile) {
-                    outputFile.parentFile?.mkdirs()
-                    if (outputFile.exists()) {
-                        outputFile.delete()
-                    }
+                    val parentDir = outputFile.parentFile
+                    parentDir?.mkdirs()
                     if (!renameAction(workingOutputFile, outputFile)) {
-                        workingOutputFile.copyTo(outputFile, overwrite = true)
+                        val candidateStage = File(
+                            parentDir ?: workingOutputFile.parentFile ?: File("."),
+                            ".tmp_stage_${System.nanoTime()}_${outputFile.name}"
+                        )
+                        stagedFile = candidateStage
+                        copyAction(workingOutputFile, candidateStage)
+                        check(candidateStage.exists() && candidateStage.length() > 0L) {
+                            "视频拼接输出文件缺失或为空: ${candidateStage.absolutePath}"
+                        }
+                        try {
+                            Files.move(
+                                candidateStage.toPath(),
+                                outputFile.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING,
+                                StandardCopyOption.ATOMIC_MOVE
+                            )
+                        } catch (_: AtomicMoveNotSupportedException) {
+                            Files.move(
+                                candidateStage.toPath(),
+                                outputFile.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING
+                            )
+                        }
+                        stagedFile = null
                         runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                     }
                 }
                 return outputFile
             } catch (e: CancellationException) {
+                runCatching { stagedFile?.takeIf { it.exists() }?.delete() }
                 runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                 throw e
             } catch (t: Throwable) {
+                runCatching { stagedFile?.takeIf { it.exists() }?.delete() }
                 runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                 throw t
             }

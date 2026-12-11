@@ -453,27 +453,23 @@ object SrtSubtitleExporter {
 
         val rawDurations = sortedShots.map { durationResolverMs(it).coerceAtLeast(1L) }
         val totalRawMs = rawDurations.fold(0L) { acc, d -> safeAddDuration(acc, d) }.coerceAtLeast(1L)
-        val shouldScale = maxChapterDurationMs != null &&
-            maxChapterDurationMs > 0L &&
-            totalRawMs > maxChapterDurationMs
+        val scaleTargetDurationMs = maxChapterDurationMs?.takeIf { it > 0L && totalRawMs > it }
 
         var cursorMs = baseOffsetMs
         var cueIndex = startingCueIndex
-        val chapterEndLimitMs = if (shouldScale) {
-            safeAddDuration(baseOffsetMs, maxChapterDurationMs!!)
-        } else {
-            null
+        val chapterEndLimitMs = scaleTargetDurationMs?.let { limitMs ->
+            safeAddDuration(baseOffsetMs, limitMs)
         }
 
         for (i in sortedShots.indices) {
             val shot = sortedShots[i]
             val shotStartMs = cursorMs
-            val shotEndMs = if (shouldScale && chapterEndLimitMs != null) {
+            val shotEndMs = if (scaleTargetDurationMs != null && chapterEndLimitMs != null) {
                 if (i == sortedShots.lastIndex) {
                     chapterEndLimitMs.coerceAtLeast(shotStartMs + 1L)
                 } else {
                     val remainingShots = (sortedShots.lastIndex - i).toLong()
-                    val scaledMs = ((rawDurations[i].toDouble() / totalRawMs.toDouble()) * maxChapterDurationMs!!.toDouble())
+                    val scaledMs = ((rawDurations[i].toDouble() / totalRawMs.toDouble()) * scaleTargetDurationMs.toDouble())
                         .toLong()
                         .coerceAtLeast(1L)
                     val maxAllowedEnd = (chapterEndLimitMs - remainingShots).coerceAtLeast(shotStartMs + 1L)

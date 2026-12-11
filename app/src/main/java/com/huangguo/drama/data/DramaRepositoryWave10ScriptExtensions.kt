@@ -269,18 +269,34 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
         .map { it.id }
         .toSet()
 
+    val decodedBlocks = StoryboardMarkdownCodec.decode(markdown)
+    val targetBlock = decodedBlocks.firstOrNull { it.episodeId == cleanEpisodeId && it.rows.isNotEmpty() }
+        ?: decodedBlocks.firstOrNull { it.rows.isNotEmpty() }
+    val parsedRows = targetBlock?.rows.orEmpty()
+    require(parsedRows.isNotEmpty()) {
+        "未能从 Markdown 中解析出有效分镜行，已中止导入以保护现有分镜"
+    }
+
     val preview = StoryboardMarkdownCodec.mergeIntoExistingShots(
         projectId = cleanProjectId,
         episodeId = cleanEpisodeId,
         existingShots = existingShots,
-        markdown = markdown,
+        parsedRows = parsedRows,
         characters = characters,
         scenes = scenes,
         lockedShotIds = lockedShotIds,
         defaultProviderId = project.defaultProviderId
     )
 
-    if (preview.updatedShots.isNotEmpty() || existingShots.isNotEmpty()) {
+    require(preview.updatedShots.isNotEmpty()) {
+        "Markdown 导入未产生任何有效分镜，已中止写入以保护现有分镜"
+    }
+
+    if (preview.addedCount > 0 ||
+        preview.updatedCount > 0 ||
+        preview.skippedLockedCount > 0 ||
+        preview.updatedShots != existingShots
+    ) {
         runWave10Catching {
             saveEpisodeSnapshot(
                 projectId = cleanProjectId,

@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,8 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.domain.model.DanmakuComment
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -122,6 +125,16 @@ internal fun resolveValidCoverModel(coverUri: String?): Any? {
     }
 }
 
+internal suspend fun resolveValidCoverModelOnIo(coverUri: String?): Any? {
+    val trimmed = coverUri?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return if (trimmed.startsWith("/") || trimmed.startsWith("file://", ignoreCase = true)) {
+        withContext(Dispatchers.IO) { resolveValidCoverModel(trimmed) }
+    } else {
+        resolveValidCoverModel(trimmed)
+    }
+}
+
 @Composable
 fun DramaPosterArtwork(
     title: String,
@@ -139,7 +152,21 @@ fun DramaPosterArtwork(
 ) {
     val startCol = if (colorStart == 0L) HuangguoColors.MangoGold else Color(colorStart)
     val endCol = if (colorEnd == 0L) HuangguoColors.FlameOrange else Color(colorEnd)
-    val validCoverModel = remember(coverUri) { resolveValidCoverModel(coverUri) }
+    val initialCoverModel = remember(coverUri) {
+        val trimmed = coverUri?.trim().orEmpty()
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("android.resource://", ignoreCase = true)
+        ) {
+            resolveValidCoverModel(trimmed)
+        } else {
+            null
+        }
+    }
+    val validCoverModel by produceState<Any?>(initialValue = initialCoverModel, key1 = coverUri) {
+        value = resolveValidCoverModelOnIo(coverUri)
+    }
     val safeTitle = title.ifBlank { "未命名短剧" }
     val safeModelBadge = modelBadge.ifBlank { "AI短剧" }
     val safeRating = if (rating.isFinite()) rating.coerceIn(0f, 10f) else 0f

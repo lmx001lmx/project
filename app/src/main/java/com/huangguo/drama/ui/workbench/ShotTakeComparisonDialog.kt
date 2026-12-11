@@ -2,6 +2,7 @@ package com.huangguo.drama.ui.workbench
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -437,14 +438,16 @@ private fun TakeCandidateCompareCard(
             ""
         }
     }
-    val fileStatus = remember(candidate.videoPath) {
+    val initialFileStatus = remember(candidate.videoPath) {
         val trimmed = candidate.videoPath.trim()
         when {
             trimmed.isEmpty() -> "路径为空"
             trimmed.startsWith("http://") || trimmed.startsWith("https://") -> "云端视频"
-            File(trimmed).let { it.exists() && it.isFile } -> "本地就绪"
-            else -> "本地文件缺失"
+            else -> "检查中…"
         }
+    }
+    val fileStatus by produceState(initialValue = initialFileStatus, key1 = candidate.videoPath) {
+        value = resolveTakeFileStatusOnIo(candidate.videoPath)
     }
     val fileName = remember(candidate.videoPath) {
         val trimmed = candidate.videoPath.trim()
@@ -723,22 +726,82 @@ private fun TakeMetricRow(
     }
 }
 
+private const val TAKE_PREVIEW_MAX_DIMENSION = 480
+
+internal suspend fun resolveTakeFileStatusOnIo(videoPath: String): String {
+    val trimmed = videoPath.trim()
+    return when {
+        trimmed.isEmpty() -> "路径为空"
+        trimmed.startsWith("http://") || trimmed.startsWith("https://") -> "云端视频"
+        else -> withContext(Dispatchers.IO) {
+            val file = File(trimmed)
+            if (file.exists() && file.isFile) "本地就绪" else "本地文件缺失"
+        }
+    }
+}
+
+internal fun computeDownscaledDimensions(
+    width: Int,
+    height: Int,
+    maxDimension: Int = TAKE_PREVIEW_MAX_DIMENSION
+): Pair<Int, Int> {
+    if (width <= 0 || height <= 0 || maxDimension <= 0) return width to height
+    val maxSide = maxOf(width, height)
+    if (maxSide <= maxDimension) return width to height
+    val scale = maxDimension.toFloat() / maxSide.toFloat()
+    val targetW = (width * scale).toInt().coerceAtLeast(1)
+    val targetH = (height * scale).toInt().coerceAtLeast(1)
+    return targetW to targetH
+}
+
 private suspend fun extractTakeFirstFrameBitmap(localVideoPath: String): Bitmap? {
     val trimmed = localVideoPath.trim()
     if (trimmed.isEmpty() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
         return null
     }
-    val file = File(trimmed)
-    if (!file.exists() || !file.isFile || file.length() <= 0L) {
-        return null
-    }
     return withContext(Dispatchers.IO) {
+        val file = File(trimmed)
+        if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            return@withContext null
+        }
         runCatching {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(file.absolutePath)
-                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(0L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        TAKE_PREVIEW_MAX_DIMENSION,
+                        TAKE_PREVIEW_MAX_DIMENSION
+                    ) ?: retriever.getScaledFrameAtTime(
+                        0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        TAKE_PREVIEW_MAX_DIMENSION,
+                        TAKE_PREVIEW_MAX_DIMENSION
+                    )
+                } else {
+                    val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L)
+                    if (raw != null) {
+                        val (targetW, targetH) = computeDownscaledDimensions(
+                            width = raw.width,
+                            height = raw.height,
+                            maxDimension = TAKE_PREVIEW_MAX_DIMENSION
+                        )
+                        if (targetW < raw.width || targetH < raw.height) {
+                            val scaled = Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+                            if (scaled !== raw) {
+                                raw.recycle()
+                            }
+                            scaled
+                        } else {
+                            raw
+                        }
+                    } else {
+                        null
+                    }
+                }
             } finally {
                 runCatching { retriever.release() }
             }

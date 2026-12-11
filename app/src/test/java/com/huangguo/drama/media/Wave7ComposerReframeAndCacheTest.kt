@@ -3,7 +3,6 @@ package com.huangguo.drama.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.OverlayEffect
@@ -31,7 +30,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-@OptIn(UnstableApi::class, ExperimentalCoroutinesApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Wave7ComposerReframeAndCacheTest {

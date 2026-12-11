@@ -1,7 +1,6 @@
 package com.huangguo.drama.media
 
 import android.content.Context
-import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -29,7 +28,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-@OptIn(UnstableApi::class, ExperimentalCoroutinesApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class DynamicDuckingAndRenderCacheTest {
 

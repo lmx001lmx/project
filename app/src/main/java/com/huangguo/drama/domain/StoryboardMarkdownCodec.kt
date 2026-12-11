@@ -321,6 +321,15 @@ object StoryboardMarkdownCodec {
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
         val sortedExisting = existingShots.sortedBy { it.shotIndex }
+        if (parsedRows.isEmpty()) {
+            return MarkdownImportPreview(
+                updatedShots = sortedExisting,
+                addedCount = 0,
+                updatedCount = 0,
+                skippedLockedCount = 0,
+                unresolvedAssetNames = emptyList()
+            )
+        }
         val existingById = sortedExisting.associateBy { it.id }
         val existingByIndex = sortedExisting.associateBy { it.shotIndex }
 

@@ -13,13 +13,57 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.util.UUID
+import kotlin.math.round
+
+object FlexibleIntSerializer : KSerializer<Int> {
+    private val NUMBER_TOKEN_REGEX = Regex("-?\\d+(?:\\.\\d+)?")
+
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("com.huangguo.drama.data.remote.FlexibleInt", PrimitiveKind.INT)
+
+    override fun serialize(encoder: Encoder, value: Int) {
+        encoder.encodeInt(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Int {
+        if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            if (element is JsonPrimitive) {
+                element.intOrNull?.let { return it }
+                element.doubleOrNull?.let { d ->
+                    if (d.isFinite()) return round(d).toInt()
+                }
+                val raw = element.content.trim()
+                raw.toIntOrNull()?.let { return it }
+                raw.toDoubleOrNull()?.let { d ->
+                    if (d.isFinite()) return round(d).toInt()
+                }
+                NUMBER_TOKEN_REGEX.find(raw)?.value?.toDoubleOrNull()?.let { d ->
+                    if (d.isFinite()) return round(d).toInt()
+                }
+            }
+            return 0
+        }
+        return decoder.decodeInt()
+    }
+}
 
 @Serializable
 data class GeneratedCharacterItem(
@@ -48,6 +92,7 @@ data class GeneratedStoryboardBundle(
 
 @Serializable
 data class GeneratedEpisodeItem(
+    @Serializable(with = FlexibleIntSerializer::class)
     val episodeNumber: Int = 0,
     val title: String = "",
     val synopsis: String = "",
@@ -66,6 +111,7 @@ data class GeneratedShotItem(
     val dialogue: String = "",
     val narration: String = "",
     val emotionMood: String = "强反转",
+    @Serializable(with = FlexibleIntSerializer::class)
     val durationSeconds: Int = 5
 )
 
@@ -92,6 +138,7 @@ typealias GeneratedScriptBundle = GeneratedScriptResult
 
 @Serializable
 data class SplitNovelEpisodeItem(
+    @Serializable(with = FlexibleIntSerializer::class)
     val episodeNumber: Int = 0,
     val episodeTitle: String = "",
     val title: String = "",
@@ -2268,7 +2315,13 @@ class LlmScriptGenerator(
             .filter { it.isNotEmpty() }
             .toList()
         val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
-        if (preferredFenced != null) return preferredFenced
+        if (preferredFenced != null) {
+            if (JsonPathExtractor.parseOrNull(preferredFenced) != null) {
+                return preferredFenced
+            }
+            repairTruncatedJson(preferredFenced)?.let { return it }
+            return preferredFenced
+        }
         if (fencedBlocks.isNotEmpty()) return fencedBlocks.first()
 
         val unclosedFenceRegex = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]+)$")
@@ -2278,23 +2331,173 @@ class LlmScriptGenerator(
             ?: trimmed
 
         val firstBracket = candidateSource.indexOf('[')
-        val lastBracket = candidateSource.lastIndexOf(']')
         val firstBrace = candidateSource.indexOf('{')
+        val startIndices = listOf(firstBracket, firstBrace)
+            .filter { it >= 0 }
+            .sorted()
+
+        // 1. Prefer a complete, balanced JSON container starting from the earliest valid '{' or '['
+        for (startIdx in startIndices) {
+            val balanced = extractBalancedJsonFrom(candidateSource, startIdx)
+            if (balanced != null && JsonPathExtractor.parseOrNull(balanced) != null) {
+                return balanced
+            }
+        }
+
+        // 2. Repair truncated mid-stream JSON by closing open containers (dropping incomplete trailing tokens if needed)
+        for (startIdx in startIndices) {
+            val repaired = repairTruncatedJson(candidateSource.substring(startIdx))
+            if (repaired != null) {
+                return repaired
+            }
+        }
+
+        val lastBracket = candidateSource.lastIndexOf(']')
         val lastBrace = candidateSource.lastIndexOf('}')
         val hasBracketRange = firstBracket >= 0 && lastBracket > firstBracket
         val hasBraceRange = firstBrace >= 0 && lastBrace > firstBrace
-
         if (hasBracketRange && (!hasBraceRange || firstBracket < firstBrace)) {
-            val bracketCandidate = candidateSource.substring(firstBracket, lastBracket + 1)
-            if (!hasBraceRange || JsonPathExtractor.parseOrNull(bracketCandidate) != null) {
-                return bracketCandidate
-            }
+            return candidateSource.substring(firstBracket, lastBracket + 1)
         }
         return if (hasBraceRange) {
             candidateSource.substring(firstBrace, lastBrace + 1)
         } else {
             candidateSource
         }
+    }
+
+    private fun extractBalancedJsonFrom(source: String, startIdx: Int): String? {
+        if (startIdx !in source.indices) return null
+        val openChar = source[startIdx]
+        if (openChar != '{' && openChar != '[') return null
+        val stack = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+        for (i in startIdx until source.length) {
+            val ch = source[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> stack.addLast(ch)
+                '}' -> {
+                    if (stack.isEmpty() || stack.last() != '{') return null
+                    stack.removeLast()
+                    if (stack.isEmpty()) return source.substring(startIdx, i + 1)
+                }
+                ']' -> {
+                    if (stack.isEmpty() || stack.last() != '[') return null
+                    stack.removeLast()
+                    if (stack.isEmpty()) return source.substring(startIdx, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun repairTruncatedJson(truncated: String): String? {
+        val clean = truncated.trim()
+        if (clean.isEmpty() || (clean[0] != '{' && clean[0] != '[')) return null
+
+        // First try closing directly at the current end
+        closeOpenJsonPrefix(clean)?.let { candidate ->
+            if (JsonPathExtractor.parseOrNull(candidate) != null) return candidate
+        }
+
+        // Collect structural boundary cut points outside strings and backtrack right-to-left
+        val cutPoints = mutableListOf<Int>()
+        var inString = false
+        var escaped = false
+        for (i in clean.indices) {
+            val ch = clean[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                    cutPoints.add(i + 1)
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                ',', '}', ']' -> cutPoints.add(if (ch == ',') i else i + 1)
+            }
+        }
+
+        val maxBacktrackSteps = 64
+        var steps = 0
+        for (idx in cutPoints.size - 1 downTo 0) {
+            if (steps++ >= maxBacktrackSteps) break
+            val cutPos = cutPoints[idx]
+            if (cutPos <= 1 || cutPos >= clean.length) continue
+            val prefix = clean.substring(0, cutPos)
+            val candidate = closeOpenJsonPrefix(prefix) ?: continue
+            if (JsonPathExtractor.parseOrNull(candidate) != null) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun closeOpenJsonPrefix(prefix: String): String? {
+        val sb = StringBuilder(prefix.trimEnd())
+        if (sb.isEmpty()) return null
+
+        val stack = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+        for (i in 0 until sb.length) {
+            val ch = sb[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> stack.addLast(ch)
+                '}' -> {
+                    if (stack.isEmpty() || stack.last() != '{') return null
+                    stack.removeLast()
+                }
+                ']' -> {
+                    if (stack.isEmpty() || stack.last() != '[') return null
+                    stack.removeLast()
+                }
+            }
+        }
+
+        if (inString) {
+            if (escaped && sb.isNotEmpty() && sb[sb.length - 1] == '\\') {
+                sb.deleteCharAt(sb.length - 1)
+            }
+            sb.append('"')
+        } else {
+            while (sb.isNotEmpty() && (sb[sb.length - 1].isWhitespace() || sb[sb.length - 1] == ',')) {
+                sb.deleteCharAt(sb.length - 1)
+            }
+        }
+
+        for (i in stack.size - 1 downTo 0) {
+            sb.append(if (stack[i] == '{') '}' else ']')
+        }
+        return sb.toString()
     }
 
     private fun mapBundleToDomain(
@@ -2400,10 +2603,11 @@ class LlmScriptGenerator(
                 )
             )
             epItem.shots.forEachIndexed { sIdx, sItem ->
-                val matchedCharIds = allCharactersForMatching.filter {
-                    it.name.isNotBlank() &&
-                        (sItem.characterName.contains(it.name) || sItem.visualPrompt.contains(it.name))
-                }.map { it.id }.distinct()
+                val matchedCharIds = resolveShotCharacterIds(
+                    characterName = sItem.characterName,
+                    visualPrompt = sItem.visualPrompt,
+                    characters = allCharactersForMatching
+                )
 
                 val matchedSceneId = resolveSceneId(
                     sceneName = sItem.sceneName,
@@ -2442,6 +2646,48 @@ class LlmScriptGenerator(
             characters = resolvedBundleCharacters,
             scenes = parsedScenes
         )
+    }
+
+    internal fun resolveShotCharacterIds(
+        characterName: String,
+        visualPrompt: String,
+        characters: List<CharacterAsset>
+    ): List<String> {
+        if (characters.isEmpty()) return emptyList()
+        val matched = LinkedHashSet<String>()
+        val rawCharField = characterName.trim()
+        if (rawCharField.isNotEmpty()) {
+            val tokens = CHARACTER_NAME_DELIMITER_REGEX
+                .split(rawCharField)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val exactOrTokenMatches = characters.filter { ch ->
+                val name = ch.name.trim()
+                name.isNotEmpty() && (
+                    rawCharField.equals(name, ignoreCase = true) ||
+                        tokens.any { token -> token.equals(name, ignoreCase = true) }
+                    )
+            }
+            if (exactOrTokenMatches.isNotEmpty()) {
+                exactOrTokenMatches.forEach { matched.add(it.id) }
+            } else {
+                characters.forEach { ch ->
+                    val name = ch.name.trim()
+                    if (name.length >= 2 && rawCharField.contains(name, ignoreCase = true)) {
+                        matched.add(ch.id)
+                    }
+                }
+            }
+        }
+        if (visualPrompt.isNotBlank()) {
+            characters.forEach { ch ->
+                val name = ch.name.trim()
+                if (name.length >= 2 && visualPrompt.contains(name, ignoreCase = true)) {
+                    matched.add(ch.id)
+                }
+            }
+        }
+        return matched.toList()
     }
 
     private fun resolveSceneId(
@@ -3154,6 +3400,7 @@ class LlmScriptGenerator(
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000
         private const val MAX_STORY_BIBLE_SAMPLE_CHARS = 8_000
         private val THINK_BLOCK_REGEX = Regex("""<think\b[^>]*>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+        private val CHARACTER_NAME_DELIMITER_REGEX = Regex("""[,，、/|+&;；\s()（）\[\]【】]+""")
         private val LOCAL_BIBLE_STOPWORDS = setOf(
             "忽然", "突然", "顿时", "此时", "此刻", "片刻", "众人", "所有人", "人们", "大家",
             "声音", "目光", "脸色", "嘴角", "眉头", "眼神", "脚步", "身影", "话音", "空气"

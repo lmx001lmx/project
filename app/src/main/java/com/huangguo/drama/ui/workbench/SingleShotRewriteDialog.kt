@@ -56,6 +56,7 @@ import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.ui.theme.HuangguoColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -287,13 +288,14 @@ fun SingleShotRewriteDialog(
                             isLoading = true
                             errorMessage = null
                             scope.launch {
-                                val result = onGenerateProposal(selectedPreset, customInstruction.trim())
-                                isLoading = false
-                                result.onSuccess { generated ->
-                                    proposal = generated
-                                }.onFailure { err ->
-                                    errorMessage = err.message ?: "生成改写方案失败，请稍后重试"
-                                }
+                                executeShotRewriteProposal(
+                                    preset = selectedPreset,
+                                    customInstruction = customInstruction,
+                                    onGenerateProposal = onGenerateProposal,
+                                    onLoadingChange = { isLoading = it },
+                                    onProposal = { proposal = it },
+                                    onError = { errorMessage = it }
+                                )
                             }
                         },
                         enabled = !isLoading,
@@ -559,5 +561,33 @@ private fun formatCameraDisplay(rawCamera: String): String {
         "${matched.label} (${matched.name})"
     } else {
         trimmed.ifBlank { "未指定" }
+    }
+}
+
+internal const val DEFAULT_REWRITE_ERROR_MESSAGE = "生成改写方案失败，请稍后重试"
+
+internal suspend fun executeShotRewriteProposal(
+    preset: ShotRewritePreset,
+    customInstruction: String,
+    onGenerateProposal: suspend (ShotRewritePreset, String) -> Result<ShotRewriteProposal>,
+    onLoadingChange: (Boolean) -> Unit,
+    onProposal: (ShotRewriteProposal) -> Unit,
+    onError: (String?) -> Unit
+) {
+    onLoadingChange(true)
+    onError(null)
+    try {
+        val result = onGenerateProposal(preset, customInstruction.trim())
+        result.onSuccess { generated ->
+            onProposal(generated)
+        }.onFailure { err ->
+            onError(err.message ?: DEFAULT_REWRITE_ERROR_MESSAGE)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        onError(e.message ?: DEFAULT_REWRITE_ERROR_MESSAGE)
+    } finally {
+        onLoadingChange(false)
     }
 }

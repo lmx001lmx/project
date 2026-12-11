@@ -11,6 +11,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.ExifInterface
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.VideoAspectRatio
@@ -165,6 +166,10 @@ object DramaCoverPosterGenerator {
         if (backdropImageFile == null || !backdropImageFile.exists() || !backdropImageFile.isFile || !backdropImageFile.canRead() || backdropImageFile.length() <= 0L) {
             return null
         }
+        val orientation = runCatching {
+            ExifInterface(backdropImageFile.absolutePath)
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         val decoded = runCatching {
             val boundsOpts = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
@@ -174,12 +179,19 @@ object DramaCoverPosterGenerator {
                 return@runCatching null
             }
 
+            val swapsDimensions = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == ExifInterface.ORIENTATION_TRANSVERSE
+            val orientedSrcW = if (swapsDimensions) boundsOpts.outHeight else boundsOpts.outWidth
+            val orientedSrcH = if (swapsDimensions) boundsOpts.outWidth else boundsOpts.outHeight
+
             val targetW = reqWidth.coerceAtLeast(1)
             val targetH = reqHeight.coerceAtLeast(1)
             var inSampleSize = 1
-            if (boundsOpts.outHeight > targetH || boundsOpts.outWidth > targetW) {
-                val halfHeight = boundsOpts.outHeight / 2
-                val halfWidth = boundsOpts.outWidth / 2
+            if (orientedSrcH > targetH || orientedSrcW > targetW) {
+                val halfHeight = orientedSrcH / 2
+                val halfWidth = orientedSrcW / 2
                 while (halfHeight / inSampleSize >= targetH && halfWidth / inSampleSize >= targetW) {
                     inSampleSize *= 2
                 }
@@ -191,11 +203,41 @@ object DramaCoverPosterGenerator {
             }
             BitmapFactory.decodeFile(backdropImageFile.absolutePath, decodeOpts)
         }.getOrNull()
-        return if (decoded != null && decoded.width > 0 && decoded.height > 0) {
-            decoded
-        } else {
+        if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
             decoded?.let { if (!it.isRecycled) it.recycle() }
-            null
+            return null
+        }
+        return applyExifOrientation(decoded, orientation)
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        val transformed = runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrNull()
+        return if (transformed != null && transformed.width > 0 && transformed.height > 0) {
+            if (transformed !== bitmap && !bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            transformed
+        } else {
+            bitmap
         }
     }
 
@@ -435,6 +477,24 @@ object DramaCoverPosterGenerator {
         val radius = badgeHeight * 0.5f
         val padH = (if (isLandscape) 28f else 30f) * scale
 
+        // Measure top-right badge first so left badge never overlaps it on narrow widths
+        val rightLabel = preset.cornerLabel
+        val rightTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 232, 163)
+            textSize = 30f * scale
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val rightTextWidth = rightTextPaint.measureText(rightLabel)
+        val rightPadH = 26f * scale
+        val rightBadgeW = rightTextWidth + rightPadH * 2f
+        val rightRect = RectF(
+            width - marginX - rightBadgeW,
+            topY,
+            width - marginX,
+            topY + badgeHeight
+        )
+        val minGap = maxOf(8f, 16f * scale)
+
         // Top-left gold gradient capsule badge: "${project.genre.label} · 第${episode.episodeNumber}集"
         val leftLabel = customBadgeText.trim().ifBlank { "${project.genre.label} · 第${episode.episodeNumber}集" }
         val leftTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -442,7 +502,9 @@ object DramaCoverPosterGenerator {
             textSize = 34f * scale
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val maxLeftRight = (width * 0.62f).coerceAtLeast(marginX + padH * 2f + 1f)
+        val maxLeftRightByWidth = (width * 0.62f).coerceAtLeast(marginX + 1f)
+        val maxLeftRightByGap = (rightRect.left - minGap).coerceAtLeast(marginX + 1f)
+        val maxLeftRight = minOf(maxLeftRightByWidth, maxLeftRightByGap)
         val leftTextWidth = leftTextPaint.measureText(leftLabel)
         val leftRect = RectF(
             marginX,
@@ -479,23 +541,6 @@ object DramaCoverPosterGenerator {
         val leftFm = leftTextPaint.fontMetrics
         val leftBaseline = leftRect.centerY() - (leftFm.ascent + leftFm.descent) * 0.5f
         canvas.drawText(safeLeftLabel, leftRect.left + padH, leftBaseline, leftTextPaint)
-
-        // Top-right badge uses the resolved CoverAspectPreset corner label
-        val rightLabel = preset.cornerLabel
-        val rightTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 232, 163)
-            textSize = 30f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val rightTextWidth = rightTextPaint.measureText(rightLabel)
-        val rightPadH = 26f * scale
-        val rightBadgeW = rightTextWidth + rightPadH * 2f
-        val rightRect = RectF(
-            width - marginX - rightBadgeW,
-            topY,
-            width - marginX,
-            topY + badgeHeight
-        )
         val rightBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(190, 14, 10, 20)
         }

@@ -281,9 +281,13 @@ class DramaRepository(
     val readyVideoUris: StateFlow<Set<String>> = _readyVideoUris
     private val synthesisLocks = ConcurrentHashMap<String, Mutex>()
     private val theaterEpisodeLocks = ConcurrentHashMap<String, Mutex>()
+    private val episodeShotMutationLocks = ConcurrentHashMap<String, Mutex>()
     private val seedMutex = Mutex()
     internal val lockedShotsFile: File = File(exportsDir.parentFile ?: exportsDir, "locked_shots.json")
     internal val lockedShotsMutex = Mutex()
+    @Volatile
+    private var cachedLockedShotIds: Set<String>? = null
+    private val lockedShotsReadLock = Any()
     internal val shotTakesRootDir: File = File(exportsDir.parentFile ?: exportsDir, "shot_takes")
     internal val glossaryMutex = Mutex()
     internal val costLedgerMutex: Mutex = BudgetLedgerCoordinator.ledgerMutex
@@ -401,22 +405,29 @@ class DramaRepository(
             rows.associate { row -> row.projectId to (row.completedEpisodes to row.totalEpisodes) }
         }
 
+    private fun episodeShotMutationLock(episodeId: String): Mutex =
+        episodeShotMutationLocks.computeIfAbsent(episodeId.trim()) { Mutex() }
+
     suspend fun replaceEpisodeShotsAtomically(
         episodeId: String,
         targetShots: List<StoryboardShot>
     ) {
         val cleanEpisodeId = episodeId.trim()
         if (cleanEpisodeId.isEmpty()) return
-        val existingShots = dao.getEpisodeShots(cleanEpisodeId)
-        val normalizedTargets = targetShots.map { shot ->
-            if (shot.episodeId == cleanEpisodeId) shot else shot.copy(episodeId = cleanEpisodeId)
-        }
-        val targetIds = normalizedTargets.map { it.id }.toSet()
-        existingShots
-            .filter { it.id !in targetIds }
-            .forEach { obsolete -> dao.deleteShot(obsolete.id) }
-        if (normalizedTargets.isNotEmpty()) {
-            dao.upsertShots(normalizedTargets.map { it.toEntity() })
+        episodeShotMutationLock(cleanEpisodeId).withLock {
+            runInRoomTransaction {
+                val existingShots = dao.getEpisodeShots(cleanEpisodeId)
+                val normalizedTargets = targetShots.map { shot ->
+                    if (shot.episodeId == cleanEpisodeId) shot else shot.copy(episodeId = cleanEpisodeId)
+                }
+                val targetIds = normalizedTargets.map { it.id }.toSet()
+                existingShots
+                    .filter { it.id !in targetIds }
+                    .forEach { obsolete -> dao.deleteShot(obsolete.id) }
+                if (normalizedTargets.isNotEmpty()) {
+                    dao.upsertShots(normalizedTargets.map { it.toEntity() })
+                }
+            }
         }
     }
 
@@ -451,12 +462,52 @@ class DramaRepository(
     val taskLogsFlow: Flow<List<TaskLogEntry>> =
         dao.observeTaskLogs().map { list -> list.map { it.toDomain() } }
 
+    suspend fun recoverOrphanedInFlightShots(): Int {
+        val projectIds = buildSet {
+            dao.observeProjects().first().forEach { add(it.id) }
+            dao.getAllShotProjectRefs().forEach { add(it.projectId) }
+        }
+        if (projectIds.isEmpty()) return 0
+
+        val now = System.currentTimeMillis()
+        val recoveredShots = mutableListOf<StoryboardShotEntity>()
+        for (projectId in projectIds) {
+            val shots = dao.getProjectShots(projectId)
+            for (shot in shots) {
+                val status = runCatching { ShotStatus.valueOf(shot.statusName) }.getOrNull()
+                val nextStatus = when (status) {
+                    ShotStatus.SUBMITTING -> ShotStatus.DRAFT
+                    ShotStatus.DOWNLOADING -> if (shot.remoteTaskId.isNotBlank()) {
+                        ShotStatus.POLLING
+                    } else {
+                        ShotStatus.DRAFT
+                    }
+                    else -> null
+                }
+                if (nextStatus != null) {
+                    recoveredShots += shot.copy(
+                        statusName = nextStatus.name,
+                        progressPercent = if (nextStatus == ShotStatus.DRAFT) 0 else shot.progressPercent,
+                        updatedAt = now
+                    )
+                }
+            }
+        }
+        if (recoveredShots.isNotEmpty()) {
+            runInRoomTransaction {
+                dao.upsertShots(recoveredShots)
+            }
+        }
+        return recoveredShots.size
+    }
+
     suspend fun initializeSeedAndMedia() {
         val episodes = seedMutex.withLock {
             withContext(Dispatchers.IO) {
                 if (!theaterCacheDir.exists()) theaterCacheDir.mkdirs()
             }
             SeedDataFactory.seedIfEmpty(dao, theaterCacheDir.absolutePath)
+            recoverOrphanedInFlightShots()
             dao.getAllTheaterEpisodes().map { it.toDomain() }
         }
 
@@ -698,7 +749,19 @@ class DramaRepository(
             }
             removed
         }
+        projectEpisodes.forEach { ep ->
+            episodeShotMutationLocks.remove(ep.id)
+            theaterEpisodeLocks.remove(ep.id)
+            theaterEpisodeLocks.remove("te_user_${ep.id}")
+        }
+        publishedEpisodes.forEach { te ->
+            theaterEpisodeLocks.remove(te.id)
+            if (te.videoUri.isNotBlank()) {
+                synthesisLocks.remove(te.videoUri)
+            }
+        }
         if (deletedPaths.isNotEmpty()) {
+            deletedPaths.forEach { path -> synthesisLocks.remove(path) }
             _readyVideoUris.update { it - deletedPaths }
         }
     }
@@ -773,7 +836,14 @@ class DramaRepository(
             }
             removed
         }
+        episodeShotMutationLocks.remove(episodeId)
+        theaterEpisodeLocks.remove(episodeId)
+        theaterEpisodeLocks.remove(publishedTheaterEpId)
+        if (!publishedTheaterVideoUri.isNullOrBlank()) {
+            synthesisLocks.remove(publishedTheaterVideoUri)
+        }
         if (deletedPaths.isNotEmpty()) {
+            deletedPaths.forEach { path -> synthesisLocks.remove(path) }
             _readyVideoUris.update { it - deletedPaths }
         }
     }
@@ -1031,7 +1101,7 @@ class DramaRepository(
     suspend fun autoAssignCharacterVoices(projectId: String): Result<Int> =
         autoAssignCharacterVoicesImpl(projectId)
 
-    fun getLockedShotIds(): Set<String> {
+    private fun readLockedShotIdsFromDisk(): Set<String> {
         if (!lockedShotsFile.exists() || !lockedShotsFile.isFile) return emptySet()
         return runCatching {
             val raw = lockedShotsFile.readText(Charsets.UTF_8).trim()
@@ -1046,6 +1116,15 @@ class DramaRepository(
         }.getOrDefault(emptySet())
     }
 
+    fun getLockedShotIds(): Set<String> {
+        cachedLockedShotIds?.let { return it }
+        return synchronized(lockedShotsReadLock) {
+            cachedLockedShotIds ?: readLockedShotIdsFromDisk().also { loaded ->
+                cachedLockedShotIds = loaded
+            }
+        }
+    }
+
     fun isShotLocked(shotId: String): Boolean {
         val cleanId = shotId.trim()
         if (cleanId.isEmpty()) return false
@@ -1057,7 +1136,9 @@ class DramaRepository(
         require(cleanId.isNotEmpty()) { "分镜 ID 不能为空" }
         return lockedShotsMutex.withLock {
             withContext(Dispatchers.IO) {
-                val current = getLockedShotIds().toMutableSet()
+                val current = synchronized(lockedShotsReadLock) {
+                    (cachedLockedShotIds ?: readLockedShotIdsFromDisk()).toMutableSet()
+                }
                 val nowLocked = if (cleanId in current) {
                     current.remove(cleanId)
                     false
@@ -1065,8 +1146,12 @@ class DramaRepository(
                     current.add(cleanId)
                     true
                 }
-                val encoded = repoJson.encodeToString(current.sorted())
+                val immutableSnapshot = current.toSet()
+                val encoded = repoJson.encodeToString(immutableSnapshot.sorted())
                 atomicWriteText(lockedShotsFile, encoded)
+                synchronized(lockedShotsReadLock) {
+                    cachedLockedShotIds = immutableSnapshot
+                }
                 nowLocked
             }
         }
@@ -1079,51 +1164,58 @@ class DramaRepository(
         dialogue: String = "",
         visualPrompt: String = ""
     ): Result<StoryboardShot> = runSuspendCatching {
-        require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-        val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-        val project = dao.getProject(episode.projectId)?.toDomain()
-        val existingShots = dao.getEpisodeShots(episodeId)
-            .map { it.toDomain() }
-            .sortedBy { it.shotIndex }
+        val cleanEpisodeId = episodeId.trim()
+        require(cleanEpisodeId.isNotEmpty()) { "剧集 ID 不能为空" }
+        var insertedShot: StoryboardShot? = null
+        episodeShotMutationLock(cleanEpisodeId).withLock {
+            runInRoomTransaction {
+                val episode = dao.getEpisode(cleanEpisodeId)?.toDomain() ?: error("剧集不存在")
+                val project = dao.getProject(episode.projectId)?.toDomain()
+                val existingShots = dao.getEpisodeShots(cleanEpisodeId)
+                    .map { it.toDomain() }
+                    .sortedBy { it.shotIndex }
 
-        val insertPos = when {
-            afterShotNumber == null -> existingShots.size
-            afterShotNumber <= 0 -> 0
-            else -> {
-                val lastIdx = existingShots.indexOfLast { it.shotIndex <= afterShotNumber }
-                if (lastIdx >= 0) (lastIdx + 1).coerceAtMost(existingShots.size) else existingShots.size
+                val insertPos = when {
+                    afterShotNumber == null -> existingShots.size
+                    afterShotNumber <= 0 -> 0
+                    else -> {
+                        val lastIdx = existingShots.indexOfLast { it.shotIndex <= afterShotNumber }
+                        if (lastIdx >= 0) (lastIdx + 1).coerceAtMost(existingShots.size) else existingShots.size
+                    }
+                }
+
+                val now = System.currentTimeMillis()
+                val newShotId = "shot_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+                val newShot = StoryboardShot(
+                    id = newShotId,
+                    episodeId = episode.id,
+                    projectId = episode.projectId,
+                    shotIndex = insertPos + 1,
+                    visualPrompt = visualPrompt.trim(),
+                    dialogue = dialogue.trim(),
+                    narration = narration.trim(),
+                    providerId = project?.defaultProviderId?.ifBlank { VideoProviderType.LOCAL_DEMO.id }
+                        ?: VideoProviderType.LOCAL_DEMO.id,
+                    status = ShotStatus.DRAFT,
+                    updatedAt = now
+                )
+
+                val merged = existingShots.toMutableList().apply {
+                    add(insertPos, newShot)
+                }
+                val renumbered = merged.mapIndexed { idx, shot ->
+                    val targetIndex = idx + 1
+                    if (shot.shotIndex == targetIndex && shot.id != newShotId) {
+                        shot
+                    } else {
+                        shot.copy(shotIndex = targetIndex, updatedAt = now)
+                    }
+                }
+                dao.upsertShots(renumbered.map { it.toEntity() })
+                insertedShot = renumbered.first { it.id == newShotId }
             }
         }
-
-        val now = System.currentTimeMillis()
-        val newShotId = "shot_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-        val newShot = StoryboardShot(
-            id = newShotId,
-            episodeId = episode.id,
-            projectId = episode.projectId,
-            shotIndex = insertPos + 1,
-            visualPrompt = visualPrompt.trim(),
-            dialogue = dialogue.trim(),
-            narration = narration.trim(),
-            providerId = project?.defaultProviderId?.ifBlank { VideoProviderType.LOCAL_DEMO.id }
-                ?: VideoProviderType.LOCAL_DEMO.id,
-            status = ShotStatus.DRAFT,
-            updatedAt = now
-        )
-
-        val merged = existingShots.toMutableList().apply {
-            add(insertPos, newShot)
-        }
-        val renumbered = merged.mapIndexed { idx, shot ->
-            val targetIndex = idx + 1
-            if (shot.shotIndex == targetIndex && shot.id != newShotId) {
-                shot
-            } else {
-                shot.copy(shotIndex = targetIndex, updatedAt = now)
-            }
-        }
-        dao.upsertShots(renumbered.map { it.toEntity() })
-        renumbered.first { it.id == newShotId }
+        checkNotNull(insertedShot) { "分镜插入失败" }
     }
 
     suspend fun updateShotAssetBindings(
@@ -1144,18 +1236,26 @@ class DramaRepository(
     }
 
     suspend fun reorderShot(episodeId: String, shotId: String, moveUp: Boolean): Boolean {
-        val shots = dao.getEpisodeShots(episodeId).sortedBy { it.shotIndex }
-        val idx = shots.indexOfFirst { it.id == shotId }
-        if (idx < 0) return false
-        val targetIdx = if (moveUp) idx - 1 else idx + 1
-        if (targetIdx !in shots.indices) return false
-        val current = shots[idx]
-        val target = shots[targetIdx]
-        val now = System.currentTimeMillis()
-        val updatedCurrent = current.copy(shotIndex = target.shotIndex, updatedAt = now)
-        val updatedTarget = target.copy(shotIndex = current.shotIndex, updatedAt = now)
-        dao.upsertShots(listOf(updatedCurrent, updatedTarget))
-        return true
+        val cleanEpisodeId = episodeId.trim()
+        if (cleanEpisodeId.isEmpty() || shotId.isBlank()) return false
+        var reordered = false
+        episodeShotMutationLock(cleanEpisodeId).withLock {
+            runInRoomTransaction {
+                val shots = dao.getEpisodeShots(cleanEpisodeId).sortedBy { it.shotIndex }
+                val idx = shots.indexOfFirst { it.id == shotId }
+                if (idx < 0) return@runInRoomTransaction
+                val targetIdx = if (moveUp) idx - 1 else idx + 1
+                if (targetIdx !in shots.indices) return@runInRoomTransaction
+                val current = shots[idx]
+                val target = shots[targetIdx]
+                val now = System.currentTimeMillis()
+                val updatedCurrent = current.copy(shotIndex = target.shotIndex, updatedAt = now)
+                val updatedTarget = target.copy(shotIndex = current.shotIndex, updatedAt = now)
+                dao.upsertShots(listOf(updatedCurrent, updatedTarget))
+                reordered = true
+            }
+        }
+        return reordered
     }
 
     suspend fun deleteShot(shotId: String) {
@@ -2249,10 +2349,16 @@ class DramaRepository(
         if (cleanIds.isEmpty()) return
         lockedShotsMutex.withLock {
             withContext(Dispatchers.IO) {
-                val current = getLockedShotIds().toMutableSet()
+                val current = synchronized(lockedShotsReadLock) {
+                    (cachedLockedShotIds ?: readLockedShotIdsFromDisk()).toMutableSet()
+                }
                 if (current.removeAll(cleanIds)) {
+                    val immutableSnapshot = current.toSet()
                     runCatching {
-                        atomicWriteText(lockedShotsFile, repoJson.encodeToString(current.sorted()))
+                        atomicWriteText(lockedShotsFile, repoJson.encodeToString(immutableSnapshot.sorted()))
+                    }
+                    synchronized(lockedShotsReadLock) {
+                        cachedLockedShotIds = immutableSnapshot
                     }
                 }
             }
@@ -2315,9 +2421,10 @@ class DramaRepository(
         buildPublishMetadataKitImpl(projectId, episodeIds)
 
     fun checkAvailableDiskSpaceBytes(): Long {
+        val parentDir = exportsDir.parentFile
         val targetDir = when {
             exportsDir.exists() -> exportsDir
-            exportsDir.parentFile?.exists() == true -> exportsDir.parentFile!!
+            parentDir != null && parentDir.exists() -> parentDir
             appContext?.filesDir?.exists() == true -> appContext.filesDir
             else -> exportsDir.apply { runCatching { mkdirs() } }
         }
@@ -2616,6 +2723,11 @@ class DramaRepository(
                 runCatching { fos.fd.sync() }
             }
             replaceFileAtomically(tmpFile, target)
+            if (target.absolutePath == lockedShotsFile.absolutePath) {
+                synchronized(lockedShotsReadLock) {
+                    cachedLockedShotIds = null
+                }
+            }
             return target
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }

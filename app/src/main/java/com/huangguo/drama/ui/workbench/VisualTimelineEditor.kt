@@ -1933,15 +1933,11 @@ private fun WaveformBars(
         val barCount = (size.width / 6.dp.toPx()).toInt().coerceIn(5, 32)
         val spacing = size.width / barCount
         val barWidth = (spacing * 0.45f).coerceAtLeast(2f)
-        val hasRealAmps = amplitudes != null && amplitudes.isNotEmpty()
-        val sampled = if (hasRealAmps) {
-            AudioWaveformExtractor.sliceAmplitudesForRange(amplitudes!!, 0f, 1f, barCount)
-        } else {
-            null
-        }
+        val sampled = sampleWaveformAmplitudes(amplitudes, barCount)
+        val hasRealAmps = sampled != null && sampled.isNotEmpty()
         val drawColor = if (hasRealAmps) color else color.copy(alpha = color.alpha * 0.55f)
         for (i in 0 until barCount) {
-            val ratio = if (sampled != null) {
+            val ratio = if (sampled != null && i < sampled.size) {
                 0.10f + sampled[i].coerceIn(0f, 1f) * 0.88f
             } else {
                 val hash = abs((seed * 31 + i * 17) % 100)
@@ -1987,4 +1983,10 @@ private fun TimelineActionChip(
             maxLines = 1
         )
     }
+}
+
+internal fun sampleWaveformAmplitudes(amplitudes: FloatArray?, barCount: Int): FloatArray? {
+    val validAmplitudes = amplitudes?.takeIf { it.isNotEmpty() } ?: return null
+    if (barCount <= 0) return FloatArray(0)
+    return AudioWaveformExtractor.sliceAmplitudesForRange(validAmplitudes, 0f, 1f, barCount)
 }

@@ -147,6 +147,12 @@ fun extractActiveRunningWorkNames(tasks: List<QueueTaskItem>): Set<String> {
         .toSet()
 }
 
+internal fun shouldShowRetryAllFailedButton(
+    failedTaskCount: Int,
+    failedLogCount: Int,
+    hasRetryAllCallback: Boolean
+): Boolean = (failedTaskCount > 0 || failedLogCount > 0) && hasRetryAllCallback
+
 fun isResumableCheckpoint(
     checkpoint: BatchCheckpointUiItem,
     activeRunningWorkNames: Set<String> = emptySet()
@@ -465,7 +471,11 @@ fun GenerationQueueScreen(
                     }
                 }
 
-                val showRetryAllFailed = failedTaskCount > 0 || failedCount > 0 || onRetryAllFailed != null
+                val showRetryAllFailed = shouldShowRetryAllFailedButton(
+                    failedTaskCount = failedTaskCount,
+                    failedLogCount = failedCount,
+                    hasRetryAllCallback = onRetryAllFailed != null
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -828,7 +838,6 @@ fun GenerationQueueScreen(
                                         .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                                         .clickable {
                                             onPauseActiveBatch(task.workName.ifBlank { task.id })
-                                            queueNotice = "已请求暂停并保存断点：${task.title}"
                                         }
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
@@ -860,7 +869,6 @@ fun GenerationQueueScreen(
                                     .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                                     .clickable {
                                         onRetryTask(task.id)
-                                        queueNotice = "已重新入队失败任务：${task.title}"
                                     }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             )
@@ -1029,7 +1037,6 @@ fun GenerationQueueScreen(
                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                 .clickable {
                                     onResumeCheckpoint(checkpoint)
-                                    queueNotice = "已从断点恢复执行：$displayTitle"
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.Center,
@@ -1052,7 +1059,6 @@ fun GenerationQueueScreen(
                                 .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                                 .clickable {
                                     onDiscardCheckpoint(checkpoint.workName)
-                                    queueNotice = "已丢弃断点：$displayTitle"
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.Center,

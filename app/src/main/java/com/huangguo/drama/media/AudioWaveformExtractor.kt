@@ -1,5 +1,6 @@
 package com.huangguo.drama.media
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -8,6 +9,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.floor
@@ -281,6 +283,11 @@ object AudioWaveformExtractor {
             } else {
                 44_100
             }
+            var pcmEncoding = if (audioFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                audioFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
 
             extractor.selectTrack(audioTrackIndex)
             codec = MediaCodec.createDecoderByType(mime)
@@ -336,8 +343,13 @@ object AudioWaveformExtractor {
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.order(ByteOrder.LITTLE_ENDIAN)
                             val startPos = bufferInfo.offset
-                            val bytesPerFrame = channels * 2
-                            val frameCount = bufferInfo.size / bytesPerFrame
+                            val availableBytes = minOf(
+                                bufferInfo.size,
+                                (outBuf.limit() - startPos).coerceAtLeast(0)
+                            )
+                            val bytesPerSample = bytesPerSampleForPcmEncoding(pcmEncoding)
+                            val bytesPerFrame = channels * bytesPerSample
+                            val frameCount = if (bytesPerFrame > 0) availableBytes / bytesPerFrame else 0
                             if (frameCount > 0) {
                                 totalDecodedFrames += frameCount
                                 if (useDirectBuckets) {
@@ -349,8 +361,11 @@ object AudioWaveformExtractor {
                                         val frameOffset = startPos + f * bytesPerFrame
                                         var sumAbs = 0.0
                                         for (ch in 0 until channels) {
-                                            val sample = outBuf.getShort(frameOffset + ch * 2).toInt()
-                                            sumAbs += abs(sample) / 32768.0
+                                            sumAbs += readNormalizedPcmSampleAbs(
+                                                buffer = outBuf,
+                                                byteOffset = frameOffset + ch * bytesPerSample,
+                                                pcmEncoding = pcmEncoding
+                                            )
                                         }
                                         val mono = (sumAbs / channels).coerceIn(0.0, 1.0)
                                         sumSq[bucket] += mono * mono
@@ -364,8 +379,11 @@ object AudioWaveformExtractor {
                                         val frameOffset = startPos + f * bytesPerFrame
                                         var sumAbs = 0.0
                                         for (ch in 0 until channels) {
-                                            val sample = outBuf.getShort(frameOffset + ch * 2).toInt()
-                                            sumAbs += abs(sample) / 32768.0
+                                            sumAbs += readNormalizedPcmSampleAbs(
+                                                buffer = outBuf,
+                                                byteOffset = frameOffset + ch * bytesPerSample,
+                                                pcmEncoding = pcmEncoding
+                                            )
                                         }
                                         val mono = (sumAbs / channels).coerceIn(0.0, 1.0)
                                         chunkSumSq += mono * mono
@@ -391,6 +409,9 @@ object AudioWaveformExtractor {
                         }
                         if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             sampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
+                        }
+                        if (newFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                 }
@@ -484,6 +505,32 @@ object AudioWaveformExtractor {
     }
 
     internal fun cacheSize(): Int = synchronized(cacheLock) { lruCache.size }
+
+    internal fun bytesPerSampleForPcmEncoding(pcmEncoding: Int): Int = when (pcmEncoding) {
+        AudioFormat.ENCODING_PCM_FLOAT -> 4
+        AudioFormat.ENCODING_PCM_8BIT -> 1
+        AudioFormat.ENCODING_PCM_16BIT -> 2
+        else -> 2
+    }
+
+    internal fun readNormalizedPcmSampleAbs(
+        buffer: ByteBuffer,
+        byteOffset: Int,
+        pcmEncoding: Int
+    ): Double = when (pcmEncoding) {
+        AudioFormat.ENCODING_PCM_FLOAT -> {
+            val sample = buffer.getFloat(byteOffset)
+            if (sample.isFinite()) abs(sample.toDouble()).coerceIn(0.0, 1.0) else 0.0
+        }
+        AudioFormat.ENCODING_PCM_8BIT -> {
+            val unsigned = buffer.get(byteOffset).toInt() and 0xFF
+            (abs(unsigned - 128) / 128.0).coerceIn(0.0, 1.0)
+        }
+        else -> {
+            val sample = buffer.getShort(byteOffset).toInt()
+            (abs(sample) / 32768.0).coerceIn(0.0, 1.0)
+        }
+    }
 
     private fun finalizeBuckets(
         sumSq: DoubleArray,

@@ -190,7 +190,7 @@ object ActualCostLedgerAnalyzer {
                         else -> projectLabelById[entryProjectId] ?: entryProjectId
                     }
                 }
-                !ctx?.projectLabel.isNullOrBlank() -> ctx!!.projectLabel.trim()
+                ctx != null && ctx.projectLabel.isNotBlank() -> ctx.projectLabel.trim()
                 else -> projectKey
             }
 
@@ -206,7 +206,7 @@ object ActualCostLedgerAnalyzer {
                         else -> episodeLabelById[entryEpisodeId] ?: entryEpisodeId
                     }
                 }
-                !ctx?.episodeLabel.isNullOrBlank() -> ctx!!.episodeLabel.trim()
+                ctx != null && ctx.episodeLabel.isNotBlank() -> ctx.episodeLabel.trim()
                 else -> episodeKey
             }
 

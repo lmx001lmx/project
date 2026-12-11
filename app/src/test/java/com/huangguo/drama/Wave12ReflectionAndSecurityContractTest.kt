@@ -50,7 +50,13 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -219,9 +225,35 @@ class Wave12ReflectionAndSecurityContractTest {
         assertTrue(manifestText.contains("""android:networkSecurityConfig="@xml/network_security_config""""))
 
         val networkConfigText = resolveAppFile("src/main/res/xml/network_security_config.xml").readText(Charsets.UTF_8)
-        assertTrue(networkConfigText.contains("""<base-config cleartextTrafficPermitted="false">"""))
+        assertTrue(networkConfigText.contains("""<base-config cleartextTrafficPermitted="true">"""))
         assertTrue(networkConfigText.contains("""<domain includeSubdomains="false">localhost</domain>"""))
         assertTrue(networkConfigText.contains("""<domain includeSubdomains="false">127.0.0.1</domain>"""))
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(LanOnlyCleartextInterceptor())
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("ok".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+        client.newCall(Request.Builder().url("http://192.168.1.50:8080/health").build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        client.newCall(Request.Builder().url("http://10.0.2.2:8080/health").build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        var publicHttpBlocked = false
+        try {
+            client.newCall(Request.Builder().url("http://api.example.com/v1/health").build()).execute().close()
+        } catch (_: IOException) {
+            publicHttpBlocked = true
+        }
+        assertTrue("LanOnlyCleartextInterceptor must block public http:// requests", publicHttpBlocked)
 
         val filePathsText = resolveAppFile("src/main/res/xml/file_paths.xml").readText(Charsets.UTF_8)
         assertFalse("file_paths.xml must not expose wildcard root path=\".\"", filePathsText.contains("""path="." """))

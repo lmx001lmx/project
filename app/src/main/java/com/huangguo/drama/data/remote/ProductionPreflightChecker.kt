@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
@@ -32,6 +33,7 @@ import java.net.ConnectException
 import kotlin.coroutines.coroutineContext
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.net.UnknownServiceException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -449,19 +451,25 @@ class ProductionPreflightChecker(
             )
         }
         if (!probeRemote) {
-            return PreflightCheckItem(
-                stage = STAGE_LLM,
-                providerName = providerName,
-                status = PreflightStatus.READY,
-                detail = "已配置 Key 与接口地址（模型：${config.modelName.ifBlank { "默认" }}，已跳过远端探测）"
+            return applyPublicCleartextWarningIfNeeded(
+                PreflightCheckItem(
+                    stage = STAGE_LLM,
+                    providerName = providerName,
+                    status = PreflightStatus.READY,
+                    detail = "已配置 Key 与接口地址（模型：${config.modelName.ifBlank { "默认" }}，已跳过远端探测）"
+                ),
+                baseUrl
             )
         }
-        return probeModelsEndpoint(
-            stage = STAGE_LLM,
-            providerName = providerName,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            keyHintTarget = "编剧大模型"
+        return applyPublicCleartextWarningIfNeeded(
+            probeModelsEndpoint(
+                stage = STAGE_LLM,
+                providerName = providerName,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                keyHintTarget = "编剧大模型"
+            ),
+            baseUrl
         )
     }
 
@@ -501,19 +509,25 @@ class ProductionPreflightChecker(
             )
         }
         if (!probeRemote) {
-            return PreflightCheckItem(
-                stage = STAGE_IMAGE,
-                providerName = providerName,
-                status = PreflightStatus.READY,
-                detail = "云端文生图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+            return applyPublicCleartextWarningIfNeeded(
+                PreflightCheckItem(
+                    stage = STAGE_IMAGE,
+                    providerName = providerName,
+                    status = PreflightStatus.READY,
+                    detail = "云端文生图配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+                ),
+                baseUrl
             )
         }
-        return probeModelsEndpoint(
-            stage = STAGE_IMAGE,
-            providerName = providerName,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            keyHintTarget = "文生图"
+        return applyPublicCleartextWarningIfNeeded(
+            probeModelsEndpoint(
+                stage = STAGE_IMAGE,
+                providerName = providerName,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                keyHintTarget = "文生图"
+            ),
+            baseUrl
         )
     }
 
@@ -578,12 +592,15 @@ class ProductionPreflightChecker(
         }
 
         if (!probeRemote) {
-            return PreflightCheckItem(
-                stage = STAGE_VIDEO,
-                providerName = providerName,
-                status = PreflightStatus.READY,
-                detail = "主模型配置完整（$backupSummary，已跳过远端探测）",
-                actionHint = backupActionHint
+            return applyPublicCleartextWarningIfNeeded(
+                PreflightCheckItem(
+                    stage = STAGE_VIDEO,
+                    providerName = providerName,
+                    status = PreflightStatus.READY,
+                    detail = "主模型配置完整（$backupSummary，已跳过远端探测）",
+                    actionHint = backupActionHint
+                ),
+                baseUrl
             )
         }
 
@@ -601,7 +618,10 @@ class ProductionPreflightChecker(
             probeResult.actionHint.isNotBlank() -> probeResult.actionHint
             else -> backupActionHint
         }
-        return probeResult.copy(detail = mergedDetail, actionHint = mergedHint)
+        return applyPublicCleartextWarningIfNeeded(
+            probeResult.copy(detail = mergedDetail, actionHint = mergedHint),
+            baseUrl
+        )
     }
 
     private suspend fun checkTtsStage(
@@ -640,19 +660,25 @@ class ProductionPreflightChecker(
             )
         }
         if (!probeRemote) {
-            return PreflightCheckItem(
-                stage = STAGE_TTS,
-                providerName = providerName,
-                status = PreflightStatus.READY,
-                detail = "云端配音配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+            return applyPublicCleartextWarningIfNeeded(
+                PreflightCheckItem(
+                    stage = STAGE_TTS,
+                    providerName = providerName,
+                    status = PreflightStatus.READY,
+                    detail = "云端配音配置完整（模型：${config.modelName.ifBlank { "默认" }}，未探测远端）"
+                ),
+                baseUrl
             )
         }
-        return probeModelsEndpoint(
-            stage = STAGE_TTS,
-            providerName = providerName,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            keyHintTarget = "情感配音 TTS"
+        return applyPublicCleartextWarningIfNeeded(
+            probeModelsEndpoint(
+                stage = STAGE_TTS,
+                providerName = providerName,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                keyHintTarget = "情感配音 TTS"
+            ),
+            baseUrl
         )
     }
 
@@ -726,11 +752,14 @@ class ProductionPreflightChecker(
             )
         }
 
-        return PreflightCheckItem(
-            stage = STAGE_IMAGE_HOST,
-            providerName = providerName,
-            status = PreflightStatus.READY,
-            detail = "图床上传网关已就绪（${config.mode.displayName}）"
+        return applyPublicCleartextWarningIfNeeded(
+            PreflightCheckItem(
+                stage = STAGE_IMAGE_HOST,
+                providerName = providerName,
+                status = PreflightStatus.READY,
+                detail = "图床上传网关已就绪（${config.mode.displayName}）"
+            ),
+            uploadUrl
         )
     }
 
@@ -793,23 +822,24 @@ class ProductionPreflightChecker(
             )
         }
 
-        if (!missingAudioHosting || baseResult.status == PreflightStatus.ERROR) {
-            return baseResult
+        val checkedBase = applyPublicCleartextWarningIfNeeded(baseResult, baseUrl)
+        if (!missingAudioHosting || checkedBase.status == PreflightStatus.ERROR) {
+            return checkedBase
         }
 
         val audioHostWarning = "未配置音频托管（AudioHostConfig）或可用图床外链，云端对口型可能无法获取公网音频直链"
         val audioHostHint = "请在设置中启用并配置独立音频托管上传地址（AudioHostConfig），或配置免配置临时图床/自定义图床作为音频托管兜底"
-        val mergedDetail = if (baseResult.detail.isNotBlank()) {
-            "${baseResult.detail}；$audioHostWarning"
+        val mergedDetail = if (checkedBase.detail.isNotBlank()) {
+            "${checkedBase.detail}；$audioHostWarning"
         } else {
             audioHostWarning
         }
-        val mergedHint = if (baseResult.actionHint.isNotBlank()) {
-            "${baseResult.actionHint}；$audioHostHint"
+        val mergedHint = if (checkedBase.actionHint.isNotBlank()) {
+            "${checkedBase.actionHint}；$audioHostHint"
         } else {
             audioHostHint
         }
-        return baseResult.copy(
+        return checkedBase.copy(
             status = PreflightStatus.WARN,
             detail = mergedDetail,
             actionHint = mergedHint
@@ -954,6 +984,9 @@ class ProductionPreflightChecker(
             "无法连接目标服务器" to "请确认服务端地址端口可达或代理配置正确"
         is SSLException ->
             "HTTPS 证书校验失败" to "请检查设备系统时间或服务端 TLS 证书配置"
+        is UnknownServiceException ->
+            "明文 HTTP 被网络安全策略拦截：${throwable.message.orEmpty()}" to
+                "公网服务请改用 https://；局域网/本机自建服务请使用 localhost、.local 或私网 IP（如 192.168.x.x / 10.x.x.x）"
         is IllegalArgumentException ->
             "请求地址格式非法：${throwable.message.orEmpty()}" to "请检查 Base URL 是否以 http:// 或 https:// 开头且不含非法字符"
         else ->
@@ -1033,6 +1066,29 @@ class ProductionPreflightChecker(
             parsed.host.isNotBlank()
     }
 
+    internal fun isPublicCleartextHttpUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        val parsed = trimmed.toHttpUrlOrNull() ?: return false
+        return parsed.scheme.equals("http", ignoreCase = true) &&
+            !LanOnlyCleartextInterceptor.isLanOrLocalHost(parsed.host)
+    }
+
+    private fun applyPublicCleartextWarningIfNeeded(
+        item: PreflightCheckItem,
+        url: String
+    ): PreflightCheckItem {
+        if (item.status == PreflightStatus.ERROR || !isPublicCleartextHttpUrl(url)) {
+            return item
+        }
+        val warning = "当前使用公网明文 http:// 地址，将被安全策略拦截并存在凭证泄露风险"
+        val hint = "公网服务请改用 https://；仅本机或局域网自建服务（如 192.168.x.x / 10.x.x.x / localhost / .local）允许使用 http://"
+        return item.copy(
+            status = PreflightStatus.WARN,
+            detail = if (item.detail.isNotBlank()) "${item.detail}；$warning" else warning,
+            actionHint = if (item.actionHint.isNotBlank()) "${item.actionHint}；$hint" else hint
+        )
+    }
+
     companion object {
         private const val PROBE_TIMEOUT_SECONDS = 5L
         private const val MIN_STORY_BIBLE_CHARS = 20
@@ -1055,6 +1111,7 @@ class ProductionPreflightChecker(
         const val STAGE_PROMPT_SAFETY = "提示词过审自检"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
+            .addInterceptor(LanOnlyCleartextInterceptor())
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

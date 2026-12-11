@@ -561,7 +561,10 @@ fun ProjectStudioScreen(
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
-    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
+    onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onOpenProducerDashboard: (() -> Unit)? = null,
+    jumpToStudioTarget: Triple<Int, String?, String?>? = null,
+    onConsumedStudioTarget: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) } // Default to Storyboard Pipeline for quick action
@@ -574,7 +577,11 @@ fun ProjectStudioScreen(
     LaunchedEffect(episodes, initialEpisodeId) {
         if (selectedEpisodeId.isBlank() || episodes.none { it.id == selectedEpisodeId }) {
             val preferred = initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
-            selectedEpisodeId = preferred ?: episodes.firstOrNull()?.id.orEmpty()
+            val fallback = preferred ?: episodes.firstOrNull()?.id.orEmpty()
+            if (fallback != selectedEpisodeId) {
+                selectedEpisodeId = fallback
+                onActiveEpisodeChanged?.invoke(fallback)
+            }
         }
     }
     val selectEpisode: (String) -> Unit = { epId ->
@@ -591,6 +598,18 @@ fun ProjectStudioScreen(
             pendingHighlightShotId = target.second.takeIf { it.isNotBlank() }
             selectedTab = 2
             onConsumedJumpTarget()
+        }
+    }
+    LaunchedEffect(jumpToStudioTarget) {
+        val target = jumpToStudioTarget
+        if (target != null) {
+            val (targetTab, epId, shotId) = target
+            selectedTab = targetTab.coerceIn(0, tabs.lastIndex)
+            if (!epId.isNullOrBlank()) {
+                selectEpisode(epId)
+            }
+            pendingHighlightShotId = shotId?.takeIf { it.isNotBlank() }
+            onConsumedStudioTarget()
         }
     }
 
@@ -705,6 +724,7 @@ fun ProjectStudioScreen(
             projectRoutingConfig = projectRoutingConfig,
             onOpenGlobalSearch = { wave8Actions.onOpenGlobalSearch() },
             onOpenProjectModelRouting = { wave8Actions.onOpenProjectModelRouting(project.id) },
+            onOpenProducerDashboard = onOpenProducerDashboard,
             onBack = onBack,
             onGoToModelHub = onGoToModelHub,
             onDismissBanner = { session.statusBanner = null },
@@ -995,6 +1015,7 @@ private fun ProjectStudioTopChrome(
     projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
     onOpenGlobalSearch: () -> Unit = {},
     onOpenProjectModelRouting: () -> Unit = {},
+    onOpenProducerDashboard: (() -> Unit)? = null,
     onBack: () -> Unit,
     onGoToModelHub: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -1031,6 +1052,22 @@ private fun ProjectStudioTopChrome(
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1
+            )
+        }
+        if (onOpenProducerDashboard != null) {
+            Text(
+                text = "制片看板",
+                color = HuangguoColors.SkyProcessing,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(HuangguoColors.SurfaceElevated)
+                    .border(1.dp, HuangguoColors.SkyProcessing.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable { onOpenProducerDashboard() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             )
         }
         Text(

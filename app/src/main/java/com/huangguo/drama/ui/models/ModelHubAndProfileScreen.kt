@@ -96,7 +96,7 @@ fun ModelHubAndProfileScreen(
     onTestProvider: suspend (VideoModelConfig) -> ConnectionTestResult,
     onSaveLlmConfig: (LlmModelConfig) -> Unit,
     onClearLogs: () -> Unit,
-    onPlayDrama: (TheaterDramaItem) -> Unit,
+    onPlayDrama: ((TheaterDramaItem) -> Unit)? = null,
     onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null,
     imageConfig: ImageModelConfig = ImageModelConfig(),
     ttsConfig: TtsModelConfig = TtsModelConfig(),
@@ -505,8 +505,8 @@ fun ModelHubAndProfileScreen(
                     allDramas = allDramas,
                     watchHistory = watchHistory,
                     onPlayDrama = onPlayDrama,
-                    onResumeDrama = { drama, epNum ->
-                        onResumeDrama?.invoke(drama, epNum) ?: onPlayDrama(drama)
+                    onResumeDrama = onResumeDrama ?: onPlayDrama?.let { play ->
+                        { drama, _ -> play(drama) }
                     },
                     onSaveLlm = {
                         onSaveLlmConfig(it)
@@ -561,8 +561,8 @@ private fun LlmAndLogsTab(
     followedDramas: List<TheaterDramaItem>,
     allDramas: List<TheaterDramaItem>,
     watchHistory: List<WatchHistoryEntity>,
-    onPlayDrama: (TheaterDramaItem) -> Unit,
-    onResumeDrama: (TheaterDramaItem, Int) -> Unit,
+    onPlayDrama: ((TheaterDramaItem) -> Unit)? = null,
+    onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null,
     onSaveLlm: (LlmModelConfig) -> Unit,
     onSaveTts: (TtsModelConfig) -> Unit,
     onSaveLipSync: (LipSyncModelConfig) -> Unit,

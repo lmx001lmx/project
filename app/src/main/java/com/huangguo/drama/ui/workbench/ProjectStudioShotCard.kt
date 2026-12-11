@@ -575,7 +575,7 @@ private fun ShotPipelineAndTimelineSection(
     val lipBusy = "lipsync:${shot.id}" in busyShotActions
 
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        item {
+        item(key = "keyframe_${shot.id}") {
             ChipButton(
                 label = when {
                     kfBusy -> "生图中..."
@@ -587,7 +587,7 @@ private fun ShotPipelineAndTimelineSection(
             ) { onGenerateKeyframe(shot.id) }
         }
         if (shot.shotIndex > 1) {
-            item {
+            item(key = "prev_tail_${shot.id}") {
                 ChipButton(
                     label = if (tailBusy) "提取中..." else "衔接上一镜尾帧",
                     selected = false,
@@ -597,7 +597,7 @@ private fun ShotPipelineAndTimelineSection(
                 }
             }
         }
-        item {
+        item(key = "last_frame_${shot.id}") {
             val lastFrameLocked = shot.lastFrameUrl.isNotBlank()
             val lastFrameBusy = "lastframe:${shot.id}" in busyShotActions
             ChipButton(
@@ -618,7 +618,7 @@ private fun ShotPipelineAndTimelineSection(
             }
         }
         if (shot.dialogue.isNotBlank() || shot.narration.isNotBlank()) {
-            item {
+            item(key = "audio_${shot.id}") {
                 ChipButton(
                     label = when {
                         audioBusy -> "配音中..."
@@ -631,7 +631,7 @@ private fun ShotPipelineAndTimelineSection(
             }
         }
         if (hasAudio && shot.remoteVideoUrl.isNotBlank()) {
-            item {
+            item(key = "lipsync_${shot.id}") {
                 ChipButton(
                     label = when {
                         lipBusy -> "对口型中..."

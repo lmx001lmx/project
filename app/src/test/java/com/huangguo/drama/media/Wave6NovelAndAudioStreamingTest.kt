@@ -21,7 +21,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class Wave6NovelAndAudioStreamingTest {
 
     @get:Rule

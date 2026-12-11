@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1037,11 +1038,11 @@ fun ProExportAndPublishPanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var deliveryFeedback by remember(status.lastOutputPath) { mutableStateOf<String?>(null) }
-    val existingOutputFile = remember(status.lastOutputPath) {
-        status.lastOutputPath.trim()
-            .takeIf { it.isNotEmpty() }
-            ?.let(::File)
-            ?.takeIf { it.exists() && it.isFile }
+    val existingOutputFile by produceState<File?>(
+        initialValue = null,
+        key1 = status.lastOutputPath
+    ) {
+        value = resolveExistingOutputFileOnIo(status.lastOutputPath)
     }
     val actionsEnabled = canExport && !status.isBusy
     val statusBadge = when {
@@ -1583,3 +1584,11 @@ private fun wave3TextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = HuangguoColors.SurfaceCard,
     unfocusedContainerColor = HuangguoColors.SurfaceCard
 )
+
+internal suspend fun resolveExistingOutputFileOnIo(outputPath: String): File? {
+    val trimmed = outputPath.trim()
+    if (trimmed.isEmpty()) return null
+    return withContext(Dispatchers.IO) {
+        File(trimmed).takeIf { it.exists() && it.isFile }
+    }
+}

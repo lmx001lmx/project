@@ -1,5 +1,9 @@
 package com.huangguo.drama.media
 
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.os.Build
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.DramaProjectEntity
 import com.huangguo.drama.data.local.EpisodeEntity
@@ -49,7 +53,9 @@ data class FcpXmlExportResult(
  * - 导演审片批注（`ShotReviewNote`）映射为时间轴 `<marker>` 与已解决 `<note>`
  * - 多音轨挂载：对白（`lane="1" role="dialogue"`）、BGM（`lane="2" role="music"`）、SFX（`lane="3" role="effects"`）
  */
-class FcpXmlTimelineExporter {
+class FcpXmlTimelineExporter(
+    private val videoHasAudioProbe: (File) -> Boolean = ::defaultProbeVideoHasAudio
+) {
 
     private data class ResourceAsset(
         val id: String,
@@ -444,13 +450,14 @@ class FcpXmlTimelineExporter {
                 val existingVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
                 val videoAsset = if (existingVideo != null) {
                     val canonicalKey = "video:${resolveCanonicalKey(existingVideo)}"
+                    val videoHasAudio = runCatching { videoHasAudioProbe(existingVideo) }.getOrDefault(false)
                     registerAsset(
                         dedupKey = canonicalKey,
                         name = existingVideo.name,
                         srcUri = toFileUri(existingVideo),
                         durationFrames = rawDurationFrames,
                         hasVideo = true,
-                        hasAudio = true,
+                        hasAudio = videoHasAudio,
                         useFormat = true,
                         sourceFile = existingVideo
                     )
@@ -519,7 +526,7 @@ class FcpXmlTimelineExporter {
                         val voiceDurationMs = if (shot.audioDurationMs > 0L) {
                             shot.audioDurationMs
                         } else {
-                            effectiveDurationMs
+                            resolveWavDurationMs(voiceFile, effectiveDurationMs)
                         }
                         val voiceDurationFrames = msToFrames(voiceDurationMs, fps).coerceAtLeast(1L)
                         val voiceAsset = registerAsset(
@@ -618,26 +625,35 @@ class FcpXmlTimelineExporter {
                 )
                 if (resolvedBgm != null) {
                     val (bgmFile, bgmLabel) = resolvedBgm
+                    val probedBgmDurationMs = probeAudioDurationMs(bgmFile, chapterDurationMs)
+                    val bgmAssetDurationFrames = msToFrames(probedBgmDurationMs, fps).coerceAtLeast(1L)
                     val bgmAsset = registerAsset(
                         dedupKey = "bgm:${resolveCanonicalKey(bgmFile)}",
                         name = bgmLabel,
                         srcUri = toFileUri(bgmFile),
-                        durationFrames = chapterDurationFrames,
+                        durationFrames = bgmAssetDurationFrames,
                         hasVideo = false,
                         hasAudio = true,
                         useFormat = false,
                         sourceFile = bgmFile
                     )
                     val anchorClip = spineClips[chapterFirstClipIndex]
-                    anchorClip.attachedAudioClips += AttachedAudioClip(
-                        assetId = bgmAsset.id,
-                        lane = LANE_BGM,
-                        role = ROLE_MUSIC,
-                        name = bgmLabel,
-                        offsetFramesInParent = anchorClip.startFrames,
-                        startFrames = 0L,
-                        durationFrames = chapterDurationFrames
-                    )
+                    var remainingFrames = chapterDurationFrames
+                    var loopOffsetFrames = 0L
+                    while (remainingFrames > 0L) {
+                        val segmentFrames = minOf(bgmAssetDurationFrames, remainingFrames)
+                        anchorClip.attachedAudioClips += AttachedAudioClip(
+                            assetId = bgmAsset.id,
+                            lane = LANE_BGM,
+                            role = ROLE_MUSIC,
+                            name = bgmLabel,
+                            offsetFramesInParent = anchorClip.startFrames + loopOffsetFrames,
+                            startFrames = 0L,
+                            durationFrames = segmentFrames
+                        )
+                        loopOffsetFrames += segmentFrames
+                        remainingFrames -= segmentFrames
+                    }
                 } else if (explicitBgm != null) {
                     missingMediaCount++
                 }
@@ -1003,6 +1019,23 @@ class FcpXmlTimelineExporter {
         }
     }
 
+    private fun probeAudioDurationMs(audioFile: File, fallbackMs: Long): Long {
+        val wavDurationMs = resolveWavDurationMs(audioFile, -1L)
+        if (wavDurationMs > 0L) return wavDurationMs
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(audioFile.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.takeIf { it > 0L }
+                ?: fallbackMs
+        } catch (_: Throwable) {
+            fallbackMs
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     private fun resolveWavDurationMs(wavFile: File, fallbackMs: Long): Long {
         return runCatching {
             if (wavFile.length() < 44L) return@runCatching fallbackMs
@@ -1138,6 +1171,31 @@ class FcpXmlTimelineExporter {
         /**
          * 将毫秒时长按帧率量化为整数帧数（用于帧累加器消除多镜头舍入漂移）。
          */
+        internal fun defaultProbeVideoHasAudio(file: File): Boolean {
+            val extractor = MediaExtractor()
+            return try {
+                extractor.setDataSource(file.absolutePath)
+                val trackCount = extractor.trackCount
+                if (trackCount <= 0) {
+                    Build.FINGERPRINT == null
+                } else {
+                    var foundAudio = false
+                    for (i in 0 until trackCount) {
+                        val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                        if (mime.startsWith("audio/", ignoreCase = true)) {
+                            foundAudio = true
+                            break
+                        }
+                    }
+                    foundAudio
+                }
+            } catch (_: Throwable) {
+                false
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }
+
         internal fun msToFrames(ms: Long, fps: Int): Long {
             if (ms <= 0L) return 0L
             val safeFps = fps.coerceAtLeast(1).toLong()

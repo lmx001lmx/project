@@ -343,20 +343,90 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
             episodeNumber = epNumber
         )
     }
+    val charNameToId = mutableMapOf<String, String>()
+    characters.forEach { existing ->
+        val key = existing.name.trim().lowercase()
+        if (key.isNotBlank()) {
+            charNameToId.putIfAbsent(key, existing.id)
+        }
+    }
+    val charIdRemap = mutableMapOf<String, String>()
+    val newCharactersToInsert = mutableListOf<CharacterAsset>()
+    continuation.characters.forEach { genChar ->
+        val key = genChar.name.trim().lowercase()
+        if (key.isBlank()) return@forEach
+        val existingId = charNameToId[key]
+        if (existingId != null) {
+            if (genChar.id != existingId) {
+                charIdRemap[genChar.id] = existingId
+            }
+        } else {
+            val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
+            charNameToId[key] = normalizedChar.id
+            newCharactersToInsert.add(normalizedChar)
+        }
+    }
+
+    val sceneNameToId = mutableMapOf<String, String>()
+    scenes.forEach { existing ->
+        val key = existing.name.trim().lowercase()
+        if (key.isNotBlank()) {
+            sceneNameToId.putIfAbsent(key, existing.id)
+        }
+    }
+    val sceneIdRemap = mutableMapOf<String, String>()
+    val newScenesToInsert = mutableListOf<SceneAsset>()
+    continuation.scenes.forEach { genScene ->
+        val key = genScene.name.trim().lowercase()
+        if (key.isBlank()) return@forEach
+        val existingId = sceneNameToId[key]
+        if (existingId != null) {
+            if (genScene.id != existingId) {
+                sceneIdRemap[genScene.id] = existingId
+            }
+        } else {
+            val normalizedScene = if (genScene.projectId == projectId) genScene else genScene.copy(projectId = projectId)
+            sceneNameToId[key] = normalizedScene.id
+            newScenesToInsert.add(normalizedScene)
+        }
+    }
+
     val primaryNewEpisode = normalizedEpisodes.first()
     val validEpisodeIds = normalizedEpisodes.map { it.id }.toSet()
     val normalizedShots = continuation.shots.mapIndexed { idx, shot ->
+        val remappedCharIds = if (charIdRemap.isEmpty()) {
+            shot.characterIds.distinct()
+        } else {
+            shot.characterIds
+                .map { cid -> charIdRemap[cid] ?: cid }
+                .distinct()
+        }
+        val remappedSceneId = if (sceneIdRemap.isEmpty() || shot.sceneId.isBlank()) {
+            shot.sceneId
+        } else {
+            sceneIdRemap[shot.sceneId] ?: shot.sceneId
+        }
         shot.copy(
             projectId = projectId,
             episodeId = if (shot.episodeId in validEpisodeIds) shot.episodeId else primaryNewEpisode.id,
-            shotIndex = if (shot.shotIndex > 0) shot.shotIndex else idx + 1
+            shotIndex = if (shot.shotIndex > 0) shot.shotIndex else idx + 1,
+            characterIds = remappedCharIds,
+            sceneId = remappedSceneId
         )
     }
-    dao.saveGeneratedScriptAtomic(
-        episodes = normalizedEpisodes.map { it.toEntity() },
-        shots = normalizedShots.map { it.toEntity() },
-        project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
-    )
+    runInRoomTransaction {
+        if (newCharactersToInsert.isNotEmpty()) {
+            dao.upsertCharacters(newCharactersToInsert.map { it.toEntity() })
+        }
+        if (newScenesToInsert.isNotEmpty()) {
+            newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
+        }
+        dao.saveGeneratedScriptAtomic(
+            episodes = normalizedEpisodes.map { it.toEntity() },
+            shots = normalizedShots.map { it.toEntity() },
+            project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
+        )
+    }
     primaryNewEpisode
 }
 

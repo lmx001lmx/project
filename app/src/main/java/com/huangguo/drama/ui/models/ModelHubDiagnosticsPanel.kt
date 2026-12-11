@@ -958,8 +958,8 @@ internal fun LegacyWatchHistoryArchiveCard(
     followedDramas: List<TheaterDramaItem>,
     validHistory: List<WatchHistoryEntity>,
     dramaMap: Map<String, TheaterDramaItem>,
-    onPlayDrama: (TheaterDramaItem) -> Unit,
-    onResumeDrama: (TheaterDramaItem, Int) -> Unit
+    onPlayDrama: ((TheaterDramaItem) -> Unit)? = null,
+    onResumeDrama: ((TheaterDramaItem, Int) -> Unit)? = null
 ) {
     var isLegacyHistoryExpanded by remember { mutableStateOf(false) }
 
@@ -1004,12 +1004,19 @@ internal fun LegacyWatchHistoryArchiveCard(
 
         if (isLegacyHistoryExpanded) {
             followedDramas.forEach { drama ->
+                val playHandler = onPlayDrama
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(HuangguoColors.SurfaceDark)
-                        .clickable { onPlayDrama(drama) }
+                        .then(
+                            if (playHandler != null) {
+                                Modifier.clickable { playHandler(drama) }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1018,18 +1025,27 @@ internal fun LegacyWatchHistoryArchiveCard(
                         Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text("${drama.modelBadge} · 共${drama.updatedEpisodes}集", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                     }
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "预览", tint = HuangguoColors.MangoGold)
+                    if (playHandler != null) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "预览", tint = HuangguoColors.MangoGold)
+                    }
                 }
             }
             validHistory.forEach { hist ->
                 val drama = dramaMap[hist.dramaId]
                 if (drama != null) {
+                    val resumeHandler = onResumeDrama
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(HuangguoColors.SurfaceDark)
-                            .clickable { onResumeDrama(drama, hist.lastEpisodeNumber) }
+                            .then(
+                                if (resumeHandler != null) {
+                                    Modifier.clickable { resumeHandler(drama, hist.lastEpisodeNumber) }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .padding(10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -1038,7 +1054,9 @@ internal fun LegacyWatchHistoryArchiveCard(
                             Text(drama.title, color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text("上次预览至第 ${hist.lastEpisodeNumber} 集", color = HuangguoColors.MangoGold, fontSize = 11.sp)
                         }
-                        Text("续播 >", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                        if (resumeHandler != null) {
+                            Text("续播 >", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                        }
                     }
                 }
             }

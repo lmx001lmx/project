@@ -420,28 +420,35 @@ class VideoGenerationCoordinator(
                 )
             }
 
-            val resolvedFrames = if (activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
-                prepareRemoteFrameUrls(
-                    shot = shot,
-                    providerName = activeConfig.providerType.displayName,
-                    hostConfigCache = hostConfigCache
-                )
-            } else {
-                ResolvedFrameUrls(
-                    shot = shot,
-                    firstFrameUrl = shot.firstFrameUrl.trim(),
-                    lastFrameUrl = shot.lastFrameUrl.trim()
-                )
-            }
-            val effectiveShot = resolvedFrames.shot
-            val firstFrame = resolvedFrames.firstFrameUrl
-            val lastFrame = resolvedFrames.lastFrameUrl
-            val shotForPrompt = effectiveShot.copy(
+            var effectiveShot = shot
+            var firstFrame = shot.firstFrameUrl.trim()
+            var lastFrame = shot.lastFrameUrl.trim()
+            var shotForPrompt = effectiveShot.copy(
                 firstFrameUrl = firstFrame,
                 lastFrameUrl = lastFrame
             )
 
             try {
+                val resolvedFrames = if (activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
+                    prepareRemoteFrameUrls(
+                        shot = shot,
+                        providerName = activeConfig.providerType.displayName,
+                        hostConfigCache = hostConfigCache
+                    )
+                } else {
+                    ResolvedFrameUrls(
+                        shot = shot,
+                        firstFrameUrl = firstFrame,
+                        lastFrameUrl = lastFrame
+                    )
+                }
+                effectiveShot = resolvedFrames.shot
+                firstFrame = resolvedFrames.firstFrameUrl
+                lastFrame = resolvedFrames.lastFrameUrl
+                shotForPrompt = effectiveShot.copy(
+                    firstFrameUrl = firstFrame,
+                    lastFrameUrl = lastFrame
+                )
                 val done = executeWithConfig(
                     project = project,
                     shot = effectiveShot,
@@ -491,7 +498,7 @@ class VideoGenerationCoordinator(
                 val fallbackConfig = if (enableFailover && shouldFailover && activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
                     selectFallbackConfig(
                         primaryConfig = activeConfig,
-                        requireHealthy = preRoutedFallback != null,
+                        requireHealthy = true,
                         excludedProviderIds = excludedIds
                     )
                 } else {
@@ -919,7 +926,7 @@ class VideoGenerationCoordinator(
         )
 
         val canResumePolling = !forceNewSubmit &&
-            shot.status == ShotStatus.POLLING &&
+            shot.status in setOf(ShotStatus.POLLING, ShotStatus.DOWNLOADING) &&
             shot.remoteTaskId.isNotBlank() &&
             config.providerType != VideoProviderType.LOCAL_DEMO
 
@@ -1066,7 +1073,7 @@ class VideoGenerationCoordinator(
                         }
 
                         RemoteTaskPhase.FAILED -> {
-                            throw AdapterException(500, pollResult.errorMessage, pollResult.rawResponse)
+                            throw AdapterException(422, pollResult.errorMessage, pollResult.rawResponse)
                         }
 
                         RemoteTaskPhase.PENDING, RemoteTaskPhase.PROCESSING -> {

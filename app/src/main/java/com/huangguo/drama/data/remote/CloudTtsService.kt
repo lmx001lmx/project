@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -192,7 +195,8 @@ class CloudTtsService(
             .ifBlank { "tts_${System.currentTimeMillis()}" }
         val resolvedVoice = voiceId.trim().ifBlank { config.defaultVoiceId.trim().ifBlank { "alloy" } }
         val canonicalEmotion = normalizeEmotion(emotion, cleanedText)
-        val isRemoteProvider = config.providerType != TtsProviderType.LOCAL_SYNTH_TTS && config.apiKey.isNotBlank()
+        val isRemoteProvider = config.providerType != TtsProviderType.LOCAL_SYNTH_TTS &&
+            (config.apiKey.isNotBlank() || isFishSpeechLocalEndpoint(config))
         val useCache = isRemoteProvider || config.providerType == TtsProviderType.LOCAL_SYNTH_TTS
         val fingerprint = if (useCache) {
             computeSynthesisFingerprint(
@@ -229,7 +233,8 @@ class CloudTtsService(
                 )
             }
 
-            config.providerType == TtsProviderType.FISH_SPEECH && config.apiKey.isNotBlank() -> {
+            config.providerType == TtsProviderType.FISH_SPEECH &&
+                (config.apiKey.isNotBlank() || isFishSpeechLocalEndpoint(config)) -> {
                 synthesizeFishSpeech(
                     config = config,
                     cleanedText = cleanedText,
@@ -909,12 +914,14 @@ class CloudTtsService(
             }
         }.toString()
 
-        val request = Request.Builder()
-            .url(endpoint)
-            .header("Authorization", "Bearer ${config.apiKey.trim()}")
-            .header("Content-Type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+        val trimmedKey = config.apiKey.trim()
+        val request = buildRequestSafely(endpoint, "MiniMax TTS") {
+            if (trimmedKey.isNotBlank()) {
+                header("Authorization", "Bearer $trimmedKey")
+            }
+            header("Content-Type", "application/json")
+            post(payload.toRequestBody(jsonMediaType))
+        }
 
         val audioBytes = httpSupport.executeCancellable(request) { response ->
             val rawBody = response.body?.string().orEmpty()
@@ -1053,12 +1060,14 @@ class CloudTtsService(
             }
         }.toString()
 
-        val request = Request.Builder()
-            .url(endpoint)
-            .header("Authorization", "Bearer ${config.apiKey.trim()}")
-            .header("Content-Type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+        val trimmedKey = config.apiKey.trim()
+        val request = buildRequestSafely(endpoint, "CosyVoice TTS") {
+            if (trimmedKey.isNotBlank()) {
+                header("Authorization", "Bearer $trimmedKey")
+            }
+            header("Content-Type", "application/json")
+            post(payload.toRequestBody(jsonMediaType))
+        }
 
         var downloadUrl: String? = null
         var directFile: File? = null
@@ -1142,6 +1151,37 @@ class CloudTtsService(
         )
     }
 
+    private fun isFishSpeechLocalEndpoint(config: TtsModelConfig): Boolean {
+        if (config.providerType != TtsProviderType.FISH_SPEECH) return false
+        val base = httpSupport.normalizeBaseUrl(config.baseUrl)
+        return base.isNotBlank() && LanOnlyCleartextInterceptor.isLanOrLocalUrl(base)
+    }
+
+    private fun requireValidHttpUrl(rawUrl: String, label: String): HttpUrl {
+        val trimmed = rawUrl.trim()
+        val parsed = trimmed.toHttpUrlOrNull()
+        if (parsed == null || (!parsed.scheme.equals("http", ignoreCase = true) && !parsed.scheme.equals("https", ignoreCase = true))) {
+            throw AdapterException(0, "$label 请求地址格式非法: ${redactSensitiveText(trimmed)}")
+        }
+        return parsed
+    }
+
+    private fun buildRequestSafely(
+        rawUrl: String,
+        label: String,
+        configure: Request.Builder.() -> Unit
+    ): Request {
+        val parsedUrl = requireValidHttpUrl(rawUrl, label)
+        return try {
+            Request.Builder()
+                .url(parsedUrl)
+                .apply(configure)
+                .build()
+        } catch (e: IllegalArgumentException) {
+            throw AdapterException(0, "$label 请求构造失败: ${redactSensitiveText(e.message.orEmpty())}")
+        }
+    }
+
     private suspend fun postAndWriteAudio(
         endpoint: String,
         payload: String,
@@ -1149,12 +1189,14 @@ class CloudTtsService(
         outputBaseName: String,
         extension: String
     ): File {
-        val request = Request.Builder()
-            .url(endpoint)
-            .header("Authorization", "Bearer $apiKey")
-            .header("Content-Type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+        val trimmedKey = apiKey.trim()
+        val request = buildRequestSafely(endpoint, "TTS") {
+            if (trimmedKey.isNotBlank()) {
+                header("Authorization", "Bearer $trimmedKey")
+            }
+            header("Content-Type", "application/json")
+            post(payload.toRequestBody(jsonMediaType))
+        }
 
         return httpSupport.executeCancellable(request) { response ->
             if (!response.isSuccessful) {
@@ -1191,10 +1233,9 @@ class CloudTtsService(
         outputBaseName: String,
         extension: String
     ): File {
-        val downloadRequest = Request.Builder()
-            .url(url)
-            .get()
-            .build()
+        val downloadRequest = buildRequestSafely(url, "TTS 音频下载") {
+            get()
+        }
         return httpSupport.executeCancellable(downloadRequest) { response ->
             if (!response.isSuccessful) {
                 val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
@@ -1225,7 +1266,7 @@ class CloudTtsService(
             audioDir.mkdirs()
         }
         val outFile = File(audioDir, "$outputBaseName.$extension")
-        val tmpFile = File(audioDir, "$outputBaseName.$extension.tmp")
+        val tmpFile = File(audioDir, "${outputBaseName}_${System.nanoTime()}.$extension.tmp")
         try {
             writer(tmpFile)
             if (!tmpFile.exists() || tmpFile.length() == 0L) {

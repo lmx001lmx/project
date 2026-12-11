@@ -1,5 +1,7 @@
 package com.huangguo.drama.domain.model
 
+import com.huangguo.drama.LanOnlyCleartextInterceptor
+
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -376,7 +378,11 @@ data class VideoModelConfig(
     val customTemplate: CustomApiTemplate = CustomApiTemplate()
 ) {
     fun isReadyForRemote(): Boolean =
-        providerType == VideoProviderType.LOCAL_DEMO || (apiKey.isNotBlank() && baseUrl.isNotBlank())
+        providerType == VideoProviderType.LOCAL_DEMO ||
+            (baseUrl.isNotBlank() && (
+                apiKey.isNotBlank() ||
+                    (providerType == VideoProviderType.CUSTOM_REST && LanOnlyCleartextInterceptor.isLanOrLocalUrl(baseUrl))
+                ))
 
     fun maskedKey(): String = when {
         apiKey.isBlank() -> "未配置"

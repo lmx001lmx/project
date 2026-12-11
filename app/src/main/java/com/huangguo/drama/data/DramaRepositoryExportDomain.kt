@@ -36,13 +36,21 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 import java.util.UUID
 import kotlin.math.min
 import android.util.Base64
 import java.util.Locale
 
 // SRT/WebVTT/HTML/Markdown/Jianying export, long-film merge/cover, cache cleanup, and portable backup.
+
+internal const val COMPOSER_GAPS_DIR_NAME = "composer_gaps"
+internal const val COMPOSER_GAPS_STALE_THRESHOLD_MS = 30L * 60L * 1000L
 
 internal data class CloneAssetsBundle(
     val characters: List<CharacterAsset>,
@@ -1475,6 +1483,26 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
             }
         }
 
+        val nowMs = System.currentTimeMillis()
+        val composerGapsDir = appContext?.cacheDir?.let { File(it, COMPOSER_GAPS_DIR_NAME) }
+        if (composerGapsDir != null && composerGapsDir.exists() && composerGapsDir.isDirectory) {
+            composerGapsDir.walkTopDown().forEach { file ->
+                currentCoroutineContext().ensureActive()
+                if (!file.isFile) return@forEach
+                val isStaleGapFile = isOrphanedTempFile(file) ||
+                    (nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS)
+                if (!isStaleGapFile) return@forEach
+                val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
+                val size = file.length().coerceAtLeast(0L)
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    totalFreed += size
+                    deletedCanonical.add(canonical)
+                    deletedRawPaths.add(file.absolutePath)
+                }
+            }
+        }
+
         totalFreed
     }
 
@@ -1562,6 +1590,25 @@ internal suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long
         exportsDir.parentFile?.takeIf { it.exists() && it.isDirectory }?.listFiles()?.forEach { file ->
             currentCoroutineContext().ensureActive()
             sweepTempFile(file)
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val composerGapsDir = appContext?.cacheDir?.let { File(it, COMPOSER_GAPS_DIR_NAME) }
+        if (composerGapsDir != null && composerGapsDir.exists() && composerGapsDir.isDirectory) {
+            composerGapsDir.walkTopDown().forEach { file ->
+                currentCoroutineContext().ensureActive()
+                if (!file.isFile) return@forEach
+                val isStaleGapFile = isOrphanedTempFile(file) ||
+                    (nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS)
+                if (!isStaleGapFile) return@forEach
+                val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                if (canonical in deletedCanonical) return@forEach
+                val size = file.length().coerceAtLeast(0L)
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    deletedCanonical.add(canonical)
+                    freedBytes += size
+                }
+            }
         }
 
         freedBytes
@@ -1681,107 +1728,125 @@ internal suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String)
     val reviewNotesByShotId = shotReviewNoteStore.getNotesForEpisode(episodeId).groupBy { it.shotId }
     val totalDurationSec = shots.sumOf { it.durationSeconds.coerceAtLeast(1) }
 
-    val html = withContext(Dispatchers.IO) {
-        buildString {
-            appendLine("<!DOCTYPE html>")
-            appendLine("<html lang=\"zh-CN\">")
-            appendLine("<head>")
-            appendLine("<meta charset=\"UTF-8\" />")
-            appendLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />")
-            appendLine("<title>${escapeHtml(project.title)} · 第${episode.episodeNumber}章 图文分镜导演表</title>")
-            appendLine("<style>")
-            appendLine("body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0;line-height:1.6;}")
-            appendLine(".header{border-bottom:2px solid #f59e0b;padding-bottom:16px;margin-bottom:24px;}")
-            appendLine(".header h1{margin:0 0 8px 0;font-size:24px;color:#fbbf24;}")
-            appendLine(".meta{font-size:13px;color:#94a3b8;display:flex;flex-wrap:wrap;gap:14px;}")
-            appendLine(".shot-card{display:flex;gap:16px;background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:16px;page-break-inside:avoid;}")
-            appendLine(".thumb{width:220px;min-width:220px;height:132px;border-radius:8px;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;border:1px solid #334155;}")
-            appendLine(".thumb img{width:100%;height:100%;object-fit:cover;}")
-            appendLine(".body{flex:1;min-width:0;}")
-            appendLine(".shot-title{font-weight:700;color:#f8fafc;margin-bottom:6px;font-size:15px;}")
-            appendLine(".badges{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;}")
-            appendLine(".badge{background:#334155;color:#fcd34d;padding:2px 8px;border-radius:999px;font-size:11px;}")
-            appendLine(".field{font-size:13px;margin:4px 0;}")
-            appendLine(".label{color:#94a3b8;font-weight:600;}")
-            appendLine("@media print{body{background:#ffffff;color:#111827;padding:12px;}.header{border-bottom-color:#111827;}.header h1{color:#111827;}.meta,.label{color:#4b5563;}.shot-card{background:#ffffff;border:1px solid #d1d5db;box-shadow:none;}.shot-title{color:#111827;}.badge{background:#f3f4f6;color:#111827;border:1px solid #d1d5db;}.thumb{background:#f9fafb;border-color:#d1d5db;}}")
-            appendLine("</style>")
-            appendLine("</head>")
-            appendLine("<body>")
-            appendLine("<div class=\"header\">")
-            appendLine("<h1>${escapeHtml(project.title)} · 第${episode.episodeNumber}章 ${escapeHtml(episode.title)}</h1>")
-            appendLine("<div class=\"meta\">")
-            appendLine("<span>题材：${escapeHtml(project.genre.label)}</span>")
-            appendLine("<span>画幅：${escapeHtml(project.aspectRatio)}</span>")
-            appendLine("<span>总镜数：${shots.size} 镜</span>")
-            appendLine("<span>预计时长：${totalDurationSec} 秒</span>")
-            appendLine("</div>")
-            if (episode.synopsis.isNotBlank()) {
-                appendLine("<p class=\"field\"><span class=\"label\">剧情梗概：</span>${escapeHtml(episode.synopsis)}</p>")
-            }
-            if (episode.hookEnding.isNotBlank()) {
-                appendLine("<p class=\"field\"><span class=\"label\">尾钩悬念：</span>${escapeHtml(episode.hookEnding)}</p>")
-            }
-            appendLine("</div>")
-
-            if (shots.isEmpty()) {
-                appendLine("<p>当前章节暂无分镜。</p>")
-            } else {
-                shots.forEach { shot ->
-                    val kfDataUri = encodeImageFileAsDataUri(shot.keyframeLocalPath)
-                    val sceneName = scenesById[shot.sceneId]?.name.orEmpty().ifBlank { "未绑定场景" }
-                    val charNames = shot.characterIds.mapNotNull { charactersById[it]?.name }
-                        .joinToString("、")
-                        .ifBlank { "无绑定角色" }
-                    appendLine("<div class=\"shot-card\">")
-                    appendLine("<div class=\"thumb\">")
-                    if (kfDataUri != null) {
-                        appendLine("<img src=\"$kfDataUri\" alt=\"镜#${shot.shotIndex}\" />")
-                    } else {
-                        appendLine("<span>镜 #${shot.shotIndex} 暂无关键帧</span>")
-                    }
-                    appendLine("</div>")
-                    appendLine("<div class=\"body\">")
-                    appendLine("<div class=\"shot-title\">镜 #${shot.shotIndex} · ${escapeHtml(shot.scale.label)} / ${escapeHtml(shot.cameraMovement.label)}</div>")
-                    appendLine("<div class=\"badges\">")
-                    appendLine("<span class=\"badge\">${shot.durationSeconds}s</span>")
-                    appendLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
-                    appendLine("<span class=\"badge\">场景：${escapeHtml(sceneName)}</span>")
-                    appendLine("<span class=\"badge\">角色：${escapeHtml(charNames)}</span>")
-                    if (shot.transitionType.isNotBlank()) {
-                        appendLine("<span class=\"badge\">转场：${escapeHtml(shot.transitionType)}</span>")
-                    }
-                    appendLine("</div>")
-                    appendLine("<div class=\"field\"><span class=\"label\">画面描述：</span>${escapeHtml(shot.visualPrompt.ifBlank { "-" })}</div>")
-                    if (shot.narration.isNotBlank()) {
-                        appendLine("<div class=\"field\"><span class=\"label\">旁白：</span>${escapeHtml(shot.narration)}</div>")
-                    }
-                    if (shot.dialogue.isNotBlank()) {
-                        appendLine("<div class=\"field\"><span class=\"label\">对白：</span>${escapeHtml(shot.dialogue)}</div>")
-                    }
-                    if (shot.sfxCue.isNotBlank()) {
-                        appendLine("<div class=\"field\"><span class=\"label\">音效提示：</span>${escapeHtml(shot.sfxCue)}</div>")
-                    }
-                    val shotNotes = reviewNotesByShotId[shot.id].orEmpty()
-                    if (shotNotes.isNotEmpty()) {
-                        val notesSummary = shotNotes.joinToString("；") { note ->
-                            val statusText = if (note.resolved) "已解决" else "待返修"
-                            "[${note.tag.label}/$statusText] ${note.comment}"
-                        }
-                        appendLine("<div class=\"field\"><span class=\"label\">导演审片批注：</span>${escapeHtml(notesSummary)}</div>")
-                    }
-                    appendLine("</div>")
-                    appendLine("</div>")
-                }
-            }
-            appendLine("</body>")
-            appendLine("</html>")
-        }
-    }
-
     withContext(Dispatchers.IO) {
         if (!exportsDir.exists()) exportsDir.mkdirs()
         val outFile = File(exportsDir, "storyboard_${sanitizeToken(episode.id, "ep")}_${System.currentTimeMillis()}.html")
-        atomicWriteText(outFile, html)
+        val tmpFile = File(outFile.parentFile ?: exportsDir, ".tmp_${System.nanoTime()}_${outFile.name}")
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                BufferedWriter(OutputStreamWriter(fos, Charsets.UTF_8), 16 * 1024).use { writer ->
+                    fun writeLine(line: String) {
+                        writer.write(line)
+                        writer.write("\n")
+                    }
+
+                    writeLine("<!DOCTYPE html>")
+                    writeLine("<html lang=\"zh-CN\">")
+                    writeLine("<head>")
+                    writeLine("<meta charset=\"UTF-8\" />")
+                    writeLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />")
+                    writeLine("<title>${escapeHtml(project.title)} · 第${episode.episodeNumber}章 图文分镜导演表</title>")
+                    writeLine("<style>")
+                    writeLine("body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0;line-height:1.6;}")
+                    writeLine(".header{border-bottom:2px solid #f59e0b;padding-bottom:16px;margin-bottom:24px;}")
+                    writeLine(".header h1{margin:0 0 8px 0;font-size:24px;color:#fbbf24;}")
+                    writeLine(".meta{font-size:13px;color:#94a3b8;display:flex;flex-wrap:wrap;gap:14px;}")
+                    writeLine(".shot-card{display:flex;gap:16px;background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:16px;page-break-inside:avoid;}")
+                    writeLine(".thumb{width:220px;min-width:220px;height:132px;border-radius:8px;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;border:1px solid #334155;}")
+                    writeLine(".thumb img{width:100%;height:100%;object-fit:cover;}")
+                    writeLine(".body{flex:1;min-width:0;}")
+                    writeLine(".shot-title{font-weight:700;color:#f8fafc;margin-bottom:6px;font-size:15px;}")
+                    writeLine(".badges{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;}")
+                    writeLine(".badge{background:#334155;color:#fcd34d;padding:2px 8px;border-radius:999px;font-size:11px;}")
+                    writeLine(".field{font-size:13px;margin:4px 0;}")
+                    writeLine(".label{color:#94a3b8;font-weight:600;}")
+                    writeLine("@media print{body{background:#ffffff;color:#111827;padding:12px;}.header{border-bottom-color:#111827;}.header h1{color:#111827;}.meta,.label{color:#4b5563;}.shot-card{background:#ffffff;border:1px solid #d1d5db;box-shadow:none;}.shot-title{color:#111827;}.badge{background:#f3f4f6;color:#111827;border:1px solid #d1d5db;}.thumb{background:#f9fafb;border-color:#d1d5db;}}")
+                    writeLine("</style>")
+                    writeLine("</head>")
+                    writeLine("<body>")
+                    writeLine("<div class=\"header\">")
+                    writeLine("<h1>${escapeHtml(project.title)} · 第${episode.episodeNumber}章 ${escapeHtml(episode.title)}</h1>")
+                    writeLine("<div class=\"meta\">")
+                    writeLine("<span>题材：${escapeHtml(project.genre.label)}</span>")
+                    writeLine("<span>画幅：${escapeHtml(project.aspectRatio)}</span>")
+                    writeLine("<span>总镜数：${shots.size} 镜</span>")
+                    writeLine("<span>预计时长：${totalDurationSec} 秒</span>")
+                    writeLine("</div>")
+                    if (episode.synopsis.isNotBlank()) {
+                        writeLine("<p class=\"field\"><span class=\"label\">剧情梗概：</span>${escapeHtml(episode.synopsis)}</p>")
+                    }
+                    if (episode.hookEnding.isNotBlank()) {
+                        writeLine("<p class=\"field\"><span class=\"label\">尾钩悬念：</span>${escapeHtml(episode.hookEnding)}</p>")
+                    }
+                    writeLine("</div>")
+
+                    if (shots.isEmpty()) {
+                        writeLine("<p>当前章节暂无分镜。</p>")
+                    } else {
+                        shots.forEach { shot ->
+                            currentCoroutineContext().ensureActive()
+                            val kfFile = resolveExistingLocalFile(shot.keyframeLocalPath)
+                                ?.takeIf { it.length() <= DramaRepository.MAX_HTML_INLINE_IMAGE_BYTES && it.canRead() }
+                            val sceneName = scenesById[shot.sceneId]?.name.orEmpty().ifBlank { "未绑定场景" }
+                            val charNames = shot.characterIds.mapNotNull { charactersById[it]?.name }
+                                .joinToString("、")
+                                .ifBlank { "无绑定角色" }
+                            writeLine("<div class=\"shot-card\">")
+                            writeLine("<div class=\"thumb\">")
+                            if (kfFile != null) {
+                                val mime = resolveInlineImageMimeType(kfFile)
+                                writer.write("<img src=\"data:$mime;base64,")
+                                streamFileAsBase64(kfFile, writer)
+                                writeLine("\" alt=\"镜#${shot.shotIndex}\" />")
+                            } else {
+                                writeLine("<span>镜 #${shot.shotIndex} 暂无关键帧</span>")
+                            }
+                            writeLine("</div>")
+                            writeLine("<div class=\"body\">")
+                            writeLine("<div class=\"shot-title\">镜 #${shot.shotIndex} · ${escapeHtml(shot.scale.label)} / ${escapeHtml(shot.cameraMovement.label)}</div>")
+                            writeLine("<div class=\"badges\">")
+                            writeLine("<span class=\"badge\">${shot.durationSeconds}s</span>")
+                            writeLine("<span class=\"badge\">情绪：${escapeHtml(shot.emotionMood.ifBlank { "常规" })}</span>")
+                            writeLine("<span class=\"badge\">场景：${escapeHtml(sceneName)}</span>")
+                            writeLine("<span class=\"badge\">角色：${escapeHtml(charNames)}</span>")
+                            if (shot.transitionType.isNotBlank()) {
+                                writeLine("<span class=\"badge\">转场：${escapeHtml(shot.transitionType)}</span>")
+                            }
+                            writeLine("</div>")
+                            writeLine("<div class=\"field\"><span class=\"label\">画面描述：</span>${escapeHtml(shot.visualPrompt.ifBlank { "-" })}</div>")
+                            if (shot.narration.isNotBlank()) {
+                                writeLine("<div class=\"field\"><span class=\"label\">旁白：</span>${escapeHtml(shot.narration)}</div>")
+                            }
+                            if (shot.dialogue.isNotBlank()) {
+                                writeLine("<div class=\"field\"><span class=\"label\">对白：</span>${escapeHtml(shot.dialogue)}</div>")
+                            }
+                            if (shot.sfxCue.isNotBlank()) {
+                                writeLine("<div class=\"field\"><span class=\"label\">音效提示：</span>${escapeHtml(shot.sfxCue)}</div>")
+                            }
+                            val shotNotes = reviewNotesByShotId[shot.id].orEmpty()
+                            if (shotNotes.isNotEmpty()) {
+                                val notesSummary = shotNotes.joinToString("；") { note ->
+                                    val statusText = if (note.resolved) "已解决" else "待返修"
+                                    "[${note.tag.label}/$statusText] ${note.comment}"
+                                }
+                                writeLine("<div class=\"field\"><span class=\"label\">导演审片批注：</span>${escapeHtml(notesSummary)}</div>")
+                            }
+                            writeLine("</div>")
+                            writeLine("</div>")
+                        }
+                    }
+                    writeLine("</body>")
+                    writeLine("</html>")
+                    writer.flush()
+                    runCatching { fos.fd.sync() }
+                }
+            }
+            replaceFileAtomically(tmpFile, outFile)
+            outFile
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw t
+        }
     }
 }
 
@@ -1937,17 +2002,38 @@ internal suspend fun DramaRepository.buildPublishMetadataKitImpl(
     }.trim()
 }
 
+internal fun DramaRepository.resolveInlineImageMimeType(file: File): String =
+    when (file.extension.lowercase(Locale.ROOT)) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        else -> "image/png"
+    }
+
+internal fun DramaRepository.streamFileAsBase64(file: File, writer: BufferedWriter) {
+    val chunkSize = 12 * 1024 // Multiple of 3 bytes (4096 * 3) to avoid mid-stream Base64 padding
+    val buffer = ByteArray(chunkSize)
+    BufferedInputStream(FileInputStream(file)).use { input ->
+        while (true) {
+            var filled = 0
+            while (filled < chunkSize) {
+                val read = input.read(buffer, filled, chunkSize - filled)
+                if (read < 0) break
+                filled += read
+            }
+            if (filled == 0) break
+            writer.write(Base64.encodeToString(buffer, 0, filled, Base64.NO_WRAP))
+            if (filled < chunkSize) break
+        }
+    }
+}
+
 internal fun DramaRepository.encodeImageFileAsDataUri(path: String): String? {
     val file = resolveExistingLocalFile(path) ?: return null
     if (file.length() > DramaRepository.MAX_HTML_INLINE_IMAGE_BYTES) return null
     return runCatching {
         val bytes = file.readBytes()
         val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        val mime = when (file.extension.lowercase()) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "webp" -> "image/webp"
-            else -> "image/png"
-        }
+        val mime = resolveInlineImageMimeType(file)
         "data:$mime;base64,$b64"
     }.getOrNull()
 }

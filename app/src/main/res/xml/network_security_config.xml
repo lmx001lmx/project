@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!-- Cleartext HTTP is enabled at the platform layer so LAN IPv4 hosts (192.168.x.x, 10.x.x.x, 172.16-31.x.x,
+         169.254.x.x) work on Android without static IP whitelists; public internet http:// is strictly blocked by
+         LanOnlyCleartextInterceptor on the shared OkHttpClient. -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

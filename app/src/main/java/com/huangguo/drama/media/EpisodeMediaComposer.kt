@@ -41,6 +41,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -173,6 +176,7 @@ class EpisodeMediaComposer(private val context: Context) {
     private data class MediaProbeInfo(
         val durationMs: Long,
         val displayWidth: Int,
+        val displayHeight: Int = 0,
         val hasVideo: Boolean?,
         val hasAudio: Boolean? = null
     )
@@ -266,18 +270,17 @@ class EpisodeMediaComposer(private val context: Context) {
         val validIntroVideoFile = introVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
         val validOutroVideoFile = outroVideoFile?.takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
 
-        val watermarkSig = if (hasWatermark) {
-            "${resolvedWatermarkText}|${resolvedWatermarkCorner.name}|${resolvedWatermarkOpacity.toRawBits()}"
-        } else {
-            ""
-        }
-        val chapterCardSig = if (hasColdOpenTitle) {
-            "${resolvedColdOpenTitle}|${resolvedColdOpenSubtitle}|${resolvedChapterCardDurationMs}"
-        } else if (!chapterCardEnabled) {
-            "disabled"
-        } else {
-            ""
-        }
+        val watermarkSig = buildWatermarkSignature(
+            watermarkText = resolvedWatermarkText,
+            corner = resolvedWatermarkCorner,
+            opacity = resolvedWatermarkOpacity
+        )
+        val chapterCardSig = buildChapterCardSignature(
+            enabled = chapterCardEnabled,
+            titleText = resolvedColdOpenTitle,
+            subtitleText = resolvedColdOpenSubtitle,
+            displayDurationMs = resolvedChapterCardDurationMs
+        )
 
         val renderFingerprint = if (reuseCachedIfUnchanged) {
             withContext(Dispatchers.IO) {
@@ -451,21 +454,30 @@ class EpisodeMediaComposer(private val context: Context) {
 
                 val segmentAudioResult = if (hasAudioTrack) {
                     val gapDir = File(context.cacheDir, "composer_gaps").apply { mkdirs() }
-                    EpisodeAudioMixPipeline.buildSegmentAudioTrack(
-                        gapDir = gapDir,
-                        validSegments = validSegments,
-                        effectiveDurationsMs = effectiveDurationsMs,
-                        validIntroVideoFile = validIntroVideoFile,
-                        probedIntroDurationMs = probedIntroDurationMs,
-                        introHasAudio = introHasAudio,
-                        validOutroVideoFile = validOutroVideoFile,
-                        probedOutroDurationMs = probedOutroDurationMs,
-                        outroHasAudio = outroHasAudio,
-                        generatedGapFiles = generatedGapFiles,
-                        probeDurationMs = { file, fallbackMs ->
-                            probeMediaInfo(file, fallbackMs = fallbackMs).durationMs
+                    val segmentGapFiles = mutableListOf<File>()
+                    try {
+                        EpisodeAudioMixPipeline.buildSegmentAudioTrack(
+                            gapDir = gapDir,
+                            validSegments = validSegments,
+                            effectiveDurationsMs = effectiveDurationsMs,
+                            validIntroVideoFile = validIntroVideoFile,
+                            probedIntroDurationMs = probedIntroDurationMs,
+                            introHasAudio = introHasAudio,
+                            validOutroVideoFile = validOutroVideoFile,
+                            probedOutroDurationMs = probedOutroDurationMs,
+                            outroHasAudio = outroHasAudio,
+                            generatedGapFiles = segmentGapFiles,
+                            probeDurationMs = { file, fallbackMs ->
+                                probeMediaInfo(file, fallbackMs = fallbackMs).durationMs
+                            }
+                        )
+                    } finally {
+                        if (segmentGapFiles.isNotEmpty()) {
+                            synchronized(resourceLock) {
+                                generatedGapFiles += segmentGapFiles
+                            }
                         }
-                    )
+                    }
                 } else {
                     EpisodeAudioMixPipeline.SegmentAudioTrackResult(
                         audioItems = emptyList(),
@@ -517,6 +529,11 @@ class EpisodeMediaComposer(private val context: Context) {
                     targetWidth
                 } else {
                     probeResults.firstOrNull { it.displayWidth > 0 }?.displayWidth ?: subtitleCanvasWidth
+                }
+                val referenceHeight = if (shouldClampResolution) {
+                    targetHeight
+                } else {
+                    probeResults.firstOrNull { it.displayHeight > 0 }?.displayHeight ?: targetHeight
                 }
                 val overlayScale = computeSubtitleOverlayScale(referenceWidth, subtitleCanvasWidth)
                 val subtitleOverlaySettings = OverlaySettings.Builder()
@@ -722,8 +739,12 @@ class EpisodeMediaComposer(private val context: Context) {
                         )
                         val transparentBitmap = getSharedTransparentBitmap()
 
-                        val endCardScale = (referenceWidth.toFloat() / endCardWidth.toFloat())
-                            .coerceIn(0.5f, 3.0f)
+                        val endCardScale = computeEndCardOverlayScale(
+                            referenceWidth = referenceWidth,
+                            referenceHeight = referenceHeight,
+                            endCardWidth = endCardWidth,
+                            endCardHeight = endCardHeight
+                        )
                         val endCardOverlaySettings = OverlaySettings.Builder()
                             .setOverlayFrameAnchor(0f, 0f)
                             .setBackgroundFrameAnchor(0f, 0f)
@@ -992,7 +1013,7 @@ class EpisodeMediaComposer(private val context: Context) {
                         listener = object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                                 if (!settled.compareAndSet(false, true)) return
-                                finalizeOnMain(deleteWorkingOutput = false)
+                                finalizeOnMain(deleteWorkingOutput = false, runOverlayCleanups = true)
                                 if (cont.isActive) cont.resume(workingOutputFile)
                             }
 
@@ -1002,7 +1023,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                 exportException: ExportException
                             ) {
                                 if (!settled.compareAndSet(false, true)) return
-                                finalizeOnMain(deleteWorkingOutput = true)
+                                finalizeOnMain(deleteWorkingOutput = true, runOverlayCleanups = true)
                                 if (cont.isActive) cont.resumeWithException(exportException)
                             }
                         }
@@ -1028,7 +1049,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                 cleanupResources(
                                     deleteWorkingOutput = true,
                                     recycleBitmaps = cancelledCleanly,
-                                    runOverlayCleanups = false
+                                    runOverlayCleanups = cancelledCleanly
                                 )
                             }
                             if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1103,6 +1124,7 @@ class EpisodeMediaComposer(private val context: Context) {
                 ?.toIntOrNull()
                 ?: 0
             val displayWidth = if (rotation == 90 || rotation == 270) rawHeight else rawWidth
+            val displayHeight = if (rotation == 90 || rotation == 270) rawWidth else rawHeight
             val hasVideo = retriever
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
                 ?.equals("yes", ignoreCase = true)
@@ -1112,13 +1134,14 @@ class EpisodeMediaComposer(private val context: Context) {
             MediaProbeInfo(
                 durationMs = durationMs,
                 displayWidth = displayWidth,
+                displayHeight = displayHeight,
                 hasVideo = hasVideo,
                 hasAudio = hasAudio
             )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            MediaProbeInfo(durationMs = fallbackMs, displayWidth = 0, hasVideo = null, hasAudio = null)
+            MediaProbeInfo(durationMs = fallbackMs, displayWidth = 0, displayHeight = 0, hasVideo = null, hasAudio = null)
         } finally {
             runCatching { retriever.release() }
         }
@@ -2014,12 +2037,52 @@ class EpisodeMediaComposer(private val context: Context) {
             return if (presentationTimeUs < firstStartUs) 0 else cues.lastIndex
         }
 
+        internal fun computeEndCardOverlayScale(
+            referenceWidth: Int,
+            referenceHeight: Int,
+            endCardWidth: Int,
+            endCardHeight: Int
+        ): Float {
+            val safeEndW = endCardWidth.coerceAtLeast(1).toFloat()
+            val safeEndH = endCardHeight.coerceAtLeast(1).toFloat()
+            return minOf(
+                referenceWidth.coerceAtLeast(1).toFloat() / safeEndW,
+                referenceHeight.coerceAtLeast(1).toFloat() / safeEndH
+            ).coerceIn(0.5f, 3.0f)
+        }
+
+        internal fun buildWatermarkSignature(
+            watermarkText: String,
+            corner: WatermarkCorner = WatermarkCorner.BOTTOM_RIGHT,
+            opacity: Float = 0.65f
+        ): String {
+            val resolvedText = watermarkText.trim()
+            if (resolvedText.isBlank()) return ""
+            val safeOpacity = if (opacity.isFinite()) opacity.coerceIn(0.1f, 1.0f) else 0.65f
+            return "$resolvedText|${corner.name}|${safeOpacity.toRawBits()}"
+        }
+
+        internal fun buildChapterCardSignature(
+            enabled: Boolean = true,
+            titleText: String,
+            subtitleText: String = "",
+            displayDurationMs: Long = 3_000L
+        ): String {
+            if (!enabled) return "disabled"
+            val resolvedTitle = titleText.trim()
+            if (resolvedTitle.isBlank()) return ""
+            val safeDuration = displayDurationMs.coerceIn(500L, 10_000L)
+            return "$resolvedTitle|${subtitleText.trim()}|$safeDuration"
+        }
+
         internal fun finalizeOutputFile(
             workingOutputFile: File,
             outputFile: File,
             missingErrorPrefix: String = "输出文件缺失或为空",
-            renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+            renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+            copyAction: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) }
         ): File {
+            var stagedFile: File? = null
             try {
                 check(workingOutputFile.exists() && workingOutputFile.length() > 0L) {
                     "$missingErrorPrefix: ${workingOutputFile.absolutePath}"
@@ -2028,20 +2091,43 @@ class EpisodeMediaComposer(private val context: Context) {
                     workingOutputFile.canonicalFile == outputFile.canonicalFile
                 }.getOrDefault(false)
                 if (!sameFile) {
-                    outputFile.parentFile?.mkdirs()
-                    if (outputFile.exists()) {
-                        outputFile.delete()
-                    }
+                    val parentDir = outputFile.parentFile
+                    parentDir?.mkdirs()
                     if (!renameAction(workingOutputFile, outputFile)) {
-                        workingOutputFile.copyTo(outputFile, overwrite = true)
+                        val candidateStage = File(
+                            parentDir ?: workingOutputFile.parentFile ?: File("."),
+                            ".tmp_stage_${System.nanoTime()}_${outputFile.name}"
+                        )
+                        stagedFile = candidateStage
+                        copyAction(workingOutputFile, candidateStage)
+                        check(candidateStage.exists() && candidateStage.length() > 0L) {
+                            "$missingErrorPrefix: ${candidateStage.absolutePath}"
+                        }
+                        try {
+                            Files.move(
+                                candidateStage.toPath(),
+                                outputFile.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING,
+                                StandardCopyOption.ATOMIC_MOVE
+                            )
+                        } catch (_: AtomicMoveNotSupportedException) {
+                            Files.move(
+                                candidateStage.toPath(),
+                                outputFile.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING
+                            )
+                        }
+                        stagedFile = null
                         runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                     }
                 }
                 return outputFile
             } catch (e: CancellationException) {
+                runCatching { stagedFile?.takeIf { it.exists() }?.delete() }
                 runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                 throw e
             } catch (t: Throwable) {
+                runCatching { stagedFile?.takeIf { it.exists() }?.delete() }
                 runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                 throw t
             }
