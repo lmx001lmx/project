@@ -379,7 +379,7 @@ class Wave6RepositoryClosureTest {
         val keepTakeDir = File(fixture.deviceRoot, "shot_takes/$keepShotId").apply { mkdirs() }
         val keepTakeFile = File(keepTakeDir, "take_1000_efgh.mp4").apply { writeBytes(ByteArray(16) { 8 }) }
 
-        val contStore = ContinuityStateStore.forRoot(fixture.deviceRoot)
+        val contStore = ContinuityStateStore(File(fixture.deviceRoot, ContinuityStateStore.DEFAULT_SUBDIR))
         contStore.upsertEntry(
             ContinuityEntry(
                 id = "c_del",
