@@ -107,8 +107,7 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
         continuityDirectives = continuityDirectives
     )
     val hostCfg = configStore.getImageHostConfig()
-    val uploader = imageHostUploader
-    val hostReady = isImageHostReady(hostCfg) && uploader != null
+    val activeUploader = imageHostUploader?.takeIf { isImageHostReady(hostCfg) }
     val refUrls = buildList {
         for (ch in chars.filter { it.id in shot.characterIds }) {
             val variant = resolvedVariantsByCharId[ch.id]
@@ -120,8 +119,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
             val resolvedRef = when {
                 variantRemoteUrl.isNotBlank() -> variantRemoteUrl
                 variantLocalFile != null -> {
-                    if (hostReady && uploader != null) {
-                        runSuspendCatching { uploader.uploadImage(hostCfg, variantLocalFile) }
+                    if (activeUploader != null) {
+                        runSuspendCatching { activeUploader.uploadImage(hostCfg, variantLocalFile) }
                             .getOrDefault("")
                             .ifBlank { variantLocalFile.absolutePath }
                     } else {
@@ -136,8 +135,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
                     }
                     when {
                         turnaroundFile == null -> ""
-                        hostReady && uploader != null -> {
-                            runSuspendCatching { uploader.uploadImage(hostCfg, turnaroundFile) }
+                        activeUploader != null -> {
+                            runSuspendCatching { activeUploader.uploadImage(hostCfg, turnaroundFile) }
                                 .getOrDefault("")
                                 .ifBlank { turnaroundFile.absolutePath }
                         }

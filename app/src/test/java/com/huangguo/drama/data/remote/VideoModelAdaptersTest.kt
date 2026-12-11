@@ -356,8 +356,8 @@ class VideoModelAdaptersTest {
         val req = server.takeRequest()
         assertEquals("/v1/image_to_video", req.path)
         val body = req.body.readUtf8()
-        assertTrue(body.contains(""duration":10"))
-        assertTrue(body.contains(""promptImage":"https://cdn.example.com/ref1.png""))
+        assertTrue(body.contains("\"duration\":10"))
+        assertTrue(body.contains("\"promptImage\":\"https://cdn.example.com/ref1.png\""))
         assertTrue(body.contains("referenceImages"))
         assertTrue(body.contains("https://cdn.example.com/ref2.png"))
     }
@@ -383,7 +383,7 @@ class VideoModelAdaptersTest {
         )
         val wanxBody = server.takeRequest().body.readUtf8()
         assertTrue(wanxBody.contains("wan2.1-i2v-turbo"))
-        assertTrue(wanxBody.contains(""img_url":"https://cdn.example.com/c1.png""))
+        assertTrue(wanxBody.contains("\"img_url\":\"https://cdn.example.com/c1.png\""))
         assertTrue(wanxBody.contains("reference_image_urls"))
         assertTrue(wanxBody.contains("https://cdn.example.com/c2.png"))
 
@@ -398,9 +398,9 @@ class VideoModelAdaptersTest {
             VideoGenerationRequest(shotId = "s_h", prompt = "海螺参考", durationSeconds = 7, referenceImageUrls = refs)
         )
         val hailuoBody = server.takeRequest().body.readUtf8()
-        assertTrue(hailuoBody.contains(""first_frame_image":"https://cdn.example.com/c1.png""))
+        assertTrue(hailuoBody.contains("\"first_frame_image\":\"https://cdn.example.com/c1.png\""))
         assertTrue(hailuoBody.contains("subject_reference"))
-        assertTrue(hailuoBody.contains(""duration":10"))
+        assertTrue(hailuoBody.contains("\"duration\":10"))
 
         // Custom REST
         val custom = CustomRestVideoAdapter(support)
@@ -413,7 +413,7 @@ class VideoModelAdaptersTest {
             VideoGenerationRequest(shotId = "s_c", prompt = "自定义参考", referenceImageUrls = refs)
         )
         val customBody = server.takeRequest().body.readUtf8()
-        assertTrue(customBody.contains(""image_url":"https://cdn.example.com/c1.png""))
+        assertTrue(customBody.contains("\"image_url\":\"https://cdn.example.com/c1.png\""))
         assertTrue(customBody.contains("reference_image_urls"))
         assertTrue(customBody.contains("https://cdn.example.com/c2.png"))
     }

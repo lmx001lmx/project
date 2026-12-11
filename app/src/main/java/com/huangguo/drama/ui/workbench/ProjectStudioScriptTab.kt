@@ -1099,7 +1099,7 @@ private fun ScriptAndAiSplitTab(
                     enabled = !isGenerating && !isAdaptingFaithfully && !isBatchAdaptingFaithfully,
                     onClick = {
                         when {
-                            hasCurrentNovelSource && currentEp != null -> {
+                            hasCurrentNovelSource -> {
                                 onAdaptChapterFaithfully(currentEp.id, faithfulTargetShots)
                             }
                             hasAnyNovelSource -> {
