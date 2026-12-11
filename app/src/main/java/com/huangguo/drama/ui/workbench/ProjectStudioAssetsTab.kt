@@ -39,9 +39,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1477,14 +1477,18 @@ private fun CharacterAssetsTab(
     val turnaroundPreviewTarget = previewTurnaroundChar
     if (turnaroundPreviewTarget != null) {
         val explicitTurnaroundPath = turnaroundFilePaths[turnaroundPreviewTarget.id]
-        val turnaroundModel by produceState<Any?>(
-            initialValue = null,
-            key1 = turnaroundPreviewTarget.id,
-            key2 = explicitTurnaroundPath,
-            key3 = turnaroundPreviewTarget.referenceImageUrl
+        var turnaroundModel by remember(
+            turnaroundPreviewTarget.id,
+            explicitTurnaroundPath,
+            turnaroundPreviewTarget.referenceImageUrl
+        ) { mutableStateOf<Any?>(null) }
+        LaunchedEffect(
+            turnaroundPreviewTarget.id,
+            explicitTurnaroundPath,
+            turnaroundPreviewTarget.referenceImageUrl
         ) {
             val filesDir = withContext(Dispatchers.IO) { context.filesDir }
-            value = resolveTurnaroundImageModel(
+            turnaroundModel = resolveTurnaroundImageModel(
                 filesDir = filesDir,
                 character = turnaroundPreviewTarget,
                 explicitPath = explicitTurnaroundPath

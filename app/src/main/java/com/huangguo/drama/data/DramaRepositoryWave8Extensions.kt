@@ -113,6 +113,7 @@ suspend fun DramaRepository.reorderStoryboardShot(
  * - [ShotAudioImportKind.VOICEOVER] -> 更新 `localAudioPath`（若为 WAV 则同步更新 `audioDurationMs`）
  * - [ShotAudioImportKind.SFX] -> 更新 `sfxCue` 为本地托管音效路径（兼容 FCPXML 导出识别）
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 suspend fun DramaRepository.importCustomAudioForShot(
     shotId: String,
     sourceFile: File,

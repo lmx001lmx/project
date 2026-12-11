@@ -33,10 +33,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1038,11 +1038,9 @@ fun ProExportAndPublishPanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var deliveryFeedback by remember(status.lastOutputPath) { mutableStateOf<String?>(null) }
-    val existingOutputFile by produceState<File?>(
-        initialValue = null,
-        key1 = status.lastOutputPath
-    ) {
-        value = resolveExistingOutputFileOnIo(status.lastOutputPath)
+    var existingOutputFile by remember(status.lastOutputPath) { mutableStateOf<File?>(null) }
+    LaunchedEffect(status.lastOutputPath) {
+        existingOutputFile = resolveExistingOutputFileOnIo(status.lastOutputPath)
     }
     val actionsEnabled = canExport && !status.isBusy
     val statusBadge = when {

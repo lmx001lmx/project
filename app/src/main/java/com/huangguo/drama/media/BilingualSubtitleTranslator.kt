@@ -194,7 +194,7 @@ object BilingualSubtitleTranslator {
                 cached != null &&
                 cached.translatedText.isNotBlank()
 
-            if (isManualOverride && cached != null) {
+            if (isManualOverride) {
                 resolvedByShotId[item.shotId] = cached.copy(
                     primaryText = item.primaryText,
                     speaker = cached.speaker.ifBlank { item.speaker },
@@ -209,7 +209,7 @@ object BilingualSubtitleTranslator {
                 cached.translatedText.isNotBlank() &&
                 (llmTranslator == null || !isOfflineFallbackPlaceholder(cached.translatedText, normalizedLang))
 
-            if (isUsableAutoCache && cached != null) {
+            if (isUsableAutoCache) {
                 resolvedByShotId[item.shotId] = cached.copy(
                     speaker = item.speaker,
                     isNarration = item.isNarration

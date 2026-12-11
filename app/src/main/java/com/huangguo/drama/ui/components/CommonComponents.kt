@@ -34,7 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,8 +166,9 @@ fun DramaPosterArtwork(
             null
         }
     }
-    val validCoverModel by produceState<Any?>(initialValue = initialCoverModel, key1 = coverUri) {
-        value = resolveValidCoverModelOnIo(coverUri)
+    var validCoverModel by remember(coverUri) { mutableStateOf<Any?>(initialCoverModel) }
+    LaunchedEffect(coverUri) {
+        validCoverModel = resolveValidCoverModelOnIo(coverUri)
     }
     val safeTitle = title.ifBlank { "未命名短剧" }
     val safeModelBadge = modelBadge.ifBlank { "AI短剧" }

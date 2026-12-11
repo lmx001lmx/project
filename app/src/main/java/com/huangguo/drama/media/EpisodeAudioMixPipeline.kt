@@ -26,6 +26,7 @@ import kotlin.math.abs
  *
  * 从 [EpisodeMediaComposer] 拆分，供其委托调用，保持对外 API 100% 兼容。
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal object EpisodeAudioMixPipeline {
 
     private const val MAX_SILENCE_DURATION_MS = 600_000L

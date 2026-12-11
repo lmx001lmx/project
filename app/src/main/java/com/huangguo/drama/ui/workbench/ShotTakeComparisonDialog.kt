@@ -39,9 +39,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -446,15 +446,17 @@ private fun TakeCandidateCompareCard(
             else -> "检查中…"
         }
     }
-    val fileStatus by produceState(initialValue = initialFileStatus, key1 = candidate.videoPath) {
-        value = resolveTakeFileStatusOnIo(candidate.videoPath)
+    var fileStatus by remember(candidate.videoPath) { mutableStateOf(initialFileStatus) }
+    LaunchedEffect(candidate.videoPath) {
+        fileStatus = resolveTakeFileStatusOnIo(candidate.videoPath)
     }
     val fileName = remember(candidate.videoPath) {
         val trimmed = candidate.videoPath.trim()
         if (trimmed.isEmpty()) "无视频文件" else File(trimmed).name.ifBlank { trimmed }
     }
-    val firstFrameBitmap by produceState<Bitmap?>(initialValue = null, key1 = localVideoPath) {
-        value = extractTakeFirstFrameBitmap(localVideoPath)
+    var firstFrameBitmap by remember(localVideoPath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(localVideoPath) {
+        firstFrameBitmap = extractTakeFirstFrameBitmap(localVideoPath)
     }
 
     Surface(

@@ -1,5 +1,6 @@
 package com.huangguo.drama.work
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -221,6 +222,12 @@ class WorkerCheckpointStore(
     }
 
     companion object {
+        @SuppressLint("RestrictedApi")
+        private fun isWorkSuccess(result: Result): Boolean = result is Result.Success
+
+        @SuppressLint("RestrictedApi")
+        private fun isWorkFailure(result: Result): Boolean = result is Result.Failure
+
         const val CHECKPOINT_DIR_NAME = "queue_checkpoints"
         private val dirLocks = ConcurrentHashMap<String, ReentrantLock>()
 
@@ -688,10 +695,10 @@ class BatchGenerationWorker(
                     ).map { it.first.absolutePath }
                 }
             )
-            if (result is Result.Success) {
+            if (isWorkSuccess(result)) {
                 checkpointStore.delete(workName)
                 WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
-            } else if (result is Result.Failure && checkpointStore.load(workName)?.paused != true) {
+            } else if (isWorkFailure(result) && checkpointStore.load(workName)?.paused != true) {
                 WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
             }
             return result
@@ -728,9 +735,9 @@ class BatchGenerationWorker(
                     )
                 }
             )
-            if (result is Result.Success && checkpointStore.deleteIfNotPaused(workName)) {
+            if (isWorkSuccess(result) && checkpointStore.deleteIfNotPaused(workName)) {
                 WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
-            } else if (result is Result.Failure && checkpointStore.load(workName)?.paused != true) {
+            } else if (isWorkFailure(result) && checkpointStore.load(workName)?.paused != true) {
                 WorkerPayloadManifestStore.deleteManifestAtPath(inputData.getString(KEY_EPISODE_IDS_MANIFEST))
             }
             return result
@@ -764,7 +771,7 @@ class BatchGenerationWorker(
                     )
                 }
             )
-            if (result is Result.Success) {
+            if (isWorkSuccess(result)) {
                 checkpointStore.delete(workName)
             }
             return result
@@ -1601,9 +1608,9 @@ class BatchGenerationWorker(
                 }
                 return Result.success(pauseData.build())
             }
-            if (result is Result.Success && checkpointStore.deleteIfNotPaused(workName)) {
+            if (isWorkSuccess(result) && checkpointStore.deleteIfNotPaused(workName)) {
                 WorkerPayloadManifestStore.deleteManifestAtPath(manifestPath)
-            } else if (result is Result.Failure && checkpointStore.load(workName)?.paused != true) {
+            } else if (isWorkFailure(result) && checkpointStore.load(workName)?.paused != true) {
                 WorkerPayloadManifestStore.deleteManifestAtPath(manifestPath)
             }
             return result

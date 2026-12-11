@@ -181,6 +181,7 @@ class EpisodeMediaComposer(private val context: Context) {
         val hasAudio: Boolean? = null
     )
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     private data class PreparedMediaData(
         val probes: List<MediaProbeInfo>,
         val trimRanges: List<Pair<Long, Long>>,

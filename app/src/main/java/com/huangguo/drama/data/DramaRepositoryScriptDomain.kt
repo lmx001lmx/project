@@ -940,6 +940,7 @@ internal fun DramaRepository.buildStratifiedNovelSampleImpl(
     ).joinToString("\n\n").take(maxChars).trim()
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal suspend fun DramaRepository.importAudioFirstChapterImpl(
     projectId: String,
     title: String,
