@@ -457,6 +457,7 @@ class Wave13RepoConcurrencyAndRecoveryTest {
         val theaterLocksField = DramaRepository::class.java.getDeclaredField("theaterEpisodeLocks").apply {
             isAccessible = true
         }
+        @Suppress("UNCHECKED_CAST")
         val theaterLocks = theaterLocksField.get(repo) as ConcurrentHashMap<String, *>
         assertTrue(theaterLocks.containsKey(theaterEpId))
 
@@ -464,6 +465,7 @@ class Wave13RepoConcurrencyAndRecoveryTest {
         val synthLocksField = DramaRepository::class.java.getDeclaredField("synthesisLocks").apply {
             isAccessible = true
         }
+        @Suppress("UNCHECKED_CAST")
         val synthLocks = synthLocksField.get(repo) as ConcurrentHashMap<String, Any>
         synthLocks[videoFile.absolutePath] = Mutex()
         assertTrue(synthLocks.containsKey(videoFile.absolutePath))

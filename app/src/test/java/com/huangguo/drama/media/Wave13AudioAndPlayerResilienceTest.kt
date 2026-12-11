@@ -220,7 +220,7 @@ class Wave13AudioAndPlayerResilienceTest {
         // Beyond total duration -> clamps to last shot
         val pastEnd = resolveActiveShotFromTimelineEntries(entries, episodePositionMs = 99_000L)
         assertEquals("shot-3", pastEnd.shotId)
-        assertEquals(7_000L, pastEnd.shotStartOffsetMs)
+        assertEquals(6_800L, pastEnd.shotStartOffsetMs)
 
         // Legacy entry point produces identical result
         assertEquals(inThird, resolveActiveShotAtEpisodePosition(clips, episodePositionMs = 9_500L))

@@ -2405,7 +2405,12 @@ class LlmScriptGenerator(
 
     private fun isValidStrictJson(candidate: String): Boolean {
         if (candidate.isBlank()) return false
-        return runCatching { Json.parseToJsonElement(candidate) }.isSuccess
+        val element = runCatching { Json.parseToJsonElement(candidate) }.getOrNull() ?: return false
+        return when (element) {
+            is JsonObject -> true
+            is kotlinx.serialization.json.JsonArray -> element.isNotEmpty() && element.all { it is JsonObject }
+            else -> false
+        }
     }
 
     private fun repairTruncatedJson(truncated: String): String? {
