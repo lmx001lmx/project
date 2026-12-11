@@ -76,11 +76,8 @@ fun AgentDirectorRouteHost(
                     val tempFile = copyUriToTempNovelFile(context, uri)
                     try {
                         val parsedBook = NovelChapterParser.parseFile(tempFile)
-                        val rawText = parsedBook.chapters.joinToString("
-
-") { chapter ->
-                            "${chapter.title}
-${chapter.content}"
+                        val rawText = parsedBook.chapters.joinToString("\n\n") { chapter ->
+                            "${chapter.title}\n${chapter.content}"
                         }
                         val cleanTitle = parsedBook.bookTitle
                             .removePrefix("agent_import_")
