@@ -1,3 +1,4 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package com.huangguo.drama.data
 
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -223,10 +224,10 @@ object ProjectBackupManager {
     const val ARCHIVE_VERSION_V2 = 2
     const val CURRENT_ARCHIVE_VERSION = ARCHIVE_VERSION_V2
 
-    private const val ARCHIVE_JSON_ENTRY = "project_backup.json"
+    internal const val ARCHIVE_JSON_ENTRY = "project_backup.json"
     private const val ARCHIVE_ASSETS_PREFIX = "assets/"
     private const val ARCHIVE_SIDECAR_PREFIX = "sidecar/"
-    private const val ARCHIVE_SIDECAR_MANIFEST_ENTRY = "sidecar/manifest.json"
+    internal const val ARCHIVE_SIDECAR_MANIFEST_ENTRY = "sidecar/manifest.json"
     private const val ARCHIVE_SIDECAR_GLOSSARY_ENTRY = "sidecar/glossary.json"
     private const val ARCHIVE_SIDECAR_COST_LEDGER_ENTRY = "sidecar/cost_ledger.jsonl"
     private const val ARCHIVE_SIDECAR_MEDIA_PREFIX = "sidecar/media/"
