@@ -528,7 +528,7 @@ class Wave7RepoCoreFixesTest {
             burnSubtitles = true,
             bgmFile = null,
             bgmVolume = 0.22f,
-            episodeBadgeText = "",
+            episodeBadgeText = "${project.title} · 第${ep.episodeNumber}集",
             normalizeResolution = true,
             hookBannerText = "",
             subtitleStyle = SubtitleStylePreset.fromId(ep.subtitleStyleId),

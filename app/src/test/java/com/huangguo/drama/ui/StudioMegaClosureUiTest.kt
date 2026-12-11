@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -334,8 +336,12 @@ class StudioMegaClosureUiTest {
         scrollLazyListToText("本章核心剧情与人物状态记忆")
         composeRule.onNodeWithText("主角拿到青铜钥匙").performTextClearance()
         composeRule.onNodeWithText("本章核心剧情与人物状态记忆").performTextInput("林默夺得古剑并结识苏晚晴")
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .onFirst()
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
         scrollLazyListToText("保存跨章记忆")
-        composeRule.onNodeWithText("保存跨章记忆").performClick()
+        composeRule.onNodeWithText("保存跨章记忆").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals("ep_1" to "林默夺得古剑并结识苏晚晴", savedMemoryPair)
 

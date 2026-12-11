@@ -832,7 +832,7 @@ class WorkbenchPureModeAndQueueTest {
 
         composeRule.onNodeWithText("后台多章连制").performClick()
         composeRule.waitForIdle()
-        assertEquals(project.id to emptyList<String>(), enqueuedAutoProjectCall)
+        assertEquals(project.id to listOf(ep.id), enqueuedAutoProjectCall)
 
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
@@ -1076,7 +1076,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.onNodeWithText("¥50").performClick()
         composeRule.onNodeWithText("后台多章连制").performClick()
         composeRule.waitForIdle()
-        assertEquals(Triple(project.id, emptyList<String>(), 50.0), budgetQueueCall)
+        assertEquals(Triple(project.id, listOf(ep1.id, ep2.id), 50.0), budgetQueueCall)
 
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()

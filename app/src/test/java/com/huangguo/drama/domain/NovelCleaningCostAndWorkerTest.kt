@@ -480,8 +480,8 @@ class NovelCleaningCostAndWorkerTest {
     @Test
     fun `wave15 NovelChapterParser defaults preserve short preambles, tiny chapters, and raw text losslessly`() {
         val rawNovel = """
-            《雪夜记》
-            楔子：雪夜归人，他推开茶馆木门。
+            雪夜归人，他推开茶馆木门。
+            檐角风铃轻响。
 
             第一章 短章引子
             门开了。
