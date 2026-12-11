@@ -68,7 +68,8 @@ class Wave9PortableBackupAndTrashPurgeTest {
             projectId = project.id,
             name = "沈青",
             roleTag = "主角",
-            appearancePrompt = "青衫长剑"
+            appearancePrompt = "青衫长剑",
+            wardrobePrompt = "青色长衫"
         )
         val scene1 = SceneAsset(
             id = "scene_wave9_01",
@@ -240,14 +241,15 @@ class Wave9PortableBackupAndTrashPurgeTest {
         val project = DramaProject(
             id = "proj_wave9_compat",
             title = "兼容测试工程",
-            genre = DramaGenre.URBAN_ROMANCE,
+            genre = DramaGenre.DOMINEERING_CEO,
             logline = "不携带新增侧车字段的旧式 V2 包"
         )
         val ep = Episode(
             id = "ep_compat_1",
             projectId = project.id,
             episodeNumber = 1,
-            title = "第一集"
+            title = "第一集",
+            synopsis = "街角重逢"
         )
         val shot = StoryboardShot(
             id = "shot_compat_1",

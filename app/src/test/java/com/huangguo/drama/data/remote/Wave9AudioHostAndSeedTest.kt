@@ -250,7 +250,7 @@ class Wave9AudioHostAndSeedTest {
             imageConfig = ImageModelConfig(providerType = ImageProviderType.LOCAL_KEYFRAME),
             ttsConfig = TtsModelConfig(providerType = TtsProviderType.LOCAL_SYNTH_TTS),
             lipSyncConfig = LipSyncModelConfig(
-                providerType = LipSyncProviderType.MUSETALK,
+                providerType = LipSyncProviderType.MUSETALK_COMPAT,
                 baseUrl = "https://api.example.com/v1",
                 apiKey = "sk-lipsync-valid"
             ),

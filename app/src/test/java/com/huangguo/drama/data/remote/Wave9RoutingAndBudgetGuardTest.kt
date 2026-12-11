@@ -170,6 +170,7 @@ class Wave9RoutingAndBudgetGuardTest {
             scale = ShotScale.MS,
             cameraMovement = CameraMovement.PUSH_IN,
             visualPrompt = "雨夜街道独行",
+            dialogue = "",
             durationSeconds = 5,
             providerId = VideoProviderType.SEEDANCE.id
         )
@@ -272,6 +273,9 @@ class Wave9RoutingAndBudgetGuardTest {
                 id = "char_$idx",
                 projectId = "proj_ref",
                 name = "角色$idx",
+                roleTag = "配角",
+                appearancePrompt = "黑发",
+                wardrobePrompt = "黑衣",
                 referenceImageUrl = "https://cdn.example.com/char_$idx.png"
             )
         }
@@ -279,6 +283,7 @@ class Wave9RoutingAndBudgetGuardTest {
             id = "scene_1",
             projectId = "proj_ref",
             name = "雨夜宫殿",
+            environmentPrompt = "暴雨中的古殿",
             referenceImageUrl = "https://cdn.example.com/scene_1.png"
         )
         val shot = StoryboardShot(
@@ -288,7 +293,8 @@ class Wave9RoutingAndBudgetGuardTest {
             shotIndex = 1,
             characterIds = characters.map { it.id },
             sceneId = scene.id,
-            visualPrompt = "群像对峙"
+            visualPrompt = "群像对峙",
+            dialogue = ""
         )
 
         val urls = coordinator.collectReferenceImageUrls(shot, characters, scene)
@@ -331,6 +337,7 @@ class Wave9RoutingAndBudgetGuardTest {
             projectId = project.id,
             shotIndex = 1,
             visualPrompt = "测试故障切换",
+            dialogue = "",
             providerId = VideoProviderType.SEEDANCE.id
         )
         dao.upsertProject(project.toEntity())
@@ -405,21 +412,24 @@ class Wave9RoutingAndBudgetGuardTest {
             episodeId = "ep1",
             projectId = "p1",
             shotIndex = 1,
-            visualPrompt = "镜头1"
+            visualPrompt = "镜头1",
+            dialogue = ""
         )
         val shot2 = StoryboardShot(
             id = "s2",
             episodeId = "ep1",
             projectId = "p1",
             shotIndex = 2,
-            visualPrompt = "镜头2"
+            visualPrompt = "镜头2",
+            dialogue = ""
         )
         val shot3 = StoryboardShot(
             id = "s3",
             episodeId = "ep1",
             projectId = "p1",
             shotIndex = 3,
-            visualPrompt = "镜头3"
+            visualPrompt = "镜头3",
+            dialogue = ""
         )
 
         val videoCalls = mutableListOf<Pair<String, Boolean>>()
@@ -461,14 +471,16 @@ class Wave9RoutingAndBudgetGuardTest {
             episodeId = "ep2",
             projectId = "p2",
             shotIndex = 1,
-            visualPrompt = "镜头1"
+            visualPrompt = "镜头1",
+            dialogue = ""
         )
         val shot2 = StoryboardShot(
             id = "m2",
             episodeId = "ep2",
             projectId = "p2",
             shotIndex = 2,
-            visualPrompt = "镜头2"
+            visualPrompt = "镜头2",
+            dialogue = ""
         )
 
         val videoCalls = mutableListOf<String>()

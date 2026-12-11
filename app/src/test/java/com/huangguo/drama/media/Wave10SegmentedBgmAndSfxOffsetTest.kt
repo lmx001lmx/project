@@ -311,7 +311,7 @@ class Wave10SegmentedBgmAndSfxOffsetTest {
         val project = DramaProject(
             id = "proj_w10",
             title = "风起云涌",
-            genre = DramaGenre.SUSPENSE,
+            genre = DramaGenre.ANCIENT_MYSTERY,
             logline = "双人对峙",
             aspectRatio = "16:9"
         )
