@@ -215,9 +215,7 @@ fun parseProjectTagsInput(
     if (raw.isBlank() || maxTags <= 0) return emptyList()
     val seen = HashSet<String>()
     val result = ArrayList<String>()
-    val tokens = raw.split(',', '，', '、', ';', '；', '
-', '
-')
+    val tokens = raw.split(',', '，', '、', ';', '；', '\n', '\r')
     for (token in tokens) {
         val clean = token.trim().removePrefix("#").trim()
         if (clean.isEmpty()) continue
