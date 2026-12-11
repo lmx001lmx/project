@@ -222,11 +222,6 @@ class WorkerCheckpointStore(
     }
 
     companion object {
-        @SuppressLint("RestrictedApi")
-        private fun isWorkSuccess(result: Result): Boolean = result is Result.Success
-
-        @SuppressLint("RestrictedApi")
-        private fun isWorkFailure(result: Result): Boolean = result is Result.Failure
 
         const val CHECKPOINT_DIR_NAME = "queue_checkpoints"
         private val dirLocks = ConcurrentHashMap<String, ReentrantLock>()
@@ -827,6 +822,14 @@ class BatchGenerationWorker(
     internal class SafeTimeoutYieldException : RuntimeException("safe_timeout_checkpoint_saved")
 
     companion object {
+        @SuppressLint("RestrictedApi")
+        private fun isWorkSuccess(result: androidx.work.ListenableWorker.Result): Boolean =
+            result is androidx.work.ListenableWorker.Result.Success
+
+        @SuppressLint("RestrictedApi")
+        private fun isWorkFailure(result: androidx.work.ListenableWorker.Result): Boolean =
+            result is androidx.work.ListenableWorker.Result.Failure
+
         const val KEY_EPISODE_ID = "episode_id"
         const val KEY_PROJECT_ID = "project_id"
         const val KEY_EPISODE_IDS = "episode_ids"
