@@ -620,70 +620,81 @@ private fun Wave8BatchDurationDialog(
     var durationInput by remember { mutableStateOf("5") }
     val validation = remember(durationInput) { validateWave8BatchDuration(durationInput) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceCard,
-        title = {
-            Text(
-                text = "批量修改分镜时长",
-                color = HuangguoColors.TextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (lockedCount > 0) {
-                        "将应用于已选 $selectedCount 镜（自动跳过 $lockedCount 个已锁分镜）"
-                    } else {
-                        "将应用于已选 $selectedCount 个分镜（范围 1–30 秒）"
-                    },
-                    color = HuangguoColors.TextSecondary,
-                    fontSize = 12.sp
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WAVE8_PRESET_DURATIONS_SECONDS.forEach { preset ->
-                        val isPicked = validation.durationSeconds == preset
-                        Wave8CompactPillButton(
-                            label = "${preset}s",
-                            selected = isPicked,
-                            onClick = { durationInput = preset.toString() }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = durationInput,
-                    onValueChange = { next ->
-                        durationInput = next.filter { it.isDigit() || it == '-' }.take(4)
-                    },
-                    label = { Text("自定义时长（秒）") },
-                    singleLine = true,
-                    isError = !validation.isValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    supportingText = {
-                        val msg = validation.errorMessage
-                        if (msg != null) {
-                            Text(
-                                text = msg,
-                                color = HuangguoColors.ErrorInk,
-                                fontSize = 11.sp
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(WAVE8_BATCH_DURATION_INPUT_TAG)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "批量修改分镜时长",
+            color = HuangguoColors.TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = if (lockedCount > 0) {
+                "将应用于已选 $selectedCount 镜（自动跳过 $lockedCount 个已锁分镜）"
+            } else {
+                "将应用于已选 $selectedCount 个分镜（范围 1–30 秒）"
+            },
+            color = HuangguoColors.TextSecondary,
+            fontSize = 12.sp
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WAVE8_PRESET_DURATIONS_SECONDS.forEach { preset ->
+                val isPicked = validation.durationSeconds == preset
+                Wave8CompactPillButton(
+                    label = "${preset}s",
+                    selected = isPicked,
+                    onClick = { durationInput = preset.toString() }
                 )
             }
-        },
-        confirmButton = {
+        }
+        OutlinedTextField(
+            value = durationInput,
+            onValueChange = { next ->
+                durationInput = next.filter { it.isDigit() || it == '-' }.take(4)
+            },
+            label = { Text("自定义时长（秒）") },
+            singleLine = true,
+            isError = !validation.isValid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            supportingText = {
+                val msg = validation.errorMessage
+                if (msg != null) {
+                    Text(
+                        text = msg,
+                        color = HuangguoColors.ErrorInk,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(WAVE8_BATCH_DURATION_INPUT_TAG)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "取消",
+                    color = HuangguoColors.TextSecondary
+                )
+            }
             TextButton(
                 enabled = validation.isValid,
                 modifier = Modifier.testTag(WAVE8_BATCH_DURATION_CONFIRM_TAG),
@@ -697,16 +708,8 @@ private fun Wave8BatchDurationDialog(
                     fontWeight = FontWeight.Bold
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(
-                    text = "取消",
-                    color = HuangguoColors.TextSecondary
-                )
-            }
         }
-    )
+    }
 }
 
 /**

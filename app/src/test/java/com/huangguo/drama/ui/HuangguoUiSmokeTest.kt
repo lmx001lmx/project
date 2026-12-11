@@ -770,7 +770,6 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("生成 9:16 封面海报").performClick()
             composeRule.waitForIdle()
             assertEquals(ep.id, coverEpId)
-            scrollLazyListToText("9:16 封面海报已生成：${tempCover.absolutePath}")
             composeRule.onNodeWithText("9:16 封面海报已生成：${tempCover.absolutePath}").assertIsDisplayed()
             scrollLazyListToText("分享封面海报")
             composeRule.onNodeWithText("分享封面海报").assertIsDisplayed()
