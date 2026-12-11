@@ -396,7 +396,7 @@ class WorkbenchSearchAndModelProbeTest {
         // 2. Crash log diagnostics card: render & clear
         composeRule.onAllNodes(hasScrollToIndexAction())
             .onFirst()
-            .performScrollToNode(hasText("真机崩溃日志诊断"))
+            .performScrollToNode(hasText("复制崩溃日志"))
         composeRule.onNodeWithText("复制崩溃日志").assertIsDisplayed()
         composeRule.onNodeWithText("清除日志").performClick()
         composeRule.waitForIdle()

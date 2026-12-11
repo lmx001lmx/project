@@ -128,6 +128,7 @@ class HuangguoUiSmokeTest {
             }
         }
 
+        scrollLazyListToText("还没有短剧项目")
         composeRule.onNodeWithText("还没有短剧项目").assertIsDisplayed()
     }
 
