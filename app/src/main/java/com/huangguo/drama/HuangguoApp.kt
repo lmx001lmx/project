@@ -281,7 +281,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     score = 0,
                     summary = "未找到目标章节，请先确认 project_id 或先导入小说解析章节。"
                 )
-                val shots = repository.observeShots(episode.id).first()
+                val shots = repository.observeEpisodeShots(episode.id).first()
                 val report = AgentQualityInspector.inspectEpisodeQuality(
                     episode = episode,
                     shots = shots,
