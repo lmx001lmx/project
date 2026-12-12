@@ -2,35 +2,70 @@ package com.huangguo.drama
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.provider.OpenableColumns
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.Files
 
 internal const val EXTRA_EXTERNAL_IMPORT_CONSUMED = "com.huangguo.drama.EXTRA_EXTERNAL_IMPORT_CONSUMED"
 
 private val SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS = setOf("txt", "epub", "docx", "md", "markdown", "zip")
+private const val MAX_PORTABLE_ARCHIVE_BYTES = 512L * 1024 * 1024
+private val PROVIDER_AUTHORITY = Regex("[A-Za-z0-9_.-]+")
+
+internal fun isExternalContentUri(uri: Uri, packageName: String = BuildConfig.APPLICATION_ID): Boolean {
+    val authority = uri.encodedAuthority ?: return false
+    return uri.scheme == "content" && uri.isHierarchical && uri.toString().length <= 8192 &&
+        PROVIDER_AUTHORITY.matches(authority) && !authority.equals(packageName, ignoreCase = true) &&
+        !authority.startsWith("$packageName.", ignoreCase = true) && !uri.path.isNullOrBlank()
+}
+
+private fun requireExternalReadAccess(context: Context, uri: Uri) {
+    require(isExternalContentUri(uri, context.packageName)) { "仅支持其他应用分享的内容文件" }
+    val provider = context.packageManager.resolveContentProvider(requireNotNull(uri.authority), 0)
+    require(provider == null || (provider.packageName != context.packageName &&
+        provider.applicationInfo?.uid != Process.myUid())) { "不允许导入应用内部文件" }
+    // A provider may be hidden by package visibility. Require an actual URI grant even then.
+    require(context.checkUriPermission(uri, Process.myPid(), Process.myUid(),
+        Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+        "文件读取授权无效，请重新选择文件"
+    }
+}
 
 internal fun extractExternalImportUri(intent: Intent?): Uri? {
     if (intent == null) return null
-    return when (intent.action) {
-        Intent.ACTION_VIEW -> intent.data
-        Intent.ACTION_SEND -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    return try {
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
             }
+            else -> null
         }
-        else -> null
+        uri?.takeIf { isExternalContentUri(it) }
+    } catch (_: RuntimeException) {
+        null // Malformed or incorrectly typed extras from another app.
     }
 }
 
@@ -39,7 +74,7 @@ internal fun shouldProcessExternalImportIntent(
     isRestoredInstance: Boolean
 ): Boolean {
     if (isRestoredInstance || intent == null) return false
-    if (intent.getBooleanExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, false)) return false
+    if (runCatching { intent.getBooleanExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, false) }.getOrDefault(true)) return false
     return extractExternalImportUri(intent) != null
 }
 
@@ -48,19 +83,20 @@ internal fun markExternalImportIntentConsumed(intent: Intent?) {
     intent.putExtra(EXTRA_EXTERNAL_IMPORT_CONSUMED, true)
     intent.action = Intent.ACTION_MAIN
     intent.data = null
+    intent.clipData = null
     intent.removeExtra(Intent.EXTRA_STREAM)
 }
 
 internal fun resolveExternalImportExtension(displayName: String, mimeType: String?): String {
-    val normalizedMime = mimeType.orEmpty().lowercase()
+    val normalizedMime = mimeType.orEmpty().substringBefore(';').trim().lowercase()
     val rawExt = displayName.substringAfterLast('.', "").trim().lowercase()
     return when {
         rawExt in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS -> rawExt
-        normalizedMime.contains("zip") && !normalizedMime.contains("epub") -> "zip"
-        normalizedMime.contains("epub") -> "epub"
-        normalizedMime.contains("wordprocessingml") -> "docx"
-        normalizedMime.contains("markdown") -> "md"
-        normalizedMime.contains("text/plain") -> "txt"
+        normalizedMime in setOf("application/zip", "application/x-zip-compressed") -> "zip"
+        normalizedMime == "application/epub+zip" -> "epub"
+        normalizedMime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+        normalizedMime in setOf("text/markdown", "text/x-markdown") -> "md"
+        normalizedMime == "text/plain" -> "txt"
         else -> rawExt
     }
 }
@@ -101,117 +137,101 @@ internal suspend fun importNovelFileCreatingProject(
             visualStyle = "电影级真人写实质感，35mm自然光影，16:9长篇小说影视化构图",
             providerId = providerId
         )
-        val resolvedRatio = VideoAspectRatio.fromRatio(aspectRatio).ratio
-        val resolvedVoice = narratorVoiceId.trim().ifBlank { created.narratorVoiceId }
-        if (resolvedRatio != created.aspectRatio || resolvedVoice != created.narratorVoiceId) {
-            repository.updateProjectProductionSettings(
-                projectId = created.id,
-                aspectRatio = resolvedRatio,
-                narratorVoiceId = resolvedVoice,
-                storyBibleNotes = created.storyBibleNotes
-            )
-        }
-        val importRes = repository.importNovelFile(created.id, file)
-        if (importRes.isFailure) {
-            runCatchingCancellable { repository.deleteProject(created.id) }
-            throw importRes.exceptionOrNull() ?: IllegalStateException("小说解析失败")
-        }
-        val book = importRes.getOrThrow()
-        val finalTitle = book.bookTitle.trim().ifBlank { safeTitle }
-        if (finalTitle != created.title) {
-            repository.updateProjectMetadata(created.id, finalTitle, genre, resolvedRatio).getOrElse { created }
-        } else {
-            created
+        try {
+            val resolvedRatio = VideoAspectRatio.fromRatio(aspectRatio).ratio
+            val resolvedVoice = narratorVoiceId.trim().ifBlank { created.narratorVoiceId }
+            if (resolvedRatio != created.aspectRatio || resolvedVoice != created.narratorVoiceId) {
+                repository.updateProjectProductionSettings(
+                    projectId = created.id,
+                    aspectRatio = resolvedRatio,
+                    narratorVoiceId = resolvedVoice,
+                    storyBibleNotes = created.storyBibleNotes
+                )
+            }
+            val book = repository.importNovelFile(created.id, file).getOrThrow()
+            val finalTitle = book.bookTitle.trim().ifBlank { safeTitle }
+            if (finalTitle != created.title) {
+                repository.updateProjectMetadata(created.id, finalTitle, genre, resolvedRatio).getOrThrow()
+            } else {
+                created
+            }
+        } catch (e: Exception) {
+            withContext(NonCancellable) {
+                runCatching { repository.deleteProject(created.id) }.exceptionOrNull()?.let(e::addSuppressed)
+            }
+            throw e
         }
     }
 }
 
-internal suspend fun importExternalUri(
+internal data class ExternalDocument(val uri: Uri, val title: String, val extension: String) {
+    val isArchive get() = extension == "zip"
+}
+
+internal suspend fun describeExternalDocument(context: Context, uri: Uri): ExternalDocument =
+    withContext(Dispatchers.IO) {
+        requireExternalReadAccess(context, uri)
+        val name = resolveUriDisplayName(context, uri).substringAfterLast('/').substringAfterLast('\\')
+        val type = runCatchingCancellable { context.contentResolver.getType(uri) }.getOrNull()
+        val ext = resolveExternalImportExtension(name, type)
+        require(ext in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS) { "仅支持 .txt / .epub / .docx / .md / .zip" }
+        val title = resolveExternalImportTitle(name).take(64).replace(Regex("[\\p{C}]"), "_")
+        ExternalDocument(uri, title, ext)
+    }
+
+internal suspend fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var remaining = maxBytes
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining + 1).toInt())
+        if (count < 0) break
+        require(count > 0 && count <= remaining) { "文件过大或无法读取（上限 ${maxBytes / 1024 / 1024} MB）" }
+        output.write(buffer, 0, count)
+        remaining -= count
+    }
+    require(remaining < maxBytes) { "所选文件为空" }
+}
+
+internal suspend fun <T> withExternalFile(
+    context: Context,
+    document: ExternalDocument,
+    block: suspend (File) -> T
+): T = withContext(Dispatchers.IO) {
+    requireExternalReadAccess(context, document.uri)
+    require(document.extension in SUPPORTED_EXTERNAL_IMPORT_EXTENSIONS)
+    val limit = when (document.extension) {
+        "zip" -> MAX_PORTABLE_ARCHIVE_BYTES
+        "epub", "docx" -> NovelChapterParser.MAX_EPUB_TOTAL_BYTES
+        else -> NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES
+    }
+    val directory = Files.createTempDirectory(context.cacheDir.toPath(), "external_").toFile()
+    try {
+        val safeTitle = document.title.take(64).replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
+        val file = File(directory, "$safeTitle.${document.extension}")
+        context.contentResolver.openInputStream(document.uri)?.use { input ->
+            file.outputStream().use { output -> copyBounded(input, output, limit) }
+        } ?: error("无法打开所选文件")
+        currentCoroutineContext().ensureActive()
+        block(file)
+    } finally {
+        directory.deleteRecursively()
+    }
+}
+
+internal suspend fun importExternalDocument(
     context: Context,
     repository: DramaRepository,
-    uri: Uri,
+    document: ExternalDocument,
     activeProviderId: String
-): Result<DramaProject> {
-    val displayName = resolveUriDisplayName(context, uri)
-    val mimeType = runCatchingCancellable { context.contentResolver.getType(uri) }.getOrNull()
-    val ext = resolveExternalImportExtension(displayName, mimeType)
-    val defaultTitle = resolveExternalImportTitle(displayName)
-    var tempFile: File? = null
-    return try {
-        when (ext) {
-            "zip" -> {
-                val cached = File(context.cacheDir, "ext_import_${System.currentTimeMillis()}.zip")
-                tempFile = cached
-                val copied = withContext(Dispatchers.IO) {
-                    val ok = context.contentResolver.openInputStream(uri)?.use { input ->
-                        cached.outputStream().use { output -> input.copyTo(output) }
-                        true
-                    } ?: false
-                    ok && cached.exists() && cached.length() > 0L
-                }
-                if (!copied) {
-                    Result.failure(IllegalStateException("无法读取外部工程包 (.zip)"))
-                } else {
-                    repository.importPortableProjectZip(cached)
-                }
-            }
-            "docx" -> {
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }
-                if (bytes == null || bytes.isEmpty()) {
-                    Result.failure(IllegalStateException("无法读取外部 Word 文档 (.docx)"))
-                } else {
-                    repository.importNovelDocxAsProject(
-                        inputStream = bytes.inputStream(),
-                        defaultTitle = defaultTitle
-                    )
-                }
-            }
-            "md", "markdown" -> {
-                val rawText = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                }.orEmpty()
-                if (rawText.isBlank()) {
-                    Result.failure(IllegalStateException("外部 Markdown 文件为空"))
-                } else {
-                    repository.importNovelMarkdownAsProject(
-                        rawText = rawText,
-                        defaultTitle = defaultTitle
-                    )
-                }
-            }
-            "txt", "epub" -> {
-                val cached = File(context.cacheDir, "ext_novel_${System.currentTimeMillis()}.$ext")
-                tempFile = cached
-                val copied = withContext(Dispatchers.IO) {
-                    val ok = context.contentResolver.openInputStream(uri)?.use { input ->
-                        cached.outputStream().use { output -> input.copyTo(output) }
-                        true
-                    } ?: false
-                    ok && cached.exists() && cached.length() > 0L
-                }
-                if (!copied) {
-                    Result.failure(IllegalStateException("无法读取外部小说文件 (.$ext)"))
-                } else {
-                    importNovelFileCreatingProject(
-                        repository = repository,
-                        file = cached,
-                        defaultTitle = defaultTitle,
-                        genre = DramaGenre.NOVEL_GENERAL,
-                        aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio,
-                        narratorVoiceId = "zh_male_narrator_warm",
-                        providerId = activeProviderId
-                    )
-                }
-            }
-            else -> Result.failure(IllegalStateException("不支持的外部文件格式${if (ext.isNotBlank()) " (.$ext)" else ""}，仅支持 .txt / .epub / .docx / .md / .zip"))
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
-    } finally {
-        tempFile?.let { runCatchingCancellable { it.delete() } }
-    }
+): DramaProject = withExternalFile(context, document) { file ->
+    when (document.extension) {
+        "zip" -> repository.importPortableProjectZip(file)
+        "docx" -> file.inputStream().use { repository.importNovelDocxAsProject(it, document.title) }
+        "md", "markdown" -> repository.importNovelMarkdownAsProject(file.readText(), document.title)
+        else -> importNovelFileCreatingProject(
+            repository, file, document.title, DramaGenre.NOVEL_GENERAL,
+            VideoAspectRatio.LANDSCAPE_16_9.ratio, "zh_male_narrator_warm", activeProviderId
+        )
+    }.getOrThrow()
 }

@@ -67,7 +67,7 @@ class AutoEpisodeDirector {
         generateAudio: suspend (String) -> Result<StoryboardShot>,
         generateKeyframe: suspend (String) -> Result<StoryboardShot>,
         extractPrevTailFrame: suspend (String) -> Result<StoryboardShot>,
-        generateVideo: suspend (String) -> Result<StoryboardShot>,
+        generateVideo: suspend (shotId: String, forceNewSubmit: Boolean) -> Result<StoryboardShot>,
         applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
         updateShotDuration: (suspend (String, Int) -> Unit)? = null,
         assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
@@ -82,12 +82,13 @@ class AutoEpisodeDirector {
         val notes = mutableListOf<String>()
         var totalShotsSucceeded = 0
         var totalVideosFailed = 0
-        var accumulatedEstimatedCostCny = 0.0
-        val safePerEpisodeCost = estimatedCostPerEpisodeCny.coerceAtLeast(0.0)
+        require(maxBudgetCny.isFinite() && estimatedCostPerEpisodeCny.isFinite()) { "预算与单集预估费用必须为有限数值" }
+        val budget = maxBudgetCny.toBigDecimal()
+        val perEpisode = estimatedCostPerEpisodeCny.coerceAtLeast(0.0).toBigDecimal()
 
         for (episodeId in episodeIds) {
             currentCoroutineContext().ensureActive()
-            if (maxBudgetCny > 0.0 && accumulatedEstimatedCostCny >= maxBudgetCny) {
+            if (maxBudgetCny > 0.0 && perEpisode * (episodeResults.size + 1).toBigDecimal() > budget) {
                 notes.add("已触达预算熔断上限（¥${formatCny(maxBudgetCny)}），已安全暂停并保留已完成章节")
                 break
             }
@@ -159,9 +160,6 @@ class AutoEpisodeDirector {
             ) {
                 break
             }
-            if (safePerEpisodeCost > 0.0) {
-                accumulatedEstimatedCostCny += safePerEpisodeCost
-            }
         }
 
         val succeededEpisodes = episodeResults.count { it.success }
@@ -186,7 +184,7 @@ class AutoEpisodeDirector {
         generateAudio: suspend (String) -> Result<StoryboardShot>,
         generateKeyframe: suspend (String) -> Result<StoryboardShot>,
         extractPrevTailFrame: suspend (String) -> Result<StoryboardShot>,
-        generateVideo: suspend (String) -> Result<StoryboardShot>,
+        generateVideo: suspend (shotId: String, forceNewSubmit: Boolean) -> Result<StoryboardShot>,
         applyLipSync: (suspend (String) -> Result<StoryboardShot>)? = null,
         updateShotDuration: (suspend (String, Int) -> Unit)? = null,
         assembleEpisode: suspend (String, Boolean, File?, (Int) -> Unit) -> Result<String>,
@@ -213,7 +211,7 @@ class AutoEpisodeDirector {
             generateAudio = generateAudio,
             generateKeyframe = generateKeyframe,
             extractPrevTailFrame = extractPrevTailFrame,
-            generateVideo = { shotId, _ -> generateVideo(shotId) },
+            generateVideo = generateVideo,
             assembleEpisode = { assembleEpisode(episodeId, burnSubtitles, bgmFile) { _ -> } },
             isVideoValid = ::defaultIsVideoValid,
             videoQualityChecker = videoQualityChecker,

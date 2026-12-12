@@ -51,7 +51,7 @@ data class FcpXmlExportResult(
  * - 单集导出与多章合集导出（每章开头自动插入 `<chapter-marker>`）
  * - `<resources>` 本地音视频素材自动去重及缺失素材安全占位（`hasVideo="0"`）
  * - 导演审片批注（`ShotReviewNote`）映射为时间轴 `<marker>` 与已解决 `<note>`
- * - 多音轨挂载：对白（`lane="1" role="dialogue"`）、BGM（`lane="2" role="music"`）、SFX（`lane="3" role="effects"`）
+ * - 多音轨挂载：对白（`lane="1" audioRole="dialogue"`）、BGM（`lane="2" audioRole="music"`）、SFX（`lane="3" audioRole="effects"`）
  */
 class FcpXmlTimelineExporter(
     private val videoHasAudioProbe: (File) -> Boolean = ::defaultProbeVideoHasAudio
@@ -519,7 +519,7 @@ class FcpXmlTimelineExporter(
                     }
                 }
 
-                // 对白音轨 (lane="1", role="dialogue")
+                // 对白音轨 (lane="1", audioRole="dialogue")
                 if (shot.localAudioPath.isNotBlank()) {
                     val voiceFile = resolveExistingFile(shot.localAudioPath)
                     if (voiceFile != null) {
@@ -539,40 +539,29 @@ class FcpXmlTimelineExporter(
                             useFormat = false,
                             sourceFile = voiceFile
                         )
-                        val audioStartFrames: Long
-                        val audioOffsetFramesInParent: Long
-                        val attachedDurationFrames: Long
-                        if (shot.audioOffsetMs < 0L) {
-                            val headTrimFrames = msToFrames(-shot.audioOffsetMs, fps)
-                                .coerceAtMost((voiceDurationFrames - 1L).coerceAtLeast(0L))
-                            audioStartFrames = headTrimFrames
-                            audioOffsetFramesInParent = trimStartFrames
-                            attachedDurationFrames = (voiceDurationFrames - headTrimFrames)
-                                .coerceAtLeast(1L)
-                                .coerceAtMost(effectiveDurationFrames)
-                        } else {
-                            val positiveOffsetFrames = msToFrames(shot.audioOffsetMs, fps)
-                            audioStartFrames = 0L
-                            audioOffsetFramesInParent = trimStartFrames + positiveOffsetFrames
-                            val remainingClipFrames = (effectiveDurationFrames - positiveOffsetFrames)
-                                .coerceAtLeast(1L)
-                            attachedDurationFrames = voiceDurationFrames.coerceAtMost(remainingClipFrames)
-                        }
-                        spineClip.attachedAudioClips += AttachedAudioClip(
-                            assetId = voiceAsset.id,
-                            lane = LANE_DIALOGUE,
-                            role = ROLE_DIALOGUE,
-                            name = voiceFile.name,
-                            offsetFramesInParent = audioOffsetFramesInParent,
-                            startFrames = audioStartFrames,
-                            durationFrames = attachedDurationFrames
+                        val audioStartFrames = msToFrames(-shot.audioOffsetMs.coerceIn(-voiceDurationMs, 0L), fps)
+                        val delayFrames = msToFrames(shot.audioOffsetMs, fps)
+                        val attachedDurationFrames = minOf(
+                            voiceDurationFrames - audioStartFrames,
+                            effectiveDurationFrames - delayFrames
                         )
+                        if (attachedDurationFrames > 0L) {
+                            spineClip.attachedAudioClips += AttachedAudioClip(
+                                assetId = voiceAsset.id,
+                                lane = LANE_DIALOGUE,
+                                role = ROLE_DIALOGUE,
+                                name = voiceFile.name,
+                                offsetFramesInParent = trimStartFrames + delayFrames,
+                                startFrames = audioStartFrames,
+                                durationFrames = attachedDurationFrames
+                            )
+                        }
                     } else {
                         missingMediaCount++
                     }
                 }
 
-                // SFX 音效轨 (lane="3", role="effects")
+                // SFX 音效轨 (lane="3", audioRole="effects")
                 if (options.includeBgmAndSfxTracks) {
                     val sfxFileAndLabel = resolveOrSynthesizeSfx(
                         shot = shot,
@@ -611,7 +600,7 @@ class FcpXmlTimelineExporter(
                 timelineCursorFrames += effectiveDurationFrames
             }
 
-            // BGM 配乐轨 (lane="2", role="music")，挂载于本章首个镜头并覆盖整章时长
+            // 每次循环都挂载到其起点所在的镜头，offset 使用该镜头的素材时间坐标。
             val chapterDurationFrames = (timelineCursorFrames - chapterStartFrames).coerceAtLeast(0L)
             if (options.includeBgmAndSfxTracks && chapterDurationFrames > 0L && chapterFirstClipIndex < spineClips.size) {
                 val chapterDurationMs = ((chapterDurationFrames * 1000L) / fps.toLong()).coerceAtLeast(1000L)
@@ -637,22 +626,24 @@ class FcpXmlTimelineExporter(
                         useFormat = false,
                         sourceFile = bgmFile
                     )
-                    val anchorClip = spineClips[chapterFirstClipIndex]
-                    var remainingFrames = chapterDurationFrames
-                    var loopOffsetFrames = 0L
-                    while (remainingFrames > 0L) {
-                        val segmentFrames = minOf(bgmAssetDurationFrames, remainingFrames)
+                    var anchorIndex = chapterFirstClipIndex
+                    var loopStart = chapterStartFrames
+                    while (loopStart < timelineCursorFrames) {
+                        while (anchorIndex < spineClips.lastIndex && spineClips[anchorIndex + 1].offsetFrames <= loopStart) {
+                            anchorIndex++
+                        }
+                        val anchorClip = spineClips[anchorIndex]
+                        val segmentFrames = minOf(bgmAssetDurationFrames, timelineCursorFrames - loopStart)
                         anchorClip.attachedAudioClips += AttachedAudioClip(
                             assetId = bgmAsset.id,
                             lane = LANE_BGM,
                             role = ROLE_MUSIC,
                             name = bgmLabel,
-                            offsetFramesInParent = anchorClip.startFrames + loopOffsetFrames,
+                            offsetFramesInParent = anchorClip.startFrames + (loopStart - anchorClip.offsetFrames),
                             startFrames = 0L,
                             durationFrames = segmentFrames
                         )
-                        loopOffsetFrames += segmentFrames
-                        remainingFrames -= segmentFrames
+                        loopStart += segmentFrames
                     }
                 } else if (explicitBgm != null) {
                     missingMediaCount++
@@ -820,24 +811,7 @@ class FcpXmlTimelineExporter(
                 sb.append(">\n")
             }
 
-            for (chMarker in clip.chapterMarkers) {
-                sb.append("                            <chapter-marker start=\"")
-                    .append(formatFrames(chMarker.startFramesInParent, fps))
-                    .append("\" duration=\"")
-                    .append(escapeXml(frameDuration))
-                    .append("\" value=\"")
-                    .append(escapeXml(chMarker.value))
-                    .append("\" posterOffset=\"0s\"/>\n")
-            }
-
-            for (marker in clip.reviewMarkers) {
-                sb.append("                            <marker start=\"")
-                    .append(formatFrames(marker.startFramesInParent, fps))
-                    .append("\" duration=\"1s\" value=\"")
-                    .append(escapeXml(marker.value))
-                    .append("\"/>\n")
-            }
-
+            // FCPXML 1.10: note?, anchor_item*, marker_item* for both asset-clip and gap.
             if (clip.resolvedNotes.isNotEmpty()) {
                 sb.append("                            <note>")
                     .append(escapeXml(clip.resolvedNotes.joinToString(" | ")))
@@ -857,8 +831,26 @@ class FcpXmlTimelineExporter(
                     .append(formatFrames(audioClip.startFrames, fps))
                     .append("\" duration=\"")
                     .append(formatFrames(audioClip.durationFrames, fps))
-                    .append("\" role=\"")
+                    .append("\" audioRole=\"")
                     .append(escapeXml(audioClip.role))
+                    .append("\"/>\n")
+            }
+
+            for (chMarker in clip.chapterMarkers) {
+                sb.append("                            <chapter-marker start=\"")
+                    .append(formatFrames(chMarker.startFramesInParent, fps))
+                    .append("\" duration=\"")
+                    .append(escapeXml(frameDuration))
+                    .append("\" value=\"")
+                    .append(escapeXml(chMarker.value))
+                    .append("\" posterOffset=\"0s\"/>\n")
+            }
+
+            for (marker in clip.reviewMarkers) {
+                sb.append("                            <marker start=\"")
+                    .append(formatFrames(marker.startFramesInParent, fps))
+                    .append("\" duration=\"1s\" value=\"")
+                    .append(escapeXml(marker.value))
                     .append("\"/>\n")
             }
 
@@ -978,7 +970,8 @@ class FcpXmlTimelineExporter(
         shotIndex: Int,
         visualPrompt: String
     ): String {
-        val snippet = normalizeLabel(visualPrompt, fallback = "").take(24)
+        val label = normalizeLabel(visualPrompt, fallback = "")
+        val snippet = label.substring(0, label.offsetByCodePoints(0, minOf(24, label.codePointCount(0, label.length))))
         return if (snippet.isNotEmpty()) {
             "E${episodeNumber}_S${shotIndex}_$snippet"
         } else {
@@ -1254,21 +1247,18 @@ class FcpXmlTimelineExporter(
         internal fun escapeXml(raw: String): String {
             if (raw.isEmpty()) return ""
             val sb = StringBuilder(raw.length + 16)
-            for (ch in raw) {
-                when (ch) {
-                    '&' -> sb.append("&amp;")
-                    '<' -> sb.append("&lt;")
-                    '>' -> sb.append("&gt;")
-                    '"' -> sb.append("&quot;")
-                    '\'' -> sb.append("&apos;")
-                    else -> {
-                        val code = ch.code
-                        val valid = code == 0x9 || code == 0xA || code == 0xD ||
-                            (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD)
-                        if (valid) {
-                            sb.append(ch)
-                        }
-                    }
+            var index = 0
+            while (index < raw.length) {
+                val code = raw.codePointAt(index)
+                index += Character.charCount(code)
+                when (code) {
+                    '&'.code -> sb.append("&amp;")
+                    '<'.code -> sb.append("&lt;")
+                    '>'.code -> sb.append("&gt;")
+                    '"'.code -> sb.append("&quot;")
+                    '\''.code -> sb.append("&apos;")
+                    0x9, 0xA, 0xD, in 0x20..0xD7FF, in 0xE000..0xFFFD, in 0x10000..0x10FFFF ->
+                        sb.appendCodePoint(code)
                 }
             }
             return sb.toString()

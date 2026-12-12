@@ -136,7 +136,7 @@ class Wave7ProExportersTest {
         // Verify negative audioOffsetMs (-500ms) maps to audio clip start="1/2s" and offset="0s"
         val attachedAudio = directChildElements(clips[0], "asset-clip")
         assertEquals(1, attachedAudio.size)
-        assertEquals("dialogue", attachedAudio[0].getAttribute("role"))
+        assertEquals("dialogue", attachedAudio[0].getAttribute("audioRole"))
         assertEquals("0s", attachedAudio[0].getAttribute("offset"))
         assertEquals("1/2s", attachedAudio[0].getAttribute("start"))
     }

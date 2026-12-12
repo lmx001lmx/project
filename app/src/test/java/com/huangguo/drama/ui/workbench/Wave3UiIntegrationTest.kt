@@ -224,7 +224,7 @@ class Wave3UiIntegrationTest {
     }
 
     @Test
-    fun proExportAndPublishPanelTriggersAllFourExportsAndShowsStatusFeedback() {
+    fun proExportAndPublishPanelTriggersSupportedExportsAndShowsStatusFeedback() {
         var exportStatus by mutableStateOf(ProExportStatusUi())
         val triggeredActions = mutableListOf<ProExportActionUi>()
 
@@ -245,13 +245,6 @@ class Wave3UiIntegrationTest {
                         exportStatus = ProExportStatusUi(
                             lastMessage = "ASS 样式字幕已导出",
                             lastOutputPath = "/exports/ep01_styled.ass"
-                        )
-                    },
-                    onExportBilingualSubtitles = {
-                        triggeredActions += ProExportActionUi.BILINGUAL_SRT_VTT
-                        exportStatus = ProExportStatusUi(
-                            lastMessage = "双语 SRT/VTT 已导出",
-                            lastOutputPath = "/exports/ep01_bilingual.vtt"
                         )
                     },
                     onGeneratePublishPack = {
@@ -275,7 +268,7 @@ class Wave3UiIntegrationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(Wave3TestTags.EXPORT_CONTENT).assertIsDisplayed()
 
-        // 依次触发四个导出入口并校验状态回显
+        composeRule.onNodeWithText("双语", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag(Wave3TestTags.EXPORT_FCPXML_BTN).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(Wave3TestTags.EXPORT_STATUS_BANNER).assertIsDisplayed()
@@ -285,10 +278,6 @@ class Wave3UiIntegrationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ASS 样式字幕已导出").assertIsDisplayed()
 
-        composeRule.onNodeWithTag(Wave3TestTags.EXPORT_BILINGUAL_BTN).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("双语 SRT/VTT 已导出").assertIsDisplayed()
-
         composeRule.onNodeWithTag(Wave3TestTags.EXPORT_PUBLISH_PACK_BTN).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("多平台发行包已生成（B站/YouTube/抖音/小红书）").assertIsDisplayed()
@@ -297,7 +286,6 @@ class Wave3UiIntegrationTest {
             listOf(
                 ProExportActionUi.FCPXML_1_10,
                 ProExportActionUi.ASS_SUBTITLE,
-                ProExportActionUi.BILINGUAL_SRT_VTT,
                 ProExportActionUi.MULTI_PLATFORM_PUBLISH_PACK
             ),
             triggeredActions
@@ -363,7 +351,6 @@ class Wave3UiIntegrationTest {
                         ProExportAndPublishPanel(
                             onExportFcpxml = { fcpxmlClicked = true },
                             onExportAssSubtitle = {},
-                            onExportBilingualSubtitles = {},
                             onGeneratePublishPack = {}
                         )
                     }

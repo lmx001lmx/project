@@ -16,11 +16,46 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.zip.ZipFile
 
 class JianyingDraftExporterTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun dialogueOffsetsTrimSourceAndTargetInsideEachShotInBothDraftFormats() {
+        val project = DramaProject("p", "测试", DramaGenre.GOD_OF_WAR, "")
+        val episode = Episode("e", project.id, 1, "第一章", "")
+        val voice = tempFolder.newFile("voice.mp3").apply { writeText("audio") }
+        val shots = listOf(500L, -750L, 2000L, -2000L).mapIndexed { index, offset ->
+            StoryboardShot(
+                id = "s$index", episodeId = episode.id, projectId = project.id, shotIndex = index + 1,
+                visualPrompt = "", dialogue = "", sfxCue = "none", durationSeconds = 4,
+                trimStartMs = 1000L, trimEndMs = 3000L,
+                localAudioPath = voice.path, audioDurationMs = 2000L, audioOffsetMs = offset
+            )
+        }
+        val exporter = JianyingDraftExporter()
+        val bundle = exporter.exportDraftBundle(project, episode, shots, tempFolder.root)
+        val zip = exporter.exportMultiChapterJianyingDraft(
+            project, listOf(episode to shots), File(tempFolder.root, "chapters.zip")
+        )
+        val multi = ZipFile(zip).use { archive ->
+            archive.getInputStream(archive.getEntry("draft_content.json")).bufferedReader().use { it.readText() }
+        }
+        for (content in listOf(File(bundle, "draft_content.json").readText(), multi)) {
+            val tracks = Json.parseToJsonElement(content).jsonObject.getValue("tracks").jsonArray
+            val segments = tracks[1].jsonObject.getValue("segments").jsonArray
+            assertEquals(2, segments.size)
+            fun ranges(key: String) = segments.map { segment ->
+                val range = segment.jsonObject.getValue(key).jsonObject
+                range.getValue("start").jsonPrimitive.long to range.getValue("duration").jsonPrimitive.long
+            }
+            assertEquals(listOf(500_000L to 1_500_000L, 2_000_000L to 1_250_000L), ranges("target_timerange"))
+            assertEquals(listOf(0L to 1_500_000L, 750_000L to 1_250_000L), ranges("source_timerange"))
+        }
+    }
 
     @Test
     fun exportDraftBundle_generatesValidJsonWithThreeTracksAndCumulativeDuration() {

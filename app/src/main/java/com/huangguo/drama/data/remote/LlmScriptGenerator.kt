@@ -196,6 +196,13 @@ class LlmScriptGenerator(
         explicitNulls = false
     }
 
+    // Keep rejecting prose markers like [编剧提示], but accept complete model JSON with trailing commas.
+    @OptIn(ExperimentalSerializationApi::class)
+    private val containerJson = Json { allowTrailingComma = true }
+
+    private fun safeFailure(error: Exception, apiKey: String, limit: Int = 60): String =
+        SecretRedactor.redactKnown(error.message ?: error.javaClass.simpleName, apiKey).take(limit)
+
     suspend fun generateEpisodesAndShots(
         projectId: String,
         title: String,
@@ -406,7 +413,7 @@ class LlmScriptGenerator(
                 episodeCount = episodeCount,
                 shotsPerEpisode = shotsPerEpisode,
                 defaultProviderId = defaultProviderId,
-                note = "远程LLM调用回退(${err.message?.take(60)})，已切换原著忠实本地分镜引擎生成分镜"
+                note = "远程LLM调用回退(${safeFailure(err, llmConfig.apiKey)})，已切换原著忠实本地分镜引擎生成分镜"
             )
         }
     }
@@ -710,7 +717,7 @@ class LlmScriptGenerator(
                 previousLastShot = previousLastShot,
                 sourceNovelText = trimmedSourceNovel,
                 targetShotCount = resolvedShotCount,
-                note = "远程LLM续写回退(${err.message?.take(60)})，已切换原著连载本地引擎生成第${nextEpisodeNumber}章"
+                note = "远程LLM续写回退(${safeFailure(err, config.apiKey)})，已切换原著连载本地引擎生成第${nextEpisodeNumber}章"
             )
         }
     }
@@ -1030,7 +1037,7 @@ class LlmScriptGenerator(
                 count = count,
                 characters = characters,
                 scenes = scenes,
-                note = "远程LLM拆集回退(${err.message?.take(60)})，已切换原著忠实本地拆章引擎"
+                note = "远程LLM拆集回退(${safeFailure(err, config.apiKey)})，已切换原著忠实本地拆章引擎"
             )
         }
     }
@@ -1129,7 +1136,7 @@ class LlmScriptGenerator(
                 existingScenes = existingScenes,
                 previousChapterSummary = combinedSingleChunkContext,
                 targetShotCount = safeShotCount,
-                note = "远程LLM原著改编回退(${err.message?.take(60)})，已切换原著忠实本地拆解引擎"
+                note = "远程LLM原著改编回退(${safeFailure(err, config.apiKey)})，已切换原著忠实本地拆解引擎"
             )
         }
     }
@@ -1315,7 +1322,7 @@ class LlmScriptGenerator(
                         existingScenes = accumulatedScenes,
                         previousChapterSummary = chunkContext,
                         targetShotCount = perChunkShotCount,
-                        note = "第${idx + 1}/${chunks.size}段远程回退(${err.message?.take(40)})，已切换本地分段拆解"
+                        note = "第${idx + 1}/${chunks.size}段远程回退(${safeFailure(err, config.apiKey, 40)})，已切换本地分段拆解"
                     )
                 }
             }
@@ -1693,7 +1700,7 @@ class LlmScriptGenerator(
                 } catch (be: BudgetExceededException) {
                     throw be
                 } catch (retryErr: Exception) {
-                    logger.warning("adaptSingleChapterChunkRemote: tail retry round $round failed: ${retryErr.message}")
+                    logger.warning("adaptSingleChapterChunkRemote: tail retry round $round failed: ${safeFailure(retryErr, config.apiKey)}")
                     null
                 }
 
@@ -2726,7 +2733,7 @@ class LlmScriptGenerator(
             .toList()
         val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
         if (preferredFenced != null) {
-            if (isValidStrictJson(preferredFenced)) {
+            if (isValidContainer(preferredFenced)) {
                 return ExtractedJsonPayload(preferredFenced, false)
             }
             repairTruncatedJson(preferredFenced)?.let {
@@ -2751,7 +2758,7 @@ class LlmScriptGenerator(
         // 1. Prefer a complete, balanced, strictly valid JSON container (ignores prose tags like [编剧提示])
         for (startIdx in startIndices) {
             val balanced = extractBalancedJsonFrom(candidateSource, startIdx)
-            if (balanced != null && isValidStrictJson(balanced)) {
+            if (balanced != null && isValidContainer(balanced)) {
                 return ExtractedJsonPayload(balanced, false)
             }
         }
@@ -2817,9 +2824,9 @@ class LlmScriptGenerator(
         return null
     }
 
-    private fun isValidStrictJson(candidate: String): Boolean {
+    private fun isValidContainer(candidate: String): Boolean {
         if (candidate.isBlank()) return false
-        val element = runCatching { Json.parseToJsonElement(candidate) }.getOrNull() ?: return false
+        val element = runCatching { containerJson.parseToJsonElement(candidate) }.getOrNull() ?: return false
         return when (element) {
             is JsonObject -> true
             is kotlinx.serialization.json.JsonArray -> element.isNotEmpty() && element.all { it is JsonObject }
@@ -2862,7 +2869,7 @@ class LlmScriptGenerator(
             if (cutPos <= 1 || cutPos > clean.length) continue
             val prefix = clean.substring(0, cutPos)
             val candidate = closeOpenJsonPrefix(prefix) ?: continue
-            if (isValidStrictJson(candidate)) {
+            if (isValidContainer(candidate)) {
                 return candidate
             }
         }

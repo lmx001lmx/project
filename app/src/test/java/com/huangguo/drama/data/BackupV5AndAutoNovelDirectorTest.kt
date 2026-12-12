@@ -353,7 +353,7 @@ class BackupV5AndAutoNovelDirectorTest {
                 stateById[shotId] = updated
                 Result.success(updated)
             },
-            generateVideo = { shotId ->
+            generateVideo = { shotId, _ ->
                 val videoFile = makeValidFile("$shotId.mp4")
                 val updated = stateById.getValue(shotId).copy(
                     localVideoPath = videoFile.absolutePath,

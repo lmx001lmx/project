@@ -91,7 +91,10 @@ class BackgroundWorkPolicyTest {
         val lowBattery = idle.copy(isCharging = true, batteryPercent = 12, isBatteryLow = true)
         val lowReasons = QueueWaitingReasonResolver.resolveBlockingReasons(policy, lowBattery)
         assertTrue(lowReasons.any { it.contains("电量过低") })
-        assertTrue(lowReasons.any { it.contains("12%") })
+        assertFalse(lowReasons.any { it.contains("12%") })
+        assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(
+            policy, lowBattery.copy(isCharging = false)
+        ).any { it.contains("12%") })
 
         val allClear = idle.copy(isCharging = true)
         assertTrue(QueueWaitingReasonResolver.resolveBlockingReasons(policy, allClear).isEmpty())

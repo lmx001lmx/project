@@ -2,6 +2,8 @@ package com.huangguo.drama.agent
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.huangguo.drama.data.remote.SecretRedactor
+import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -186,8 +188,19 @@ class NovelAgentClient(
         val remoteUrl: String?
         val encodedLocalImage: EncodedVisionImage?
         if (isRemoteHttpUrl(cleanPath)) {
-            remoteUrl = cleanPath
-            encodedLocalImage = null
+            if (profile.providerKind == AgentProviderKind.GEMINI) {
+                remoteUrl = null
+                encodedLocalImage = try {
+                    downloadVisionImage(cleanPath)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    return VisionInspectionResult(false, 0, "待检图片下载失败、格式不受支持或超过 4MB 体积上限")
+                }
+            } else {
+                remoteUrl = cleanPath
+                encodedLocalImage = null
+            }
         } else {
             val imageFile = File(cleanPath)
             if (!imageFile.exists() || !imageFile.isFile || imageFile.length() <= 0L) {
@@ -354,7 +367,7 @@ class NovelAgentClient(
                 "assistant" -> {
                     val blocks = mutableListOf<JsonObject>()
                     val text = msg.content.orEmpty()
-                    if (text.isNotEmpty()) {
+                    if (text.isNotBlank()) {
                         blocks.add(
                             buildJsonObject {
                                 put("type", "text")
@@ -372,17 +385,10 @@ class NovelAgentClient(
                             }
                         )
                     }
-                    if (blocks.isEmpty()) {
-                        blocks.add(
-                            buildJsonObject {
-                                put("type", "text")
-                                put("text", "")
-                            }
-                        )
-                    }
                     appendBlocks("assistant", blocks)
                 }
                 else -> {
+                    if (msg.content.isNullOrBlank()) return@forEach
                     val block = buildJsonObject {
                         put("type", "text")
                         put("text", msg.content.orEmpty())
@@ -672,18 +678,6 @@ class NovelAgentClient(
                                                     )
                                                 }
                                             )
-                                        } else if (!remoteImageUrl.isNullOrBlank()) {
-                                            add(
-                                                buildJsonObject {
-                                                    put(
-                                                        "fileData",
-                                                        buildJsonObject {
-                                                            put("mimeType", detectImageMimeTypeFromPath(remoteImageUrl))
-                                                            put("fileUri", remoteImageUrl)
-                                                        }
-                                                    )
-                                                }
-                                            )
                                         }
                                     }
                                 )
@@ -760,6 +754,7 @@ class NovelAgentClient(
         }
 
         var lastError: Throwable? = null
+        val credentials = SecretRedactor.credentials(headers)
         val totalAttempts = (maxRetries.coerceAtLeast(0)) + 1
         for (attempt in 0 until totalAttempts) {
             currentCoroutineContext().ensureActive()
@@ -780,8 +775,9 @@ class NovelAgentClient(
                 }
 
                 val isRetryable = response.code == 429 || response.code in 500..599
-                val errorDetail = extractApiErrorMessage(response.body)
-                    .ifBlank { "HTTP ${response.code}: ${response.body.take(300)}" }
+                val errorDetail = SecretRedactor.redactKnown(
+                    extractApiErrorMessage(response.body).ifBlank { response.body }, *credentials
+                ).take(300)
 
                 if (!isRetryable) {
                     throw NonRetryableHttpException(
@@ -802,19 +798,47 @@ class NovelAgentClient(
                 throw ce
             } catch (nonRetryable: NonRetryableHttpException) {
                 throw nonRetryable
+            } catch (_: IllegalArgumentException) {
+                throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
             } catch (ioe: IOException) {
-                lastError = ioe
-                if (attempt < totalAttempts - 1) {
+                lastError = IOException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
+                if (attempt < totalAttempts - 1 && ioe !is java.net.UnknownServiceException) {
                     delay(computeBackoffDelayMs(attempt, retryAfterSeconds = null))
                 } else {
-                    throw ioe
+                    throw lastError
                 }
             }
         }
         throw lastError ?: IOException("LLM 请求失败")
     }
 
-    private suspend fun Call.awaitRawResponse(): RawHttpResponse = suspendCancellableCoroutine { cont ->
+    private suspend fun Call.awaitRawResponse(): RawHttpResponse = awaitResponse { res ->
+        RawHttpResponse(res.code, res.isSuccessful, res.body?.string().orEmpty(), res.header("Retry-After"))
+    }
+
+    // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.
+    private suspend fun downloadVisionImage(url: String): EncodedVisionImage {
+        val request = Request.Builder().url(url).get().build()
+        return httpClient.newCall(request).awaitResponse { response ->
+            val body = response.body ?: throw IOException("图片为空")
+            if (!response.isSuccessful || body.contentLength() > VISION_RAW_FALLBACK_MAX_BYTES) {
+                throw IOException("图片下载失败或过大")
+            }
+            val source = body.source()
+            if (source.request(VISION_RAW_FALLBACK_MAX_BYTES + 1)) throw IOException("图片超过 4MB")
+            val bytes = source.readByteArray()
+            val mime = when {
+                bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)) -> "image/png"
+                bytes.size >= 3 && bytes[0] == (-1).toByte() && bytes[1] == (-40).toByte() && bytes[2] == (-1).toByte() -> "image/jpeg"
+                bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                    String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
+                else -> throw IOException("不支持的图片格式")
+            }
+            EncodedVisionImage(mime, Base64.getEncoder().encodeToString(bytes))
+        }
+    }
+
+    private suspend fun <T> Call.awaitResponse(read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation {
             try {
                 cancel()
@@ -832,13 +856,7 @@ class NovelAgentClient(
             override fun onResponse(call: Call, response: Response) {
                 try {
                     response.use { res ->
-                        val rawBody = res.body?.string().orEmpty()
-                        val rawResponse = RawHttpResponse(
-                            code = res.code,
-                            isSuccessful = res.isSuccessful,
-                            body = rawBody,
-                            retryAfterHeader = res.header("Retry-After")
-                        )
+                        val rawResponse = read(res)
                         if (cont.isActive) {
                             cont.resume(rawResponse)
                         }
@@ -953,9 +971,9 @@ class NovelAgentClient(
     private fun parseOpenAiTurnResult(rawResponse: String): AgentLlmTurnResult {
         return try {
             val root = json.parseToJsonElement(rawResponse).asJsonObjectOrNull()
-                ?: throw IOException("LLM 响应根节点不是 JSON 对象: ${rawResponse.take(300)}")
+                ?: throw IOException("LLM 响应根节点不是 JSON 对象")
             val choices = root["choices"].asJsonArrayOrNull()
-                ?: throw IOException("LLM 响应缺少 choices 字段: ${rawResponse.take(300)}")
+                ?: throw IOException("LLM 响应缺少 choices 字段")
             if (choices.isEmpty()) {
                 throw IOException("LLM 响应 choices 为空")
             }
@@ -982,19 +1000,16 @@ class NovelAgentClient(
         } catch (ioe: IOException) {
             throw ioe
         } catch (err: Exception) {
-            throw IOException(
-                "LLM 响应 JSON 解析失败: ${err.message.orEmpty().ifBlank { err.javaClass.simpleName }}",
-                err
-            )
+            throw IOException("LLM 响应 JSON 解析失败")
         }
     }
 
     private fun parseAnthropicTurnResult(rawResponse: String): AgentLlmTurnResult {
         return try {
             val root = json.parseToJsonElement(rawResponse).asJsonObjectOrNull()
-                ?: throw IOException("Anthropic 响应根节点不是 JSON 对象: ${rawResponse.take(300)}")
+                ?: throw IOException("Anthropic 响应根节点不是 JSON 对象")
             val contentBlocks = root["content"].asJsonArrayOrNull()
-                ?: throw IOException("Anthropic 响应缺少 content 数组: ${rawResponse.take(300)}")
+                ?: throw IOException("Anthropic 响应缺少 content 数组")
             val finishReason = root["stop_reason"].asStringOrNull().orEmpty()
 
             val textParts = mutableListOf<String>()
@@ -1042,19 +1057,16 @@ class NovelAgentClient(
         } catch (ioe: IOException) {
             throw ioe
         } catch (err: Exception) {
-            throw IOException(
-                "Anthropic 响应 JSON 解析失败: ${err.message.orEmpty().ifBlank { err.javaClass.simpleName }}",
-                err
-            )
+            throw IOException("Anthropic 响应 JSON 解析失败")
         }
     }
 
     private fun parseGeminiTurnResult(rawResponse: String): AgentLlmTurnResult {
         return try {
             val root = json.parseToJsonElement(rawResponse).asJsonObjectOrNull()
-                ?: throw IOException("Gemini 响应根节点不是 JSON 对象: ${rawResponse.take(300)}")
+                ?: throw IOException("Gemini 响应根节点不是 JSON 对象")
             val candidates = root["candidates"].asJsonArrayOrNull()
-                ?: throw IOException("Gemini 响应缺少 candidates 字段: ${rawResponse.take(300)}")
+                ?: throw IOException("Gemini 响应缺少 candidates 字段")
             if (candidates.isEmpty()) {
                 throw IOException("Gemini 响应 candidates 为空")
             }
@@ -1118,10 +1130,7 @@ class NovelAgentClient(
         } catch (ioe: IOException) {
             throw ioe
         } catch (err: Exception) {
-            throw IOException(
-                "Gemini 响应 JSON 解析失败: ${err.message.orEmpty().ifBlank { err.javaClass.simpleName }}",
-                err
-            )
+            throw IOException("Gemini 响应 JSON 解析失败")
         }
     }
 
@@ -1474,6 +1483,7 @@ class NovelAgentClient(
         internal const val VISION_RAW_FALLBACK_MAX_BYTES = 4L * 1024L * 1024L
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .lanOnlyCleartext()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

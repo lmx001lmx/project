@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -1372,8 +1371,6 @@ private fun ShotAdvancedActionsAndDrawersSection(
                 .clickable { onEditShot(shot) }
                 .padding(horizontal = 10.dp, vertical = 7.dp)
         )
-        IconButton(onClick = { onDeleteShot(shot.id) }) {
-            Icon(Icons.Rounded.Delete, contentDescription = "删除分镜", tint = HuangguoColors.TextMuted, modifier = Modifier.size(18.dp))
-        }
+        StudioDeleteButton(shot.id, "分镜", "镜 #${shot.shotIndex}", onDeleteShot)
     }
 }

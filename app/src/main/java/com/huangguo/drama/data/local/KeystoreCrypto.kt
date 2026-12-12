@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
+import java.security.Key
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
@@ -72,34 +73,35 @@ interface SecretCipher {
     }
 }
 
+// A null result alone is insufficient: an existing alias might be temporarily unreadable.
+internal fun resolveKeystoreKey(
+    forEncryption: Boolean,
+    readKey: () -> Key?,
+    containsAlias: () -> Boolean,
+    generate: () -> SecretKey
+): SecretKey {
+    val existing = readKey()
+    if (existing is SecretKey) return existing
+    if (!forEncryption || existing != null || containsAlias()) {
+        throw GeneralSecurityException("Keystore 密钥不存在或暂时无法读取")
+    }
+    return generate()
+}
+
 class AndroidKeystoreCipher(
     private val keyAlias: String = "huangguo_drama_api_keys_v1",
-    private val allowPlaintextFallback: Boolean = isRobolectricTestEnv(),
-    private val allowAutoKeyRegeneration: Boolean = false
+    private val allowPlaintextFallback: Boolean = isRobolectricTestEnv()
 ) : SecretCipher {
-
-    private val keyLock = Any()
 
     override fun encrypt(plainText: String): String {
         if (plainText.isBlank()) return ""
-        val primaryAttempt = runCatching { encryptWithKeystore(plainText, forceRegenerateKey = false) }
-        if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
-
-        // Never silently regenerate the shared KeyStore alias while degraded unless explicitly opted in;
-        // silent alias regeneration wipes all other configs encrypted under the same key alias.
-        val retryAttempt = if (allowAutoKeyRegeneration) {
-            runCatching { encryptWithKeystore(plainText, forceRegenerateKey = true) }
-        } else {
-            null
-        }
-        if (retryAttempt != null && retryAttempt.isSuccess) return retryAttempt.getOrThrow()
-
-        val err = retryAttempt?.exceptionOrNull() ?: primaryAttempt.exceptionOrNull()
-        return if (allowPlaintextFallback) {
-            // Fallback strictly for headless JVM/Robolectric unit test environments without AndroidKeyStore
+        return try {
+            encryptWithKeystore(plainText)
+        } catch (err: Exception) {
+            if (!allowPlaintextFallback) {
+                throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝自动重建共享密钥或明文落盘", err)
+            }
             PREFIX_PLAIN + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        } else {
-            throw IllegalStateException("AndroidKeyStore 加密失败，已拒绝自动重建共享密钥或明文落盘", err)
         }
     }
 
@@ -169,7 +171,7 @@ class AndroidKeystoreCipher(
             val iv = payload.copyOfRange(0, IV_SIZE)
             val encrypted = payload.copyOfRange(IV_SIZE, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, loadKey(forEncryption = false), GCMParameterSpec(TAG_BITS, iv))
             val plain = String(cipher.doFinal(encrypted), Charsets.UTF_8)
             DecryptResult(DecryptStatus.OK, plainText = plain)
         } catch (e: AEADBadTagException) {
@@ -190,8 +192,8 @@ class AndroidKeystoreCipher(
         }
     }
 
-    private fun encryptWithKeystore(plainText: String, forceRegenerateKey: Boolean): String {
-        val secretKey = if (forceRegenerateKey) regenerateKey() else getOrCreateKey()
+    private fun encryptWithKeystore(plainText: String): String {
+        val secretKey = loadKey(forEncryption = true)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
@@ -203,18 +205,20 @@ class AndroidKeystoreCipher(
         return PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
+    private fun loadKey(forEncryption: Boolean): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = runCatching { keyStore.getKey(keyAlias, null) as? SecretKey }.getOrNull()
-        existing ?: generateKeyLocked()
+        resolveKeystoreKey(
+            forEncryption,
+            readKey = { keyStore.getKey(keyAlias, null) },
+            containsAlias = { keyStore.containsAlias(keyAlias) },
+            generate = ::generateKeyLocked
+        )
     }
 
     private fun regenerateKey(): SecretKey = synchronized(keyLock) {
-        runCatching {
-            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            if (keyStore.containsAlias(keyAlias)) {
-                keyStore.deleteEntry(keyAlias)
-            }
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        if (keyStore.containsAlias(keyAlias)) {
+            keyStore.deleteEntry(keyAlias)
         }
         generateKeyLocked()
     }
@@ -234,6 +238,8 @@ class AndroidKeystoreCipher(
     }
 
     companion object {
+        // Config and agent stores can create separate cipher instances for the same alias.
+        private val keyLock = Any()
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_SIZE = 12

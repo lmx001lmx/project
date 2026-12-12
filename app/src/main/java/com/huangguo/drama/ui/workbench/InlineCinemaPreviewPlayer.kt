@@ -260,22 +260,22 @@ fun InlineCinemaPreviewPlaylist(
     onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var validClips by remember { mutableStateOf<List<PreviewClip>>(emptyList()) }
+    // Drop the old player immediately on source changes, before file checks finish.
+    // Timing-only edits can keep the current position in the same playlist.
+    val sourcesKey = remember(clips) { clips.map { it.shotId to it.videoPath } }
+    var playableClips by remember(sourcesKey) { mutableStateOf<List<PreviewClip>?>(null) }
     LaunchedEffect(clips) {
-        validClips = if (clips.isEmpty()) {
-            emptyList()
-        } else {
-            withContext(Dispatchers.IO) {
-                clips.filter { it.hasPlayableVideo() }
-            }
+        playableClips = withContext(Dispatchers.IO) {
+            clips.filter { it.hasPlayableVideo() }
         }
     }
+    val validClips = playableClips.orEmpty()
     if (validClips.isEmpty()) {
-        InlineCinemaPreviewPlayer(
-            videoPath = "",
-            aspectRatio = aspectRatio,
-            title = title,
-            modifier = modifier
+        Text(
+            text = if (playableClips == null) "正在检查分镜视频…" else "没有可播放的本地分镜视频文件",
+            color = HuangguoColors.TextSecondary,
+            fontSize = 13.sp,
+            modifier = modifier.padding(vertical = 32.dp)
         )
         return
     }
@@ -299,7 +299,7 @@ fun InlineCinemaPreviewPlaylist(
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var showQuickReviewBar by remember { mutableStateOf(false) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
-    var abLoopState by remember { mutableStateOf(AbLoopState()) }
+    var abLoopState by remember(validClips) { mutableStateOf(AbLoopState()) }
     var isFullscreen by remember { mutableStateOf(false) }
     val clipDurationsMs = remember(validClips) { validClips.map { resolvePreviewClipDurationMs(it) } }
     val clipOffsetsMs = remember(clipDurationsMs) {
@@ -312,6 +312,7 @@ fun InlineCinemaPreviewPlaylist(
     }
     var lastReportedGlobalPosMs by remember { mutableLongStateOf(-1L) }
     val latestValidClips by rememberUpdatedState(validClips)
+    val reportPosition by rememberUpdatedState(onPositionChanged)
 
     val player = remember {
         var createdPlayer: ExoPlayer? = null
@@ -328,6 +329,9 @@ fun InlineCinemaPreviewPlaylist(
 
     LaunchedEffect(validClips) {
         val activePlayer = player ?: return@LaunchedEffect
+        val audioPlans = withContext(Dispatchers.IO) {
+            validClips.map { resolveSinglePeriodPreviewAudioPlan(it) }
+        }
         runCatching {
             val hadExistingItems = activePlayer.mediaItemCount > 0
             val savedIndex = if (hadExistingItems) {
@@ -343,10 +347,10 @@ fun InlineCinemaPreviewPlaylist(
             val wasPlaying = if (hadExistingItems) activePlayer.playWhenReady else isPlaying
 
             val factory: MediaSource.Factory = DefaultMediaSourceFactory(context)
-            val sources = validClips.mapNotNull { clip ->
-                val videoItem = buildPreviewVideoItem(clip) ?: return@mapNotNull null
+            val sources = validClips.mapIndexedNotNull { index, clip ->
+                val videoItem = buildPreviewVideoItem(clip) ?: return@mapIndexedNotNull null
                 val videoSource = factory.createMediaSource(videoItem)
-                val audioSource = buildPreviewAudioSource(factory, clip)
+                val audioSource = buildPreviewAudioSource(factory, clip, audioPlans[index])
                 if (audioSource != null) {
                     MergingMediaSource(true, videoSource, audioSource)
                 } else {
@@ -500,7 +504,7 @@ fun InlineCinemaPreviewPlaylist(
         }
     }
 
-    LaunchedEffect(validClips, player, playerFallback, abLoopState) {
+    LaunchedEffect(validClips, player, bgmPlayer, playerFallback, abLoopState) {
         if (player == null || playerFallback) return@LaunchedEffect
         while (true) {
             runCatching {
@@ -520,10 +524,10 @@ fun InlineCinemaPreviewPlaylist(
                     player.seekTo(currentClipIndex, localPosMs)
                     seekLoopingPlayer(bgmPlayer, loopStart)
                     lastReportedGlobalPosMs = loopStart
-                    onPositionChanged(loopStart)
+                    reportPosition(loopStart)
                 } else if (globalPos != lastReportedGlobalPosMs) {
                     lastReportedGlobalPosMs = globalPos
-                    onPositionChanged(globalPos)
+                    reportPosition(globalPos)
                 }
             }
             delay(if (abLoopState.isActive) 100L else 250L)
@@ -1213,9 +1217,9 @@ private fun buildPreviewAudioItem(
 
 private fun buildPreviewAudioSource(
     factory: MediaSource.Factory,
-    clip: PreviewClip
+    clip: PreviewClip,
+    plan: PreviewAudioSourcePlan
 ): MediaSource? {
-    val plan = resolveSinglePeriodPreviewAudioPlan(clip)
     return when (plan.strategy) {
         PreviewAudioSourceStrategy.NONE -> null
         PreviewAudioSourceStrategy.SINGLE_SILENCE -> {
@@ -1431,6 +1435,7 @@ private fun ActiveCinemaPreviewStage(
     }
 
     val useStaticFallback = exoPlayer == null || playerFallback
+    val reportPosition by rememberUpdatedState(onPositionChanged)
 
     LaunchedEffect(seekRequest, exoPlayer, playerFallback) {
         val request = seekRequest ?: return@LaunchedEffect
@@ -1462,10 +1467,10 @@ private fun ActiveCinemaPreviewStage(
                     if (abLoopState.isActive && loopStart != null && loopEnd != null && pos >= loopEnd) {
                         activePlayer.seekTo(loopStart)
                         currentPositionMs = loopStart
-                        onPositionChanged(loopStart)
+                        reportPosition(loopStart)
                     } else if (pos != currentPositionMs) {
                         currentPositionMs = pos
-                        onPositionChanged(pos)
+                        reportPosition(pos)
                     }
                 }
             }

@@ -109,7 +109,7 @@ android {
 
     lint {
         abortOnError = true
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
         warningsAsErrors = false
         htmlReport = true
         xmlReport = true

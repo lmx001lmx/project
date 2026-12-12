@@ -26,8 +26,8 @@ class LocalDemoVideoAdapter(
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
             .trim('_')
             .ifBlank { "demo" }
-        val outFile = File(outputDir, "shot_${safeShotId}_${System.currentTimeMillis()}.mp4")
         val resolvedAspect = VideoAspectRatio.fromRatio(request.aspectRatio)
+        val outFile = File.createTempFile("shot_${safeShotId}_", ".mp4", outputDir)
         try {
             synthesizer.synthesizeVerticalClip(
                 outputFile = outFile,

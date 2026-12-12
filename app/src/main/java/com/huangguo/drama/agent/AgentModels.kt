@@ -2,6 +2,8 @@ package com.huangguo.drama.agent
 
 import kotlinx.serialization.Serializable
 
+internal fun Double.safeCny(): Double = if (isFinite() && this >= 0.0) this else 0.0
+
 @Serializable
 enum class AgentModelSlot(
     val label: String,
@@ -92,7 +94,7 @@ data class AgentApprovalPolicy(
     val budgetCapCny: Double = 200.0
 ) {
     fun sanitized(): AgentApprovalPolicy = copy(
-        budgetCapCny = if (budgetCapCny.isNaN() || budgetCapCny < 0.0) 0.0 else budgetCapCny
+        budgetCapCny = budgetCapCny.safeCny()
     )
 }
 
@@ -148,7 +150,13 @@ data class AgentApprovalRequest(
     val budgetCapCny: Double = 0.0,
     val metadataJson: String = "{}",
     val createdAtMs: Long = System.currentTimeMillis()
-)
+) {
+    internal fun sanitized() = copy(
+        estimatedCostCny = estimatedCostCny.safeCny(),
+        currentSpentCny = currentSpentCny.safeCny(),
+        budgetCapCny = budgetCapCny.safeCny()
+    )
+}
 
 @Serializable
 data class AgentChatMessage(
@@ -176,7 +184,19 @@ data class AgentSessionState(
     val latestPreviewVideoPath: String? = null,
     val attachedNovelFilePath: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    internal fun sanitizedCosts() = copy(
+        approvalPolicy = approvalPolicy.sanitized(),
+        pendingApproval = pendingApproval?.sanitized(),
+        spentCny = spentCny.safeCny(),
+        messages = messages.map { message ->
+            if (message.toolInvocations.all { it.costDeltaCny.isFinite() && it.costDeltaCny >= 0.0 }) message
+            else message.copy(toolInvocations = message.toolInvocations.map {
+                it.copy(costDeltaCny = it.costDeltaCny.safeCny())
+            })
+        }
+    )
+}
 
 @Serializable
 data class AgentSessionSummary(

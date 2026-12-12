@@ -5,6 +5,7 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,7 +34,7 @@ object SecretRedactor {
     )
 
     private val URL_QUERY_SECRET_REGEX = Regex(
-        """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth)[^=&\s]*)=)([^&#\s]+)"""
+        """(?i)([?&](?:[^=&\s]*(?:signature|token|key|auth|secret)[^=&\s]*|sig)=)([^&#\s]+)"""
     )
 
     private val STANDALONE_TOKEN_REGEX = Regex(
@@ -54,6 +56,44 @@ object SecretRedactor {
         result = STANDALONE_TOKEN_REGEX.replace(result, REDACTED)
         return result
     }
+
+    // A provider may echo a bare credential with no recognizable prefix or field name.
+    // Replace it before truncation or pattern matching can leave fragments behind.
+    internal fun redactKnown(raw: String, vararg credentials: String): String {
+        var result = raw
+        for (credential in credentials) {
+            val key = credential.trim()
+            if (key.isEmpty()) continue
+            result = result.replace(key, REDACTED)
+            if (key.any { it < ' ' || it == '"' || it == '\\' }) {
+                result = result.replace(JsonPathExtractor.escapeJsonStringContent(key), REDACTED)
+            }
+        }
+        return redactSensitiveText(result)
+    }
+
+    internal fun credentials(headers: Map<String, String>): Array<String> = headers.mapNotNull { (name, value) ->
+        when {
+            name.equals("Authorization", true) -> value.trim().substringAfter(' ')
+            name.contains("key", true) || name.contains("token", true) || name.contains("auth", true) -> value
+            else -> null
+        }
+    }.toTypedArray()
+}
+
+internal inline fun <T> withRedactedErrors(vararg credentials: String, block: () -> T): T = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    val message = SecretRedactor.redactKnown(e.message ?: e.javaClass.simpleName, *credentials)
+    // Do not attach the original exception. Its cause, suppressed exceptions or body can contain the key.
+    throw when (e) {
+        is AdapterException -> AdapterException(e.httpCode, message, SecretRedactor.redactKnown(e.rawBody, *credentials), e.retryAfterMs)
+        is IllegalArgumentException -> IllegalArgumentException(message)
+        is IOException -> if (message == e.message && e.cause == null && e.suppressed.isEmpty()) e else IOException(message)
+        else -> IllegalStateException(message)
+    }
 }
 
 data class HttpCallResult(
@@ -70,6 +110,16 @@ data class ConnectionTestResult(
     val message: String,
     val latencyMs: Long
 )
+
+internal fun requireRemoteVideoUrl(raw: String): String {
+    val url = raw.trim()
+    if ((!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) ||
+        url.toHttpUrlOrNull() == null
+    ) {
+        throw AdapterException(200, "远端视频下载地址无效，仅支持 http(s):// 地址")
+    }
+    return url
+}
 
 interface VideoModelAdapter {
     val providerType: VideoProviderType
@@ -88,43 +138,25 @@ interface VideoModelAdapter {
 }
 
 class HttpAdapterSupport(
-    val httpClient: OkHttpClient,
+    httpClient: OkHttpClient,
     val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 ) {
+    val httpClient = httpClient.newBuilder().lanOnlyCleartext().build()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun postJson(
         url: String,
         bodyJson: String,
         headers: Map<String, String> = emptyMap()
-    ): HttpCallResult = withContext(Dispatchers.IO) {
-        val builder = Request.Builder()
-            .url(url)
-            .post(bodyJson.toRequestBody(jsonMediaType))
-            .header("Content-Type", "application/json")
-        headers.forEach { (k, v) ->
-            if (k.isNotBlank()) {
-                builder.header(k.trim(), v.trim())
-            }
-        }
-        executeCall(builder.build())
-    }
+    ): HttpCallResult = executeCall(url, headers, bodyJson)
 
     suspend fun get(
         url: String,
         headers: Map<String, String> = emptyMap()
-    ): HttpCallResult = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).get()
-        headers.forEach { (k, v) ->
-            if (k.isNotBlank()) {
-                builder.header(k.trim(), v.trim())
-            }
-        }
-        executeCall(builder.build())
-    }
+    ): HttpCallResult = executeCall(url, headers, null)
 
     internal suspend fun <T> executeCancellable(
         request: Request,
@@ -149,18 +181,30 @@ class HttpAdapterSupport(
         }
     }
 
-    private suspend fun executeCall(request: Request): HttpCallResult {
-        return executeCancellable(request) { resp ->
-            val raw = resp.body?.string().orEmpty()
-            HttpCallResult(
-                code = resp.code,
-                isSuccessful = resp.isSuccessful,
-                body = raw,
-                parsedJson = JsonPathExtractor.parseOrNull(raw),
-                retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
-            )
+    private suspend fun executeCall(url: String, headers: Map<String, String>, bodyJson: String?): HttpCallResult =
+        withContext(Dispatchers.IO) {
+            val credentials = SecretRedactor.credentials(headers)
+            withRedactedErrors(*credentials) {
+                val builder = Request.Builder().url(url)
+                if (bodyJson != null) {
+                    builder.post(bodyJson.toRequestBody(jsonMediaType)).header("Content-Type", "application/json")
+                }
+                headers.forEach { (key, value) ->
+                    if (key.isNotBlank()) builder.header(key.trim(), value.trim())
+                }
+                executeCancellable(builder.build()) { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val body = if (resp.isSuccessful) raw else SecretRedactor.redactKnown(raw, *credentials)
+                    HttpCallResult(
+                        code = resp.code,
+                        isSuccessful = resp.isSuccessful,
+                        body = body,
+                        parsedJson = JsonPathExtractor.parseOrNull(body),
+                        retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
+                    )
+                }
+            }
         }
-    }
 
     fun normalizeBaseUrl(baseUrl: String): String = baseUrl.trim().trimEnd('/')
 
@@ -186,7 +230,7 @@ class HttpAdapterSupport(
         )
         val rawMessage = when {
             fromJson.isNotBlank() -> "HTTP ${result.code}: $fromJson"
-            result.body.isNotBlank() -> "HTTP ${result.code}: ${result.body.take(240)}"
+            result.body.isNotBlank() -> "HTTP ${result.code}: ${redactSensitiveText(result.body).take(240)}"
             else -> "HTTP ${result.code}"
         }
         return SecretRedactor.redact(rawMessage)
@@ -197,6 +241,7 @@ class HttpAdapterSupport(
         headers: Map<String, String>
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
+        val credentials = SecretRedactor.credentials(headers)
         try {
             val builder = Request.Builder().url(url).get()
             headers.forEach { (k, v) ->
@@ -214,7 +259,7 @@ class HttpAdapterSupport(
                     resp.isSuccessful -> "连接成功 (${latency}ms)"
                     resp.code == 401 || resp.code == 403 -> "鉴权失败 HTTP ${resp.code}：请检查 API Key"
                     reachable -> "端点可达 (${latency}ms, HTTP ${resp.code})"
-                    else -> "连接异常 HTTP ${resp.code}: ${SecretRedactor.redact(body).take(120)}"
+                    else -> "连接异常 HTTP ${resp.code}: ${SecretRedactor.redactKnown(body, *credentials).take(120)}"
                 }
                 ConnectionTestResult(
                     success = reachable,
@@ -229,7 +274,7 @@ class HttpAdapterSupport(
             ConnectionTestResult(
                 success = false,
                 httpCode = 0,
-                message = "无效的端点配置: ${SecretRedactor.redact(e.message ?: "IllegalArgumentException")}",
+                message = "无效的端点配置，请检查地址与鉴权头",
                 latencyMs = System.currentTimeMillis() - start
             )
         } catch (e: IOException) {
@@ -239,7 +284,7 @@ class HttpAdapterSupport(
             ConnectionTestResult(
                 success = false,
                 httpCode = 0,
-                message = "网络不可达: ${SecretRedactor.redact(e.message ?: "IOException")}",
+                message = "网络不可达: ${SecretRedactor.redactKnown(e.message ?: "IOException", *credentials)}",
                 latencyMs = System.currentTimeMillis() - start
             )
         }

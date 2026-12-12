@@ -29,6 +29,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,6 +66,53 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+@Composable
+internal fun DestructiveActionDialog(
+    title: String,
+    message: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    confirmLabel: String = "确认删除",
+    dismissLabel: String = "取消"
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HuangguoColors.SurfaceCard,
+        title = { Text(title, color = HuangguoColors.TextPrimary) },
+        text = { Text(message, color = HuangguoColors.TextSecondary) },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(dismissLabel, color = HuangguoColors.TextSecondary) }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(confirmLabel, color = HuangguoColors.CrimsonHot) }
+        }
+    )
+}
+
+@Composable
+internal fun StudioDeleteButton(
+    targetId: String,
+    targetType: String,
+    targetName: String,
+    onDelete: (String) -> Unit
+) {
+    var confirming by remember(targetType, targetId) { mutableStateOf(false) }
+    IconButton(onClick = { confirming = true }) {
+        Icon(Icons.Rounded.Delete, contentDescription = "删除$targetType", tint = HuangguoColors.TextMuted)
+    }
+    if (confirming) {
+        DestructiveActionDialog(
+            title = "确认删除$targetType？",
+            message = "将删除$targetType「$targetName」。此操作无法撤销。",
+            onDismiss = { confirming = false },
+            onConfirm = {
+                confirming = false
+                onDelete(targetId)
+            }
+        )
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -267,18 +319,14 @@ internal fun EditShotDialog(
 
 @Composable
 internal fun VideoSequencePreviewDialog(
-    clips: List<PreviewClip>,
+    preview: StudioPreview,
     aspectRatio: String,
-    bgmPath: String,
-    bgmVolume: Float,
     onAddQuickReviewNote: ((shotId: String, tag: ReviewIssueTag, comment: String) -> Unit)? = null,
     reviewNotes: List<ShotReviewNote> = emptyList(),
     onAddQuickReviewNoteWithTimestamp: ((shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> Unit)? = null,
     onCaptureCurrentFrameAsNextFirstFrame: ((shotId: String, sourceTimestampMs: Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    val validClips = remember(clips) { clips.filter { it.hasPlayableVideo() } }
-
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -288,27 +336,24 @@ internal fun VideoSequencePreviewDialog(
                 .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = "分镜预演 (${validClips.size} 段连播)",
-                color = HuangguoColors.MangoGold,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            if (validClips.isEmpty()) {
-                Text(
-                    text = "没有可播放的本地分镜视频文件",
-                    color = HuangguoColors.TextSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 32.dp)
+            if (preview.renderedVideoPath != null) {
+                InlineCinemaPreviewPlayer(
+                    videoPath = preview.renderedVideoPath,
+                    aspectRatio = aspectRatio,
+                    title = "成片审片台",
+                    clips = preview.clips,
+                    onAddQuickReviewNote = onAddQuickReviewNote,
+                    onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
+                    reviewNotes = reviewNotes,
+                    onCaptureCurrentFrameAsNextFirstFrame = onCaptureCurrentFrameAsNextFirstFrame
                 )
             } else {
                 InlineCinemaPreviewPlaylist(
-                    clips = validClips,
+                    clips = preview.clips,
                     aspectRatio = aspectRatio,
                     title = "未渲染整集预演",
-                    bgmPath = bgmPath,
-                    bgmVolume = bgmVolume,
+                    bgmPath = preview.bgmPath,
+                    bgmVolume = preview.bgmVolume,
                     onAddQuickReviewNote = onAddQuickReviewNote,
                     onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
                     reviewNotes = reviewNotes,

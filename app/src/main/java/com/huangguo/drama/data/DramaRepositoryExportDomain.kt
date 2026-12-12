@@ -672,7 +672,7 @@ internal suspend fun DramaRepository.restoreImportedSidecar(
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .forEach { merged.add(it) }
-                atomicWriteText(lockedShotsFile, repoJson.encodeToString(merged.sorted()))
+                persistLockedShotIds(merged)
             }
         }
     }

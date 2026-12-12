@@ -758,7 +758,7 @@ object SrtSubtitleExporter {
             .append(" --> ")
             .append(formatVttTimestamp(endMs))
             .append('\n')
-            .append(text)
+            .append(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
             .append("\n\n")
     }
 

@@ -31,6 +31,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1410,6 +1414,21 @@ internal fun EpisodeBatchManagePanel(
     onBatchDeleteEpisodes: (List<String>) -> Unit,
     onClearSelection: () -> Unit
 ) {
+    var pendingDelete by remember(selectedDeleteEpIds, isBatchDeletingEpisodes) {
+        mutableStateOf<List<String>?>(null)
+    }
+    pendingDelete?.let { ids ->
+        DestructiveActionDialog(
+            title = "确认批量删除章节？",
+            message = "将删除所选的 ${ids.size} 章及其分镜。此操作无法撤销。",
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                onClearSelection()
+                onBatchDeleteEpisodes(ids)
+            }
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1462,9 +1481,7 @@ internal fun EpisodeBatchManagePanel(
                 selected = selectedDeleteEpIds.isNotEmpty(),
                 enabled = selectedDeleteEpIds.isNotEmpty() && !isBatchDeletingEpisodes
             ) {
-                val ids = selectedDeleteEpIds.toList()
-                onClearSelection()
-                onBatchDeleteEpisodes(ids)
+                pendingDelete = selectedDeleteEpIds.toList()
             }
         }
     }

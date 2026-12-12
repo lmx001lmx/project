@@ -282,8 +282,12 @@ object ProjectProducerDashboardAnalyzer {
         }
 
         val allOpenNotes = reviewNotesByEpisode
+            .filterKeys { it in projectEpisodeIds }
             .flatMap { (epId, notes) ->
-                notes.filter { !it.resolved }.map { epId to it }
+                notes.filter {
+                    !it.resolved && (it.projectId.isBlank() || it.projectId == project.id) &&
+                        (it.episodeId.isBlank() || it.episodeId == epId)
+                }.map { epId to it }
             }
             .sortedBy { (epId, note) ->
                 epOrder(note.episodeId.ifBlank { epId }, projectEpisodes)

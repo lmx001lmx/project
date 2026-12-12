@@ -39,7 +39,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,7 +142,6 @@ data class ProjectStudioWave3Actions(
     val onCleanupObsoleteTakes: (suspend (shotId: String, keepTakeId: String) -> Result<TakeCleanupReport>)? = null,
     val onExportFcpXml: (suspend (episodeId: String) -> Result<File>)? = null,
     val onExportAssSubtitles: (suspend (episodeId: String) -> Result<File>)? = null,
-    val onExportBilingualSubtitles: (suspend (episodeId: String) -> Result<Pair<File, File>>)? = null,
     val onGeneratePublishPack: (suspend (projectId: String, episodeId: String) -> Result<File>)? = null,
     val onExportStoryboardPdf: (suspend (episodeId: String) -> Result<File>)? = null,
     val onAutoCastVoices: (suspend (projectId: String) -> Result<Int>)? = null,
@@ -325,9 +323,6 @@ internal val AssembleFinishingUiStateSaver: Saver<AssembleFinishingUiState, Any>
 )
 
 internal class ProjectStudioSessionState {
-    var previewClips by mutableStateOf<List<PreviewClip>?>(null)
-    var previewBgmPath by mutableStateOf("")
-    var previewBgmVolume by mutableFloatStateOf(0f)
     var statusBanner by mutableStateOf<String?>(null)
     var isGeneratingScript by mutableStateOf(false)
     var isImportingNovel by mutableStateOf(false)
@@ -415,6 +410,7 @@ internal class ProjectStudioSessionState {
 }
 
 internal class ProjectStudioEpisodeState {
+    var preview by mutableStateOf<StudioPreview?>(null)
     var lastExportedSrtFile by mutableStateOf<File?>(null)
     var lastCoverPosterFile by mutableStateOf<File?>(null)
     var lastJianyingZipFile by mutableStateOf<File?>(null)
@@ -665,10 +661,8 @@ fun ProjectStudioScreen(
             assembleFinishingState = updated
         }
     }
-    BackHandler(enabled = session.previewClips != null) {
-        session.previewClips = null
-        session.previewBgmPath = ""
-        session.previewBgmVolume = 0f
+    BackHandler(enabled = episodeState.preview != null) {
+        episodeState.preview = null
     }
     DisposableEffect(session) {
         onDispose {
@@ -1199,12 +1193,10 @@ private fun ProjectStudioPreviewOverlay(
     onAddShotReviewNoteWithTimestamp: (suspend (projectId: String, episodeId: String, shotId: String, tag: ReviewIssueTag, comment: String, timestampMs: Long) -> ShotReviewNote)? = null,
     onExtractShotFrameAtMs: (suspend (shotId: String, timestampMs: Long, setAsNextShotFirstFrame: Boolean) -> Result<File>)? = null
 ) {
-    session.previewClips?.let { clips ->
+    episodeState.preview?.let { preview ->
         VideoSequencePreviewDialog(
-            clips = clips,
+            preview = preview,
             aspectRatio = project.aspectRatio,
-            bgmPath = session.previewBgmPath,
-            bgmVolume = session.previewBgmVolume,
             onAddQuickReviewNote = onAddShotReviewNote?.let { addReviewNote ->
                 { shotId, tag, comment ->
                     if (selectedEpisodeId.isNotBlank()) {
@@ -1260,11 +1252,7 @@ private fun ProjectStudioPreviewOverlay(
                     }
                 }
             },
-            onDismiss = {
-                session.previewClips = null
-                session.previewBgmPath = ""
-                session.previewBgmVolume = 0f
-            }
+            onDismiss = { episodeState.preview = null }
         )
     }
 }

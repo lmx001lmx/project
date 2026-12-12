@@ -10,19 +10,14 @@ import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private val projectArcStoreCache = ConcurrentHashMap<String, ProjectArcStore>()
-private val wave10EpisodeMutationLocks = ConcurrentHashMap<String, Mutex>()
 private val WAVE10_DIALOGUE_DEDUP_REGEX = Regex(
     """[\s\p{P}\p{S}，。！？；：、“”‘’「」『』（）()【】\[\]《》—…·~～\-]+"""
 )
-
-private fun wave10EpisodeShotMutationLock(episodeId: String): Mutex =
-    wave10EpisodeMutationLocks.computeIfAbsent(episodeId.trim()) { Mutex() }
 
 private fun normalizeWave10DialogueForDedup(raw: String): String =
     WAVE10_DIALOGUE_DEDUP_REGEX.replace(raw, "").lowercase()
@@ -148,7 +143,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     if (patches.isEmpty()) return@runWave10Catching 0
 
     var appliedCount = 0
-    wave10EpisodeShotMutationLock(cleanEpisodeId).withLock {
+    episodeShotMutationLock(cleanEpisodeId).withLock {
         runInRoomTransaction {
             // Re-read latest shots & lock state inside lock + transaction to eliminate TOCTOU races
             val latestShots = dao.getEpisodeShots(cleanEpisodeId)

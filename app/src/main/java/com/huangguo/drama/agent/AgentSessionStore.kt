@@ -4,12 +4,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -21,6 +28,7 @@ import java.util.concurrent.atomic.AtomicLong
  * - 加载异常中断会话时自动规范化并回写落盘；
  * - 删除会话时同步清理私有附件目录内的关联小说附件，绝不误删外部路径。
  */
+@OptIn(ExperimentalSerializationApi::class)
 class AgentSessionStore(
     private val filesDir: File,
     private val json: Json = Json {
@@ -34,6 +42,31 @@ class AgentSessionStore(
     private val sessionsDir: File = File(filesDir, SESSIONS_DIR_NAME)
     private val attachmentsDir: File = File(sessionsDir, ATTACHMENTS_DIR_NAME)
     private val ioMutex: Mutex = lockForDirectory(sessionsDir)
+    private val reader = Json(json) {
+        ignoreUnknownKeys = true
+        // 旧数据中的非有限金额在读取后立即规范化，写入仍使用严格 JSON。
+        allowSpecialFloatingPointValues = true
+    }
+
+    @Serializable
+    private data class SessionHeader(val sessionId: String, val attachedNovelFilePath: String? = null)
+
+    @Serializable
+    private data class MessagePreview(val content: String)
+
+    @Serializable
+    private data class ApprovalPreview(val id: String)
+
+    @Serializable
+    private data class SessionPreview(
+        val sessionId: String,
+        val projectId: String = "",
+        val projectTitle: String = "",
+        val messages: List<MessagePreview> = emptyList(),
+        val pendingApproval: ApprovalPreview? = null,
+        val latestPreviewVideoPath: String? = null,
+        val updatedAtMs: Long = 0L
+    )
 
     suspend fun listSessions(): List<AgentSessionSummary> = listSessionSummaries()
 
@@ -45,55 +78,52 @@ class AgentSessionStore(
 
     suspend fun loadSession(sessionId: String): AgentSessionState? = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            val file = sessionFileFor(sessionId) ?: return@withContext null
-            readSessionFileLocked(file, persistNormalized = true)
+            readSessionLocked(sessionId)
         }
     }
 
     suspend fun saveSession(state: AgentSessionState) {
-        val file = sessionFileFor(state.sessionId)
-            ?: throw IllegalArgumentException("无效的会话 ID: ${state.sessionId}")
+        val id = state.sessionId.trim()
+        require(id.isNotEmpty()) { "无效的会话 ID" }
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
                 sessionsDir.mkdirs()
-                val persisted = normalizeForSave(state)
-                val encoded = json.encodeToString(AgentSessionState.serializer(), persisted)
-                writeFileAtomically(file, encoded)
+                val file = sessionFileFor(id)
+                // 旧版可能将 sess.1 存到 sess_1.json。先迁移旧文件，绝不覆盖别的会话。
+                val existing = if (file.exists()) readHeader(file) else null
+                if (existing != null && existing.sessionId != id) {
+                    val destination = sessionFileFor(existing.sessionId)
+                    check(destination != file && legacyFileFor(existing.sessionId) == file)
+                    Files.move(file.toPath(), destination.toPath())
+                }
+                val legacy = legacyFileFor(id)?.takeIf { it != file && it.isFile && !file.exists() }
+                val legacyHeader = legacy?.let { readHeader(it) }?.takeIf { it.sessionId == id }
+                val previous = existing?.takeIf { it.sessionId == id } ?: legacyHeader
+                val persisted = normalizeForSave(state.copy(sessionId = id))
+                if (legacyHeader != null) Files.move(requireNotNull(legacy).toPath(), file.toPath())
+                writeSession(file, persisted)
+                previous?.attachedNovelFilePath?.takeIf { it != persisted.attachedNovelFilePath }?.let {
+                    cleanupUnreferencedPrivateAttachmentsLocked(setOf(it))
+                }
             }
         }
     }
 
-    suspend fun deleteSession(sessionId: String): Boolean = ioMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val file = sessionFileFor(sessionId) ?: return@withContext false
-            if (!file.exists() || !file.isFile) return@withContext false
-            val candidateAttachment = readAttachedNovelPathSilently(file)
-            val deleted = file.delete()
-            if (deleted && candidateAttachment != null) {
-                cleanupUnreferencedPrivateAttachmentsLocked(setOf(candidateAttachment))
-            }
-            deleted
-        }
-    }
+    suspend fun deleteSession(sessionId: String): Boolean = deleteSessions(listOf(sessionId)).isNotEmpty()
 
     suspend fun deleteSessions(sessionIds: Collection<String>): Set<String> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
             if (sessionIds.isEmpty()) return@withContext emptySet()
             val deletedIds = LinkedHashSet<String>()
-            val seenFileNames = HashSet<String>()
             val candidateAttachments = LinkedHashSet<String>()
 
-            for (rawId in sessionIds) {
-                val trimmedId = rawId.trim()
-                val file = sessionFileFor(trimmedId) ?: continue
-                if (!seenFileNames.add(file.name)) continue
-                if (!file.exists() || !file.isFile) continue
-                val attachedPath = readAttachedNovelPathSilently(file)
+            for (trimmedId in sessionIds.map { it.trim() }.distinct()) {
+                val file = existingFileFor(trimmedId) ?: continue
+                val header = readHeaderOrNull(file) ?: continue
+                if (header.sessionId != trimmedId) continue
                 if (file.delete()) {
                     deletedIds.add(trimmedId)
-                    if (attachedPath != null) {
-                        candidateAttachments.add(attachedPath)
-                    }
+                    header.attachedNovelFilePath?.let { candidateAttachments.add(it) }
                 }
             }
 
@@ -111,8 +141,7 @@ class AgentSessionStore(
             withContext(Dispatchers.IO) {
                 val match = listSessionSummariesLocked().firstOrNull { it.projectId == cleanProjectId }
                     ?: return@withContext null
-                val file = sessionFileFor(match.sessionId) ?: return@withContext null
-                readSessionFileLocked(file, persistNormalized = true)
+                readSessionLocked(match.sessionId)
             }
         }
     }
@@ -127,16 +156,22 @@ class AgentSessionStore(
     ): File = ioMutex.withLock {
         withContext(Dispatchers.IO) {
             attachmentsDir.mkdirs()
-            val safeSession = sanitizeSessionId(sessionId).ifEmpty { "session" }
-            val safeTitle = sanitizeSessionId(title).take(32).ifEmpty { "novel" }
+            val safeSession = sessionFileFor(sessionId.trim().ifEmpty { "session" }).nameWithoutExtension.take(72)
+            val safeTitle = sanitizeSessionId(title.take(32)).ifEmpty { "novel" }
             val seq = attachmentSeq.incrementAndGet()
             val target = File(
                 attachmentsDir,
                 "${safeSession}_${safeTitle}_${System.currentTimeMillis()}_$seq.txt"
             )
-            writeFileAtomically(target, novelText)
+            writeFileAtomically(target) { stream ->
+                stream.bufferedWriter().apply { write(novelText); flush() }
+            }
             target
         }
+    }
+
+    internal suspend fun discardUnreferencedAttachment(path: String) = ioMutex.withLock {
+        withContext(Dispatchers.IO) { cleanupUnreferencedPrivateAttachmentsLocked(setOf(path)) }
     }
 
     private fun listSessionSummariesLocked(): List<AgentSessionSummary> {
@@ -151,47 +186,40 @@ class AgentSessionStore(
         } ?: return emptyList()
 
         return files.mapNotNull { file ->
-            readSessionFileLocked(file, persistNormalized = false)?.toSummary()
+            readJsonOrNull<SessionPreview>(file)?.toSummary(file)
         }.sortedWith(
             compareByDescending<AgentSessionSummary> { it.updatedAtMs }
                 .thenBy { it.sessionId }
         )
     }
 
-    private fun readSessionFileLocked(
-        file: File,
-        persistNormalized: Boolean
-    ): AgentSessionState? {
-        if (!file.exists() || !file.isFile) return null
-        return try {
-            val raw = file.readText(Charsets.UTF_8).trim()
-            if (raw.isEmpty()) {
-                quarantineCorruptedFile(file, IllegalStateException("Empty session JSON file"))
-                null
-            } else {
-                val decoded = json.decodeFromString(AgentSessionState.serializer(), raw)
-                val normalized = normalizeLoadedState(decoded, file)
-                if (persistNormalized && normalized != decoded) {
-                    runCatching {
-                        val encoded = json.encodeToString(AgentSessionState.serializer(), normalized)
-                        writeFileAtomically(file, encoded)
-                    }
-                }
-                normalized
-            }
-        } catch (e: Exception) {
-            quarantineCorruptedFile(file, e)
-            null
+    private inline fun <reified T> readJsonOrNull(file: File): T? = try {
+        file.inputStream().buffered().use { reader.decodeFromStream<T>(it) }
+    } catch (e: SerializationException) {
+        if (e.cause !is IOException) quarantineCorruptedFile(file, e)
+        null
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+
+    private fun readSessionLocked(sessionId: String): AgentSessionState? {
+        val id = sessionId.trim()
+        val file = existingFileFor(id) ?: return null
+        val decoded = readJsonOrNull<AgentSessionState>(file) ?: return null
+        if (decoded.sessionId.trim().ifEmpty { file.nameWithoutExtension } != id) return null
+        val normalized = normalizeLoadedState(decoded.sanitizedCosts(), file)
+        if (normalized != decoded) {
+            runCatching { writeSession(file, normalized) }
         }
+        return normalized
     }
 
     private fun normalizeForSave(state: AgentSessionState): AgentSessionState {
-        val safeSpent = if (!state.spentCny.isFinite() || state.spentCny < 0.0) 0.0 else state.spentCny
         val safeUpdatedAt = if (state.updatedAtMs > 0L) state.updatedAtMs else System.currentTimeMillis()
         val safeAttachedPath = state.attachedNovelFilePath?.trim()?.takeIf { it.isNotEmpty() }
-        return state.copy(
-            approvalPolicy = state.approvalPolicy.sanitized(),
-            spentCny = safeSpent,
+        return state.sanitizedCosts().copy(
             attachedNovelFilePath = safeAttachedPath,
             updatedAtMs = safeUpdatedAt
         )
@@ -203,8 +231,6 @@ class AgentSessionStore(
     ): AgentSessionState {
         val now = System.currentTimeMillis()
         val safeSessionId = state.sessionId.trim().ifEmpty { sourceFile.nameWithoutExtension }
-        val safePolicy = state.approvalPolicy.sanitized()
-        val safeSpent = if (!state.spentCny.isFinite() || state.spentCny < 0.0) 0.0 else state.spentCny
         val safeAttachedPath = state.attachedNovelFilePath?.trim()?.takeIf { it.isNotEmpty() }
         val fallbackUpdatedAt = sourceFile.lastModified().takeIf { it > 0L } ?: now
         val safeUpdatedAt = if (state.updatedAtMs > 0L) state.updatedAtMs else fallbackUpdatedAt
@@ -246,25 +272,28 @@ class AgentSessionStore(
             sessionId = safeSessionId,
             messages = normalizedMessages,
             isRunning = false,
-            approvalPolicy = safePolicy,
-            spentCny = safeSpent,
             attachedNovelFilePath = safeAttachedPath,
             updatedAtMs = safeUpdatedAt
         )
     }
 
-    private fun readAttachedNovelPathSilently(file: File): String? = runCatching {
-        val raw = file.readText(Charsets.UTF_8).trim()
-        if (raw.isEmpty()) return@runCatching null
-        json.decodeFromString(AgentSessionState.serializer(), raw)
-            .attachedNovelFilePath
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-    }.getOrNull()
+    private fun readHeader(file: File): SessionHeader {
+        val header = file.inputStream().buffered().use { reader.decodeFromStream<SessionHeader>(it) }
+        return SessionHeader(
+            header.sessionId.trim().ifEmpty { file.nameWithoutExtension },
+            header.attachedNovelFilePath?.trim()?.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    private fun readHeaderOrNull(file: File): SessionHeader? = try {
+        readHeader(file)
+    } catch (_: Exception) {
+        null
+    }
 
     private fun cleanupUnreferencedPrivateAttachmentsLocked(candidatePaths: Set<String>) {
         if (candidatePaths.isEmpty()) return
-        val remainingReferencedCanonicalPaths = collectRemainingAttachmentCanonicalPathsLocked()
+        val remainingReferencedCanonicalPaths = collectRemainingAttachmentCanonicalPathsLocked() ?: return
         for (path in candidatePaths) {
             val candidateFile = File(path)
             if (!isSafePrivateAttachment(candidateFile)) continue
@@ -274,18 +303,19 @@ class AgentSessionStore(
         }
     }
 
-    private fun collectRemainingAttachmentCanonicalPathsLocked(): Set<String> {
-        if (!sessionsDir.exists() || !sessionsDir.isDirectory) return emptySet()
+    private fun collectRemainingAttachmentCanonicalPathsLocked(): Set<String>? {
+        if (!sessionsDir.isDirectory) return null
         val files = sessionsDir.listFiles { file ->
             file.isFile &&
                 file.name.endsWith(".json") &&
                 !file.name.startsWith(".") &&
                 !file.name.endsWith(".tmp")
-        } ?: return emptySet()
+        } ?: return null
 
         val referenced = HashSet<String>()
         for (file in files) {
-            val attachedPath = readAttachedNovelPathSilently(file) ?: continue
+            val header = readHeaderOrNull(file) ?: return null
+            val attachedPath = header.attachedNovelFilePath ?: continue
             referenced.add(canonicalPathOf(File(attachedPath)))
         }
         return referenced
@@ -333,7 +363,11 @@ class AgentSessionStore(
         }.getOrNull()
     }
 
-    private fun writeFileAtomically(target: File, content: String) {
+    private fun writeSession(file: File, state: AgentSessionState) {
+        writeFileAtomically(file) { json.encodeToStream(state, it) }
+    }
+
+    private fun writeFileAtomically(target: File, write: (FileOutputStream) -> Unit) {
         val parent = target.parentFile ?: sessionsDir
         if (!parent.exists()) {
             parent.mkdirs()
@@ -343,7 +377,7 @@ class AgentSessionStore(
         var moved = false
         try {
             FileOutputStream(tmp).use { fos ->
-                fos.write(content.toByteArray(Charsets.UTF_8))
+                write(fos)
                 fos.flush()
                 runCatching { fos.fd.sync() }
             }
@@ -374,26 +408,36 @@ class AgentSessionStore(
         }
     }
 
-    private fun sessionFileFor(sessionId: String): File? {
-        val sanitized = sanitizeSessionId(sessionId)
-        if (sanitized.isEmpty()) return null
-        return File(sessionsDir, "$sanitized.json")
+    private fun existingFileFor(id: String): File? {
+        if (id.isEmpty()) return null
+        return sessionFileFor(id).takeIf { it.isFile } ?: legacyFileFor(id)?.takeIf { it.isFile }
+    }
+
+    private fun legacyFileFor(id: String): File? = sanitizeSessionId(id).takeIf { it.length <= 250 }
+        ?.let { File(sessionsDir, "$it.json") }
+
+    private fun sessionFileFor(id: String): File {
+        if (id.length <= 160 && id == sanitizeSessionId(id)) return File(sessionsDir, "$id.json")
+        // 点号使散列文件名与所有旧版文件名分属不同命名空间。
+        val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
+        val key = digest.joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        return File(sessionsDir, "id.$key.json")
     }
 
     private fun sanitizeSessionId(raw: String): String =
         raw.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
-    private fun AgentSessionState.toSummary(): AgentSessionSummary {
+    private fun SessionPreview.toSummary(file: File): AgentSessionSummary {
         val lastVisible = messages.lastOrNull { it.content.isNotBlank() }?.content.orEmpty()
         return AgentSessionSummary(
-            sessionId = sessionId,
+            sessionId = sessionId.trim().ifEmpty { file.nameWithoutExtension },
             projectId = projectId,
             projectTitle = projectTitle,
             messageCount = messages.size,
-            lastMessagePreview = lastVisible.take(120),
+            lastMessagePreview = AgentContextCompactor.safeHeadSlice(lastVisible, 120),
             hasPendingApproval = pendingApproval != null,
             latestPreviewVideoPath = latestPreviewVideoPath,
-            updatedAtMs = updatedAtMs
+            updatedAtMs = updatedAtMs.takeIf { it > 0 } ?: file.lastModified()
         )
     }
 
@@ -410,7 +454,7 @@ class AgentSessionStore(
         private fun lockForDirectory(dir: File): Mutex =
             directoryLocks.computeIfAbsent(canonicalPathOf(dir)) { Mutex() }
 
-        private fun canonicalPathOf(file: File): String =
-            runCatching { file.canonicalPath }.getOrElse { file.absoluteFile.normalize().path }
+    private fun canonicalPathOf(file: File): String =
+            runCatching { file.canonicalPath }.getOrElse { file.absoluteFile.toPath().normalize().toString() }
     }
 }

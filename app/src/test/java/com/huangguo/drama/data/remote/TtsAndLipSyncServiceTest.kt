@@ -260,7 +260,8 @@ class TtsAndLipSyncServiceTest {
                 .setBody(Buffer().write(fakeMp4))
         )
 
-        val service = LipSyncService(support, tempDir)
+        var now = 1_000L
+        val service = LipSyncService(support, tempDir) { now.also { now += 1_801L } }
         val config = LipSyncModelConfig(
             providerType = LipSyncProviderType.KLING_LIPSYNC,
             baseUrl = server.url("").toString(),
@@ -295,6 +296,8 @@ class TtsAndLipSyncServiceTest {
         assertEquals("/v1/videos/lip-sync/ls_kling_42", poll1.path)
         val poll2 = server.takeRequest()
         assertEquals("/v1/videos/lip-sync/ls_kling_42", poll2.path)
+        assertEquals("Bearer " + KlingVideoAdapter.signJwtHs256(config.apiKey, config.secondaryKey, 2_801L), poll1.getHeader("Authorization"))
+        assertEquals("Bearer " + KlingVideoAdapter.signJwtHs256(config.apiKey, config.secondaryKey, 4_602L), poll2.getHeader("Authorization"))
         val downloadReq = server.takeRequest()
         assertEquals("/downloads/kling_synced.mp4", downloadReq.path)
     }

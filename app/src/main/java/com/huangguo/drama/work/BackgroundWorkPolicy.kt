@@ -176,7 +176,7 @@ object QueueWaitingReasonResolver {
             if (safePolicy.requireBatteryNotLow && device.isBatteryLow) {
                 reasons += "等待电量恢复（系统判定电量过低）"
             }
-            if (device.batteryPercent in 0 until safePolicy.minBatteryPercent) {
+            if (!device.isCharging && device.batteryPercent in 0 until safePolicy.minBatteryPercent) {
                 reasons += "等待电量 ≥ ${safePolicy.minBatteryPercent}%（当前 ${device.batteryPercent}%）"
             }
         }

@@ -121,7 +121,7 @@ class RunwayVideoAdapter(
                     taskId = submission.taskId,
                     phase = RemoteTaskPhase.SUCCEEDED,
                     progressPercent = 100,
-                    videoUrl = videoUrl,
+                    videoUrl = requireRemoteVideoUrl(videoUrl),
                     rawResponse = resp.body
                 )
             }

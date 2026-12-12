@@ -614,6 +614,17 @@ interface DramaDao {
     }
 
     @Transaction
+    suspend fun replaceSelectedShotTake(
+        shotId: String,
+        take: ShotTakeEntity,
+        updatedShot: StoryboardShotEntity
+    ) {
+        clearSelectedTakes(shotId)
+        upsertShotTake(take)
+        upsertShot(updatedShot)
+    }
+
+    @Transaction
     suspend fun saveGeneratedScriptAtomic(
         episodes: List<EpisodeEntity>,
         shots: List<StoryboardShotEntity>,

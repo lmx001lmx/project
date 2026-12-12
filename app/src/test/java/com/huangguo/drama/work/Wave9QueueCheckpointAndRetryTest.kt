@@ -2,6 +2,8 @@ package com.huangguo.drama.work
 
 import androidx.work.ListenableWorker
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.EpisodeBatchItemResult
+import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
 import com.huangguo.drama.ui.queue.QueueTaskItem
 import com.huangguo.drama.ui.queue.extractActiveRunningWorkNames
@@ -19,6 +21,23 @@ import java.net.UnknownHostException
 import java.nio.file.Files
 
 class Wave9QueueCheckpointAndRetryTest {
+    @Test
+    fun batchReportsWithTerminalErrorsDoNotRetryPaidWork() = runTest {
+        for ((message, category) in listOf(
+            "HTTP 401" to BatchGenerationWorker.ERROR_CATEGORY_AUTH,
+            "HTTP 402" to BatchGenerationWorker.ERROR_CATEGORY_QUOTA,
+            "预算已超限" to BatchGenerationWorker.ERROR_CATEGORY_BUDGET
+        )) {
+            val result = BatchGenerationWorker.executeAutoProduceProjectWork("project", runAttemptCount = 0) { _, _, _, _, _ ->
+                Result.success(MultiEpisodeProductionReport(1, 0, 1, 0, 1,
+                    listOf(EpisodeBatchItemResult("ep", false, errorMessage = message))))
+            }
+            assertTrue(result is ListenableWorker.Result.Failure)
+            assertEquals(category, (result as ListenableWorker.Result.Failure).outputData
+                .getString(BatchGenerationWorker.KEY_ERROR_CATEGORY))
+        }
+    }
+
 
     @Test
     fun classifyWorkerError_marksAuthQuotaBudgetAndInvalidInputAsNonRetryable() {

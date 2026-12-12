@@ -310,7 +310,7 @@ class Wave3PipelineAndArchiveTest {
     // ==================== 3. ProjectBackupManager Archive v2 Sidecar 迁移 ====================
 
     @Test
-    fun `archive v2 exports and restores continuity prompt presets and bilingual subtitles with ID remapping`() {
+    fun `archive v2 restores continuity and prompt presets without a subtitle cache`() {
         val ep1 = Episode(
             id = "ep_wave3_01",
             projectId = sampleProject.id,
@@ -366,28 +366,6 @@ class Wave3PipelineAndArchiveTest {
             ]
         """.trimIndent()
 
-        val bilingualSubtitlesJson = """
-            {
-              "projectId": "${sampleProject.id}",
-              "episodes": {
-                "${ep1.id}": [
-                  {
-                    "shotId": "${sampleShot.id}",
-                    "zh": "玉佩既已碎裂，便再无回头路。",
-                    "en": "Once the jade pendant shatters, there is no turning back."
-                  }
-                ],
-                "${ep2.id}": [
-                  {
-                    "shotId": "${shot2.id}",
-                    "zh": "天亮之前必须找到线索。",
-                    "en": "We must find the clue before dawn."
-                  }
-                ]
-              }
-            }
-        """.trimIndent()
-
         val zipFile = File(tempDir, "wave3_archive_v2.zip")
         ProjectBackupManager.exportPortableArchiveZip(
             project = sampleProject,
@@ -398,8 +376,7 @@ class Wave3PipelineAndArchiveTest {
             outputZipFile = zipFile,
             sidecar = SidecarExportBundle(
                 continuityStateJson = continuityJson,
-                promptPresetsJson = promptPresetsJson,
-                bilingualSubtitlesJson = bilingualSubtitlesJson
+                promptPresetsJson = promptPresetsJson
             )
         )
 
@@ -408,7 +385,9 @@ class Wave3PipelineAndArchiveTest {
             val entryNames = zip.entries().asSequence().map { it.name }.toSet()
             assertTrue(entryNames.contains("sidecar/continuity_${sampleProject.id}.json"))
             assertTrue(entryNames.contains("sidecar/prompt_presets.json"))
-            assertTrue(entryNames.contains("sidecar/bilingual_subtitles.json"))
+            assertFalse(entryNames.contains("sidecar/bilingual_subtitles.json"))
+            val manifest = zip.getInputStream(zip.getEntry("sidecar/manifest.json")).bufferedReader().use { it.readText() }
+            assertFalse(manifest.contains("bilingualSubtitlesEntryPath"))
         }
 
         // Import & verify ID remapping + file materialization
@@ -419,9 +398,7 @@ class Wave3PipelineAndArchiveTest {
         assertNotEquals(sampleProject.id, newProjectId)
         val newCharId = imported.characters.single().id
         val newEp1Id = imported.episodes.first { it.episodeNumber == 1 }.id
-        val newEp2Id = imported.episodes.first { it.episodeNumber == 2 }.id
         val newShot1Id = imported.shots.first { it.episodeId == newEp1Id }.id
-        val newShot2Id = imported.shots.first { it.episodeId == newEp2Id }.id
 
         // 1. Continuity JSON + continuity_<newProjectId>.json on disk
         val restoredContinuityJson = imported.sidecar.continuityStateJson
@@ -468,20 +445,6 @@ class Wave3PipelineAndArchiveTest {
         val mergedIds = mergedArray.map { it.jsonObject["id"]?.jsonPrimitive?.content }
         assertEquals(listOf("preset_noir_rain", "preset_local_only", "preset_candle_warm"), mergedIds)
 
-        // 3. Bilingual subtitles JSON with remapped projectId / episodeId / shotId
-        val restoredBilingualJson = imported.sidecar.bilingualSubtitlesJson
-        assertNotNull(restoredBilingualJson)
-        val bilingualObj = testJson.parseToJsonElement(restoredBilingualJson!!).jsonObject
-        assertEquals(newProjectId, bilingualObj["projectId"]?.jsonPrimitive?.content)
-        val epMap = bilingualObj["episodes"]!!.jsonObject
-        assertFalse(epMap.containsKey(ep1.id))
-        assertTrue(epMap.containsKey(newEp1Id))
-        assertTrue(epMap.containsKey(newEp2Id))
-        val ep1Sub = epMap[newEp1Id]!!.jsonArray.single().jsonObject
-        assertEquals(newShot1Id, ep1Sub["shotId"]?.jsonPrimitive?.content)
-        assertEquals("Once the jade pendant shatters, there is no turning back.", ep1Sub["en"]?.jsonPrimitive?.content)
-        val ep2Sub = epMap[newEp2Id]!!.jsonArray.single().jsonObject
-        assertEquals(newShot2Id, ep2Sub["shotId"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -511,7 +474,6 @@ class Wave3PipelineAndArchiveTest {
         assertNull(imported.sidecar.continuityStateJson)
         assertNull(imported.sidecar.continuityStateFile)
         assertNull(imported.sidecar.promptPresetsJson)
-        assertNull(imported.sidecar.bilingualSubtitlesJson)
         assertTrue(imported.sidecar.isEmpty())
     }
 }

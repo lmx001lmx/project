@@ -190,6 +190,12 @@ class WorkbenchQueueModelHubMegaTest {
         composeRule.onNodeWithText("已清理已完成任务记录").assertIsDisplayed()
 
         composeRule.onNodeWithText("全部取消").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("确认取消全部后台生成任务？").assertIsDisplayed()
+        composeRule.onNodeWithText("保留任务").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, cancelAllCount)
+        composeRule.onNodeWithText("全部取消").performClick()
+        composeRule.onNodeWithText("确认全部取消").performClick()
         composeRule.waitForIdle()
         assertEquals(1, cancelAllCount)
         composeRule.onNodeWithText("已取消全部后台生成任务").assertIsDisplayed()

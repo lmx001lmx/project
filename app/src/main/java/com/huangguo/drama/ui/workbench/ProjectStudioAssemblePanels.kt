@@ -702,7 +702,6 @@ internal fun AssembleAdvancedPostProductionDisclosureCard(
     onExportFcpXml: (episodeId: String) -> Unit,
     onExportProjectFcpxml: (() -> Unit)?,
     onExportAssSubtitles: (episodeId: String) -> Unit,
-    onExportBilingualSubtitles: (episodeId: String) -> Unit,
     onGeneratePublishPack: (episodeId: String) -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
@@ -996,7 +995,6 @@ internal fun AssembleAdvancedPostProductionDisclosureCard(
                     initiallyExpanded = false,
                     onExportFcpxml = { onExportFcpXml(currentEp.id) },
                     onExportAssSubtitle = { onExportAssSubtitles(currentEp.id) },
-                    onExportBilingualSubtitles = { onExportBilingualSubtitles(currentEp.id) },
                     onGeneratePublishPack = { onGeneratePublishPack(currentEp.id) },
                     selectedPlatform = selectedPublishPlatform,
                     onSelectPlatform = onSelectPublishPlatform,

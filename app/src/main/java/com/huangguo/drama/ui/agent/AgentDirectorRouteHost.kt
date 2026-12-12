@@ -1,11 +1,11 @@
 package com.huangguo.drama.ui.agent
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,7 +21,9 @@ import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.SecureConfigStore
-import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.copyBounded
+import com.huangguo.drama.resolveUriDisplayName
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -33,7 +35,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.UUID
 
 @Composable
 fun AgentDirectorRouteHost(
@@ -42,8 +43,7 @@ fun AgentDirectorRouteHost(
     modelSlotStore: AgentModelSlotStore,
     skillStore: AgentSkillStore? = null,
     projects: List<DramaProject>,
-    pendingExternalUri: Uri? = null,
-    onExternalUriConsumed: (Uri) -> Unit = {},
+    onImportNovelFile: () -> Unit,
     onOpenLegacyStudio: (projectId: String?) -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelHub: (() -> Unit)? = null
@@ -78,8 +78,6 @@ fun AgentDirectorRouteHost(
         if (resolvedProjectId.isNotBlank()) repository.observeScenes(resolvedProjectId) else flowOf(emptyList<SceneAsset>())
     }.collectAsState(initial = emptyList())
 
-    var pendingImportError by remember { mutableStateOf<String?>(null) }
-    var isImportingNovel by remember { mutableStateOf(false) }
     var isExportingVideo by remember { mutableStateOf(false) }
     var skillItems by remember { mutableStateOf<List<AgentSkillUiItem>>(emptyList()) }
 
@@ -108,58 +106,11 @@ fun AgentDirectorRouteHost(
         reloadSkills()
     }
 
-    fun importNovelFromUri(uri: Uri) {
-        if (isImportingNovel) return
+    fun launchAgentAction(block: suspend () -> Unit) {
         scope.launch {
-            isImportingNovel = true
-            try {
-                val (title, text) = withContext(Dispatchers.IO) {
-                    val tempFile = copyUriToTempNovelFile(context, uri)
-                    try {
-                        val parsedBook = NovelChapterParser.parseFile(tempFile)
-                        val rawText = parsedBook.chapters.joinToString("\n\n") { chapter ->
-                            "${chapter.title}\n${chapter.content}"
-                        }
-                        val cleanTitle = parsedBook.bookTitle
-                            .replace(Regex("^agent_import_[0-9a-fA-F-]+_"), "")
-                            .removePrefix("agent_import_")
-                            .ifBlank { "导入小说" }
-                        cleanTitle to rawText
-                    } finally {
-                        runCatching { tempFile.delete() }
-                    }
-                }
-                if (text.isBlank()) {
-                    Toast.makeText(context, "未能从文件中读取到有效小说正文", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                agentCore.sendUserMessage(
-                    text = "我导入了长篇小说《$title》（约 ${text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的真人定妆照等我确认，确认后再全自动按 16:9 影视标准出片。",
-                    attachedNovelTitle = title,
-                    attachedNovelText = text
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                pendingImportError = e.message ?: "读取小说文件失败"
-                Toast.makeText(context, "导入失败：$pendingImportError", Toast.LENGTH_LONG).show()
-            } finally {
-                isImportingNovel = false
+            runCatchingCancellable { block() }.onFailure {
+                Toast.makeText(context, "操作失败，请重试", Toast.LENGTH_LONG).show()
             }
-        }
-    }
-
-    LaunchedEffect(pendingExternalUri) {
-        val uri = pendingExternalUri ?: return@LaunchedEffect
-        importNovelFromUri(uri)
-        onExternalUriConsumed(uri)
-    }
-
-    val novelPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            importNovelFromUri(uri)
         }
     }
 
@@ -172,37 +123,17 @@ fun AgentDirectorRouteHost(
         scenes = scenes,
         registryState = registryState,
         configuredKeyAliases = configuredKeyAliases,
-        isImportingNovel = isImportingNovel,
         onSendMessage = { text ->
-            scope.launch {
-                agentCore.sendUserMessage(text = text)
-            }
+            launchAgentAction { agentCore.sendUserMessage(text = text) }
         },
-        onImportNovelFile = {
-            if (!isImportingNovel) {
-                novelPickerLauncher.launch(arrayOf("text/plain", "application/epub+zip", "*/*"))
-            }
-        },
+        onImportNovelFile = onImportNovelFile,
         onRespondApproval = { requestId, approved, feedback ->
-            scope.launch {
-                agentCore.respondToApproval(
-                    requestId = requestId,
-                    approved = approved,
-                    userFeedback = feedback
-                )
-            }
+            agentCore.respondToApproval(requestId, approved, feedback)
         },
         onUpdatePolicyAndRespondApproval = { newPolicy, approvalId, approved, feedback ->
-            scope.launch {
-                agentCore.updatePolicyAndRespondApproval(
-                    newPolicy = newPolicy,
-                    approvalId = approvalId,
-                    approved = approved,
-                    feedback = feedback
-                )
-                withContext(Dispatchers.IO) {
-                    modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
-                }
+            agentCore.updatePolicyAndRespondApproval(newPolicy, approvalId, approved, feedback)
+            withContext(Dispatchers.IO) {
+                modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
             }
         },
         onPauseRun = {
@@ -295,40 +226,33 @@ fun AgentDirectorRouteHost(
             if (isExportingVideo) {
                 Toast.makeText(context, "正在导出相册，请稍候", Toast.LENGTH_SHORT).show()
             } else {
-                val file = File(path)
-                if (!file.exists() || !file.isFile || file.length() <= 0L) {
-                    Toast.makeText(context, "成片文件不存在", Toast.LENGTH_SHORT).show()
-                } else {
-                    scope.launch {
-                        isExportingVideo = true
-                        try {
-                            val displayName = file.nameWithoutExtension.ifBlank {
-                                activeProject?.title?.ifBlank { "HuangguoDrama" } ?: "HuangguoDrama"
+                isExportingVideo = true
+                scope.launch {
+                    try {
+                        val destination = withVideoExportSource(context, path) { file, name ->
+                            val result = episodeVideoAssembler.saveToPublicMovies(file, name)
+                            check(Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || result.startsWith("content://")) {
+                                "系统相册不可写"
                             }
-                            episodeVideoAssembler.saveToPublicMovies(file, displayName)
-                            Toast.makeText(
-                                context,
-                                "已导出至系统相册（Movies/HuangguoDrama）",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            Toast.makeText(
-                                context,
-                                "导出相册失败：${e.message ?: "未知错误"}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } finally {
-                            isExportingVideo = false
+                            result
                         }
+                        val message = if (destination.startsWith("content://")) {
+                            "已导出至系统相册（Movies/HuangguoDrama）"
+                        } else "已保存至 $destination"
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "导出相册失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        isExportingVideo = false
                     }
                 }
             }
         },
         onMergeLongFilm = {
             val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
-            scope.launch {
+            launchAgentAction {
                 agentCore.sendUserMessage(
                     text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 16:9 长片 MP4，并回报输出路径。"
                 )
@@ -434,19 +358,32 @@ fun AgentDirectorRouteHost(
     )
 }
 
-private fun copyUriToTempNovelFile(context: android.content.Context, uri: Uri): File {
-    val displayName = runCatching {
-        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-    }.getOrNull().orEmpty().ifBlank { "novel.txt" }
-    val safeName = displayName.replace(Regex("""[^a-zA-Z0-9._\u4e00-\u9fa5-]"""), "_")
-    val tempFile = File(context.cacheDir, "agent_import_${UUID.randomUUID()}_$safeName")
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        tempFile.outputStream().use { output ->
-            input.copyTo(output)
+internal suspend fun <T> withVideoExportSource(
+    context: Context,
+    rawPath: String,
+    export: suspend (File, String) -> T
+): T = withContext(Dispatchers.IO) {
+    val path = rawPath.trim()
+    val uri = Uri.parse(path).normalizeScheme()
+    if (uri.scheme == "content") {
+        val name = resolveUriDisplayName(context, uri).substringBeforeLast('.').take(100).ifBlank { "HuangguoDrama" }
+        val temp = File.createTempFile("agent_video_", ".mp4", context.cacheDir)
+        try {
+            val available = (context.cacheDir.usableSpace - 32L * 1024 * 1024).coerceAtLeast(0)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                temp.outputStream().use { copyBounded(input, it, available) }
+            } ?: error("无法读取成片视频")
+            export(temp, name)
+        } finally {
+            temp.delete()
         }
-    } ?: error("无法打开所选文件")
-    return tempFile
+    } else {
+        val file = when (uri.scheme) {
+            null -> File(path)
+            "file" -> File(requireNotNull(uri.path))
+            else -> error("不支持的视频地址")
+        }
+        require(file.isFile && file.length() > 0) { "成片文件不存在或为空" }
+        export(file, file.nameWithoutExtension.ifBlank { "HuangguoDrama" })
+    }
 }

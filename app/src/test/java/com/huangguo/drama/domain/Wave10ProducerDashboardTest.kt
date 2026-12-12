@@ -366,6 +366,10 @@ class Wave10ProducerDashboardTest {
         val reviewNotesByEpisode = mapOf(
             "ep_risky" to listOf(
                 ShotReviewNote(
+                    id = "note_foreign", shotId = "shot_risky_1", episodeId = "ep_risky",
+                    projectId = "other", comment = "来自另一项目的同名章节"
+                ),
+                ShotReviewNote(
                     id = "note_open",
                     shotId = "shot_risky_1",
                     episodeId = "ep_risky",

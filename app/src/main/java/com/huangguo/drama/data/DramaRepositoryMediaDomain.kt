@@ -746,7 +746,7 @@ internal suspend fun DramaRepository.produceEpisodeAutoImpl(
         generateAudio = { id -> generateShotAudio(id) },
         generateKeyframe = { id -> generateShotKeyframe(id) },
         extractPrevTailFrame = { id -> extractPreviousTailFrameToShot(id) },
-        generateVideo = { id -> generateShotVideo(id) },
+        generateVideo = { id, forceNewSubmit -> generateShotVideo(id, forceNewSubmit = forceNewSubmit) },
         applyLipSync = { shotId -> applyLipSyncToShot(shotId) },
         updateShotDuration = { shotId, sec ->
             dao.getShot(shotId)?.let {
@@ -829,11 +829,12 @@ internal suspend fun DramaRepository.autoProduceAllEpisodesImpl(
                 extractPreviousTailFrameToShot(id)
             }
         },
-        generateVideo = { id ->
+        generateVideo = { id, forceNewSubmit ->
             if (id in lockedShotIds) {
-                dao.getShot(id)?.toDomain()?.let { Result.success(it) } ?: generateShotVideo(id)
+                dao.getShot(id)?.toDomain()?.let { Result.success(it) }
+                    ?: Result.failure(IllegalStateException("锁定分镜不存在"))
             } else {
-                generateShotVideo(id)
+                generateShotVideo(id, forceNewSubmit = forceNewSubmit)
             }
         },
         applyLipSync = { shotId ->
@@ -882,7 +883,9 @@ internal suspend fun DramaRepository.autoProduceAllEpisodesImpl(
 
 internal suspend fun DramaRepository.generateAllShotsInEpisodeImpl(
     episodeId: String,
-    enableTailFrameChaining: Boolean): Pair<Int, Int> {
+    enableTailFrameChaining: Boolean,
+    onFailure: (Throwable) -> Unit = {}
+): Pair<Int, Int> {
     if (episodeId.isBlank()) return 0 to 0
     val shots = dao.getEpisodeShots(episodeId)
         .map { it.toDomain() }
@@ -916,6 +919,7 @@ internal suspend fun DramaRepository.generateAllShotsInEpisodeImpl(
         val res = generateShotVideo(shot.id)
         val err = res.exceptionOrNull()
         if (err is CancellationException) throw err
+        if (err != null) onFailure(err)
         if (res.isSuccess) ok++ else fail++
     }
     return ok to fail
@@ -934,6 +938,7 @@ internal suspend fun DramaRepository.retryFailedShotsInEpisodeImpl(episodeId: St
     var recoveredCount = 0
     for (shot in failedShots) {
         currentCoroutineContext().ensureActive()
+        if (isShotLocked(shot.id)) continue
         val res = generateShotVideo(shot.id, forceNewSubmit = true)
         val err = res.exceptionOrNull()
         if (err is CancellationException) throw err
@@ -1253,6 +1258,7 @@ internal suspend fun DramaRepository.inspectAudioVideoDurationSyncImpl(episodeId
     val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
     return withContext(Dispatchers.IO) {
         shots.mapNotNull { shot ->
+            if (isShotLocked(shot.id)) return@mapNotNull null
             val audioMs = resolveActualShotAudioDurationMs(shot)
             if (audioMs <= 0L) return@mapNotNull null
             val audioSec = audioMs / 1000.0

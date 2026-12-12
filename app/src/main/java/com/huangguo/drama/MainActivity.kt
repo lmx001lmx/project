@@ -39,10 +39,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +82,8 @@ import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.ui.agent.AgentDirectorRouteHost
+import com.huangguo.drama.ui.agent.ExternalImportReview
+import com.huangguo.drama.ui.agent.readNovelPreview
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
@@ -119,9 +123,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        com.huangguo.drama.work.ForegroundTimeBudget.onForeground()
+    }
+
     private var pendingExternalUri by mutableStateOf<Uri?>(null)
 
     private val notificationPermissionLauncher =
@@ -164,7 +172,6 @@ class MainActivity : ComponentActivity() {
                             currentPendingUri = pendingExternalUri,
                             consumedUri = consumedUri
                         )
-                        markExternalImportIntentConsumed(intent)
                     },
                     onRenderingActiveChanged = { rendering ->
                         if (rendering) {
@@ -483,26 +490,53 @@ fun HuangguoRootApp(
         }
     }
 
-    LaunchedEffect(pendingExternalUri, agentCore) {
-        if (agentCore != null) return@LaunchedEffect
-        val uri = pendingExternalUri ?: return@LaunchedEffect
-        externalImportBanner = "正在导入外部文件..."
-        try {
-            val result = importExternalUri(
-                context = context,
-                repository = repository,
-                uri = uri,
-                activeProviderId = activeProviderId
-            )
-            result.onSuccess { imported ->
-                externalImportBanner = "已导入外部项目：${imported.title}"
-                navController.navigate(buildStudioRoute(imported.id))
-            }.onFailure { err ->
-                externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
-            }
-        } finally {
-            onExternalUriConsumed(uri)
+    var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val novelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pickedUri = uri
+    }
+    val reviewUri = pendingExternalUri ?: pickedUri
+    if (reviewUri != null) key(reviewUri, pendingExternalUri != null) {
+        fun consume() {
+            if (pendingExternalUri != null) onExternalUriConsumed(reviewUri) else pickedUri = null
         }
+        ExternalImportReview(
+            uri = reviewUri,
+            agentEnabled = agentCore != null && agentModelSlotStore != null,
+            describe = { describeExternalDocument(context, it) },
+            preview = { readNovelPreview(context, it) },
+            onDismiss = ::consume,
+            onImportProject = { document ->
+                consume()
+                scope.launch {
+                    externalImportBanner = "正在导入外部文件..."
+                    runCatchingCancellable {
+                        importExternalDocument(context, repository, document, activeProviderId)
+                    }.onSuccess { imported ->
+                        externalImportBanner = "已导入外部项目：${imported.title}"
+                        navController.navigate(buildStudioRoute(imported.id))
+                    }.onFailure { err ->
+                        externalImportBanner = "外部文件导入失败：${err.message ?: "格式无效"}"
+                    }
+                }
+            },
+            onSend = { novel ->
+                consume()
+                if (agentCore != null) {
+                    if (currentRoute != ROUTE_AGENT_DIRECTOR) {
+                        navController.navigate(ROUTE_AGENT_DIRECTOR) { launchSingleTop = true }
+                    }
+                    scope.launch {
+                        runCatchingCancellable {
+                            agentCore.sendUserMessage(
+                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的真人定妆照等我确认，确认后再全自动按 16:9 影视标准出片。",
+                                attachedNovelTitle = novel.title,
+                                attachedNovelText = novel.text
+                            )
+                        }.onFailure { externalImportBanner = "发送小说失败，请重新选择文件后重试" }
+                    }
+                }
+            }
+        )
     }
 
     fun navigateTopTab(route: String) {
@@ -541,8 +575,10 @@ fun HuangguoRootApp(
                         modelSlotStore = agentModelSlotStore,
                         skillStore = agentSkillStore,
                         projects = projects,
-                        pendingExternalUri = pendingExternalUri,
-                        onExternalUriConsumed = onExternalUriConsumed,
+                        onImportNovelFile = {
+                            runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
+                                .onFailure { externalImportBanner = "无法打开文件选择器" }
+                        },
                         onOpenLegacyStudio = { activeProjectId ->
                             val targetRoute = if (!activeProjectId.isNullOrBlank()) {
                                 buildStudioRoute(activeProjectId)
@@ -802,7 +838,9 @@ fun HuangguoRootApp(
                     projects = projects,
                     onCancelTask = { taskId ->
                         runCatchingCancellable {
-                            WorkManager.getInstance(context).cancelWorkById(UUID.fromString(taskId))
+                            batchWorkInfos.firstOrNull { it.id.toString() == taskId }?.let {
+                                BatchGenerationScheduler.cancel(context, it)
+                            }
                         }
                     },
                     onOpenProject = { projectId ->

@@ -212,7 +212,7 @@ class RemotePipelineAuditTest {
                 generateAudio = { Result.failure(AssertionError()) },
                 generateKeyframe = { Result.failure(AssertionError()) },
                 extractPrevTailFrame = { Result.failure(AssertionError()) },
-                generateVideo = { Result.failure(AssertionError()) },
+                generateVideo = { _, _ -> Result.failure(AssertionError()) },
                 assembleEpisode = { _, _, _, _ -> Result.failure(AssertionError()) }
             )
             fail("Expected CancellationException from produceMultipleEpisodesEndToEnd")

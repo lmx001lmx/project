@@ -13,6 +13,7 @@
 
 # Keep @Serializable classes, generated $serializer, and Companion objects
 -keep,includedescriptorclasses class com.huangguo.drama.**$$serializer { *; }
+-keep class com.huangguo.drama.data.remote.FlexibleIntSerializer { *; }
 -keepclassmembers class com.huangguo.drama.** {
     *** Companion;
 }

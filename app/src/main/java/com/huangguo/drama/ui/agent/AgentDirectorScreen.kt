@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -108,6 +109,7 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.runCatchingCancellable
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -132,7 +134,7 @@ fun AgentDirectorScreen(
     registryState: AgentModelRegistryState,
     onSendMessage: (text: String) -> Unit,
     onImportNovelFile: () -> Unit,
-    onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
+    onRespondApproval: suspend (requestId: String, approved: Boolean, feedback: String) -> Unit,
     onPauseRun: () -> Unit,
     onSelectProject: (String) -> Unit,
     onCreateNewNovelChat: () -> Unit,
@@ -158,7 +160,7 @@ fun AgentDirectorScreen(
     onDeleteSkill: (String) -> Unit = {},
     onResetBuiltInSkill: (String) -> Unit = {},
     onCompactContext: (() -> Unit)? = null,
-    onUpdatePolicyAndRespondApproval: (
+    onUpdatePolicyAndRespondApproval: suspend (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
         approved: Boolean,
@@ -176,15 +178,38 @@ fun AgentDirectorScreen(
     var showPipelineSheet by rememberSaveable { mutableStateOf(false) }
     var inspectedToolInvocation by remember { mutableStateOf<AgentToolInvocation?>(null) }
     var activeSubPage by rememberSaveable { mutableStateOf(AgentSubPage.NONE) }
+    var modelSettingsParent by rememberSaveable { mutableStateOf(AgentSubPage.NONE) }
+    val focusManager = LocalFocusManager.current
     var composerText by rememberSaveable { mutableStateOf("") }
     var showPlusMenuDialog by remember { mutableStateOf(false) }
 
     val openModelSettings: () -> Unit = {
+        focusManager.clearFocus()
+        modelSettingsParent = activeSubPage
         activeSubPage = AgentSubPage.MODEL_SETTINGS
         onOpenModelSettings()
     }
     val openSettingsHub: () -> Unit = {
+        focusManager.clearFocus()
         activeSubPage = AgentSubPage.SETTINGS_HUB
+    }
+
+    // The card may scroll out of composition or disappear while the director resumes work.
+    var submittingApproval by remember(sessionState.sessionId, sessionState.pendingApproval?.id) {
+        mutableStateOf(false)
+    }
+    fun submitApproval(action: suspend () -> Unit) {
+        if (submittingApproval) return
+        submittingApproval = true
+        scope.launch {
+            try {
+                runCatchingCancellable { action() }.onFailure {
+                    Toast.makeText(context, "提交审批失败，请重试", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                submittingApproval = false
+            }
+        }
     }
 
     val readySlotCount = remember(registryState, configuredKeyAliases) {
@@ -229,14 +254,16 @@ fun AgentDirectorScreen(
         }
     }
 
-    BackHandler(enabled = activeSubPage != AgentSubPage.NONE) {
+    val closeSubPage: () -> Unit = {
+        focusManager.clearFocus()
         activeSubPage = when (activeSubPage) {
-            AgentSubPage.MODEL_SETTINGS -> AgentSubPage.NONE
-            AgentSubPage.SKILLS -> AgentSubPage.NONE
+            AgentSubPage.MODEL_SETTINGS -> modelSettingsParent
+            AgentSubPage.SKILLS -> AgentSubPage.SETTINGS_HUB
             AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
             AgentSubPage.NONE -> AgentSubPage.NONE
         }
     }
+    BackHandler(enabled = activeSubPage != AgentSubPage.NONE, onBack = closeSubPage)
     BackHandler(enabled = activeSubPage == AgentSubPage.NONE && drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
@@ -529,8 +556,13 @@ fun AgentDirectorScreen(
                                     AgentApprovalCard(
                                         approval = pendingApproval,
                                         sessionState = sessionState,
-                                        onRespondApproval = onRespondApproval,
-                                        onUpdatePolicyAndRespondApproval = onUpdatePolicyAndRespondApproval
+                                        isSubmittingApproval = submittingApproval,
+                                        onRespondApproval = { id, approved, feedback ->
+                                            submitApproval { onRespondApproval(id, approved, feedback) }
+                                        },
+                                        onUpdatePolicyAndRespondApproval = { policy, id, approved, feedback ->
+                                            submitApproval { onUpdatePolicyAndRespondApproval(policy, id, approved, feedback) }
+                                        }
                                     )
                                 }
                             }
@@ -574,11 +606,8 @@ fun AgentDirectorScreen(
                 approvalPolicy = sessionState.approvalPolicy,
                 spentCny = sessionState.spentCny,
                 projectCount = projects.size,
-                onBack = { activeSubPage = AgentSubPage.NONE },
-                onOpenModelSettings = {
-                    activeSubPage = AgentSubPage.MODEL_SETTINGS
-                    onOpenModelSettings()
-                },
+                onBack = closeSubPage,
+                onOpenModelSettings = openModelSettings,
                 onUpdateApprovalPolicy = onUpdateApprovalPolicy,
                 onOpenSkills = { activeSubPage = AgentSubPage.SKILLS },
                 enabledSkillCount = skills.count { it.enabled },
@@ -610,7 +639,7 @@ fun AgentDirectorScreen(
             AgentModelSettingsScreen(
                 registryState = registryState,
                 approvalPolicy = sessionState.approvalPolicy,
-                onBack = { activeSubPage = AgentSubPage.NONE },
+                onBack = closeSubPage,
                 onSaveProfile = onSaveProfile,
                 onDeleteProfile = onDeleteProfile,
                 onAssignSlot = onAssignSlot,
@@ -625,7 +654,7 @@ fun AgentDirectorScreen(
         if (activeSubPage == AgentSubPage.SKILLS) {
             AgentSkillsScreen(
                 skills = skills,
-                onBack = { activeSubPage = AgentSubPage.NONE },
+                onBack = closeSubPage,
                 onSaveSkill = onSaveSkill,
                 onToggleEnabled = onToggleSkillEnabled,
                 onDeleteSkill = onDeleteSkill,
@@ -1582,6 +1611,7 @@ private fun InlineToolInvocationCard(
 private fun AgentApprovalCard(
     approval: AgentApprovalRequest,
     sessionState: AgentSessionState,
+    isSubmittingApproval: Boolean,
     onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
     onUpdatePolicyAndRespondApproval: (
         newPolicy: AgentApprovalPolicy,
@@ -1591,7 +1621,6 @@ private fun AgentApprovalCard(
     ) -> Unit
 ) {
     var feedbackText by rememberSaveable(approval.id) { mutableStateOf("") }
-    var isSubmittingApproval by remember(approval.id, sessionState.isRunning) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1772,7 +1801,6 @@ private fun AgentApprovalCard(
                     Button(
                         onClick = {
                             if (!isSubmittingApproval) {
-                                isSubmittingApproval = true
                                 onRespondApproval(approval.id, true, "")
                             }
                         },
@@ -1814,7 +1842,6 @@ private fun AgentApprovalCard(
                         OutlinedButton(
                             onClick = {
                                 if (!isSubmittingApproval) {
-                                    isSubmittingApproval = true
                                     onRespondApproval(
                                         approval.id,
                                         false,
@@ -1851,7 +1878,6 @@ private fun AgentApprovalCard(
                         OutlinedButton(
                             onClick = {
                                 if (!isSubmittingApproval) {
-                                    isSubmittingApproval = true
                                     onRespondApproval(approval.id, false, "用户选择暂停任务")
                                 }
                             },
@@ -1865,7 +1891,6 @@ private fun AgentApprovalCard(
                         Button(
                             onClick = {
                                 if (!isSubmittingApproval) {
-                                    isSubmittingApproval = true
                                     val newPolicy = sessionState.approvalPolicy.copy(budgetCapCny = nextCap)
                                     onUpdatePolicyAndRespondApproval(newPolicy, approval.id, true, "")
                                 }
@@ -1890,7 +1915,6 @@ private fun AgentApprovalCard(
                     Button(
                         onClick = {
                             if (!isSubmittingApproval) {
-                                isSubmittingApproval = true
                                 onRespondApproval(approval.id, true, "")
                             }
                         },
@@ -1924,7 +1948,6 @@ private fun AgentApprovalCard(
                         OutlinedButton(
                             onClick = {
                                 if (!isSubmittingApproval) {
-                                    isSubmittingApproval = true
                                     onRespondApproval(
                                         approval.id,
                                         false,

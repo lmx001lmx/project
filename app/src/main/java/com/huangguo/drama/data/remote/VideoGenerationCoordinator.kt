@@ -221,6 +221,11 @@ class VideoGenerationCoordinator(
         val lastFrameUrl: String
     )
 
+    private data class ProviderRoute(
+        val config: VideoModelConfig,
+        val permit: ProviderCircuitBreaker.RequestPermit?
+    )
+
     private class DynamicConcurrencyGate(initialLimit: Int) {
         private val lock = Any()
         private var limit: Int = initialLimit
@@ -412,265 +417,133 @@ class VideoGenerationCoordinator(
             )
             else -> null
         }
-        val hostConfigCache = ImageHostConfigCache()
-        val baseReferenceImageUrls = collectReferenceImageUrls(
-            shot = shot,
-            characters = characters,
-            scene = scene,
-            hostConfigCache = hostConfigCache,
-            resolvedCharacterVariants = resolvedCharacterVariants
-        )
-        val moodboardUrl = promptContext?.moodboardUrl?.trim().orEmpty()
-        val referenceImageUrls = if (
-            moodboardUrl.isNotEmpty() &&
-            isHttpUrl(moodboardUrl) &&
-            moodboardUrl !in baseReferenceImageUrls
-        ) {
-            (baseReferenceImageUrls + moodboardUrl).take(MAX_REFERENCE_IMAGES)
-        } else {
-            baseReferenceImageUrls
-        }
-
         return concurrencyGate.withPermit {
-            val preRoutedFallback = if (
-                enableFailover &&
-                primaryConfig.providerType != VideoProviderType.LOCAL_DEMO &&
-                !circuitBreaker.isAllowingRequest(primaryConfig.providerType.id)
-            ) {
-                selectFallbackConfig(primaryConfig, requireHealthy = true)
+            val hostConfigCache = ImageHostConfigCache()
+            var cachedReferences: List<String>? = null
+
+            suspend fun attempt(route: ProviderRoute, action: String, beforeAttempt: suspend () -> Unit): StoryboardShot {
+                val config = route.config
+                var success = false
+                var fatalReason: String? = null
+                try {
+                    beforeAttempt()
+                    val current = if (action == "SUBMIT") shot else dao.getShot(shotId)?.toDomain() ?: shot
+                    val remote = config.providerType != VideoProviderType.LOCAL_DEMO
+                    val resume = remote && action == "SUBMIT" && !forceNewSubmit &&
+                        current.status in setOf(ShotStatus.POLLING, ShotStatus.DOWNLOADING) &&
+                        current.remoteTaskId.isNotBlank() && current.providerId == config.providerType.id
+                    val references = if (remote && !resume) {
+                        cachedReferences ?: run {
+                            val urls = collectReferenceImageUrls(current, characters, scene, hostConfigCache, resolvedCharacterVariants)
+                            val moodboard = promptContext?.moodboardUrl?.trim().orEmpty()
+                            val result = if (isHttpUrl(moodboard) && moodboard !in urls) {
+                                (urls + moodboard).take(MAX_REFERENCE_IMAGES)
+                            } else urls
+                            cachedReferences = result
+                            result
+                        }
+                    } else emptyList()
+                    val frames = if (remote && !resume) {
+                        prepareRemoteFrameUrls(current, config.providerType.displayName, hostConfigCache)
+                    } else {
+                        ResolvedFrameUrls(current, current.firstFrameUrl.trim(), current.lastFrameUrl.trim())
+                    }
+                    val result = executeWithConfig(
+                        project = project,
+                        shot = frames.shot,
+                        shotForPrompt = frames.shot.copy(firstFrameUrl = frames.firstFrameUrl, lastFrameUrl = frames.lastFrameUrl),
+                        characters = characters,
+                        scene = scene,
+                        firstFrame = frames.firstFrameUrl,
+                        lastFrame = frames.lastFrameUrl,
+                        referenceImageUrls = references,
+                        config = config,
+                        forceNewSubmit = forceNewSubmit || action != "SUBMIT",
+                        submissionAction = action,
+                        promptContext = promptContext
+                    )
+                    success = true
+                    return result
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e !is BudgetExceededException && circuitBreaker.isFatalCircuitFailure((e as? AdapterException)?.httpCode, e.message)) {
+                        fatalReason = sanitizeErrorMessage(e.message.orEmpty().ifBlank { e.javaClass.simpleName })
+                    }
+                    throw e
+                } finally {
+                    route.permit?.let { circuitBreaker.finishRequest(it, success, fatalReason) }
+                }
+            }
+
+            suspend fun failure(config: VideoModelConfig, error: Exception, terminal: Boolean): Result<StoryboardShot> {
+                val msg = sanitizeErrorMessage(error.message ?: "视频生成异常")
+                val action = if (error is BudgetExceededException) "BUDGET_GUARD" else "ERROR"
+                val adapterError = error as? AdapterException
+                logEvent(config.providerType.displayName, shotId, action, adapterError?.httpCode ?: 0, false, msg, adapterError?.rawBody.orEmpty())
+                if (terminal) {
+                    val latest = dao.getShot(shotId)?.toDomain() ?: shot
+                    dao.upsertShot(latest.copy(
+                        status = ShotStatus.FAILED, progressPercent = 0, errorMessage = msg,
+                        updatedAt = System.currentTimeMillis()
+                    ).toEntity())
+                }
+                return Result.failure(error)
+            }
+
+            val primary = acquireRoute(primaryConfig)
+            val active = primary ?: if (enableFailover) {
+                selectFallbackRoute(primaryConfig)
             } else {
                 null
             }
-
-            val activeConfig = preRoutedFallback ?: primaryConfig
-            val activeForceNewSubmit = if (preRoutedFallback != null) true else forceNewSubmit
-            val activeSubmissionAction = if (preRoutedFallback != null) "CIRCUIT_FAILOVER_SUBMIT" else "SUBMIT"
-
-            if (preRoutedFallback != null) {
-                logEvent(
-                    providerName = preRoutedFallback.providerType.displayName,
-                    shotId = shotId,
-                    action = "CIRCUIT_ROUTING",
-                    httpCode = 0,
-                    success = true,
-                    message = "主引擎 ${primaryConfig.providerType.displayName} 处于冷却熔断，直接路由至健康备用引擎 ${preRoutedFallback.providerType.displayName}"
-                )
+            if (active == null) {
+                val msg = "${primaryConfig.providerType.displayName} 处于冷却熔断或已有试探任务，请稍后重试"
+                logEvent(primaryConfig.providerType.displayName, shotId, "CIRCUIT_BLOCKED", 0, false, msg)
+                return@withPermit Result.failure(IllegalStateException(msg))
             }
-
-            var effectiveShot = shot
-            var firstFrame = shot.firstFrameUrl.trim()
-            var lastFrame = shot.lastFrameUrl.trim()
-            var shotForPrompt = effectiveShot.copy(
-                firstFrameUrl = firstFrame,
-                lastFrameUrl = lastFrame
-            )
-
+            val activeName = active.config.providerType.displayName
             try {
-                val resolvedFrames = if (activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
-                    prepareRemoteFrameUrls(
-                        shot = shot,
-                        providerName = activeConfig.providerType.displayName,
-                        hostConfigCache = hostConfigCache
-                    )
-                } else {
-                    ResolvedFrameUrls(
-                        shot = shot,
-                        firstFrameUrl = firstFrame,
-                        lastFrameUrl = lastFrame
-                    )
-                }
-                effectiveShot = resolvedFrames.shot
-                firstFrame = resolvedFrames.firstFrameUrl
-                lastFrame = resolvedFrames.lastFrameUrl
-                shotForPrompt = effectiveShot.copy(
-                    firstFrameUrl = firstFrame,
-                    lastFrameUrl = lastFrame
-                )
-                val done = executeWithConfig(
-                    project = project,
-                    shot = effectiveShot,
-                    shotForPrompt = shotForPrompt,
-                    characters = characters,
-                    scene = scene,
-                    firstFrame = firstFrame,
-                    lastFrame = lastFrame,
-                    referenceImageUrls = referenceImageUrls,
-                    config = activeConfig,
-                    forceNewSubmit = activeForceNewSubmit,
-                    submissionAction = activeSubmissionAction,
-                    promptContext = promptContext
-                )
-                Result.success(done)
-            } catch (e: CancellationException) {
-                circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
-                throw e
-            } catch (e: BudgetExceededException) {
-                circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
-                val msg = sanitizeErrorMessage(e.message ?: "已超出项目预算上限，停止提交云端视频任务")
-                val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                val failed = latestShot.copy(
-                    status = ShotStatus.FAILED,
-                    progressPercent = 0,
-                    errorMessage = msg,
-                    updatedAt = System.currentTimeMillis()
-                )
-                dao.upsertShot(failed.toEntity())
-                logEvent(activeConfig.providerType.displayName, shotId, "BUDGET_GUARD", 0, false, msg)
-                Result.failure(e)
-            } catch (primaryError: Exception) {
-                val httpCode = (primaryError as? AdapterException)?.httpCode ?: 0
-                val raw = (primaryError as? AdapterException)?.rawBody.orEmpty()
-                val msg = primaryError.message ?: "视频生成异常"
-                recordFatalCircuitFailureIfNeeded(activeConfig, primaryError)
-                logEvent(activeConfig.providerType.displayName, shotId, "ERROR", httpCode, false, msg, raw)
-
-                val shouldFailover = primaryError is IOException ||
-                    httpCode == 408 ||
-                    circuitBreaker.isFatalCircuitFailure(httpCode.takeIf { it > 0 }, msg)
-                val excludedIds = if (preRoutedFallback != null) {
-                    setOf(primaryConfig.providerType.id, activeConfig.providerType.id)
-                } else {
-                    setOf(activeConfig.providerType.id)
-                }
-                val fallbackConfig = if (enableFailover && shouldFailover && activeConfig.providerType != VideoProviderType.LOCAL_DEMO) {
-                    selectFallbackConfig(
-                        primaryConfig = activeConfig,
-                        requireHealthy = true,
-                        excludedProviderIds = excludedIds
+                val action = if (primary == null) "CIRCUIT_FAILOVER_SUBMIT" else "SUBMIT"
+                Result.success(attempt(active, action) {
+                    if (primary == null) {
+                        logEvent(activeName, shotId, "CIRCUIT_ROUTING", 0, true,
+                            "主引擎 ${primaryConfig.providerType.displayName} 处于冷却熔断，直接路由至健康备用引擎 $activeName")
+                    }
+                })
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Exception) {
+                val code = (error as? AdapterException)?.httpCode
+                val failover = enableFailover && active.config.providerType != VideoProviderType.LOCAL_DEMO &&
+                    error !is BudgetExceededException && (error is IOException || code == 408 ||
+                    circuitBreaker.isFatalCircuitFailure(code, error.message))
+                val fallback = if (failover) {
+                    selectFallbackRoute(
+                        primaryConfig = active.config,
+                        excludedProviderIds = setOf(primaryConfig.providerType.id)
                     )
                 } else {
                     null
                 }
-
-                if (fallbackConfig != null) {
-                    logEvent(
-                        providerName = fallbackConfig.providerType.displayName,
-                        shotId = shotId,
-                        action = "FAILOVER",
-                        httpCode = 0,
-                        success = true,
-                        message = "主引擎 ${activeConfig.providerType.displayName} 失败，自动切换至 ${fallbackConfig.providerType.displayName}"
-                    )
-                    return@withPermit try {
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                        val fallbackDone = executeWithConfig(
-                            project = project,
-                            shot = latestShot,
-                            shotForPrompt = shotForPrompt,
-                            characters = characters,
-                            scene = scene,
-                            firstFrame = firstFrame,
-                            lastFrame = lastFrame,
-                            referenceImageUrls = referenceImageUrls,
-                            config = fallbackConfig,
-                            forceNewSubmit = true,
-                            submissionAction = "FAILOVER_SUBMIT",
-                            promptContext = promptContext
-                        )
-                        Result.success(fallbackDone)
-                    } catch (ce: CancellationException) {
-                        circuitBreaker.releaseHalfOpenProbe(fallbackConfig.providerType.id)
-                        throw ce
-                    } catch (e: BudgetExceededException) {
-                        circuitBreaker.releaseHalfOpenProbe(fallbackConfig.providerType.id)
-                        val budgetMsg = sanitizeErrorMessage(e.message ?: "已超出项目预算上限，停止提交云端视频任务")
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                        val failed = latestShot.copy(
-                            status = ShotStatus.FAILED,
-                            progressPercent = 0,
-                            errorMessage = budgetMsg,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        dao.upsertShot(failed.toEntity())
-                        logEvent(fallbackConfig.providerType.displayName, shotId, "BUDGET_GUARD", 0, false, budgetMsg)
-                        Result.failure(e)
-                    } catch (fallbackError: Exception) {
-                        val fbHttpCode = (fallbackError as? AdapterException)?.httpCode ?: 0
-                        val fbRaw = (fallbackError as? AdapterException)?.rawBody.orEmpty()
-                        val fbMsg = sanitizeErrorMessage(fallbackError.message ?: "备用引擎视频生成异常")
-                        recordFatalCircuitFailureIfNeeded(fallbackConfig, fallbackError)
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                        val failed = latestShot.copy(
-                            status = ShotStatus.FAILED,
-                            progressPercent = 0,
-                            errorMessage = fbMsg,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        dao.upsertShot(failed.toEntity())
-                        logEvent(fallbackConfig.providerType.displayName, shotId, "ERROR", fbHttpCode, false, fbMsg, fbRaw)
-                        Result.failure(fallbackError)
-                    }
+                val retry = fallback ?: if (error is VideoQualityException) acquireRoute(active.config) else null
+                if (retry == null) return@withPermit failure(active.config, error, terminal = true)
+                try {
+                    val action = if (fallback != null) "FAILOVER_SUBMIT" else "QUALITY_RETRY_SUBMIT"
+                    Result.success(attempt(retry, action) {
+                        failure(active.config, error, terminal = false)
+                        val name = retry.config.providerType.displayName
+                        if (fallback != null) {
+                            logEvent(name, shotId, "FAILOVER", 0, true, "主引擎 $activeName 失败，自动切换至 $name")
+                        } else {
+                            logEvent(name, shotId, "QUALITY_RETRY", 0, true, "无可用备用引擎，同引擎重新生成一次：${error.message}")
+                        }
+                    })
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (retryError: Exception) {
+                    failure(retry.config, retryError, terminal = true)
                 }
-
-                if (primaryError is VideoQualityException) {
-                    logEvent(
-                        providerName = activeConfig.providerType.displayName,
-                        shotId = shotId,
-                        action = "QUALITY_RETRY",
-                        httpCode = 0,
-                        success = true,
-                        message = "无可用备用引擎，同引擎重新生成一次：${primaryError.reportReason}"
-                    )
-                    return@withPermit try {
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                        val retryDone = executeWithConfig(
-                            project = project,
-                            shot = latestShot,
-                            shotForPrompt = shotForPrompt,
-                            characters = characters,
-                            scene = scene,
-                            firstFrame = firstFrame,
-                            lastFrame = lastFrame,
-                            referenceImageUrls = referenceImageUrls,
-                            config = activeConfig,
-                            forceNewSubmit = true,
-                            submissionAction = "QUALITY_RETRY_SUBMIT",
-                            promptContext = promptContext
-                        )
-                        Result.success(retryDone)
-                    } catch (ce: CancellationException) {
-                        circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
-                        throw ce
-                    } catch (e: BudgetExceededException) {
-                        circuitBreaker.releaseHalfOpenProbe(activeConfig.providerType.id)
-                        val budgetMsg = sanitizeErrorMessage(e.message ?: "已超出项目预算上限，停止提交云端视频任务")
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                        val failed = latestShot.copy(
-                            status = ShotStatus.FAILED,
-                            progressPercent = 0,
-                            errorMessage = budgetMsg,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        dao.upsertShot(failed.toEntity())
-                        logEvent(activeConfig.providerType.displayName, shotId, "BUDGET_GUARD", 0, false, budgetMsg)
-                        Result.failure(e)
-                    } catch (retryError: Exception) {
-                        val retryHttpCode = (retryError as? AdapterException)?.httpCode ?: 0
-                        val retryRaw = (retryError as? AdapterException)?.rawBody.orEmpty()
-                        val retryMsg = sanitizeErrorMessage(retryError.message ?: "同引擎质检重试失败")
-                        recordFatalCircuitFailureIfNeeded(activeConfig, retryError)
-                        val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                        val failed = latestShot.copy(
-                            status = ShotStatus.FAILED,
-                            progressPercent = 0,
-                            errorMessage = retryMsg,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        dao.upsertShot(failed.toEntity())
-                        logEvent(activeConfig.providerType.displayName, shotId, "ERROR", retryHttpCode, false, retryMsg, retryRaw)
-                        Result.failure(retryError)
-                    }
-                }
-
-                val latestShot = dao.getShot(shotId)?.toDomain() ?: effectiveShot
-                val failed = latestShot.copy(
-                    status = ShotStatus.FAILED,
-                    progressPercent = 0,
-                    errorMessage = sanitizeErrorMessage(msg),
-                    updatedAt = System.currentTimeMillis()
-                )
-                dao.upsertShot(failed.toEntity())
-                Result.failure(primaryError)
             }
         }
     }
@@ -941,11 +814,10 @@ class VideoGenerationCoordinator(
         return file.takeIf { it.exists() && it.isFile && it.length() > 0L }
     }
 
-    private suspend fun selectFallbackConfig(
+    private suspend fun selectFallbackRoute(
         primaryConfig: VideoModelConfig,
-        requireHealthy: Boolean = false,
         excludedProviderIds: Set<String> = emptySet()
-    ): VideoModelConfig? {
+    ): ProviderRoute? {
         val candidates = configStore.getVideoConfigs().filter { candidate ->
             candidate.enabled &&
                 candidate.isReadyForRemote() &&
@@ -954,10 +826,16 @@ class VideoGenerationCoordinator(
                 candidate.providerType.id !in excludedProviderIds &&
                 runCatching { adapterRegistry.get(candidate.providerType) }.isSuccess
         }
-        val healthy = candidates.firstOrNull { candidate ->
-            circuitBreaker.isAllowingRequest(candidate.providerType.id)
+        for (candidate in candidates) {
+            val route = acquireRoute(candidate)
+            if (route != null) return route
         }
-        return if (requireHealthy) healthy else (healthy ?: candidates.firstOrNull())
+        return null
+    }
+
+    private fun acquireRoute(config: VideoModelConfig): ProviderRoute? {
+        val permit = circuitBreaker.tryAcquireRequest(config.providerType.id) ?: return null
+        return ProviderRoute(config = config, permit = permit)
     }
 
     private fun recordFatalCircuitFailureIfNeeded(config: VideoModelConfig, error: Throwable) {
@@ -1050,6 +928,7 @@ class VideoGenerationCoordinator(
         )
         dao.upsertShot(current.toEntity())
 
+        var ownedDownloadedFile: File? = null
         try {
             val submission = if (canResumePolling) {
                 logEvent(
@@ -1202,12 +1081,11 @@ class VideoGenerationCoordinator(
                 throw IllegalStateException("轮询超时或未返回视频地址")
             }
 
-            val isLocalUri = config.providerType == VideoProviderType.LOCAL_DEMO ||
-                finalVideoUrl.startsWith("/") ||
-                finalVideoUrl.startsWith("file://")
-            val localFile = if (isLocalUri) {
+            val localDemo = config.providerType == VideoProviderType.LOCAL_DEMO
+            val localFile = if (localDemo) {
                 File(finalVideoUrl.removePrefix("file://"))
             } else {
+                finalVideoUrl = requireRemoteVideoUrl(finalVideoUrl)
                 current = current.copy(
                     status = ShotStatus.DOWNLOADING,
                     progressPercent = 92,
@@ -1215,7 +1093,7 @@ class VideoGenerationCoordinator(
                     updatedAt = System.currentTimeMillis()
                 )
                 dao.upsertShot(current.toEntity())
-                downloadMp4ToLocal(finalVideoUrl, shot.id)
+                downloadMp4ToLocal(finalVideoUrl, shot.id).also { ownedDownloadedFile = it }
             }
 
             val qualityReport = withContext(Dispatchers.IO) {
@@ -1233,7 +1111,8 @@ class VideoGenerationCoordinator(
                 message = qualityReport.reason
             )
             if (!qualityReport.passed) {
-                runCatching { if (localFile.exists()) localFile.delete() }
+                // Only this attempt's own download is ours to remove.
+                if (!localDemo) runCatching { localFile.delete() }
                 throw VideoQualityException(qualityReport.reason)
             }
 
@@ -1259,9 +1138,7 @@ class VideoGenerationCoordinator(
             promptContext?.globalSeed?.let { seedValue ->
                 takeNoteParts += "seed=$seedValue"
             }
-            dao.clearSelectedTakes(shot.id)
-            dao.upsertShotTake(
-                ShotTake(
+            val take = ShotTake(
                     id = "take_${UUID.randomUUID().toString().take(8)}",
                     shotId = shot.id,
                     projectId = project.id,
@@ -1273,7 +1150,8 @@ class VideoGenerationCoordinator(
                     createdAt = System.currentTimeMillis(),
                     note = takeNoteParts.joinToString(" · ")
                 ).toEntity()
-            )
+            dao.replaceSelectedShotTake(shot.id, take, done.toEntity())
+            ownedDownloadedFile = null
 
             logEvent(
                 providerName = config.providerType.displayName,
@@ -1285,6 +1163,7 @@ class VideoGenerationCoordinator(
             )
             return done
         } catch (e: CancellationException) {
+            ownedDownloadedFile?.let { runCatching { it.delete() } }
             withContext(NonCancellable) {
                 when (current.status) {
                     ShotStatus.SUBMITTING -> {
@@ -1321,6 +1200,9 @@ class VideoGenerationCoordinator(
                 }
             }
             throw e
+        } catch (e: Exception) {
+            ownedDownloadedFile?.let { runCatching { it.delete() } }
+            throw e
         }
     }
 
@@ -1329,9 +1211,9 @@ class VideoGenerationCoordinator(
             ?: throw AdapterException(200, "视频下载地址无效: $url")
         if (!shotsDir.exists()) shotsDir.mkdirs()
         val safeShotId = shotId.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shot" }
-        val dest = File(shotsDir, "shot_${safeShotId}_${System.currentTimeMillis()}.mp4")
         val req = Request.Builder().url(parsedUrl).get().build()
         val call = downloadClient.newCall(req)
+        val dest = File.createTempFile("shot_${safeShotId}_", ".mp4", shotsDir)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) {
                 call.cancel()
@@ -1431,7 +1313,7 @@ class VideoGenerationCoordinator(
         taskId: String = "",
         errorMessage: String = "",
         reservationIdToSettle: String? = null
-    ) {
+    ) = withContext(NonCancellable) {
         val succeeded = outcome == "SUCCEEDED"
         val entry = ActualCostLedgerEntry(
             id = UUID.randomUUID().toString(),
@@ -1461,8 +1343,6 @@ class VideoGenerationCoordinator(
                 }
                 BudgetLedgerCoordinator.settleReservationLocked(costLedgerFile, reservationIdToSettle)
             }
-        } catch (ce: CancellationException) {
-            throw ce
         } catch (_: Exception) {
             // 账本写入失败不阻断已接受的云端任务；COMPLETE 日志仍保留费率估算。
         }

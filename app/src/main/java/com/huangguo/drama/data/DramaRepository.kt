@@ -3,6 +3,7 @@ package com.huangguo.drama.data
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
+import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import com.huangguo.drama.data.local.ShotTakeEntity
 import com.huangguo.drama.data.local.StoryboardShotEntity
@@ -269,6 +270,7 @@ class DramaRepository(
     internal val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
+            .addInterceptor(LanOnlyCleartextInterceptor())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -405,7 +407,7 @@ class DramaRepository(
             rows.associate { row -> row.projectId to (row.completedEpisodes to row.totalEpisodes) }
         }
 
-    private fun episodeShotMutationLock(episodeId: String): Mutex =
+    internal fun episodeShotMutationLock(episodeId: String): Mutex =
         episodeShotMutationLocks.computeIfAbsent(episodeId.trim()) { Mutex() }
 
     suspend fun replaceEpisodeShotsAtomically(
@@ -423,7 +425,7 @@ class DramaRepository(
                 val targetIds = normalizedTargets.map { it.id }.toSet()
                 existingShots
                     .filter { it.id !in targetIds }
-                    .forEach { obsolete -> dao.deleteShot(obsolete.id) }
+                    .forEach { obsolete -> dao.deleteShotCascade(obsolete.id) }
                 if (normalizedTargets.isNotEmpty()) {
                     dao.upsertShots(normalizedTargets.map { it.toEntity() })
                 }
@@ -1131,6 +1133,12 @@ class DramaRepository(
         return cleanId in getLockedShotIds()
     }
 
+    internal fun persistLockedShotIds(ids: Set<String>) {
+        val snapshot = ids.toSet()
+        atomicWriteText(lockedShotsFile, repoJson.encodeToString(snapshot.sorted()))
+        synchronized(lockedShotsReadLock) { cachedLockedShotIds = snapshot }
+    }
+
     suspend fun toggleShotLocked(shotId: String): Boolean {
         val cleanId = shotId.trim()
         require(cleanId.isNotEmpty()) { "分镜 ID 不能为空" }
@@ -1146,12 +1154,7 @@ class DramaRepository(
                     current.add(cleanId)
                     true
                 }
-                val immutableSnapshot = current.toSet()
-                val encoded = repoJson.encodeToString(immutableSnapshot.sorted())
-                atomicWriteText(lockedShotsFile, encoded)
-                synchronized(lockedShotsReadLock) {
-                    cachedLockedShotIds = immutableSnapshot
-                }
+                persistLockedShotIds(current)
                 nowLocked
             }
         }
@@ -2353,13 +2356,7 @@ class DramaRepository(
                     (cachedLockedShotIds ?: readLockedShotIdsFromDisk()).toMutableSet()
                 }
                 if (current.removeAll(cleanIds)) {
-                    val immutableSnapshot = current.toSet()
-                    runCatching {
-                        atomicWriteText(lockedShotsFile, repoJson.encodeToString(immutableSnapshot.sorted()))
-                    }
-                    synchronized(lockedShotsReadLock) {
-                        cachedLockedShotIds = immutableSnapshot
-                    }
+                    persistLockedShotIds(current)
                 }
             }
         }
@@ -2876,8 +2873,9 @@ class DramaRepository(
     suspend fun restoreEpisodeSnapshot(
         episodeId: String,
         snapshotId: String
-    ): Result<List<StoryboardShot>> =
-        restoreEpisodeSnapshotImpl(episodeId, snapshotId)
+    ): Result<List<StoryboardShot>> = episodeShotMutationLock(episodeId).withLock {
+        lockedShotsMutex.withLock { restoreEpisodeSnapshotImpl(episodeId, snapshotId) }
+    }
 
     internal fun validateExistingMediaPath(rawPath: String): String {
         val trimmed = rawPath.trim()

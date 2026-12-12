@@ -42,6 +42,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
+import com.huangguo.drama.ui.workbench.DestructiveActionDialog
 import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.work.WorkerCheckpoint
 import java.text.SimpleDateFormat
@@ -230,6 +231,13 @@ internal fun isQueueTaskFailed(task: QueueTaskItem): Boolean {
         label.contains("error", ignoreCase = true)
 }
 
+internal fun queueTaskProgressColor(task: QueueTaskItem): Color = when {
+    task.isRunning -> HuangguoColors.MangoGold
+    isQueueTaskFailed(task) -> HuangguoColors.CrimsonHot
+    task.stateLabel.contains("取消") || task.stateLabel.contains("cancel", ignoreCase = true) -> HuangguoColors.TextMuted
+    else -> HuangguoColors.EmeraldDone
+}
+
 private enum class QueueTaskFilter(
     val label: String,
     val testTag: String
@@ -269,6 +277,21 @@ fun GenerationQueueScreen(
     var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
     var queueNotice by remember { mutableStateOf<String?>(null) }
+    var confirmCancelAll by remember(onCancelAllWork != null) { mutableStateOf(false) }
+    if (confirmCancelAll && onCancelAllWork != null) {
+        DestructiveActionDialog(
+            title = "确认取消全部后台生成任务？",
+            message = "所有项目中正在执行和排队等待的生成任务都将被取消。",
+            confirmLabel = "确认全部取消",
+            dismissLabel = "保留任务",
+            onDismiss = { confirmCancelAll = false },
+            onConfirm = {
+                confirmCancelAll = false
+                onCancelAllWork()
+                queueNotice = "已取消全部后台生成任务"
+            }
+        )
+    }
     var csvExportNotice by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -450,10 +473,8 @@ fun GenerationQueueScreen(
                             .background(HuangguoColors.ErrorSoftBg)
                             .border(1.dp, HuangguoColors.CrimsonHot.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                             .clickable {
-                                val cancelAll = onCancelAllWork
-                                if (cancelAll != null) {
-                                    cancelAll()
-                                    queueNotice = "已取消全部后台生成任务"
+                                if (onCancelAllWork != null) {
+                                    confirmCancelAll = true
                                 } else {
                                     queueNotice = "当前环境暂未接入全部取消服务"
                                 }
@@ -697,6 +718,7 @@ fun GenerationQueueScreen(
                 val modeLabel = resolveQueueTaskModeLabel(task.workMode, task.title)
                 val modeStyle = resolveQueueModeBadgeStyle(task.workMode, modeLabel.orEmpty())
                 val isFailedTask = isQueueTaskFailed(task)
+                val progressColor = queueTaskProgressColor(task)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -728,13 +750,7 @@ fun GenerationQueueScreen(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isFailedTask -> HuangguoColors.CrimsonHot
-                                            task.isRunning -> modeStyle.accentColor
-                                            else -> HuangguoColors.EmeraldDone
-                                        }
-                                    )
+                                    .background(if (task.isRunning) modeStyle.accentColor else progressColor)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -881,7 +897,7 @@ fun GenerationQueueScreen(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = if (task.isRunning) HuangguoColors.MangoGold else HuangguoColors.EmeraldDone,
+                        color = progressColor,
                         trackColor = HuangguoColors.SurfaceElevated
                     )
                 }

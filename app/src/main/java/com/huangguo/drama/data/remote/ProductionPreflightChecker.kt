@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.LanOnlyCleartextInterceptor
+import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.domain.PromptSafetyLintChecker
@@ -73,6 +74,7 @@ class ProductionPreflightChecker(
     httpClient: OkHttpClient = defaultPreflightClient()
 ) {
     private val probeClient: OkHttpClient = httpClient.newBuilder()
+        .lanOnlyCleartext()
         .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

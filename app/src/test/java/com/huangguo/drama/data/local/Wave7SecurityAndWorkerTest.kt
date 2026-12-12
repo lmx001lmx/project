@@ -195,6 +195,8 @@ class Wave7SecurityAndWorkerTest {
         assertEquals(ConfigHealthStatus.KEYSTORE_INVALIDATED, health.status)
         assertTrue(health.blocksOverwrite)
         assertTrue(health.affectedKeys.isNotEmpty())
+        val export = invalidatedStore.exportEncryptedConfigBytes("test passphrase")
+        assertTrue(export.exceptionOrNull() is KeystoreInvalidatedException)
 
         // Attempting to save a provider config must throw instead of silently overwriting old ciphertext
         try {

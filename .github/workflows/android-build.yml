@@ -7,6 +7,10 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+concurrency:
+  group: android-build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Test, Lint & Build APKs
@@ -34,6 +38,20 @@ jobs:
 
       - name: Run Lint & Release R8 verification
         run: ./gradlew lintDebug assembleRelease --stacktrace --console=plain
+
+      - name: Verify release mapping for persisted and reflective classes
+        run: |
+          mapping=app/build/outputs/mapping/release/mapping.txt
+          test -s "$mapping"
+          for name in 'agent.AgentModelProfile' 'agent.AgentModelProfile$$serializer' \
+                      'data.local.DramaDatabase_Impl' 'data.remote.FlexibleIntSerializer' \
+                      'work.BatchGenerationWorker'; do
+            fqcn="com.huangguo.drama.$name"
+            grep -Fxq "$fqcn -> $fqcn:" "$mapping" || {
+              echo "::error::R8 removed or renamed $fqcn"
+              exit 1
+            }
+          done
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

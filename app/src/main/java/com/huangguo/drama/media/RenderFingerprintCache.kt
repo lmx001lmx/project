@@ -121,6 +121,10 @@ object RenderFingerprintCache {
             hasher.field("$prefix.audioOffsetMs", segment.audioOffsetMs.toString())
             hasher.field("$prefix.speakerName", segment.speakerName)
             hasher.field("$prefix.speakerColorHex", segment.speakerColorHex.toString())
+            segment.speakerColorByName.toSortedMap().forEach { (name, color) ->
+                hasher.field("$prefix.speakerColorByName.key", name)
+                hasher.field("$prefix.speakerColorByName.value", color.toString())
+            }
             hasher.field("$prefix.sfxOffsetMs", segment.sfxOffsetMs.toString())
             val safeSfxGain = if (segment.sfxGain.isFinite()) segment.sfxGain else 0.85f
             hasher.field("$prefix.sfxGainBits", safeSfxGain.toRawBits().toString())
@@ -144,6 +148,7 @@ object RenderFingerprintCache {
      *
      * @return `true` 表示可直接复用现有成片文件，无需重新触发 Media3 渲染。
      */
+    @Synchronized
     fun tryReuseCachedOutput(fingerprint: String, outputFile: File): Boolean {
         if (fingerprint.isBlank()) return false
         if (!outputFile.exists() || !outputFile.isFile || !outputFile.canRead()) return false
@@ -182,6 +187,7 @@ object RenderFingerprintCache {
      *
      * 反查过程中若发现过期条目或磁盘死链，会自动清理并回写索引。
      */
+    @Synchronized
     fun findReusableOutputByFingerprint(dir: File, fingerprint: String): File? {
         if (fingerprint.isBlank()) return null
         if (!dir.exists() || !dir.isDirectory) return null
@@ -236,6 +242,7 @@ object RenderFingerprintCache {
      * 将已成功落盘的成片 [outputFile] 与其 [fingerprint] 原子写入同目录 `.render_fingerprint.json`，
      * 并自动执行死链清理、30 天 TTL 过期淘汰及 64 条 LRU 上限裁剪。
      */
+    @Synchronized
     fun recordRenderedOutput(fingerprint: String, outputFile: File): Boolean {
         if (fingerprint.isBlank()) return false
         if (!outputFile.exists() || !outputFile.isFile) return false
@@ -268,6 +275,7 @@ object RenderFingerprintCache {
         return writeEntriesAtomically(parentDir, indexFile, prunedEntries)
     }
 
+    @Synchronized
     internal fun readCachedEntryCount(dir: File): Int {
         val indexFile = File(dir, FINGERPRINT_FILE_NAME)
         return readExistingEntries(indexFile).size

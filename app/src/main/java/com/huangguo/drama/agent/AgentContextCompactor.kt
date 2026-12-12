@@ -181,7 +181,8 @@ object AgentContextCompactor {
         var summaryText = ""
 
         if (splitIdx > 0) {
-            val olderMessages = toolTrimmedMessages.subList(0, splitIdx)
+            // 从原始 JSON 提取关键事实，避免丢失位于超长字段后的项目、角色与路径。
+            val olderMessages = messages.subList(0, splitIdx)
             val recentMessages = toolTrimmedMessages.subList(splitIdx, toolTrimmedMessages.size)
             val rawDigest = buildStructuredDigest(
                 olderMessages = olderMessages,
@@ -274,7 +275,7 @@ object AgentContextCompactor {
                             inv.summary
                         }
                         val nextPayload = if (inv.payloadJson.length > maxSingleToolChars) {
-                            truncateTextHeadTail(inv.payloadJson, maxSingleToolChars)
+                            compactJson(inv.payloadJson, maxSingleToolChars)
                         } else {
                             inv.payloadJson
                         }
@@ -709,8 +710,8 @@ object AgentContextCompactor {
                     toolInvocations = msg.toolInvocations.map { inv ->
                         inv.copy(
                             summary = truncateTextHeadTail(inv.summary, tightToolCap),
-                            payloadJson = truncateTextHeadTail(inv.payloadJson, tightToolCap),
-                            argumentsJson = truncateTextHeadTail(inv.argumentsJson, tightToolCap)
+                            payloadJson = compactJson(inv.payloadJson, tightToolCap),
+                            argumentsJson = compactJson(inv.argumentsJson, tightToolCap.coerceAtLeast(2))
                         )
                     }
                 )
@@ -724,16 +725,21 @@ object AgentContextCompactor {
             var msg = current[i]
 
             if (msg.toolInvocations.isNotEmpty()) {
-                val shrunkInvs = msg.toolInvocations.map { inv ->
+                val shrunkInvs = msg.toolInvocations.mapNotNull { inv ->
                     if (excess <= 0) {
                         inv
                     } else {
-                        val (newPayload, d1) = shrinkField(inv.payloadJson, excess)
-                        excess -= d1
+                        val newPayload = compactJson(inv.payloadJson, (inv.payloadJson.length - excess).coerceAtLeast(0))
+                        excess -= inv.payloadJson.length - newPayload.length
                         val (newSummary, d2) = shrinkField(inv.summary, excess)
                         excess -= d2
-                        val (newArgs, d3) = shrinkField(inv.argumentsJson, excess)
-                        excess -= d3
+                        val newArgs = compactJson(inv.argumentsJson, (inv.argumentsJson.length - excess).coerceAtLeast(2))
+                        excess -= inv.argumentsJson.length - newArgs.length
+                        // 极小预算下连 {} 也放不下时，成对移除调用及结果。
+                        if (excess > 0) {
+                            excess -= newArgs.length
+                            return@mapNotNull null
+                        }
                         inv.copy(
                             payloadJson = newPayload,
                             summary = newSummary,
@@ -762,6 +768,35 @@ object AgentContextCompactor {
         return truncated to reduced
     }
 
+    /** 按字段压缩 JSON，优先保留短字段及其原有顺序，绝不直接切开 JSON 文本。 */
+    internal fun compactJson(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        if (maxChars < 2) return ""
+        val obj = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        val marker = JsonPrimitive(TRUNCATED_MARKER)
+        if (obj != null) {
+            val fields = obj.toMutableMap()
+            var size = obj.toString().length
+            val lengths = fields.mapValues { it.value.toString().length }
+            for ((key, length) in lengths.entries.sortedByDescending { it.value }) {
+                if (size <= maxChars) break
+                if (length <= marker.toString().length) continue
+                fields[key] = marker
+                size -= length - marker.toString().length
+            }
+            if (size <= maxChars) return JsonObject(fields).toString()
+        }
+        // 数组、文本或键名本身超限时，把头尾片段转义后封装为合法对象。
+        var budget = maxChars - 14
+        while (budget >= TRUNCATED_MARKER.length) {
+            val preview = JsonPrimitive(truncateTextHeadTail(text, budget))
+            val result = JsonObject(mapOf("preview" to preview)).toString()
+            if (result.length <= maxChars) return result
+            budget -= maxOf(result.length - maxChars, budget / 4)
+        }
+        return "{}"
+    }
+
     /**
      * 安全头尾截断：保留开头与结尾关键字段并插入 `[已截断]` 标注，保证输出长度严格 `<= maxChars` 且不截断 UTF-16 代理对。
      */
@@ -779,14 +814,14 @@ object AgentContextCompactor {
         }
 
         val available = maxChars - separator.length
-        val headLen = ((available * 65) / 100).coerceAtLeast(1)
+        val headLen = ((available * 65L) / 100).toInt().coerceAtLeast(1)
         val tailLen = (available - headLen).coerceAtLeast(1)
         val head = safeHeadSlice(text, headLen)
         val tail = safeTailSlice(text, tailLen)
         return head + separator + tail
     }
 
-    private fun safeHeadSlice(text: String, length: Int): String {
+    internal fun safeHeadSlice(text: String, length: Int): String {
         if (length <= 0) return ""
         if (length >= text.length) return text
         val cut = if (text[length - 1].isHighSurrogate()) length - 1 else length

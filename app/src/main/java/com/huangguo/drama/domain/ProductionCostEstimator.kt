@@ -90,7 +90,7 @@ object ProductionCostEstimator {
         ttsConfig: TtsModelConfig,
         lipSyncConfig: LipSyncModelConfig
     ): ProductionCostEstimate {
-        val projectEpisodes = episodes.filter { it.projectId == project.id }.ifEmpty { episodes }
+        val projectEpisodes = episodes.filter { it.projectId == project.id }
         val remainingEpisodes = projectEpisodes.filter { it.exportedVideoPath.isBlank() }
         val providerLabel = videoConfig.providerType.shortBadge
 
@@ -112,7 +112,7 @@ object ProductionCostEstimator {
 
         val safeTargetShots = targetShotsPerUnadaptedChapter.coerceAtLeast(1)
         val shotDuration = videoConfig.defaultDuration.coerceAtLeast(1)
-        val shotsByEpisode = existingShots.groupBy { it.episodeId }
+        val shotsByEpisode = existingShots.filter { it.projectId == project.id }.groupBy { it.episodeId }
         val combinedShots = mutableListOf<StoryboardShot>()
         var unadaptedChapterCount = 0
 

@@ -36,14 +36,12 @@ import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -322,7 +320,7 @@ class EpisodeMediaComposer(private val context: Context) {
                 if (RenderFingerprintCache.tryReuseCachedOutput(renderFingerprint, outputFile)) {
                     true
                 } else {
-                    val parentDir = outputFile.parentFile ?: context.cacheDir
+                    val parentDir = outputFile.absoluteFile.parentFile ?: context.cacheDir
                     val reusable = RenderFingerprintCache.findReusableOutputByFingerprint(
                         dir = parentDir,
                         fingerprint = renderFingerprint
@@ -336,7 +334,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                 targetDir = parentDir,
                                 requiredBytes = reusable.length()
                             ).getOrThrow()
-                            reusable.copyTo(outputFile, overwrite = true)
+                            copyMediaFileAtomically(reusable, outputFile) { ensureActive() }
                         }
                         RenderFingerprintCache.recordRenderedOutput(renderFingerprint, outputFile)
                         true
@@ -356,7 +354,11 @@ class EpisodeMediaComposer(private val context: Context) {
             val sameFile = runCatching { singleSource.canonicalFile == outputFile.canonicalFile }.getOrDefault(false)
             if (!sameFile) {
                 withContext(Dispatchers.IO) {
-                    singleSource.copyTo(outputFile, overwrite = true)
+                    StorageSpaceGuard.requireAvailableBytes(
+                        targetDir = outputFile.absoluteFile.parentFile ?: context.cacheDir,
+                        requiredBytes = singleSource.length()
+                    ).getOrThrow()
+                    copyMediaFileAtomically(singleSource, outputFile) { ensureActive() }
                 }
             }
             if (reuseCachedIfUnchanged && renderFingerprint != null) {
@@ -373,7 +375,7 @@ class EpisodeMediaComposer(private val context: Context) {
         val allocatedBitmaps = mutableListOf<Bitmap>()
         val overlayCleanups = mutableListOf<() -> Unit>()
         val workingOutputFile = File(
-            outputFile.parentFile ?: context.cacheDir,
+            outputFile.absoluteFile.parentFile ?: context.cacheDir,
             ".tmp_compose_${System.nanoTime()}_${outputFile.name}"
         )
 
@@ -421,10 +423,25 @@ class EpisodeMediaComposer(private val context: Context) {
         }
 
         val transformerHandoff = AtomicBoolean(false)
+        val transformerCompleted = AtomicBoolean(false)
         var timeoutMs = MIN_EXPORT_TIMEOUT_MS
         val resultWorkingFile = try {
             val prepared = withContext(Dispatchers.IO) {
+                val inputs = buildList {
+                    validSegments.forEach { segment ->
+                        add(segment.videoFile)
+                        segment.audioFile?.let { add(it) }
+                    }
+                    validIntroVideoFile?.let { add(it) }
+                    validOutroVideoFile?.let { add(it) }
+                    validBgmFile?.let { add(it) }
+                }
+                StorageSpaceGuard.requireAvailableBytes(
+                    targetDir = workingOutputFile.parentFile ?: context.cacheDir,
+                    requiredBytes = StorageSpaceGuard.estimateRequiredBytes(inputs)
+                ).getOrThrow()
                 val probes = validSegments.map { segment ->
+                    ensureActive()
                     probeMediaInfo(
                         file = segment.videoFile,
                         fallbackMs = segment.durationMs.coerceAtLeast(1000L)
@@ -474,7 +491,8 @@ class EpisodeMediaComposer(private val context: Context) {
                             generatedGapFiles = segmentGapFiles,
                             probeDurationMs = { file, fallbackMs ->
                                 probeMediaInfo(file, fallbackMs = fallbackMs).durationMs
-                            }
+                            },
+                            checkCancelled = { ensureActive() }
                         )
                     } finally {
                         if (segmentGapFiles.isNotEmpty()) {
@@ -637,6 +655,7 @@ class EpisodeMediaComposer(private val context: Context) {
                 }
 
                 val videoEditedItems = validSegments.flatMapIndexed { index, segment ->
+                    ensureActive()
                     val rawVideoDurMs = probeResults[index].durationMs
                     val (trimStartMs, trimEndMs) = trimRanges[index]
                     val segDurationMs = effectiveDurationsMs[index].coerceAtLeast(1L)
@@ -1091,6 +1110,7 @@ class EpisodeMediaComposer(private val context: Context) {
                         listener = object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                                 if (!settled.compareAndSet(false, true)) return
+                                transformerCompleted.set(true)
                                 finalizeOnMain(deleteWorkingOutput = false, runOverlayCleanups = true)
                                 if (cont.isActive) cont.resume(workingOutputFile)
                             }
@@ -1150,6 +1170,9 @@ class EpisodeMediaComposer(private val context: Context) {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            if (transformerCompleted.get()) workingOutputFile.delete()
+            throw e
         } finally {
             // 仅当尚未移交 Transformer 生命周期时在此兜底回收；
             // 移交后由 onCompleted/onError/cancelAction 负责回收，LazySubtitleBitmapOverlay.release() 负责其缓存位图。
@@ -1162,14 +1185,20 @@ class EpisodeMediaComposer(private val context: Context) {
             }
         }
 
-        val completedWorkingFile = resultWorkingFile
-            ?: throw IllegalStateException("视频合成超时（超过 ${timeoutMs / 1000L} 秒）")
-        val completedFile = withContext(Dispatchers.IO) {
-            finalizeOutputFile(
-                workingOutputFile = completedWorkingFile,
-                outputFile = outputFile,
-                missingErrorPrefix = "视频合成输出文件缺失或为空"
-            )
+        val completedWorkingFile = resultWorkingFile ?: run {
+            if (transformerCompleted.get()) workingOutputFile.delete()
+            throw IllegalStateException("视频合成超时（超过 ${timeoutMs / 1000L} 秒）")
+        }
+        val completedFile = try {
+            withContext(Dispatchers.IO) {
+                finalizeOutputFile(
+                    workingOutputFile = completedWorkingFile,
+                    outputFile = outputFile,
+                    missingErrorPrefix = "视频合成输出文件缺失或为空"
+                )
+            }
+        } finally {
+            completedWorkingFile.delete()
         }
         onProgress(100)
         if (reuseCachedIfUnchanged && renderFingerprint != null) {
@@ -2238,23 +2267,10 @@ class EpisodeMediaComposer(private val context: Context) {
                         )
                         stagedFile = candidateStage
                         copyAction(workingOutputFile, candidateStage)
-                        check(candidateStage.exists() && candidateStage.length() > 0L) {
+                        check(candidateStage.isFile && candidateStage.length() == workingOutputFile.length()) {
                             "$missingErrorPrefix: ${candidateStage.absolutePath}"
                         }
-                        try {
-                            Files.move(
-                                candidateStage.toPath(),
-                                outputFile.toPath(),
-                                StandardCopyOption.REPLACE_EXISTING,
-                                StandardCopyOption.ATOMIC_MOVE
-                            )
-                        } catch (_: AtomicMoveNotSupportedException) {
-                            Files.move(
-                                candidateStage.toPath(),
-                                outputFile.toPath(),
-                                StandardCopyOption.REPLACE_EXISTING
-                            )
-                        }
+                        moveFileAtomically(candidateStage, outputFile)
                         stagedFile = null
                         runCatching { if (workingOutputFile.exists()) workingOutputFile.delete() }
                     }

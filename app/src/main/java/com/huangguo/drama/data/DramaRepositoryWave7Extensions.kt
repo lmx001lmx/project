@@ -410,6 +410,7 @@ suspend fun DramaRepository.rollbackLipSyncToOriginal(
 
     val (shot, takes) = findShotAndTakesWave7(cleanShotId)
         ?: error("未找到指定分镜: $cleanShotId")
+    require(!isShotLocked(cleanShotId)) { "已锁定的分镜不能回滚对口型，请先解锁" }
     val lipSyncPath = shot.lipSyncedVideoPath.trim()
     require(lipSyncPath.isNotEmpty()) { "当前分镜尚未应用对口型，无需回滚" }
 

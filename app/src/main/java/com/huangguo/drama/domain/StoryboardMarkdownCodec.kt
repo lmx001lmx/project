@@ -61,6 +61,8 @@ object StoryboardMarkdownCodec {
     private val SEPARATOR_CELL_REGEX = Regex("""^:?-{2,}:?$""")
     private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val ASSET_SPLIT_REGEX = Regex("""[、,，/；;]+""")
+    private val NAME_ESCAPE = Regex("""[&、,，/；;]""")
+    private val NAME_ENTITY = Regex("""&#(\d{1,5});""")
     private val EMPTY_PLACEHOLDERS = setOf("", "-", "—", "–", "无", "（无）", "(无)", "N/A", "n/a")
 
     fun encode(
@@ -126,7 +128,7 @@ object StoryboardMarkdownCodec {
                         val charCell = shot.characterIds
                             .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
                             .distinct()
-                            .joinToString("、")
+                            .joinToString("、") { name -> NAME_ESCAPE.replace(name) { "&#${it.value.single().code};" } }
                             .ifBlank { "-" }
                         val sceneCell = sceneNameById[shot.sceneId]
                             ?.takeIf { it.isNotBlank() }
@@ -379,7 +381,8 @@ object StoryboardMarkdownCodec {
                                 unresolvedAssets.add(name)
                             }
                         }
-                        resolved.distinct()
+                        // A misspelled asset is not an instruction to drop an existing binding.
+                        if (resolved.size == row.characterNames.size) resolved.distinct() else matchedExisting.characterIds
                     }
                 } else {
                     matchedExisting.characterIds
@@ -500,10 +503,14 @@ object StoryboardMarkdownCodec {
             }
         }
 
-        val renumbered = mergedList.mapIndexed { idx, shot ->
-            val targetIndex = idx + 1
+        val reserved = mergedList.filter { it.id in lockedShotIds }.mapTo(hashSetOf()) { it.shotIndex }
+        var nextIndex = 1
+        val renumbered = mergedList.map { shot ->
+            if (shot.id in lockedShotIds) return@map shot
+            while (nextIndex in reserved) nextIndex++
+            val targetIndex = nextIndex++
             if (shot.shotIndex == targetIndex) shot else shot.copy(shotIndex = targetIndex)
-        }
+        }.sortedBy { it.shotIndex }
 
         return MarkdownImportPreview(
             updatedShots = renumbered,
@@ -545,7 +552,7 @@ object StoryboardMarkdownCodec {
         val shotCellPlain = ANY_HTML_COMMENT_REGEX.replace(shotCellRaw, "").trim()
         val shotIndex = SHOT_INDEX_REGEX.find(shotCellPlain)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
-        val visualPrompt = unescapeCell(cells[5])
+        val visualPrompt = unescapeCell(cells[5]).let { if (it == "-") "" else it }
         if (shotId == null && shotIndex == null && visualPrompt.contains("本章节暂无分镜")) {
             return null
         }
@@ -555,7 +562,26 @@ object StoryboardMarkdownCodec {
         val characterNames = if (charCell.isEmpty()) {
             emptyList()
         } else {
-            ASSET_SPLIT_REGEX.split(charCell).map { it.trim() }.filter { it.isNotEmpty() && it !in EMPTY_PLACEHOLDERS }
+            // Numeric entities contain a semicolon, so split only outside encoded names.
+            val names = mutableListOf<String>()
+            val name = StringBuilder()
+            var i = 0
+            while (i < charCell.length) {
+                val entity = if (charCell[i] == '&') NAME_ENTITY.matchAt(charCell, i) else null
+                val decoded = entity?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it <= Char.MAX_VALUE.code }?.toChar()
+                if (entity != null && decoded != null && NAME_ESCAPE.matches(decoded.toString())) {
+                    name.append(decoded)
+                    i = entity.range.last + 1
+                } else {
+                    val ch = charCell[i++]
+                    if (ASSET_SPLIT_REGEX.matches(ch.toString())) {
+                        names.add(name.toString().trim())
+                        name.clear()
+                    } else name.append(ch)
+                }
+            }
+            names.add(name.toString().trim())
+            names.filter { it !in EMPTY_PLACEHOLDERS }
         }
         val sceneName = normalizeOptionalCell(unescapeCell(cells[3]))
         val emotionMood = normalizeOptionalCell(unescapeCell(cells[4]))
@@ -585,7 +611,7 @@ object StoryboardMarkdownCodec {
         val shotCellPlain = ANY_HTML_COMMENT_REGEX.replace(shotCellRaw, "").trim()
         val shotIndex = SHOT_INDEX_REGEX.find(shotCellPlain)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
-        val visualPrompt = unescapeCell(cells[2])
+        val visualPrompt = unescapeCell(cells[2]).let { if (it == "-") "" else it }
         if (shotId == null && shotIndex == null && visualPrompt.contains("本章节暂无分镜")) {
             return null
         }
@@ -638,16 +664,13 @@ object StoryboardMarkdownCodec {
     private fun splitMarkdownRow(line: String): List<String> {
         var trimmed = line.trim()
         if (trimmed.startsWith("|")) trimmed = trimmed.substring(1)
-        if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) {
-            trimmed = trimmed.substring(0, trimmed.length - 1)
-        }
         val cells = mutableListOf<String>()
         val current = StringBuilder()
         var escaped = false
         for (ch in trimmed) {
             if (escaped) {
-                if (ch == '|') {
-                    current.append("\\|")
+                if (ch == '|' || ch == '\\') {
+                    current.append(ch)
                 } else {
                     current.append('\\').append(ch)
                 }
@@ -662,7 +685,7 @@ object StoryboardMarkdownCodec {
             }
         }
         if (escaped) current.append('\\')
-        cells.add(current.toString().trim())
+        if (current.isNotEmpty()) cells.add(current.toString().trim())
         return cells
     }
 
@@ -671,6 +694,7 @@ object StoryboardMarkdownCodec {
             .replace("\r\n", "\n")
             .replace("\r", "\n")
             .trim()
+            .replace("\\", "\\\\")
             .replace("|", "\\|")
             .replace("\n", "<br>")
         return normalized.ifEmpty { "-" }
@@ -679,7 +703,6 @@ object StoryboardMarkdownCodec {
     private fun unescapeCell(raw: String): String {
         val withoutComments = ANY_HTML_COMMENT_REGEX.replace(raw, "").trim()
         return BR_TAG_REGEX.replace(withoutComments, "\n")
-            .replace("\\|", "|")
             .trim()
     }
 

@@ -139,36 +139,10 @@ class JianyingDraftExporter {
                 }
             }
 
-            val sourceAudio = resolveExistingFile(shot.localAudioPath)
-            if (sourceAudio != null) {
-                val audioExt = sanitizeExtension(sourceAudio.extension, fallback = "mp3")
-                val audioFileName = "audio_${index + 1}_$uniqueShotKey.$audioExt"
-                val destAudio = File(mediaDir, audioFileName)
-                if (copyFileSafely(sourceAudio, destAudio)) {
-                    exportedMediaNames += audioFileName
-                    val audioDurationUs = if (shot.audioDurationMs > 0L) {
-                        shot.audioDurationMs * 1000L
-                    } else {
-                        effectiveShotDurationUs
-                    }
-                    val audioStartUs = (segmentStartUs + shot.audioOffsetMs * 1000L).coerceAtLeast(0L)
-                    val audioMaterialId = "aud_$uniqueShotKey"
-                    audioMaterials += buildJsonObject {
-                        put("id", audioMaterialId)
-                        put("type", "extract_music")
-                        put("name", audioFileName)
-                        put("path", "media/$audioFileName")
-                        put("duration", audioDurationUs)
-                    }
-                    audioSegments += buildTimelineSegment(
-                        segmentId = "seg_aud_$uniqueShotKey",
-                        materialId = audioMaterialId,
-                        startUs = audioStartUs,
-                        durationUs = audioDurationUs.coerceAtMost(effectiveShotDurationUs),
-                        includeSourceRange = true
-                    )
-                }
-            }
+            appendDialogueAudio(
+                shot, uniqueShotKey, mediaDir, "audio_${index + 1}", segmentStartUs, effectiveShotDurationUs,
+                audioMaterials, audioSegments
+            )?.let { exportedMediaNames += it }
 
             val cue = SfxCueType.fromId(
                 shot.sfxCue.ifBlank {
@@ -616,36 +590,10 @@ class JianyingDraftExporter {
                         }
                     }
 
-                    val sourceAudio = resolveExistingFile(shot.localAudioPath)
-                    if (sourceAudio != null) {
-                        val audioExt = sanitizeExtension(sourceAudio.extension, fallback = "mp3")
-                        val audioFileName = "ch${chapterIdx + 1}_audio_${shotIdx + 1}_$uniqueShotKey.$audioExt"
-                        val destAudio = File(mediaDir, audioFileName)
-                        if (copyFileSafely(sourceAudio, destAudio)) {
-                            val audioDurationUs = if (shot.audioDurationMs > 0L) {
-                                shot.audioDurationMs * 1000L
-                            } else {
-                                effectiveShotDurationUs
-                            }
-                            val audioStartUs = (segmentStartUs + shot.audioOffsetMs * 1000L).coerceAtLeast(0L)
-                            val audioMaterialId = "aud_$uniqueShotKey"
-                            audioMaterials += buildJsonObject {
-                                put("id", audioMaterialId)
-                                put("type", "extract_music")
-                                put("name", audioFileName)
-                                put("path", "media/$audioFileName")
-                                put("duration", audioDurationUs)
-                                put("episode_id", episode.id)
-                            }
-                            audioSegments += buildTimelineSegment(
-                                segmentId = "seg_aud_$uniqueShotKey",
-                                materialId = audioMaterialId,
-                                startUs = audioStartUs,
-                                durationUs = audioDurationUs.coerceAtMost(effectiveShotDurationUs),
-                                includeSourceRange = true
-                            )
-                        }
-                    }
+                    appendDialogueAudio(
+                        shot, uniqueShotKey, mediaDir, "ch${chapterIdx + 1}_audio_${shotIdx + 1}",
+                        segmentStartUs, effectiveShotDurationUs, audioMaterials, audioSegments, episode.id
+                    )
 
                     val cue = SfxCueType.fromId(
                         shot.sfxCue.ifBlank {
@@ -960,6 +908,48 @@ class JianyingDraftExporter {
             }
             runCatching { stagingDir.deleteRecursively() }
         }
+    }
+
+    private fun appendDialogueAudio(
+        shot: StoryboardShot,
+        shotKey: String,
+        mediaDir: File,
+        filePrefix: String,
+        shotStartUs: Long,
+        shotDurationUs: Long,
+        materials: MutableList<JsonObject>,
+        segments: MutableList<JsonObject>,
+        episodeId: String? = null
+    ): String? {
+        val source = resolveExistingFile(shot.localAudioPath) ?: return null
+        val audioDurationMs = shot.audioDurationMs.takeIf { it > 0L } ?: (shotDurationUs / 1000L)
+        // 负偏移裁掉音频开头，正偏移推迟播放。完全在镜头外的音频不写入草稿。
+        if (shot.audioOffsetMs <= -audioDurationMs || shot.audioOffsetMs >= shotDurationUs / 1000L) return null
+        val sourceStartUs = -shot.audioOffsetMs.coerceAtMost(0L) * 1000L
+        val delayUs = shot.audioOffsetMs.coerceAtLeast(0L) * 1000L
+        val audioDurationUs = audioDurationMs * 1000L
+        val durationUs = minOf(audioDurationUs - sourceStartUs, shotDurationUs - delayUs)
+        val ext = sanitizeExtension(source.extension, fallback = "mp3")
+        val fileName = "${filePrefix}_$shotKey.$ext"
+        if (!copyFileSafely(source, File(mediaDir, fileName))) return null
+        val materialId = "aud_$shotKey"
+        materials += buildJsonObject {
+            put("id", materialId)
+            put("type", "extract_music")
+            put("name", fileName)
+            put("path", "media/$fileName")
+            put("duration", audioDurationUs)
+            if (episodeId != null) put("episode_id", episodeId)
+        }
+        segments += buildTimelineSegment(
+            segmentId = "seg_aud_$shotKey",
+            materialId = materialId,
+            startUs = shotStartUs + delayUs,
+            durationUs = durationUs,
+            includeSourceRange = true,
+            sourceStartUs = sourceStartUs
+        )
+        return fileName
     }
 
     private fun buildSubtitleMaterial(

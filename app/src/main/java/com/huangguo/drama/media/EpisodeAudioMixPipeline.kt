@@ -1,8 +1,5 @@
 package com.huangguo.drama.media
 
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
@@ -10,11 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import kotlinx.coroutines.CancellationException
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -34,12 +27,6 @@ internal object EpisodeAudioMixPipeline {
     private const val MAX_AUDIO_OFFSET_MS = 1000L
     internal const val MIN_AUDIO_GAP_PADDING_MS = 10L
     internal const val VOICEOVER_TAIL_PADDING_MS = 250L
-    private const val MAX_DECODE_EMPTY_POLLS = 200
-    private const val MAX_DECODE_WALL_CLOCK_MS = 30_000L
-    private const val MAX_DECODED_PCM_BYTES = 32L * 1024L * 1024L
-    private const val STREAM_BUFFER_BYTES = 8 * 1024
-    private const val MAX_WAV_PREFIX_HEADER_BYTES = 1024 * 1024
-
     internal data class SegmentAudioTrackResult(
         val audioItems: List<EditedMediaItem>,
         val voiceDurationsMs: List<Long>,
@@ -205,6 +192,7 @@ internal object EpisodeAudioMixPipeline {
         probeDurationMs: (File, Long) -> Long,
         checkCancelled: () -> Unit = {}
     ): SegmentAudioTrackResult {
+        checkAudioCancellation(checkCancelled)
         val audioItems = mutableListOf<EditedMediaItem>()
         val voiceDurationsMs = MutableList(validSegments.size) { 0L }
         val effectiveShotDurationsMs = effectiveDurationsMs.toMutableList()
@@ -219,7 +207,7 @@ internal object EpisodeAudioMixPipeline {
             } else {
                 val introGapFile = File(gapDir, "gap_intro_${System.nanoTime()}.wav")
                 generatedGapFiles += introGapFile
-                writeSilenceWav(introGapFile, probedIntroDurationMs)
+                writeSilenceWav(introGapFile, probedIntroDurationMs, checkCancelled)
                 audioItems += EditedMediaItem.Builder(
                     MediaItem.fromUri(Uri.fromFile(introGapFile))
                 )
@@ -262,7 +250,7 @@ internal object EpisodeAudioMixPipeline {
                     if (workingAudio == decodedTmpWav) {
                         generatedGapFiles += decodedTmpWav
                     }
-                    val isWorkingWav = workingAudio.extension.equals("wav", ignoreCase = true)
+                    val isWorkingWav = readPcmWav(workingAudio, checkCancelled)?.bitsPerSample == 16
                     val rawVoiceMs = segment.audioDurationMs.takeIf { it > 0L }
                         ?: if (isWorkingWav) {
                             GainAndFadeAudioProcessor.readWavDurationMs(workingAudio).takeIf { it > 0L }
@@ -276,7 +264,8 @@ internal object EpisodeAudioMixPipeline {
                         generatedGapFiles += normFile
                         val producedNorm = WavLoudnessNormalizer.normalizeWavRms(
                             inputWav = workingAudio,
-                            outputWav = normFile
+                            outputWav = normFile,
+                            checkCancelled = checkCancelled
                         )
                         cleanupSupersededTempWav(
                             candidate = workingAudio,
@@ -294,13 +283,14 @@ internal object EpisodeAudioMixPipeline {
                     } else {
                         workingAudio
                     }
-                    val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && normalizedAudio.extension.equals("wav", ignoreCase = true)) {
+                    val offsetAdjustedAudio = if (segment.audioOffsetMs != 0L && isWorkingWav) {
                         val offsetFile = File(gapDir, "offset_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += offsetFile
                         val producedOffset = applyAudioOffsetToWav(
                             inputWav = normalizedAudio,
                             outputWav = offsetFile,
-                            offsetMs = segment.audioOffsetMs
+                            offsetMs = segment.audioOffsetMs,
+                            checkCancelled = checkCancelled
                         )
                         cleanupSupersededTempWav(
                             candidate = normalizedAudio,
@@ -318,7 +308,7 @@ internal object EpisodeAudioMixPipeline {
                     } else {
                         normalizedAudio
                     }
-                    if (generatedSfxFile != null && offsetAdjustedAudio.extension.equals("wav", ignoreCase = true)) {
+                    if (generatedSfxFile != null && isWorkingWav) {
                         val mixedFile = File(gapDir, "sfx_mix_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += mixedFile
                         val producedMix = BuiltInSfxSynthesizer.mixSfxIntoWav(
@@ -326,7 +316,8 @@ internal object EpisodeAudioMixPipeline {
                             sfxWav = generatedSfxFile,
                             outputFile = mixedFile,
                             sfxGain = segment.sfxGain,
-                            sfxOffsetMs = segment.sfxOffsetMs
+                            sfxOffsetMs = segment.sfxOffsetMs,
+                            checkCancelled = checkCancelled
                         )
                         cleanupSupersededTempWav(
                             candidate = offsetAdjustedAudio,
@@ -363,13 +354,14 @@ internal object EpisodeAudioMixPipeline {
                         val mixedFile = File(gapDir, "sfx_only_mix_${index}_${System.nanoTime()}.wav")
                         generatedGapFiles += silenceBase
                         generatedGapFiles += mixedFile
-                        writeSilenceWav(silenceBase, videoDurMs)
+                        writeSilenceWav(silenceBase, videoDurMs, checkCancelled)
                         val producedMix = BuiltInSfxSynthesizer.mixSfxIntoWav(
                             baseWav = silenceBase,
                             sfxWav = generatedSfxFile,
                             outputFile = mixedFile,
                             sfxGain = segment.sfxGain,
-                            sfxOffsetMs = segment.sfxOffsetMs
+                            sfxOffsetMs = segment.sfxOffsetMs,
+                            checkCancelled = checkCancelled
                         )
                         cleanupSupersededTempWav(
                             candidate = silenceBase,
@@ -427,7 +419,7 @@ internal object EpisodeAudioMixPipeline {
                 if (gapMs > 0L) {
                     val gapFile = File(gapDir, "gap_${index}_tail_${System.nanoTime()}.wav")
                     generatedGapFiles += gapFile
-                    writeSilenceWav(gapFile, gapMs)
+                    writeSilenceWav(gapFile, gapMs, checkCancelled)
                     audioItems += EditedMediaItem.Builder(
                         MediaItem.fromUri(Uri.fromFile(gapFile))
                     )
@@ -437,7 +429,7 @@ internal object EpisodeAudioMixPipeline {
             } else {
                 val gapFile = File(gapDir, "gap_${index}_full_${System.nanoTime()}.wav")
                 generatedGapFiles += gapFile
-                writeSilenceWav(gapFile, videoDurMs + accumulatedAudioDriftMs)
+                writeSilenceWav(gapFile, videoDurMs + accumulatedAudioDriftMs, checkCancelled)
                 accumulatedAudioDriftMs = 0L
                 audioItems += EditedMediaItem.Builder(
                     MediaItem.fromUri(Uri.fromFile(gapFile))
@@ -457,7 +449,7 @@ internal object EpisodeAudioMixPipeline {
             } else {
                 val outroGapFile = File(gapDir, "gap_outro_${System.nanoTime()}.wav")
                 generatedGapFiles += outroGapFile
-                writeSilenceWav(outroGapFile, probedOutroDurationMs)
+                writeSilenceWav(outroGapFile, probedOutroDurationMs, checkCancelled)
                 audioItems += EditedMediaItem.Builder(
                     MediaItem.fromUri(Uri.fromFile(outroGapFile))
                 )
@@ -570,16 +562,16 @@ internal object EpisodeAudioMixPipeline {
         tmpWav: File,
         decoder: (File, File) -> File = { src, dst -> ensurePcm16MonoWav(src, dst) }
     ): File {
-        if (audio.extension.equals("wav", ignoreCase = true)) {
+        if (readPcmWav(audio)?.bitsPerSample == 16) {
             return audio
         }
         return try {
             decoder(audio, tmpWav)
-                .takeIf { it.exists() && it.isFile && it.length() >= 44L }
+                .takeIf { readPcmWav(it)?.bitsPerSample == 16 }
                 ?: audio
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             audio
         }
     }
@@ -588,198 +580,11 @@ internal object EpisodeAudioMixPipeline {
         inputAudio: File,
         outputWav: File,
         checkCancelled: () -> Unit = {}
-    ): File {
-        checkCancelled()
-        require(inputAudio.exists() && inputAudio.isFile && inputAudio.canRead() && inputAudio.length() > 0L) {
-            "音频文件不可读: ${inputAudio.absolutePath}"
-        }
-        if (inputAudio.extension.equals("wav", ignoreCase = true)) {
-            return inputAudio
-        }
-        val extractor = MediaExtractor()
-        var codec: MediaCodec? = null
-        outputWav.parentFile?.mkdirs()
-        val tempWav = File(outputWav.parentFile, ".${outputWav.name}.${System.nanoTime()}.tmp")
-        var succeeded = false
-        try {
-            extractor.setDataSource(inputAudio.absolutePath)
-            var audioTrackIndex = -1
-            var trackFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("audio/")) {
-                    audioTrackIndex = i
-                    trackFormat = fmt
-                    break
-                }
-            }
-            require(audioTrackIndex >= 0 && trackFormat != null) { "未找到有效音频轨" }
-            val mime = trackFormat.getString(MediaFormat.KEY_MIME)
-                ?: throw IllegalStateException("音频轨缺少 MIME 类型")
-            var sampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-            } else {
-                16000
-            }
-            var channelCount = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-            } else {
-                1
-            }
-
-            extractor.selectTrack(audioTrackIndex)
-            val decoder = MediaCodec.createDecoderByType(mime)
-            codec = decoder
-            decoder.configure(trackFormat, null, null, 0)
-            decoder.start()
-
-            val bufferInfo = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            var totalPcmBytes = 0L
-            var consecutiveEmptyPolls = 0
-            val decodeStartNanos = System.nanoTime()
-
-            BufferedOutputStream(FileOutputStream(tempWav), STREAM_BUFFER_BYTES * 2).use { pcmOut ->
-                // 预留 44 字节 WAV 文件头，流式解码完成后回写精确采样率与数据字节数
-                pcmOut.write(ByteArray(44))
-
-                while (!outputDone && totalPcmBytes < MAX_DECODED_PCM_BYTES) {
-                    checkCancelled()
-                    if (Thread.currentThread().isInterrupted) {
-                        throw CancellationException("音频解码已取消")
-                    }
-                    val elapsedMs = (System.nanoTime() - decodeStartNanos) / 1_000_000L
-                    if (elapsedMs > MAX_DECODE_WALL_CLOCK_MS) {
-                        throw IllegalStateException("音频解码超时 (${elapsedMs}ms)")
-                    }
-
-                    var madeProgress = false
-                    if (!inputDone) {
-                        val inIdx = decoder.dequeueInputBuffer(10_000L)
-                        if (inIdx >= 0) {
-                            madeProgress = true
-                            val inBuf = decoder.getInputBuffer(inIdx)
-                            if (inBuf != null) {
-                                val sampleSize = extractor.readSampleData(inBuf, 0)
-                                if (sampleSize < 0) {
-                                    decoder.queueInputBuffer(
-                                        inIdx,
-                                        0,
-                                        0,
-                                        0L,
-                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                    )
-                                    inputDone = true
-                                } else {
-                                    decoder.queueInputBuffer(
-                                        inIdx,
-                                        0,
-                                        sampleSize,
-                                        extractor.sampleTime.coerceAtLeast(0L),
-                                        0
-                                    )
-                                    extractor.advance()
-                                }
-                            }
-                        }
-                    }
-
-                    val outIdx = decoder.dequeueOutputBuffer(bufferInfo, 10_000L)
-                    when {
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            madeProgress = true
-                            val outFmt = decoder.outputFormat
-                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-                            }
-                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-                            }
-                        }
-                        outIdx >= 0 -> {
-                            madeProgress = true
-                            val outBuf = decoder.getOutputBuffer(outIdx)
-                            if (outBuf != null && bufferInfo.size > 0) {
-                                val chunk = ByteArray(bufferInfo.size)
-                                outBuf.position(bufferInfo.offset)
-                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                outBuf.get(chunk)
-                                val remainingBudget = (MAX_DECODED_PCM_BYTES - totalPcmBytes).coerceAtLeast(0L)
-                                if (channelCount <= 1) {
-                                    val writable = (minOf(chunk.size.toLong(), remainingBudget).toInt()) and 0x7FFFFFFE
-                                    if (writable > 0) {
-                                        pcmOut.write(chunk, 0, writable)
-                                        totalPcmBytes += writable.toLong()
-                                    }
-                                } else {
-                                    val frameBytes = channelCount * 2
-                                    val frameCount = chunk.size / frameBytes
-                                    val maxFrames = (remainingBudget / 2L).toInt().coerceAtLeast(0)
-                                    val writeFrames = minOf(frameCount, maxFrames)
-                                    if (writeFrames > 0) {
-                                        val monoChunk = ByteArray(writeFrames * 2)
-                                        val srcBb = ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN)
-                                        val dstBb = ByteBuffer.wrap(monoChunk).order(ByteOrder.LITTLE_ENDIAN)
-                                        for (f in 0 until writeFrames) {
-                                            var sum = 0
-                                            for (c in 0 until channelCount) {
-                                                sum += srcBb.short.toInt()
-                                            }
-                                            val avg = (sum / channelCount).coerceIn(
-                                                Short.MIN_VALUE.toInt(),
-                                                Short.MAX_VALUE.toInt()
-                                            )
-                                            dstBb.putShort(avg.toShort())
-                                        }
-                                        pcmOut.write(monoChunk)
-                                        totalPcmBytes += monoChunk.size.toLong()
-                                    }
-                                }
-                            }
-                            decoder.releaseOutputBuffer(outIdx, false)
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                outputDone = true
-                            }
-                        }
-                    }
-
-                    if (madeProgress) {
-                        consecutiveEmptyPolls = 0
-                    } else {
-                        consecutiveEmptyPolls++
-                        if (consecutiveEmptyPolls >= MAX_DECODE_EMPTY_POLLS) {
-                            throw IllegalStateException("音频解码停滞，超过最大空轮询次数 ($MAX_DECODE_EMPTY_POLLS)")
-                        }
-                    }
-                }
-                pcmOut.flush()
-            }
-
-            check(totalPcmBytes > 0L) { "解码音频未产出有效 PCM 数据" }
-            val finalDataSize = totalPcmBytes.coerceAtMost(Int.MAX_VALUE.toLong() - 36L).toInt()
-            RandomAccessFile(tempWav, "rw").use { raf ->
-                raf.seek(0L)
-                raf.write(buildPcm16MonoWavHeader(sampleRate = sampleRate, dataSize = finalDataSize))
-            }
-            replaceFileAtomically(tempWav, outputWav)
-            succeeded = true
-            return outputWav
-        } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            runCatching { extractor.release() }
-            if (!succeeded) {
-                runCatching { tempWav.delete() }
-            }
-        }
-    }
+    ): File = GainAndFadeAudioProcessor.ensurePcm16MonoWav(inputAudio, outputWav, checkCancelled)
 
     internal fun writePcm16MonoWav(file: File, sampleRate: Int, pcmData: ByteArray) {
-        file.parentFile?.mkdirs()
         val header = buildPcm16MonoWavHeader(sampleRate = sampleRate, dataSize = pcmData.size)
-        FileOutputStream(file).use { out ->
+        writeMediaFileAtomically(file) { out ->
             out.write(header)
             out.write(pcmData)
         }
@@ -809,7 +614,7 @@ internal object EpisodeAudioMixPipeline {
         }.array()
     }
 
-    internal fun writeSilenceWav(file: File, durationMs: Long) {
+    internal fun writeSilenceWav(file: File, durationMs: Long, checkCancelled: () -> Unit = {}) {
         val sampleRate = 16000
         val channels = 1
         val bitsPerSample = 16
@@ -819,216 +624,41 @@ internal object EpisodeAudioMixPipeline {
         val dataSizeLong = numSamples * blockAlign.toLong()
         val dataSize = dataSizeLong.coerceAtMost(Int.MAX_VALUE.toLong() - 36L).toInt()
 
-        file.parentFile?.mkdirs()
         val header = buildPcm16MonoWavHeader(sampleRate = sampleRate, dataSize = dataSize)
 
-        FileOutputStream(file).use { out ->
+        writeMediaFileAtomically(file, checkCancelled) { out ->
             out.write(header)
-            writeZeroBytes(out, dataSize.toLong())
+            writeSilenceBytes(out, dataSize.toLong(), checkCancelled)
         }
     }
 
     internal fun applyAudioOffsetToWav(
         inputWav: File,
         outputWav: File,
-        offsetMs: Long
+        offsetMs: Long,
+        checkCancelled: () -> Unit = {}
     ): File {
-        val clampedOffsetMs = offsetMs.coerceIn(-MAX_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
-        if (clampedOffsetMs == 0L) return inputWav
-        val fileLength = inputWav.length()
-        if (!inputWav.exists() || !inputWav.isFile || fileLength < 44L) return inputWav
-
-        var pendingAtomicRename: File? = null
-        RandomAccessFile(inputWav, "r").use { raf ->
-            val riffHeader = ByteArray(12)
-            raf.readFully(riffHeader)
-            if (String(riffHeader, 0, 4, Charsets.US_ASCII) != "RIFF" ||
-                String(riffHeader, 8, 4, Charsets.US_ASCII) != "WAVE"
-            ) {
-                return inputWav
+        val offset = offsetMs.coerceIn(-MAX_AUDIO_OFFSET_MS, MAX_AUDIO_OFFSET_MS)
+        if (offset == 0L) return inputWav
+        val wav = readPcmWav(inputWav, checkCancelled)?.takeIf { it.bitsPerSample == 16 } ?: return inputWav
+        val bytes = (wav.sampleRate * abs(offset) / 1000L) * wav.frameBytes
+        val trim = if (offset < 0) minOf(bytes, wav.dataBytes - wav.frameBytes) else 0L
+        val padding = if (offset > 0) bytes else 0L
+        val dataSize = wav.dataBytes + padding - trim
+        val riffSize = inputWav.length() - 8 + padding - trim
+        require(riffSize <= 0xFFFF_FFFFL) { "Offset WAV exceeds RIFF size limit" }
+        val length = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+        return writeMediaFileAtomically(outputWav, checkCancelled) { out ->
+            RandomAccessFile(inputWav, "r").use { input ->
+                input.copyMediaBytes(out, 4L, checkCancelled)
+                out.write(length.putInt(0, riffSize.toInt()).array())
+                input.seek(8L)
+                input.copyMediaBytes(out, wav.dataOffset - 12L, checkCancelled)
+                out.write(length.putInt(0, dataSize.toInt()).array())
+                writeSilenceBytes(out, padding, checkCancelled)
+                input.seek(wav.dataOffset + trim)
+                input.copyMediaBytes(out, input.length() - input.filePointer, checkCancelled)
             }
-
-            var sampleRate = 0
-            var channels = 0
-            var bitsPerSample = 0
-            var blockAlign = 0
-            var dataChunkOffset = -1L
-            var dataChunkSize = 0L
-
-            val chunkHeader = ByteArray(8)
-            val fmtBytes = ByteArray(16)
-            var cursor = 12L
-            while (cursor + 8L <= fileLength) {
-                raf.seek(cursor)
-                raf.readFully(chunkHeader)
-                val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
-                val chunkSize = ByteBuffer.wrap(chunkHeader, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                if (chunkSize < 0) break
-                val chunkDataStart = cursor + 8L
-                when (chunkId) {
-                    "fmt " -> {
-                        if (chunkDataStart + 16L <= fileLength) {
-                            raf.readFully(fmtBytes)
-                            val fmtBuf = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
-                            channels = fmtBuf.getShort(2).toInt() and 0xFFFF
-                            sampleRate = fmtBuf.getInt(4)
-                            blockAlign = fmtBuf.getShort(12).toInt() and 0xFFFF
-                            bitsPerSample = fmtBuf.getShort(14).toInt() and 0xFFFF
-                        }
-                    }
-                    "data" -> {
-                        dataChunkOffset = cursor
-                        dataChunkSize = chunkSize.toLong()
-                        break
-                    }
-                }
-                val paddedSize = chunkSize.toLong() + (chunkSize and 1).toLong()
-                val nextCursor = chunkDataStart + paddedSize
-                if (nextCursor > fileLength) break
-                cursor = nextCursor
-            }
-
-            if (dataChunkOffset < 12L || dataChunkOffset > MAX_WAV_PREFIX_HEADER_BYTES.toLong() || sampleRate <= 0) {
-                return inputWav
-            }
-            val frameSize = if (blockAlign > 0) {
-                blockAlign
-            } else {
-                (channels * (bitsPerSample / 8)).coerceAtLeast(1)
-            }
-            if (frameSize <= 0) return inputWav
-
-            val pcmStart = dataChunkOffset + 8L
-            val availablePcmBytes = minOf(dataChunkSize, fileLength - pcmStart).coerceAtLeast(0L)
-            val trailingStart = pcmStart + availablePcmBytes
-            val trailingSize = (fileLength - trailingStart).coerceAtLeast(0L)
-
-            val absOffsetMs = abs(clampedOffsetMs)
-            val offsetFrames = (sampleRate.toLong() * absOffsetMs) / 1000L
-            val maxAdditionalBytes = (Int.MAX_VALUE.toLong() - dataChunkOffset - 8L - availablePcmBytes - trailingSize)
-                .coerceAtLeast(0L)
-            val rawOffsetBytes = (offsetFrames * frameSize.toLong()).coerceIn(0L, maxAdditionalBytes)
-            val offsetBytes = (rawOffsetBytes / frameSize.toLong()) * frameSize.toLong()
-
-            val prefixHeader = ByteArray(dataChunkOffset.toInt())
-            raf.seek(0L)
-            raf.readFully(prefixHeader)
-
-            outputWav.parentFile?.mkdirs()
-            val sameFile = runCatching { inputWav.canonicalFile == outputWav.canonicalFile }.getOrDefault(false)
-            val writeTarget = if (sameFile) {
-                File(outputWav.parentFile, ".${outputWav.name}.${System.nanoTime()}.tmp")
-            } else {
-                outputWav
-            }
-
-            var writeSucceeded = false
-            try {
-                if (clampedOffsetMs > 0L) {
-                    val newDataSize = (availablePcmBytes + offsetBytes).toInt()
-                    val newRiffSize = (dataChunkOffset + newDataSize.toLong() + trailingSize).toInt()
-                    ByteBuffer.wrap(prefixHeader).order(ByteOrder.LITTLE_ENDIAN).putInt(4, newRiffSize)
-                    val dataHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
-                        put("data".toByteArray(Charsets.US_ASCII))
-                        putInt(newDataSize)
-                    }.array()
-
-                    BufferedOutputStream(FileOutputStream(writeTarget), STREAM_BUFFER_BYTES * 2).use { out ->
-                        out.write(prefixHeader)
-                        out.write(dataHeader)
-                        writeZeroBytes(out, offsetBytes)
-                        if (availablePcmBytes > 0L) {
-                            copyRange(raf, out, pcmStart, availablePcmBytes)
-                        }
-                        if (trailingSize > 0L) {
-                            copyRange(raf, out, trailingStart, trailingSize)
-                        }
-                    }
-                } else {
-                    val minRetainedBytes = minOf(availablePcmBytes, frameSize.toLong())
-                    val maxTrimBytes = (availablePcmBytes - minRetainedBytes).coerceAtLeast(0L)
-                    val actualTrimBytes = offsetBytes.coerceAtMost(maxTrimBytes)
-                    val newDataSize = (availablePcmBytes - actualTrimBytes).toInt()
-                    val newRiffSize = (dataChunkOffset + newDataSize.toLong() + trailingSize).toInt()
-                    ByteBuffer.wrap(prefixHeader).order(ByteOrder.LITTLE_ENDIAN).putInt(4, newRiffSize)
-                    val dataHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
-                        put("data".toByteArray(Charsets.US_ASCII))
-                        putInt(newDataSize)
-                    }.array()
-
-                    BufferedOutputStream(FileOutputStream(writeTarget), STREAM_BUFFER_BYTES * 2).use { out ->
-                        out.write(prefixHeader)
-                        out.write(dataHeader)
-                        if (newDataSize > 0) {
-                            copyRange(raf, out, pcmStart + actualTrimBytes, newDataSize.toLong())
-                        }
-                        if (trailingSize > 0L) {
-                            copyRange(raf, out, trailingStart, trailingSize)
-                        }
-                    }
-                }
-                writeSucceeded = true
-            } finally {
-                if (!writeSucceeded) {
-                    runCatching { writeTarget.delete() }
-                }
-            }
-
-            if (sameFile) {
-                pendingAtomicRename = writeTarget
-            }
-        }
-        pendingAtomicRename?.let { replaceFileAtomically(it, outputWav) }
-
-        return outputWav
-    }
-
-    private fun writeZeroBytes(out: OutputStream, byteCount: Long) {
-        if (byteCount <= 0L) return
-        val zeros = ByteArray(STREAM_BUFFER_BYTES)
-        var remaining = byteCount
-        while (remaining > 0L) {
-            val toWrite = minOf(remaining, zeros.size.toLong()).toInt()
-            out.write(zeros, 0, toWrite)
-            remaining -= toWrite.toLong()
-        }
-    }
-
-    private fun copyRange(
-        raf: RandomAccessFile,
-        out: OutputStream,
-        startOffset: Long,
-        byteCount: Long
-    ) {
-        if (byteCount <= 0L) return
-        raf.seek(startOffset)
-        val buffer = ByteArray(STREAM_BUFFER_BYTES)
-        var remaining = byteCount
-        while (remaining > 0L) {
-            val toRead = minOf(remaining, buffer.size.toLong()).toInt()
-            val read = raf.read(buffer, 0, toRead)
-            if (read <= 0) break
-            out.write(buffer, 0, read)
-            remaining -= read.toLong()
-        }
-    }
-
-    private fun replaceFileAtomically(source: File, target: File) {
-        if (target.exists()) {
-            target.delete()
-        }
-        if (!source.renameTo(target)) {
-            FileInputStream(source).use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(STREAM_BUFFER_BYTES)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                    }
-                }
-            }
-            source.delete()
         }
     }
 }

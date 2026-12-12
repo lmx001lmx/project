@@ -62,7 +62,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.File
-import java.io.IOException
+import java.net.UnknownServiceException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,12 +95,24 @@ class HuangguoApp : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            .callFactory { networkClient }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(COIL_MEMORY_CACHE_PERCENT)
                     .build()
             }
             .allowRgb565(true)
+            .build()
+    }
+
+    // Coil can initialize before onCreate. Share the same connection pool and policy either way.
+    internal val networkClient by lazy {
+        OkHttpClient.Builder()
+            .lanOnlyCleartext()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
             .build()
     }
 
@@ -111,13 +123,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
 
         database = DramaDatabase.build(this)
         val configStore = SecureConfigStore(this)
-        val okHttpClient = OkHttpClient.Builder()
-            .addInterceptor(LanOnlyCleartextInterceptor())
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
-            .callTimeout(120, TimeUnit.SECONDS)
-            .build()
+        val okHttpClient = networkClient
         val httpSupport = HttpAdapterSupport(okHttpClient)
 
         val shotsDir = File(filesDir, "shots")
@@ -503,18 +509,37 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     }
 }
 
+// Application interceptors run once per call. Network interceptors also see OkHttp follow-ups.
+internal fun OkHttpClient.Builder.lanOnlyCleartext() = apply {
+    if (interceptors().none { it is LanOnlyCleartextInterceptor }) addInterceptor(LanOnlyCleartextInterceptor())
+    if (networkInterceptors().none { it is LanOnlyCleartextInterceptor }) addNetworkInterceptor(LanOnlyCleartextInterceptor())
+}
+
 internal class LanOnlyCleartextInterceptor : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val url = request.url
-        if (url.scheme.equals("http", ignoreCase = true) && !isLanOrLocalHost(url.host)) {
-            throw IOException(
+        if (!url.isHttps) {
+            val peer = chain.connection()?.socket()?.inetAddress
+            if (!isLanOrLocalHost(url.host) || (peer != null && !peer.isLoopbackAddress &&
+                    !peer.isSiteLocalAddress && !peer.isLinkLocalAddress &&
+                    !(peer.address.size == 16 && (peer.address[0].toInt() and 0xfe) == 0xfc))) {
+                throw UnknownServiceException(
                 "Cleartext HTTP to public host '${url.host}' is blocked by LanOnlyCleartextInterceptor. " +
                     "Use https:// for public endpoints or a loopback/LAN address."
-            )
+                )
+            }
         }
-        return chain.proceed(request)
+        val response = chain.proceed(request)
+        if (response.isRedirect) {
+            val target = response.header("Location")?.let(url::resolve)
+            if (target != null && !target.isHttps && !isLanOrLocalHost(target.host)) {
+                response.close()
+                throw UnknownServiceException("Cleartext HTTP redirect to a public host is blocked. Use https:// instead.")
+            }
+        }
+        return response
     }
 
     companion object {

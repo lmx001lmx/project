@@ -2,18 +2,22 @@ package com.huangguo.drama.agent
 
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.autoBindMissingCharactersFromFidelity
+import com.huangguo.drama.data.estimateVideoShotCostCny
 import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -22,14 +26,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.round
 
 data class AgentToolSpec(
@@ -64,7 +67,44 @@ data class ToolExecutionContext(
     val onConsumeBudgetApproval: () -> Unit = {},
     val onConsumeStoryboardApproval: () -> Unit = {},
     val onStatusUpdate: (String) -> Unit = {}
-)
+) {
+    private val budgetConsumed = AtomicBoolean()
+
+    internal fun consumeBudgetApproval(scopeId: String, tool: String): Boolean {
+        if (scopeId.isBlank() || scopeId == "*" || approvedBudgetEpisodeId != scopeId ||
+            approvedBudgetToolName != tool || !budgetConsumed.compareAndSet(false, true)
+        ) return false
+        onConsumeBudgetApproval()
+        return true
+    }
+}
+
+internal fun JsonObject.str(key: String): String {
+    val value = this[key] ?: return ""
+    require(value is JsonPrimitive && value.isString) { "$key 必须是字符串" }
+    return value.content
+}
+
+internal fun JsonObject.int(key: String): Int? {
+    val value = this[key] ?: return null
+    require(value is JsonPrimitive && !value.isString && value.intOrNull != null) { "$key 必须是整数" }
+    return value.intOrNull
+}
+
+internal fun JsonObject.bool(key: String): Boolean? {
+    val value = this[key] ?: return null
+    require(value is JsonPrimitive && !value.isString && value.booleanOrNull != null) { "$key 必须是布尔值" }
+    return value.booleanOrNull
+}
+
+internal fun JsonObject.strList(key: String): List<String> {
+    val array = this[key] ?: return emptyList()
+    require(array is JsonArray) { "$key 必须是字符串数组" }
+    return array.map { value ->
+        require(value is JsonPrimitive && value.isString && value.content.isNotBlank()) { "$key 需要非空字符串" }
+        value.content.trim()
+    }
+}
 
 interface NovelToolExecutor {
     fun toolSpecs(): List<AgentToolSpec>
@@ -85,7 +125,6 @@ class RepositoryNovelToolExecutor(
     private val skillAndCheckTools: NovelAgentSkillAndCheckTools? = null,
     private val json: Json = Json {
         ignoreUnknownKeys = true
-        isLenient = true
     }
 ) : NovelToolExecutor {
 
@@ -117,6 +156,7 @@ class RepositoryNovelToolExecutor(
                 TOOL_GENERATE_CHAPTER_VOICEOVER -> handleGenerateChapterVoiceover(args, context)
                 TOOL_COMPOSE_CHAPTER_VIDEO -> handleComposeChapterVideo(args, context)
                 TOOL_MERGE_LONG_FILM -> handleMergeLongFilm(args, context)
+                NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA -> handleRegenerateShotMedia(args, context)
                 else -> if (skillAndCheckTools != null && skillAndCheckTools.handlesTool(toolName)) {
                     skillAndCheckTools.executeTool(
                         toolName = toolName,
@@ -421,16 +461,28 @@ class RepositoryNovelToolExecutor(
 
         val imageProvider = repository.configStore.getImageConfig().providerType
         val estimatedCost = roundToCents(pendingImageCalls * imagePricePerCallCny(imageProvider))
-        checkBudgetGateOrNull(
+        val scopeId = if (specificCharacter == null && appearanceFeedback.isBlank()) projectId else
+            operationScope(projectId, specificCharacter?.id.orEmpty(), appearanceFeedback)
+        return runBudgeted(
             projectId = projectId,
-            targetScopeId = projectId,
+            targetScopeId = scopeId,
             toolName = TOOL_GENERATE_CHARACTER_PORTRAITS,
             scopeLabel = "角色定妆照与场景概念图（预计 $pendingImageCalls 张）",
             estimatedCostCny = estimatedCost,
             context = context
-        )?.let { return it }
+        ) {
+            generatePortraits(projectId, context, specificCharacter, appearanceFeedback, allCharacters, pendingImageCalls)
+        }
+    }
 
-        val costBefore = repository.getProjectActualCostCny(projectId)
+    private suspend fun generatePortraits(
+        projectId: String,
+        context: ToolExecutionContext,
+        specificCharacter: CharacterAsset?,
+        appearanceFeedback: String,
+        allCharacters: List<CharacterAsset>,
+        pendingImageCalls: Int
+    ): AgentToolExecutionResult {
         val generatedCharsCount: Int
         val generatedScenesCount: Int
 
@@ -470,9 +522,6 @@ class RepositoryNovelToolExecutor(
             generatedScenesCount = pair.second
         }
 
-        val costAfter = repository.getProjectActualCostCny(projectId)
-        val deltaCost = (costAfter - costBefore).coerceAtLeast(0.0)
-
         val refreshedCharacters = repository.observeCharacters(projectId).first()
         val refreshedScenes = repository.observeScenes(projectId).first()
         val portraitPaths = refreshedCharacters.mapNotNull { it.referenceImageUrl.trim().takeIf { p -> p.isNotEmpty() } }
@@ -480,6 +529,20 @@ class RepositoryNovelToolExecutor(
             it.localImagePath.trim().ifBlank { it.referenceImageUrl.trim() }.takeIf { p -> p.isNotEmpty() }
         }
         val allArtifacts = (portraitPaths + scenePaths).distinct()
+        if (generatedCharsCount + generatedScenesCount < pendingImageCalls) {
+            return AgentToolExecutionResult(
+                ok = false,
+                summary = "角色与场景生图未完成：成功 ${generatedCharsCount + generatedScenesCount}/$pendingImageCalls 张",
+                payloadJson = buildJsonObject {
+                    put("project_id", projectId)
+                    put("generated_characters", generatedCharsCount)
+                    put("generated_scenes", generatedScenesCount)
+                    put("failed_character_ids", JsonArray(refreshedCharacters.filter { it.referenceImageUrl.isBlank() }.map { JsonPrimitive(it.id) }))
+                    put("failed_scene_ids", JsonArray(refreshedScenes.filter { it.referenceImageUrl.isBlank() && it.localImagePath.isBlank() }.map { JsonPrimitive(it.id) }))
+                }.toString(),
+                artifactPaths = allArtifacts
+            )
+        }
 
         val hasPortraitGrant = context.approvedPortraitProjectId != null &&
             (context.approvedPortraitProjectId == projectId || context.approvedPortraitProjectId == "*")
@@ -508,7 +571,6 @@ class RepositoryNovelToolExecutor(
             put("generated_characters", generatedCharsCount)
             put("generated_scenes", generatedScenesCount)
             put("total_portraits_ready", portraitPaths.size)
-            put("cost_delta_cny", deltaCost)
             put("awaiting_approval", approval != null)
             put(
                 "portraits",
@@ -535,8 +597,7 @@ class RepositoryNovelToolExecutor(
             },
             payloadJson = payload.toString(),
             artifactPaths = allArtifacts,
-            approvalRequest = approval,
-            costDeltaCny = deltaCost
+            approvalRequest = approval
         )
     }
 
@@ -641,13 +702,13 @@ class RepositoryNovelToolExecutor(
 
         var boundCharacters = 0
         if (before.missingCharacterIds.isNotEmpty()) {
-            boundCharacters = repository.autoBindMissingCharactersFromFidelity(episode.id).getOrDefault(0)
+            boundCharacters = repository.autoBindMissingCharactersFromFidelity(episode.id).getOrThrow()
         }
 
         var repairedDialogues = 0
         if (before.missingDialogues.isNotEmpty()) {
             context.onStatusUpdate("检测到 ${before.missingDialogues.size} 处原著对白遗漏，正在自动修复...")
-            repairedDialogues = repository.repairEpisodeFidelityDialogues(episode.id).getOrDefault(0)
+            repairedDialogues = repository.repairEpisodeFidelityDialogues(episode.id).getOrThrow()
         }
 
         val after = repository.analyzeEpisodeNovelFidelity(episode.id).getOrThrow()
@@ -683,12 +744,10 @@ class RepositoryNovelToolExecutor(
             return errorResult("第 ${episode.episodeNumber} 章尚无分镜，请先调用 adapt_chapter_storyboard")
         }
 
-        val pendingShotsCount = shots.count { shot ->
-            shot.keyframeLocalPath.isBlank() || !File(shot.keyframeLocalPath).exists()
-        }
+        val pendingShotsCount = shots.count { !hasMedia(it.keyframeLocalPath) && !repository.isShotLocked(it.id) }
         val imageProvider = repository.configStore.getImageConfig().providerType
         val estimatedCost = roundToCents(pendingShotsCount * imagePricePerCallCny(imageProvider))
-        checkBudgetGateOrNull(
+        return runBudgeted(
             projectId = episode.projectId,
             targetScopeId = episode.id,
             toolName = TOOL_GENERATE_CHAPTER_KEYFRAMES,
@@ -696,42 +755,52 @@ class RepositoryNovelToolExecutor(
             estimatedCostCny = estimatedCost,
             context = context,
             chapterNumber = episode.episodeNumber
-        )?.let { return it }
+        ) {
+            generateShotAssets(episode, shots, context, audio = false)
+        }
+    }
 
-        val costBefore = repository.getProjectActualCostCny(episode.projectId)
-        var successCount = 0
-        val generatedPaths = mutableListOf<String>()
+    private fun hasMedia(path: String): Boolean = path.isNotBlank() && File(path).let { it.isFile && it.length() > 0L }
+
+    private suspend fun generateShotAssets(
+        episode: Episode, shots: List<StoryboardShot>, context: ToolExecutionContext, audio: Boolean
+    ): AgentToolExecutionResult {
+        fun pathOf(shot: StoryboardShot) = if (audio) shot.localAudioPath else shot.keyframeLocalPath
+        val label = if (audio) "配音" else "分镜首帧"
+        val paths = mutableListOf<String>()
+        val failures = linkedMapOf<String, String>()
         for ((index, shot) in shots.withIndex()) {
-            if (shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()) {
-                generatedPaths.add(shot.keyframeLocalPath)
-                successCount++
-                continue
-            }
-            context.onStatusUpdate("正在生成第 ${episode.episodeNumber} 章分镜首帧 (${index + 1}/${shots.size})...")
-            val res = repository.generateShotKeyframe(shot.id)
-            res.onSuccess { updated ->
-                successCount++
-                if (updated.keyframeLocalPath.isNotBlank()) {
-                    generatedPaths.add(updated.keyframeLocalPath)
+            val path = pathOf(shot)
+            when {
+                hasMedia(path) -> paths += path
+                repository.isShotLocked(shot.id) -> failures[shot.id] = "分镜已锁定"
+                else -> {
+                    context.onStatusUpdate("正在生成第 ${episode.episodeNumber} 章$label (${index + 1}/${shots.size})...")
+                    try {
+                        val result = if (audio) repository.generateShotAudio(shot.id) else repository.generateShotKeyframe(shot.id)
+                        val generated = pathOf(result.getOrThrow())
+                        if (hasMedia(generated)) paths += generated else failures[shot.id] = "未生成有效文件"
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Exception) {
+                        failures[shot.id] = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
+                    }
                 }
             }
         }
-        val costAfter = repository.getProjectActualCostCny(episode.projectId)
-        val deltaCost = (costAfter - costBefore).coerceAtLeast(0.0)
-
-        val payload = buildJsonObject {
-            put("episode_id", episode.id)
-            put("chapter_number", episode.episodeNumber)
-            put("total_shots", shots.size)
-            put("keyframes_ready", successCount)
-            put("cost_delta_cny", deltaCost)
-        }
         return AgentToolExecutionResult(
-            ok = successCount > 0,
-            summary = "第 ${episode.episodeNumber} 章分镜首帧已就绪：$successCount/${shots.size} 镜",
-            payloadJson = payload.toString(),
-            artifactPaths = generatedPaths.distinct(),
-            costDeltaCny = deltaCost
+            ok = failures.isEmpty(),
+            summary = "第 ${episode.episodeNumber} 章${label}就绪 ${paths.size}/${shots.size} 镜，失败 ${failures.size} 镜",
+            payloadJson = buildJsonObject {
+                put("episode_id", episode.id)
+                put("chapter_number", episode.episodeNumber)
+                put(if (audio) "speakable_shots" else "total_shots", shots.size)
+                put(if (audio) "generated_audio_count" else "keyframes_ready", paths.size)
+                put("failed_count", failures.size)
+                put("failed_shot_ids", JsonArray(failures.keys.map { JsonPrimitive(it) }))
+                put("failures", JsonObject(failures.mapValues { JsonPrimitive(it.value) }))
+            }.toString(),
+            artifactPaths = paths.distinct()
         )
     }
 
@@ -800,7 +869,7 @@ class RepositoryNovelToolExecutor(
         )
         val estimatedCost = estimate.estimatedCostCny
 
-        checkBudgetGateOrNull(
+        return runBudgeted(
             projectId = episode.projectId,
             targetScopeId = episode.id,
             toolName = TOOL_GENERATE_CHAPTER_VIDEOS,
@@ -808,38 +877,36 @@ class RepositoryNovelToolExecutor(
             estimatedCostCny = estimatedCost,
             context = context,
             chapterNumber = episode.episodeNumber
-        )?.let { return it }
-
-        val costBefore = repository.getProjectActualCostCny(episode.projectId)
-        context.onStatusUpdate("正在渲染第 ${episode.episodeNumber} 章视频镜头（共 ${estimate.pendingVideoShots} 个待渲染镜头）...")
-        val (succeeded, failed) = repository.generateAllShotsInEpisode(
-            episodeId = episode.id,
-            enableTailFrameChaining = enableTailChaining
-        )
-        val costAfter = repository.getProjectActualCostCny(episode.projectId)
-        val deltaCost = (costAfter - costBefore).coerceAtLeast(0.0)
-
-        val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
-        val completedCount = shots.count { it.status == ShotStatus.COMPLETED && it.localVideoPath.isNotBlank() }
-        val videoPaths = shots.mapNotNull { it.localVideoPath.trim().takeIf { p -> p.isNotEmpty() } }
-
-        val payload = buildJsonObject {
-            put("episode_id", episode.id)
-            put("chapter_number", episode.episodeNumber)
-            put("newly_succeeded", succeeded)
-            put("failed_count", failed)
-            put("completed_shots", completedCount)
-            put("total_shots", shots.size)
-            put("cost_delta_cny", deltaCost)
+        ) {
+            context.onStatusUpdate("正在渲染第 ${episode.episodeNumber} 章视频镜头（共 ${estimate.pendingVideoShots} 个待渲染镜头）...")
+            val (_, failed) = repository.generateAllShotsInEpisode(episode.id, enableTailChaining)
+            val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
+            val failures = linkedMapOf<String, String>()
+            val videoPaths = shots.mapNotNull { shot ->
+                val file = repository.resolveShotVideoFile(shot)?.takeIf { it.isFile && shot.status == ShotStatus.COMPLETED }
+                if (file == null) failures[shot.id] = shot.errorMessage.ifBlank {
+                    if (repository.isShotLocked(shot.id)) "分镜已锁定" else "未生成有效视频"
+                }
+                file?.absolutePath
+            }
+            val failedCount = maxOf(failed, failures.size)
+            AgentToolExecutionResult(
+                ok = shots.isNotEmpty() && failedCount == 0,
+                summary = "第 ${episode.episodeNumber} 章视频就绪 ${videoPaths.size}/${shots.size} 镜，失败 $failedCount 镜",
+                payloadJson = buildJsonObject {
+                    put("episode_id", episode.id)
+                    put("chapter_number", episode.episodeNumber)
+                    put("newly_succeeded", (estimate.pendingVideoShots - failedCount).coerceAtLeast(0))
+                    put("failed_count", failedCount)
+                    put("failed_shot_ids", JsonArray(failures.keys.map { JsonPrimitive(it) }))
+                    put("failures", JsonObject(failures.mapValues { JsonPrimitive(it.value) }))
+                    put("completed_shots", videoPaths.size)
+                    put("total_shots", shots.size)
+                }.toString(),
+                artifactPaths = videoPaths,
+                previewVideoPath = videoPaths.firstOrNull()
+            )
         }
-        return AgentToolExecutionResult(
-            ok = completedCount > 0,
-            summary = "第 ${episode.episodeNumber} 章视频渲染完成：本次成功 $succeeded 镜，失败 $failed 镜（总计完成 $completedCount/${shots.size} 镜）",
-            payloadJson = payload.toString(),
-            artifactPaths = videoPaths,
-            previewVideoPath = videoPaths.firstOrNull(),
-            costDeltaCny = deltaCost
-        )
     }
 
     private suspend fun handleGenerateChapterVoiceover(
@@ -865,10 +932,10 @@ class RepositoryNovelToolExecutor(
         }
 
         val pendingSpeakable = speakableShots.filter { shot ->
-            shot.localAudioPath.isBlank() || !File(shot.localAudioPath).exists()
+            !hasMedia(shot.localAudioPath) && !repository.isShotLocked(shot.id)
         }
         val pendingChars = pendingSpeakable.sumOf { it.dialogue.length + it.narration.length }
-        val ttsProvider = repository.configStore.getTtsConfig().providerType
+        val ttsProvider = repository.resolveTtsConfigForProject(episode.projectId).providerType
         val ttsRate = ttsPricePerThousandCharsCny(ttsProvider)
         val estimatedCost = if (pendingChars > 0 && ttsRate > 0.0) {
             roundToCents((pendingChars / 1000.0) * ttsRate).coerceAtLeast(0.01)
@@ -876,7 +943,7 @@ class RepositoryNovelToolExecutor(
             0.0
         }
 
-        checkBudgetGateOrNull(
+        return runBudgeted(
             projectId = episode.projectId,
             targetScopeId = episode.id,
             toolName = TOOL_GENERATE_CHAPTER_VOICEOVER,
@@ -884,42 +951,9 @@ class RepositoryNovelToolExecutor(
             estimatedCostCny = estimatedCost,
             context = context,
             chapterNumber = episode.episodeNumber
-        )?.let { return it }
-
-        val costBefore = repository.getProjectActualCostCny(episode.projectId)
-        var successCount = 0
-        val audioPaths = mutableListOf<String>()
-        for ((index, shot) in speakableShots.withIndex()) {
-            if (shot.localAudioPath.isNotBlank() && File(shot.localAudioPath).exists()) {
-                audioPaths.add(shot.localAudioPath)
-                successCount++
-                continue
-            }
-            context.onStatusUpdate("正在合成第 ${episode.episodeNumber} 章配音 (${index + 1}/${speakableShots.size})...")
-            repository.generateShotAudio(shot.id).onSuccess { updated ->
-                successCount++
-                if (updated.localAudioPath.isNotBlank()) {
-                    audioPaths.add(updated.localAudioPath)
-                }
-            }
+        ) {
+            generateShotAssets(episode, speakableShots, context, audio = true)
         }
-        val costAfter = repository.getProjectActualCostCny(episode.projectId)
-        val deltaCost = (costAfter - costBefore).coerceAtLeast(0.0)
-
-        val payload = buildJsonObject {
-            put("episode_id", episode.id)
-            put("chapter_number", episode.episodeNumber)
-            put("speakable_shots", speakableShots.size)
-            put("generated_audio_count", successCount)
-            put("cost_delta_cny", deltaCost)
-        }
-        return AgentToolExecutionResult(
-            ok = successCount > 0,
-            summary = "第 ${episode.episodeNumber} 章配音合成完成：$successCount/${speakableShots.size} 镜",
-            payloadJson = payload.toString(),
-            artifactPaths = audioPaths.distinct(),
-            costDeltaCny = deltaCost
-        )
     }
 
     private suspend fun handleComposeChapterVideo(
@@ -962,16 +996,16 @@ class RepositoryNovelToolExecutor(
         val projectId = resolveProjectId(args, context)
         if (projectId.isBlank()) return errorResult("缺少 project_id")
 
-        val requestedIds = (args["episode_ids"] as? JsonArray)
-            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
-            .orEmpty()
+        val requestedIds = args.strList("episode_ids")
+        val exportedEpisodes = repository.observeEpisodes(projectId).first().filter { it.exportedVideoPath.isNotBlank() }
 
         val targetIds = if (requestedIds.isNotEmpty()) {
+            val availableIds = exportedEpisodes.map { it.id }.toSet()
+            if (requestedIds.any { it !in availableIds }) return errorResult("指定章节不存在或尚未合成成片")
             requestedIds
         } else {
-            repository.observeEpisodes(projectId).first()
+            exportedEpisodes
                 .sortedBy { it.episodeNumber }
-                .filter { it.exportedVideoPath.isNotBlank() }
                 .map { it.id }
         }
         if (targetIds.isEmpty()) {
@@ -1002,31 +1036,86 @@ class RepositoryNovelToolExecutor(
         )
     }
 
-    private suspend fun checkBudgetGateOrNull(
+    // The core round-trips this opaque scope in the approval's episode_id field.
+    private fun operationScope(vararg parts: String): String = UUID.nameUUIDFromBytes(
+        JsonArray(parts.map { JsonPrimitive(it) }).toString().toByteArray(Charsets.UTF_8)
+    ).toString()
+
+    private suspend fun handleRegenerateShotMedia(
+        args: JsonObject, context: ToolExecutionContext
+    ): AgentToolExecutionResult {
+        val tools = skillAndCheckTools ?: return errorResult("单镜重绘执行器未配置")
+        val projectId = resolveProjectId(args, context)
+        val shotId = args.str("shot_id").trim()
+        val mediaType = args.str("media_type").trim().lowercase(Locale.ROOT)
+        val prompt = args.str("prompt_override").trim()
+        val force = args.bool("force_new_submit") ?: true
+        if (projectId.isBlank() || shotId.isBlank()) return errorResult("单镜重绘需要 project_id 和 shot_id")
+        if (mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE &&
+            mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO
+        ) return errorResult("不支持的 media_type：$mediaType")
+        val shot = repository.observeProjectShots(projectId).first().firstOrNull { it.id == shotId }
+            ?: return errorResult("未找到指定分镜：$shotId")
+        if (repository.isShotLocked(shotId)) return errorResult("分镜已锁定：$shotId")
+        syncModelSlotsToLegacyStore()
+        val estimate = if (mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) {
+            imagePricePerCallCny(repository.resolveImageConfigForProject(projectId).providerType)
+        } else {
+            val providerId = withContext(Dispatchers.IO) {
+                repository.projectModelRoutingStore.getRouting(projectId)?.videoProviderId?.trim().orEmpty()
+            }.ifBlank { shot.providerId }
+            val provider = repository.configStore.getProviderConfig(providerId).providerType
+            repository.estimateVideoShotCostCny(provider, shot.durationSeconds)
+        }
+        val toolName = NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA
+        return runBudgeted(
+            projectId = projectId,
+            targetScopeId = operationScope(projectId, shotId, mediaType, prompt, force.toString()),
+            toolName = toolName,
+            scopeLabel = "分镜 $shotId 定点重绘（$mediaType）",
+            estimatedCostCny = estimate,
+            context = context
+        ) {
+            tools.executeTool(toolName, args, projectId).toAgentToolExecutionResult()
+        }
+    }
+
+    private suspend fun runBudgeted(
         projectId: String,
         targetScopeId: String,
         toolName: String,
         scopeLabel: String,
         estimatedCostCny: Double,
         context: ToolExecutionContext,
-        chapterNumber: Int? = null
-    ): AgentToolExecutionResult? {
-        if (estimatedCostCny <= 0.0) return null
-
-        val hasBudgetGrant = context.approvedBudgetEpisodeId != null &&
-            (context.approvedBudgetEpisodeId == targetScopeId || context.approvedBudgetEpisodeId == "*") &&
-            (context.approvedBudgetToolName.isNullOrBlank() || context.approvedBudgetToolName == toolName)
-        if (hasBudgetGrant) {
-            context.onConsumeBudgetApproval()
-            return null
+        chapterNumber: Int? = null,
+        operation: suspend () -> AgentToolExecutionResult
+    ): AgentToolExecutionResult = modelSlotStore.mediaOperationMutex.withLock {
+        require(estimatedCostCny.isFinite() && estimatedCostCny >= 0) { "预计费用无效" }
+        val costBefore = repository.getProjectActualCostCny(projectId)
+        val realSpent = maxOf(context.spentCny, costBefore)
+        require(realSpent.isFinite()) { "已用费用无效" }
+        val needsApproval = shouldTriggerBudgetGate(context.approvalPolicy, realSpent, estimatedCostCny)
+        val approved = estimatedCostCny > 0 && context.consumeBudgetApproval(targetScopeId, toolName)
+        val result = when {
+            needsApproval && !approved -> return@withLock budgetPause(
+                projectId, targetScopeId, toolName, scopeLabel, estimatedCostCny, realSpent,
+                context.approvalPolicy.sanitized().budgetCapCny, chapterNumber
+            )
+            needsApproval -> modelSlotStore.withBudgetHardStopBypassed(repository.configStore, operation)
+            else -> operation()
         }
+        val delta = (repository.getProjectActualCostCny(projectId) - costBefore).coerceAtLeast(0.0)
+        val payload = json.parseToJsonElement(result.payloadJson).jsonObject
+        result.copy(
+            costDeltaCny = delta,
+            payloadJson = JsonObject(payload + ("cost_delta_cny" to JsonPrimitive(delta))).toString()
+        )
+    }
 
-        val realSpent = maxOf(context.spentCny, repository.getProjectActualCostCny(projectId))
-        val cap = context.approvalPolicy.budgetCapCny
-        if (!shouldTriggerBudgetGate(context.approvalPolicy, realSpent, estimatedCostCny)) {
-            return null
-        }
-
+    private fun budgetPause(
+        projectId: String, targetScopeId: String, toolName: String, scopeLabel: String,
+        estimatedCostCny: Double, realSpent: Double, cap: Double, chapterNumber: Int?
+    ): AgentToolExecutionResult {
         val approval = AgentApprovalRequest(
             id = "appr_budget_${UUID.randomUUID().toString().take(8)}",
             kind = ApprovalKind.BUDGET_LIMIT,
@@ -1092,9 +1181,8 @@ class RepositoryNovelToolExecutor(
         }
 
     private suspend fun syncModelSlotsToLegacyStore() {
-        runCatching {
-            modelSlotStore.syncBackToLegacyConfig(repository.configStore)
-        }
+        modelSlotStore.awaitBootstrap()
+        modelSlotStore.syncBackToLegacyConfig(repository.configStore)
     }
 
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String =
@@ -1104,19 +1192,12 @@ class RepositoryNovelToolExecutor(
         val explicitId = args.str("episode_id").trim()
         val chapterNum = args.int("chapter_number")
         val projectId = resolveProjectId(args, context)
-        if (projectId.isBlank() && explicitId.isEmpty()) return null
-
-        if (projectId.isNotBlank()) {
-            val episodes = repository.observeEpisodes(projectId).first().sortedBy { it.episodeNumber }
-            if (explicitId.isNotEmpty()) {
-                return episodes.firstOrNull { it.id == explicitId }
-            }
-            if (chapterNum != null) {
-                return episodes.firstOrNull { it.episodeNumber == chapterNum }
-            }
-            return episodes.firstOrNull()
+        if (projectId.isBlank() || (explicitId.isEmpty() && chapterNum == null)) return null
+        if (chapterNum != null && chapterNum < 1) return null
+        return repository.observeEpisodes(projectId).first().singleOrNull { episode ->
+            (explicitId.isEmpty() || episode.id == explicitId) &&
+                (chapterNum == null || episode.episodeNumber == chapterNum)
         }
-        return null
     }
 
     private fun parseArgsObject(argsJson: String): JsonObject {
@@ -1146,15 +1227,6 @@ class RepositoryNovelToolExecutor(
     }
 
     private fun roundToCents(amount: Double): Double = round(amount * 100.0) / 100.0
-
-    private fun JsonObject.str(key: String): String =
-        this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
-
-    private fun JsonObject.int(key: String): Int? =
-        this[key]?.jsonPrimitive?.intOrNull
-
-    private fun JsonObject.bool(key: String): Boolean? =
-        this[key]?.jsonPrimitive?.booleanOrNull
 
     private fun errorResult(message: String): AgentToolExecutionResult = AgentToolExecutionResult(
         ok = false,

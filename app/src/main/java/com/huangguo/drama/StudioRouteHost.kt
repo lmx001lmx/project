@@ -68,7 +68,6 @@ import com.huangguo.drama.data.resolveBestCoverBackdrop
 import com.huangguo.drama.data.lintEpisodePrompts
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.media.AssStyleConfig
-import com.huangguo.drama.media.AssSubtitleExporter
 import com.huangguo.drama.media.CoverAspectPreset
 import com.huangguo.drama.media.DramaCoverPosterGenerator
 import com.huangguo.drama.media.PublishPlatformPreset
@@ -1372,21 +1371,6 @@ internal fun buildStudioWave3Actions(
                 val out = File(exportDir, "subtitles_${epId}.ass")
                 val assConfig = AssStyleConfig.fromBurnInConfig(AssStyleConfig(), finishingSubtitleConfig)
                 Result.success(repository.exportEpisodeAssSubtitles(projectId, epId, out, config = assConfig))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        },
-        onExportBilingualSubtitles = { epId ->
-            try {
-                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                val epShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }.map { it.toEntity() }
-                val srtOut = File(exportDir, "bilingual_${epId}.srt")
-                val vttOut = File(exportDir, "bilingual_${epId}.vtt")
-                AssSubtitleExporter.exportBilingualSrt(epShots, emptyMap(), srtOut)
-                AssSubtitleExporter.exportBilingualVtt(epShots, emptyMap(), vttOut)
-                Result.success(srtOut to vttOut)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -48,7 +48,6 @@ class Wave5UiPanelsTest {
                 ProExportAndPublishPanel(
                     onExportFcpxml = {},
                     onExportAssSubtitle = {},
-                    onExportBilingualSubtitles = {},
                     onGeneratePublishPack = { publishPackClicked++ },
                     selectedPlatform = selectedPlatform,
                     onSelectPlatform = { preset ->
@@ -260,7 +259,6 @@ class Wave5UiPanelsTest {
                         ProExportAndPublishPanel(
                             onExportFcpxml = {},
                             onExportAssSubtitle = {},
-                            onExportBilingualSubtitles = {},
                             onGeneratePublishPack = {},
                             selectedPlatform = PublishPlatformPreset.DOUYIN_VERTICAL,
                             onSelectPlatform = {}

@@ -54,6 +54,11 @@ data class ProjectBackupSummary(
     val filePath: String
 )
 
+private data class ImportRollbackBackup(
+    val target: File,
+    val backup: File
+)
+
 /**
  * 跨设备工程包（archiveVersion = 2）导出时附带的 Sidecar 状态数据。
  * 所有字段均可选，缺省时与旧版工程包完全兼容。
@@ -69,7 +74,6 @@ data class SidecarExportBundle(
     val characterTurnaroundFiles: Map<String, File> = emptyMap(),
     val continuityStateJson: String? = null,
     val promptPresetsJson: String? = null,
-    val bilingualSubtitlesJson: String? = null,
     val continuityLedgerJson: String? = null,
     val styleControlsJson: String? = null,
     val characterVoiceSpeedsJson: String? = null,
@@ -91,7 +95,6 @@ data class SidecarExportBundle(
             characterTurnaroundFiles.isEmpty() &&
             continuityStateJson.isNullOrBlank() &&
             promptPresetsJson.isNullOrBlank() &&
-            bilingualSubtitlesJson.isNullOrBlank() &&
             continuityLedgerJson.isNullOrBlank() &&
             styleControlsJson.isNullOrBlank() &&
             characterVoiceSpeedsJson.isNullOrBlank() &&
@@ -123,7 +126,6 @@ data class SidecarRestorePayload(
     val continuityStateJson: String? = null,
     val continuityStateFile: File? = null,
     val promptPresetsJson: String? = null,
-    val bilingualSubtitlesJson: String? = null,
     val continuityLedgerJson: String? = null,
     val styleControlsJson: String? = null,
     val characterVoiceSpeedsJson: String? = null,
@@ -148,7 +150,6 @@ data class SidecarRestorePayload(
             continuityStateJson.isNullOrBlank() &&
             continuityStateFile == null &&
             promptPresetsJson.isNullOrBlank() &&
-            bilingualSubtitlesJson.isNullOrBlank() &&
             continuityLedgerJson.isNullOrBlank() &&
             styleControlsJson.isNullOrBlank() &&
             characterVoiceSpeedsJson.isNullOrBlank() &&
@@ -178,7 +179,6 @@ data class PortableArchiveSidecarManifest(
     val characterTurnaroundEntries: Map<String, String> = emptyMap(),
     val continuityStateEntryPath: String? = null,
     val promptPresetsEntryPath: String? = null,
-    val bilingualSubtitlesEntryPath: String? = null,
     val continuityLedgerEntryPath: String? = null,
     val styleControlsEntryPath: String? = null,
     val characterVoiceSpeedsEntryPath: String? = null,
@@ -237,7 +237,6 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX = "sidecar/character_turnarounds/"
     private const val ARCHIVE_SIDECAR_CONTINUITY_PREFIX = "sidecar/continuity_"
     private const val ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY = "sidecar/prompt_presets.json"
-    private const val ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY = "sidecar/bilingual_subtitles.json"
     private const val ARCHIVE_SIDECAR_CONTINUITY_LEDGER_ENTRY = "sidecar/continuity_ledger.json"
     private const val ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY = "sidecar/style_controls.json"
     private const val ARCHIVE_SIDECAR_CHARACTER_VOICE_SPEEDS_ENTRY = "sidecar/character_voice_speeds.json"
@@ -248,6 +247,10 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY = "sidecar/project_arcs.json"
     private const val ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY = "sidecar/shot_sfx_mix.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
+    private const val MAX_ZIP_BINARY_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
+    private const val MAX_ZIP_TOTAL_BYTES = 8L * 1024 * 1024 * 1024
+    private const val MAX_ZIP_ENTRIES = 20_000
+    private val sha256Pattern = Regex("[0-9a-f]{64}")
 
     private val backupJson = Json {
         prettyPrint = true
@@ -546,7 +549,6 @@ object ProjectBackupManager {
         val packedCharacterTurnaroundEntries = LinkedHashMap<String, String>()
         var continuityStateEntryPath: String? = null
         var promptPresetsEntryPath: String? = null
-        var bilingualSubtitlesEntryPath: String? = null
         var continuityLedgerEntryPath: String? = null
         var styleControlsEntryPath: String? = null
         var characterVoiceSpeedsEntryPath: String? = null
@@ -674,13 +676,6 @@ object ProjectBackupManager {
                 sidecarTextEntriesToPack[ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY] = rawPromptPresets
             }
 
-            // 11. Bilingual subtitles cache JSON (bilingual_subtitles.json)
-            val rawBilingualSubtitles = sidecar.bilingualSubtitlesJson?.trim()?.takeIf { it.isNotEmpty() }
-            if (rawBilingualSubtitles != null) {
-                bilingualSubtitlesEntryPath = ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY
-                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY] = rawBilingualSubtitles
-            }
-
             // 12. Continuity ledger JSON (continuity_ledger.json)
             val rawContinuityLedger = sidecar.continuityLedgerJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawContinuityLedger != null) {
@@ -765,7 +760,6 @@ object ProjectBackupManager {
             characterTurnaroundEntries = packedCharacterTurnaroundEntries,
             continuityStateEntryPath = continuityStateEntryPath,
             promptPresetsEntryPath = promptPresetsEntryPath,
-            bilingualSubtitlesEntryPath = bilingualSubtitlesEntryPath,
             continuityLedgerEntryPath = continuityLedgerEntryPath,
             styleControlsEntryPath = styleControlsEntryPath,
             characterVoiceSpeedsEntryPath = characterVoiceSpeedsEntryPath,
@@ -940,6 +934,13 @@ object ProjectBackupManager {
     fun importPortableArchiveZip(
         zipFile: File,
         assetsTargetDir: File
+    ): ImportedProjectBundle = importPortableArchiveZipInternal(zipFile, assetsTargetDir)
+
+    internal fun importPortableArchiveZipInternal(
+        zipFile: File,
+        assetsTargetDir: File,
+        maxBinaryEntryBytes: Long = MAX_ZIP_BINARY_ENTRY_BYTES,
+        maxTotalBytes: Long = MAX_ZIP_TOTAL_BYTES
     ): ImportedProjectBundle {
         if (!zipFile.exists() || !zipFile.isFile) {
             throw IllegalArgumentException("工程压缩包不存在: ${zipFile.absolutePath}")
@@ -960,6 +961,10 @@ object ProjectBackupManager {
         val extractedSidecarTexts = LinkedHashMap<String, String>()
         val actualEntrySha256 = LinkedHashMap<String, String>()
         val createdFiles = mutableListOf<File>()
+        val rollbackBackups = mutableListOf<ImportRollbackBackup>()
+        val seenEntries = HashSet<String>()
+        var remainingBytes = maxTotalBytes
+        var remainingSidecarTextBytes = MAX_ZIP_TEXT_ENTRY_BYTES
 
         try {
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
@@ -971,16 +976,24 @@ object ProjectBackupManager {
                         rootPathWithSep = rootPathWithSep
                     )
                     val resolvedTarget = File(targetRootCanonical, normalizedName).canonicalFile
+                    if (!seenEntries.add(resolvedTarget.path) || seenEntries.size > MAX_ZIP_ENTRIES) {
+                        throw IOException("工程包条目重复或数量超限: $normalizedName")
+                    }
 
                     if (entry.isDirectory) {
+                        if (zis.read() != -1) throw IOException("工程包目录包含数据: $normalizedName")
                         zis.closeEntry()
                         continue
                     }
 
+                    val limit = minOf(remainingBytes, maxBinaryEntryBytes)
+                    if (entry.size > limit) throw IOException("ZIP 条目大小超过安全上限: $normalizedName")
+                    // DEFLATED entries often have unknown sizes until EOF. Count the actual bytes.
+                    val input = BoundedInputStream(zis, limit, normalizedName)
                     when {
                         normalizedName == ARCHIVE_JSON_ENTRY -> {
                             val (payload, digestHex) = decodeZipJsonEntryBoundedWithSha256<ProjectBackupPayload>(
-                                zis = zis,
+                                zis = input,
                                 entry = entry,
                                 entryName = normalizedName,
                                 emptyErrorMessage = "工程包缺少有效的 $ARCHIVE_JSON_ENTRY",
@@ -991,7 +1004,7 @@ object ProjectBackupManager {
                         }
                         normalizedName == ARCHIVE_SIDECAR_MANIFEST_ENTRY -> {
                             val (manifest, _) = decodeZipJsonEntryBoundedWithSha256<PortableArchiveSidecarManifest>(
-                                zis = zis,
+                                zis = input,
                                 entry = entry,
                                 entryName = normalizedName,
                                 emptyErrorMessage = null,
@@ -1003,7 +1016,6 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_COST_LEDGER_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_REVIEW_NOTES_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_PROMPT_PRESETS_ENTRY ||
-                            normalizedName == ARCHIVE_SIDECAR_BILINGUAL_SUBTITLES_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_CONTINUITY_LEDGER_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_CHARACTER_VOICE_SPEEDS_ENTRY ||
@@ -1015,13 +1027,17 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
-                            val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(zis, entry, normalizedName)
+                            val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(
+                                input, entry, normalizedName, remainingSidecarTextBytes
+                            )
+                            remainingSidecarTextBytes -= input.totalBytesRead
                             extractedSidecarTexts[normalizedName] = text
                             actualEntrySha256[normalizedName] = digestHex
                         }
                         normalizedName.startsWith(ARCHIVE_ASSETS_PREFIX) -> {
-                            val digestHex = atomicWriteStreamWithSha256(zis, resolvedTarget)
-                            createdFiles.add(resolvedTarget)
+                            val targetExisted = resolvedTarget.exists()
+                            val digestHex = atomicWriteStreamWithSha256(input, resolvedTarget, rollbackBackups)
+                            if (!targetExisted) createdFiles.add(resolvedTarget)
                             extractedAssets[normalizedName] = resolvedTarget.absolutePath
                             actualEntrySha256[normalizedName] = digestHex
                         }
@@ -1033,18 +1049,27 @@ object ProjectBackupManager {
                                 rootPathWithSep = rootPathWithSep
                             )
                             val turnaroundTarget = File(targetRootCanonical, turnaroundRelPath).canonicalFile
-                            val digestHex = atomicWriteStreamWithSha256(zis, turnaroundTarget)
-                            createdFiles.add(turnaroundTarget)
+                            val targetExisted = turnaroundTarget.exists()
+                            val digestHex = atomicWriteStreamWithSha256(input, turnaroundTarget, rollbackBackups)
+                            if (!targetExisted) createdFiles.add(turnaroundTarget)
                             extractedSidecarFiles[normalizedName] = turnaroundTarget
                             actualEntrySha256[normalizedName] = digestHex
                         }
-                        normalizedName.startsWith(ARCHIVE_SIDECAR_PREFIX) -> {
-                            val digestHex = atomicWriteStreamWithSha256(zis, resolvedTarget)
-                            createdFiles.add(resolvedTarget)
+                        normalizedName.startsWith(ARCHIVE_SIDECAR_MEDIA_PREFIX) ||
+                            normalizedName.startsWith(ARCHIVE_SIDECAR_BGM_PREFIX) ||
+                            normalizedName.startsWith(ARCHIVE_SIDECAR_TAKES_PREFIX) -> {
+                            val targetExisted = resolvedTarget.exists()
+                            val digestHex = atomicWriteStreamWithSha256(input, resolvedTarget, rollbackBackups)
+                            if (!targetExisted) createdFiles.add(resolvedTarget)
                             extractedSidecarFiles[normalizedName] = resolvedTarget
                             actualEntrySha256[normalizedName] = digestHex
                         }
+                        else -> {
+                            // Validate retired/unknown entries in legacy manifests without restoring them.
+                            actualEntrySha256[normalizedName] = copyStreamWithSha256(input, null)
+                        }
                     }
+                    remainingBytes -= input.totalBytesRead
                     zis.closeEntry()
                 }
             }
@@ -1076,9 +1101,9 @@ object ProjectBackupManager {
                         val expectedHash = rawExpectedHash.trim().lowercase(Locale.US)
                         if (normalizedEntry.isEmpty() ||
                             normalizedEntry == ARCHIVE_SIDECAR_MANIFEST_ENTRY ||
-                            expectedHash.isEmpty()
+                            !sha256Pattern.matches(expectedHash)
                         ) {
-                            continue
+                            throw IOException("工程包完整性校验失败：条目 $normalizedEntry SHA-256 无效")
                         }
                         val actualHash = actualEntrySha256[normalizedEntry]
                             ?: throw IOException("工程包完整性校验失败：缺少条目 $normalizedEntry")
@@ -1282,8 +1307,13 @@ object ProjectBackupManager {
                 val fileName = "continuity_${remapResult.newProjectId}.json"
                 val targetFile = resolveSafeSubFile(fileName, targetRootCanonical, rootPathWithSep)
                 if (targetFile != null) {
-                    atomicWriteStream(remappedText.toByteArray(Charsets.UTF_8).inputStream(), targetFile)
-                    createdFiles.add(targetFile)
+                    val targetExisted = targetFile.exists()
+                    atomicWriteStream(
+                        remappedText.toByteArray(Charsets.UTF_8).inputStream(),
+                        targetFile,
+                        rollbackBackups
+                    )
+                    if (!targetExisted) createdFiles.add(targetFile)
                 }
                 targetFile
             }
@@ -1297,25 +1327,6 @@ object ProjectBackupManager {
                 extractedSidecarTexts[entryKey]
                     ?: resolveExtractedSidecarFile(entryKey)?.let { readFileUtf8Bounded(it) }
             }?.trim()?.takeIf { it.isNotEmpty() }
-
-            val bilingualEntryPath = parsedSidecarManifest.bilingualSubtitlesEntryPath
-                ?.trim()
-                ?.replace('\\', '/')
-                ?.takeIf { it.isNotEmpty() }
-            val rawBilingualText = bilingualEntryPath?.let { entryKey ->
-                validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
-                extractedSidecarTexts[entryKey]
-                    ?: resolveExtractedSidecarFile(entryKey)?.let { readFileUtf8Bounded(it) }
-            }
-            val restoredBilingualSubtitlesJson = rawBilingualText?.let { rawText ->
-                remapBilingualSubtitlesJson(
-                    rawBilingualJson = rawText,
-                    oldProjectId = oldProjectIdForLedger,
-                    newProjectId = remapResult.newProjectId,
-                    episodeIdMap = remapResult.episodeIdMap,
-                    shotIdMap = remapResult.shotIdMap
-                )
-            }
 
             val continuityLedgerEntryPath = parsedSidecarManifest.continuityLedgerEntryPath
                 ?.trim()
@@ -1482,7 +1493,6 @@ object ProjectBackupManager {
                 continuityStateJson = restoredContinuityJson,
                 continuityStateFile = restoredContinuityFile,
                 promptPresetsJson = restoredPromptPresetsJson,
-                bilingualSubtitlesJson = restoredBilingualSubtitlesJson,
                 continuityLedgerJson = restoredContinuityLedgerJson,
                 styleControlsJson = restoredStyleControlsJson,
                 characterVoiceSpeedsJson = restoredCharacterVoiceSpeedsJson,
@@ -1495,15 +1505,18 @@ object ProjectBackupManager {
             )
         }
 
+            cleanupRollbackBackups(rollbackBackups)
             return remapResult.bundle.copy(
                 archiveVersion = effectiveArchiveVersion,
                 sidecar = restoredSidecar
             )
         } catch (e: CancellationException) {
             cleanupFiles(createdFiles)
+            restoreRollbackBackups(rollbackBackups)
             throw e
         } catch (t: Throwable) {
             cleanupFiles(createdFiles)
+            restoreRollbackBackups(rollbackBackups)
             throw t
         }
     }
@@ -1793,6 +1806,7 @@ object ProjectBackupManager {
                     val primitive = value as? JsonPrimitive
                     val strVal = if (primitive != null && primitive.isString) primitive.content else null
                     val updated = when (key) {
+                        "id" -> JsonPrimitive(UUID.randomUUID().toString())
                         "shotId" -> JsonPrimitive(mappedShotId)
                         "episodeId" -> {
                             val mapped = strVal?.trim()?.let { episodeIdMap[it] }
@@ -1911,34 +1925,6 @@ object ProjectBackupManager {
             episodeIdMap = episodeIdMap,
             shotIdMap = shotIdMap,
             remapMapKeys = false
-        )
-        return backupJson.encodeToString(JsonElement.serializer(), remapped)
-    }
-
-    private fun remapBilingualSubtitlesJson(
-        rawBilingualJson: String,
-        oldProjectId: String,
-        newProjectId: String,
-        episodeIdMap: Map<String, String>,
-        shotIdMap: Map<String, String>
-    ): String? {
-        val trimmed = rawBilingualJson.trim()
-        if (trimmed.isEmpty()) return null
-        val element = try {
-            backupJson.parseToJsonElement(trimmed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return trimmed
-        }
-        val remapped = remapJsonElementIds(
-            element = element,
-            oldProjectId = oldProjectId,
-            newProjectId = newProjectId,
-            characterIdMap = emptyMap(),
-            episodeIdMap = episodeIdMap,
-            shotIdMap = shotIdMap,
-            remapMapKeys = true
         )
         return backupJson.encodeToString(JsonElement.serializer(), remapped)
     }
@@ -2462,7 +2448,7 @@ object ProjectBackupManager {
 
     @OptIn(ExperimentalSerializationApi::class)
     private inline fun <reified T> decodeZipJsonEntryBoundedWithSha256(
-        zis: ZipInputStream,
+        zis: InputStream,
         entry: ZipEntry,
         entryName: String,
         maxBytes: Long = MAX_ZIP_TEXT_ENTRY_BYTES,
@@ -2499,7 +2485,7 @@ object ProjectBackupManager {
     }
 
     private fun readZipEntryUtf8BoundedWithSha256(
-        zis: ZipInputStream,
+        zis: InputStream,
         entry: ZipEntry,
         entryName: String,
         maxBytes: Long = MAX_ZIP_TEXT_ENTRY_BYTES
@@ -2525,14 +2511,14 @@ object ProjectBackupManager {
         return sb.toString() to digest.digest().toHexLower()
     }
 
-    private fun copyStreamWithSha256(input: InputStream, output: OutputStream): String {
+    private fun copyStreamWithSha256(input: InputStream, output: OutputStream?): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(8192)
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
             digest.update(buffer, 0, read)
-            output.write(buffer, 0, read)
+            output?.write(buffer, 0, read)
         }
         return digest.digest().toHexLower()
     }
@@ -2607,11 +2593,19 @@ object ProjectBackupManager {
         return if (candidate.path.startsWith(rootPathWithSep)) candidate else null
     }
 
-    private fun atomicWriteStream(input: InputStream, targetFile: File) {
-        atomicWriteStreamWithSha256(input, targetFile)
+    private fun atomicWriteStream(
+        input: InputStream,
+        targetFile: File,
+        rollbackBackups: MutableList<ImportRollbackBackup>? = null
+    ) {
+        atomicWriteStreamWithSha256(input, targetFile, rollbackBackups)
     }
 
-    private fun atomicWriteStreamWithSha256(input: InputStream, targetFile: File): String {
+    private fun atomicWriteStreamWithSha256(
+        input: InputStream,
+        targetFile: File,
+        rollbackBackups: MutableList<ImportRollbackBackup>? = null
+    ): String {
         targetFile.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
                 throw IOException("无法创建目标目录: ${parent.absolutePath}")
@@ -2621,27 +2615,107 @@ object ProjectBackupManager {
             targetFile.parentFile ?: File("."),
             ".${targetFile.name}.${UUID.randomUUID().toString().take(8)}.tmp"
         )
+        val targetExistedBeforeWrite = targetFile.exists()
+        var existingBackup: File? = null
         try {
+            if (rollbackBackups != null && targetFile.isFile) {
+                val backup = File(
+                    targetFile.parentFile ?: File("."),
+                    ".${targetFile.name}.${UUID.randomUUID().toString().take(8)}.rollback"
+                )
+                try {
+                    targetFile.copyTo(backup, overwrite = false)
+                } catch (t: Throwable) {
+                    runCatching { backup.delete() }
+                    throw t
+                }
+                existingBackup = backup
+                rollbackBackups.add(ImportRollbackBackup(targetFile, backup))
+            }
             val digestHex = FileOutputStream(tempFile).use { fos ->
                 val hex = copyStreamWithSha256(input, fos)
                 fos.fd.sync()
                 hex
             }
-            if (targetFile.exists() && !targetFile.delete()) {
-                throw IOException("无法覆盖目标文件: ${targetFile.absolutePath}")
-            }
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
+            try {
+                Files.move(
+                    tempFile.toPath(),
+                    targetFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                try {
+                    Files.move(
+                        tempFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                } catch (_: UnsupportedOperationException) {
+                    if (!tempFile.renameTo(targetFile)) {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                }
+            } catch (_: UnsupportedOperationException) {
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
             }
             return digestHex
         } catch (e: CancellationException) {
             runCatching { if (tempFile.exists()) tempFile.delete() }
+            restoreFailedWrite(targetFile, existingBackup, rollbackBackups, targetExistedBeforeWrite)
             throw e
         } catch (t: Throwable) {
             runCatching { if (tempFile.exists()) tempFile.delete() }
+            restoreFailedWrite(targetFile, existingBackup, rollbackBackups, targetExistedBeforeWrite)
             throw t
         }
+    }
+
+    private fun restoreFailedWrite(
+        targetFile: File,
+        backup: File?,
+        rollbackBackups: MutableList<ImportRollbackBackup>?,
+        targetExistedBeforeWrite: Boolean
+    ) {
+        if (backup != null) {
+            val restored = runCatching {
+                Files.copy(backup.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }.isSuccess
+            if (restored) {
+                rollbackBackups?.removeAll { it.backup == backup }
+                runCatching { backup.delete() }
+            }
+        } else if (!targetExistedBeforeWrite) {
+            runCatching { targetFile.delete() }
+        }
+    }
+
+    private fun restoreRollbackBackups(backups: List<ImportRollbackBackup>) {
+        backups.asReversed().forEach { item ->
+            val restored = runCatching {
+                Files.move(
+                    item.backup.toPath(),
+                    item.target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+                true
+            }.recoverCatching {
+                Files.copy(item.backup.toPath(), item.target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                true
+            }.getOrDefault(false)
+            if (restored) {
+                runCatching { item.backup.delete() }
+            }
+        }
+    }
+
+    private fun cleanupRollbackBackups(backups: List<ImportRollbackBackup>) {
+        backups.forEach { runCatching { it.backup.delete() } }
     }
 
     private fun cleanupFiles(files: List<File>) {

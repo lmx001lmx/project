@@ -31,6 +31,7 @@ import java.util.zip.ZipOutputStream
 object ExportDeliveryHelper {
 
     private const val STREAM_BUFFER_SIZE = 64 * 1024
+    private val invalidNameChars = Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]+")
 
     fun inferMimeType(file: File): String {
         val ext = file.extension.trim().lowercase(Locale.ROOT)
@@ -39,6 +40,13 @@ object ExportDeliveryHelper {
             "zip" -> "application/zip"
             "pdf" -> "application/pdf"
             "html" -> "text/html"
+            "json" -> "application/json"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic" -> "image/heic"
+            "avif" -> "image/avif"
             "srt", "vtt", "ass", "md", "csv", "fcpxml" -> "text/plain"
             "hgcfg" -> "application/octet-stream"
             "wav", "mp3" -> "audio/*"
@@ -83,10 +91,13 @@ object ExportDeliveryHelper {
         require(sourceFile.exists() && sourceFile.isFile && sourceFile.canRead() && sourceFile.length() > 0L) {
             "源文件不存在或为空: ${sourceFile.absolutePath}"
         }
-        val safeDisplayName = displayName.trim()
-            .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]+"), "_")
-            .ifEmpty { sourceFile.name }
-        val cleanSubDir = subDir.trim().trim('/', '\\')
+        val safeDisplayName = displayName.trim().ifEmpty { sourceFile.name }.replace(invalidNameChars, "_")
+        require(safeDisplayName != "." && safeDisplayName != "..") { "无效的下载文件名" }
+        val cleanSubDir = subDir.trim()
+        require(cleanSubDir.isEmpty() || cleanSubDir.split('/').all { segment ->
+            segment.isNotBlank() && segment == segment.trim() && segment != "." && segment != ".." &&
+                !invalidNameChars.containsMatchIn(segment)
+        }) { "下载子目录必须是有效的相对路径" }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
@@ -126,6 +137,9 @@ object ExportDeliveryHelper {
             val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: File(context.filesDir, "Downloads")
             val targetDir = if (cleanSubDir.isNotEmpty()) File(baseDir, cleanSubDir) else baseDir
+            require(targetDir.canonicalFile.toPath().startsWith(baseDir.canonicalFile.toPath())) {
+                "下载子目录超出下载目录范围"
+            }
             if (!targetDir.exists()) {
                 targetDir.mkdirs()
             }
@@ -133,7 +147,10 @@ object ExportDeliveryHelper {
                 "下载目录不可用: ${targetDir.absolutePath}"
             }
             val destFile = File(targetDir, safeDisplayName)
-            val tmpFile = File(targetDir, ".tmp_dl_${System.nanoTime()}_$safeDisplayName")
+            require(destFile.canonicalFile.parentFile == targetDir.canonicalFile && !destFile.isDirectory) {
+                "无效的下载目标文件"
+            }
+            val tmpFile = File.createTempFile(".tmp_dl_", ".tmp", targetDir)
             try {
                 BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
                     BufferedOutputStream(FileOutputStream(tmpFile), STREAM_BUFFER_SIZE).use { output ->

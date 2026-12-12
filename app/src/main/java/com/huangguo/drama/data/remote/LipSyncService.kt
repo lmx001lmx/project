@@ -14,12 +14,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 class LipSyncService(
     private val support: HttpAdapterSupport,
-    private val outputDir: File
+    private val outputDir: File,
+    private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000L }
 ) {
 
     private val lastDownloadTimestampMs = AtomicLong(0L)
@@ -247,7 +249,7 @@ class LipSyncService(
         val effectivePollIntervalMs = pollIntervalMs.coerceIn(0L, MAX_POLL_INTERVAL_MS)
         for (attempt in 0 until attempts) {
             currentCoroutineContext().ensureActive()
-            val pollResp = getWithRateLimitRetry(statusUrl, headers, effectivePollIntervalMs, "fal.ai LatentSync")
+            val pollResp = getWithRateLimitRetry(statusUrl, effectivePollIntervalMs, "fal.ai LatentSync") { headers }
             if (!pollResp.isSuccessful) {
                 throw AdapterException(
                     pollResp.code,
@@ -298,7 +300,7 @@ class LipSyncService(
                             redactSensitiveText(pollResp.body)
                         )
                     }
-                    val resultResp = getWithRateLimitRetry(responseUrl, headers, effectivePollIntervalMs, "fal.ai LatentSync")
+                    val resultResp = getWithRateLimitRetry(responseUrl, effectivePollIntervalMs, "fal.ai LatentSync") { headers }
                     if (!resultResp.isSuccessful) {
                         throw AdapterException(
                             resultResp.code,
@@ -368,7 +370,6 @@ class LipSyncService(
             "/v1"
         )
         val endpoint = "$root/v1/videos/lip-sync"
-        val headers = klingAuthHeaders(config)
 
         val submitBody = buildJsonObject {
             putJsonObject("input") {
@@ -378,7 +379,7 @@ class LipSyncService(
             }
         }.toString()
 
-        val submitResp = postJsonSafe(endpoint, submitBody, headers, "可灵对口型")
+        val submitResp = postJsonSafe(endpoint, submitBody, klingAuthHeaders(config), "可灵对口型")
         if (!submitResp.isSuccessful) {
             throw AdapterException(
                 submitResp.code,
@@ -409,7 +410,9 @@ class LipSyncService(
         val effectivePollIntervalMs = pollIntervalMs.coerceIn(0L, MAX_POLL_INTERVAL_MS)
         for (attempt in 0 until attempts) {
             currentCoroutineContext().ensureActive()
-            val pollResp = getWithRateLimitRetry(pollUrl, headers, effectivePollIntervalMs, "可灵对口型")
+            val pollResp = getWithRateLimitRetry(pollUrl, effectivePollIntervalMs, "可灵对口型") {
+                klingAuthHeaders(config)
+            }
             if (!pollResp.isSuccessful) {
                 throw AdapterException(
                     pollResp.code,
@@ -536,7 +539,7 @@ class LipSyncService(
         val effectivePollIntervalMs = pollIntervalMs.coerceIn(0L, MAX_POLL_INTERVAL_MS)
         for (attempt in 0 until attempts) {
             currentCoroutineContext().ensureActive()
-            val pollResp = getWithRateLimitRetry(pollUrl, headers, effectivePollIntervalMs, "MuseTalk")
+            val pollResp = getWithRateLimitRetry(pollUrl, effectivePollIntervalMs, "MuseTalk") { headers }
             if (!pollResp.isSuccessful) {
                 throw AdapterException(
                     pollResp.code,
@@ -601,11 +604,11 @@ class LipSyncService(
         val rawKey = config.apiKey.trim()
         val secret = config.secondaryKey.trim()
         val token = when {
-            secret.isNotBlank() -> KlingVideoAdapter.signJwtHs256(accessKey = rawKey, secretKey = secret)
+            secret.isNotBlank() -> KlingVideoAdapter.signJwtHs256(rawKey, secret, nowSeconds())
             rawKey.contains("|") -> {
                 val parts = rawKey.split("|", limit = 2)
                 if (parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                    KlingVideoAdapter.signJwtHs256(accessKey = parts[0].trim(), secretKey = parts[1].trim())
+                    KlingVideoAdapter.signJwtHs256(parts[0].trim(), parts[1].trim(), nowSeconds())
                 } else {
                     rawKey
                 }
@@ -626,16 +629,15 @@ class LipSyncService(
     }
 
     private suspend fun downloadVideo(videoUrl: String, shotId: String): File = withContext(Dispatchers.IO) {
-        val parsedUrl = videoUrl.trim().toHttpUrlOrNull()
-            ?: throw AdapterException(200, "对口型返回的视频地址无效: $videoUrl")
+        val parsedUrl = requireRemoteVideoUrl(videoUrl)
         if (!outputDir.exists()) {
             outputDir.mkdirs()
         }
         val safeShotId = shotId.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shot" }
         val timestamp = nextUniqueTimestampMs()
         val targetFile = File(outputDir, "lipsync_${safeShotId}_${timestamp}.mp4")
-        val tmpFile = File(outputDir, "lipsync_${safeShotId}_${timestamp}_${System.nanoTime()}.tmp")
         val request = Request.Builder().url(parsedUrl).get().build()
+        val tmpFile = File.createTempFile("lipsync_", ".tmp", outputDir)
         try {
             support.executeCancellable(request) { response ->
                 if (!response.isSuccessful) {
@@ -657,13 +659,7 @@ class LipSyncService(
             if (!tmpFile.exists() || tmpFile.length() == 0L) {
                 throw AdapterException(200, "下载的对口型视频文件为空")
             }
-            if (targetFile.exists() && !targetFile.delete()) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
-            } else if (!tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
-            }
+            Files.move(tmpFile.toPath(), targetFile.toPath())
             targetFile
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
@@ -689,15 +685,15 @@ class LipSyncService(
 
     private suspend fun getWithRateLimitRetry(
         url: String,
-        headers: Map<String, String>,
         fallbackDelayMs: Long,
-        providerLabel: String
+        providerLabel: String,
+        headers: () -> Map<String, String>
     ): HttpCallResult {
         var rateLimitRetries = 0
         while (true) {
             currentCoroutineContext().ensureActive()
             val resp = try {
-                support.get(url, headers)
+                support.get(url, headers())
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(
                     0,

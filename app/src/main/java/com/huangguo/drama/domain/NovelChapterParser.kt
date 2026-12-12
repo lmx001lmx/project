@@ -1678,10 +1678,25 @@ object NovelChapterParser {
     }
 
     private fun extractPlainTextFromDocxXml(xmlBytes: ByteArray): String {
-        val headerProbeLen = minOf(xmlBytes.size, ENCODING_PROBE_BYTES)
-        val headerPreview = decodeTextBytes(xmlBytes.copyOf(headerProbeLen))
-        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(headerPreview)) {
-            throw IllegalArgumentException("不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明")
+        // Use the same decoded characters for validation and SAX, even on Android
+        // parsers that don't support the optional Xerces feature switches.
+        val encoding = detectTextEncoding(xmlBytes, minOf(xmlBytes.size, ENCODING_PROBE_BYTES))
+        fun openXml() = InputStreamReader(
+            ByteArrayInputStream(xmlBytes, encoding.bomSkipBytes, xmlBytes.size - encoding.bomSkipBytes),
+            encoding.charset.newDecoder()
+        )
+        openXml().use { reader ->
+            val buffer = CharArray(8192)
+            var tail = ""
+            while (true) {
+                val count = reader.read(buffer)
+                if (count < 0) break
+                val window = tail + String(buffer, 0, count)
+                require(!DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(window)) {
+                    "不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明"
+                }
+                tail = window.takeLast("<!DOCTYPE".length)
+            }
         }
 
         val factory = SAXParserFactory.newInstance().apply {
@@ -1701,8 +1716,11 @@ object NovelChapterParser {
         var skipDepth = 0
 
         saxParser.parse(
-            ByteArrayInputStream(xmlBytes),
+            InputSource(openXml()),
             object : DefaultHandler() {
+                override fun resolveEntity(publicId: String?, systemId: String?): InputSource =
+                    throw org.xml.sax.SAXException("不安全的 DOCX XML：禁止解析外部实体")
+
                 override fun startElement(
                     uri: String?,
                     localName: String?,

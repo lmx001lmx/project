@@ -105,7 +105,7 @@ private fun rawShotDurationMs(shot: StoryboardShot): Long =
         shot.audioDurationMs.coerceAtLeast(0L)
     )
 
-private fun resolveSafeTrimRangeMs(shot: StoryboardShot): Pair<Long, Long> {
+internal fun resolveSafeTrimRangeMs(shot: StoryboardShot): Pair<Long, Long> {
     val rawMs = rawShotDurationMs(shot)
     if (rawMs <= MIN_EFFECTIVE_SHOT_MS) return 0L to rawMs
 
@@ -1578,9 +1578,10 @@ private fun VisualTimelineTracksSection(
                         var dragStartDp = 0f
                         detectHorizontalDragGestures(
                             onDragStart = {
+                                dragPositionMs = latestPlayheadMs
                                 isDraggingPlayhead = true
                                 dragStartDp = mapTimelinePositionMsToDp(
-                                    positionMs = displayPlayheadMs,
+                                    positionMs = dragPositionMs,
                                     effectiveDurationsMs = effectiveDurations,
                                     blockWidthsDp = blockWidthsDp
                                 )

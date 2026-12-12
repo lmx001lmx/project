@@ -295,6 +295,16 @@ class NovelCleaningCostAndWorkerTest {
         assertEquals(0, allDone.episodeCount)
         assertEquals(0.0, allDone.estimatedCostCny, 0.0001)
         assertEquals(0, allDone.estimatedDurationSeconds)
+
+        val foreign = ProductionCostEstimator.estimateBookRemainingCost(
+            project = project.copy(id = "empty_project"), episodes = listOf(epPartial), existingShots = existingShots,
+            videoConfig = VideoModelConfig(providerType = VideoProviderType.SEEDANCE),
+            imageConfig = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT),
+            ttsConfig = TtsModelConfig(providerType = TtsProviderType.MINIMAX_TTS),
+            lipSyncConfig = LipSyncModelConfig(providerType = LipSyncProviderType.DISABLED)
+        )
+        assertEquals(0, foreign.shotCount)
+        assertEquals(0.0, foreign.estimatedCostCny, 0.0)
     }
 
     // -------------------------------------------------------------------------

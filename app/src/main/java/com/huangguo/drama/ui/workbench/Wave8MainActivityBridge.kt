@@ -175,7 +175,9 @@ internal fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpoint
  */
 internal fun discardWorkerCheckpoint(context: Context, workName: String) {
     val store = WorkerCheckpointStore(context)
-    runCatching { store.delete(workName) }
+    runCatching {
+        if (store.delete(workName)) com.huangguo.drama.work.WorkerPayloadManifestStore(context).delete(workName)
+    }
 }
 
 /**

@@ -339,6 +339,38 @@ class PublishPackageGeneratorTest {
         assertTrue(noZipResult.publishCopyFile.isFile)
     }
 
+    @Test
+    fun repeatExportReplacesPriorAssetsAndNamesOnlyCurrentSubtitleCollisions() {
+        val root = tempFolder.newFolder("repeat")
+        val first = File(tempFolder.newFolder("one"), "zh.srt").apply { writeText("old") }
+        val second = File(tempFolder.newFolder("two"), "zh.srt").apply { writeText("other") }
+        val request = PublishPackageRequest(
+            project = makeProject(), episodes = emptyList(), shotsByEpisode = emptyMap(),
+            videoFile = tempFolder.newFile("old.mp4").apply { writeText("video") },
+            coverFile = tempFolder.newFile("old.png").apply { writeText("cover") },
+            subtitleFiles = listOf(first, first, second), platform = PublishPlatformPreset.UNIVERSAL_ARCHIVE
+        )
+        val old = PublishPackageGenerator.generatePublishPackage(request, root, createZip = false)
+        val metadata = Json.parseToJsonElement(old.metadataJsonFile.readText()).jsonObject
+        val names = metadata.getValue("assets").jsonObject.getValue("subtitles").jsonArray
+        assertEquals(listOf("zh.srt", "zh_1.srt"), names.map { it.jsonPrimitive.content })
+        assertEquals("other", File(old.packageDir, "subtitles/zh_1.srt").readText())
+
+        first.writeText("new")
+        val updated = request.copy(videoFile = null, coverFile = null, subtitleFiles = listOf(first))
+        repeat(2) {
+            val result = PublishPackageGenerator.generatePublishPackage(updated, root)
+            assertEquals(old.packageDir, result.packageDir)
+            assertEquals(1, result.copiedAssetCount)
+            val zip = readZipEntries(requireNotNull(result.zipFile))
+            assertEquals(setOf("metadata.json", "publish_copy.txt", "subtitles/zh.srt"), zip.keys)
+            assertEquals("new", String(zip.getValue("subtitles/zh.srt")))
+            val files = result.packageDir.walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(result.packageDir).invariantSeparatorsPath }.toSet()
+            assertEquals(zip.keys, files)
+        }
+    }
+
     private fun readZipEntries(zipFile: File): Map<String, ByteArray> {
         val entries = LinkedHashMap<String, ByteArray>()
         ZipInputStream(FileInputStream(zipFile)).use { zis ->

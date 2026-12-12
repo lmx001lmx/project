@@ -249,6 +249,32 @@ class Wave10MarkdownCodecAndFidelityRepairTest {
     }
 
     @Test
+    fun specialCharactersAndOmittedLocksSurviveMarkdownImport() {
+        val project = sampleProject()
+        val ep = sampleEpisode()
+        val actor = sampleCharacters().first().copy(name = "林、深/A&B；C")
+        val shot = StoryboardShot(
+            id = "shot_escape", episodeId = ep.id, projectId = project.id, shotIndex = 2,
+            scale = ShotScale.MS, cameraMovement = CameraMovement.FIXED,
+            characterIds = listOf(actor.id), visualPrompt = "", dialogue = "a\\|b|c\\", durationSeconds = 5
+        )
+        val locked = shot.copy(id = "shot_locked", shotIndex = 1)
+        val markdown = StoryboardMarkdownCodec.encodeEpisode(project, ep, listOf(shot), listOf(actor))
+        val row = StoryboardMarkdownCodec.decode(markdown).single().rows.single()
+        assertEquals(listOf(actor.name), row.characterNames)
+        assertEquals(shot.dialogue, row.dialogue)
+        assertEquals("", row.visualPrompt)
+        val result = StoryboardMarkdownCodec.mergeIntoExistingShots(
+            projectId = project.id, episodeId = ep.id, existingShots = listOf(locked, shot),
+            markdown = markdown, characters = listOf(actor.copy(name = "已改名")), scenes = emptyList(),
+            lockedShotIds = setOf(locked.id)
+        )
+        assertEquals(locked, result.updatedShots.first())
+        assertEquals(shot.characterIds, result.updatedShots.last().characterIds)
+        assertEquals(listOf(actor.name), result.unresolvedAssetNames.toList())
+    }
+
+    @Test
     fun legacySixColumnMarkdownAlignsByShotIndexAndPreservesCharactersScenesAndMedia() {
         val existing = listOf(
             StoryboardShot(

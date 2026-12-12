@@ -227,17 +227,17 @@ class PortableArchiveBudgetGuardAndCrashLogTest {
             generateAudio = { Result.failure(AssertionError("无需配音")) },
             generateKeyframe = { Result.failure(AssertionError("无需生图")) },
             extractPrevTailFrame = { Result.failure(AssertionError("无需抽尾帧")) },
-            generateVideo = { Result.failure(AssertionError("已有有效视频")) },
+            generateVideo = { _, _ -> Result.failure(AssertionError("已有有效视频")) },
             assembleEpisode = { _, _, _, _ -> Result.success(exportedFile.absolutePath) },
             maxBudgetCny = 10.0,
             estimatedCostPerEpisodeCny = 6.0
         )
 
-        assertEquals(listOf("ep_1", "ep_2"), executedEpisodes)
+        assertEquals(listOf("ep_1"), executedEpisodes)
         assertEquals(3, report.totalEpisodes)
-        assertEquals(2, report.succeededEpisodes)
+        assertEquals(1, report.succeededEpisodes)
         assertEquals(0, report.failedEpisodes)
-        assertEquals(2, report.episodeResults.size)
+        assertEquals(1, report.episodeResults.size)
         assertTrue(
             report.notes.any {
                 it.contains("已触达预算熔断上限") && it.contains("¥10.00")

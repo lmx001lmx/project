@@ -29,12 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
 import com.huangguo.drama.ui.components.HuangguoIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1264,9 +1261,7 @@ private fun CharacterAssetsTab(
                         }
                     }
                 }
-                IconButton(onClick = { onDeleteCharacter(char.id) }) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = HuangguoColors.TextMuted)
-                }
+                StudioDeleteButton(char.id, "角色", char.name, onDeleteCharacter)
             }
         }
 
@@ -1378,9 +1373,7 @@ private fun CharacterAssetsTab(
                         }
                     }
                 }
-                IconButton(onClick = { onDeleteScene(sc.id) }) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "删除场景", tint = HuangguoColors.TextMuted)
-                }
+                StudioDeleteButton(sc.id, "场景", sc.name, onDeleteScene)
             }
         }
     }

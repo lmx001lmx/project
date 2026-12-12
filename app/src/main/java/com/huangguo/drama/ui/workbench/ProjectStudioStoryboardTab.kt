@@ -911,15 +911,7 @@ internal fun ProjectStudioStoryboardTabHost(
         },
         onStatusMessage = { msg -> session.statusBanner = msg },
         onPreviewShot = { shotId, shotNumber, path ->
-            session.previewClips = listOf(
-                PreviewClip(
-                    shotId = shotId,
-                    shotNumber = shotNumber,
-                    videoPath = path
-                )
-            )
-            session.previewBgmPath = ""
-            session.previewBgmVolume = 0f
+            episodeState.preview = StudioPreview(listOf(PreviewClip(shotId, shotNumber, path)))
         },
         continuityStates = wave3Actions.continuityStates,
         continuityWarningsCount = wave3Actions.continuityWarningsCount,
@@ -1329,9 +1321,9 @@ private fun StoryboardPipelineTab(
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     var showSourceNovelText by remember(selectedEpisodeId) { mutableStateOf(false) }
-    var editingShot by remember { mutableStateOf<StoryboardShot?>(null) }
-    var editingLastFrameShotId by remember { mutableStateOf<String?>(null) }
-    var lastFrameUrlDraft by remember { mutableStateOf("") }
+    var editingShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
+    var editingLastFrameShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var lastFrameUrlDraft by remember(selectedEpisodeId) { mutableStateOf("") }
     var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
     var showInsertShotPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
     var newShotVisualPrompt by remember(selectedEpisodeId) { mutableStateOf("") }
@@ -1395,8 +1387,8 @@ private fun StoryboardPipelineTab(
     var playingAudioShotId by remember { mutableStateOf<String?>(null) }
     var shotAudioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var audioPlaybackGeneration by remember { mutableLongStateOf(0L) }
-    var pendingVideoShotId by remember { mutableStateOf<String?>(null) }
-    var isCopyingShotVideo by remember { mutableStateOf(false) }
+    var pendingVideoShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var isCopyingShotVideo by remember(selectedEpisodeId) { mutableStateOf(false) }
     var abCompareShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
     var abCompareCandidates by remember(selectedEpisodeId) { mutableStateOf<List<TakeCandidateInfo>>(emptyList()) }
     var isLoadingAbTakes by remember(selectedEpisodeId) { mutableStateOf(false) }

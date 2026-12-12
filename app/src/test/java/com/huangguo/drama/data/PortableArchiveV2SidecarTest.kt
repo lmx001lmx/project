@@ -618,7 +618,7 @@ class PortableArchiveV2SidecarTest {
         assertEquals(2, restoredNotes.size)
 
         val note1 = restoredNotes[0] as JsonObject
-        assertEquals("note_1", note1["id"]?.jsonPrimitive?.content)
+        assertNotEquals("note_1", note1.getValue("id").jsonPrimitive.content)
         assertEquals(imported.project.id, note1["projectId"]?.jsonPrimitive?.content)
         assertEquals(newEp1.id, note1["episodeId"]?.jsonPrimitive?.content)
         assertEquals(newShot1.id, note1["shotId"]?.jsonPrimitive?.content)
@@ -626,7 +626,8 @@ class PortableArchiveV2SidecarTest {
         assertEquals("OPEN", note1["status"]?.jsonPrimitive?.content)
 
         val note2 = restoredNotes[1] as JsonObject
-        assertEquals("note_2", note2["id"]?.jsonPrimitive?.content)
+        assertNotEquals("note_2", note2.getValue("id").jsonPrimitive.content)
+        assertNotEquals(note1["id"], note2["id"])
         assertEquals(imported.project.id, note2["projectId"]?.jsonPrimitive?.content)
         assertEquals(newEp2.id, note2["episodeId"]?.jsonPrimitive?.content)
         assertEquals(newShot2.id, note2["shotId"]?.jsonPrimitive?.content)

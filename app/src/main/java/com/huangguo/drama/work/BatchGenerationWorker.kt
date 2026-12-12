@@ -17,21 +17,27 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkInfo
 import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.huangguo.drama.HuangguoApp
+import com.huangguo.drama.data.generateAllShotsInEpisodeImpl
 import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.EpisodeBatchItemResult
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -280,7 +286,8 @@ class WorkerPayloadManifestStore(
         var allDeleted = !legacyFile.exists() || legacyFile.delete()
         val prefix = "${safeName}_"
         manifestsDir.listFiles { file ->
-            file.isFile && file.name.startsWith(prefix) && file.name.endsWith("_episodes.json")
+            file.isFile && file.name.startsWith(prefix) && file.name.endsWith("_episodes.json") &&
+                file.name.removePrefix(prefix).removeSuffix("_episodes.json").matches(Regex("[0-9a-f]{8}"))
         }?.forEach { file ->
             if (!file.delete()) {
                 allDeleted = false
@@ -552,7 +559,52 @@ class BatchGenerationWorker(
         }
     }
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = try {
+        runWithTimeBudget()
+    } catch (cancelled: CancellationException) {
+        // Notification cancellations bypass the queue UI. A stop due to constraints keeps the checkpoint.
+        BatchGenerationScheduler.cleanupIfCancelled(applicationContext, id, tags)
+        throw cancelled
+    }
+
+    private suspend fun runWithTimeBudget(): Result {
+        val mode = resolveWorkMode(inputData.getString(KEY_MODE)) ?: return runGeneration()
+        val type = resolveForegroundServiceType(mode)
+        if (Build.VERSION.SDK_INT < 35) return runGeneration()
+        val remaining = ForegroundTimeBudget.begin(applicationContext, type)
+        try {
+            val result = withTimeoutOrNull(remaining) { runGeneration() }
+            val name = inputData.getString(KEY_WORK_NAME) ?: BackgroundJobSpec.fromTags(tags)?.workName
+                ?: return result ?: Result.retry()
+            val store = WorkerCheckpointStore(applicationContext)
+            if (result != null && (isWorkSuccess(result) || isWorkFailure(result) ||
+                    store.load(name)?.lastStage != STAGE_TIMEOUT_CHECKPOINT)) {
+                if (isWorkSuccess(result)) store.deleteIfNotPaused(name)
+                return result
+            }
+            val checkpoint = store.update(name) { current ->
+                val spec = BackgroundJobSpec.fromTags(tags)
+                val base = current ?: WorkerCheckpoint(workName = name, mode = mode)
+                base.copy(
+                    projectId = spec?.projectId ?: base.projectId,
+                    episodeId = spec?.episodeId ?: base.episodeId,
+                    episodeIds = base.episodeIds.ifEmpty { spec?.episodeIds.orEmpty() },
+                    burnSubtitles = spec?.burnSubtitles ?: base.burnSubtitles,
+                    enableAutoLipSync = spec?.enableAutoLipSync ?: base.enableAutoLipSync,
+                    maxBudgetCny = spec?.maxBudgetCny ?: base.maxBudgetCny,
+                    targetShotCount = spec?.targetShotCount ?: base.targetShotCount,
+                    paused = true, transientFailureCount = 0,
+                    lastStage = "后台运行时间已用完，请打开应用从断点恢复"
+                )
+            }
+            return Result.success(workDataOf(KEY_WORK_NAME to name, KEY_STAGE to STAGE_PAUSED,
+                KEY_PROGRESS_PERCENT to (checkpoint?.progressPercent ?: 0)))
+        } finally {
+            ForegroundTimeBudget.end(applicationContext, type)
+        }
+    }
+
+    private suspend fun runGeneration(): Result {
         val startedAtMs = System.currentTimeMillis()
         val ignorePowerLimits = inputData.getBoolean(KEY_IGNORE_POWER_LIMITS, false)
 
@@ -852,7 +904,11 @@ class BatchGenerationWorker(
                 val percent = progress.getInt(KEY_PROGRESS_PERCENT, 0)
                 tryPromoteForeground(stage, percent, mode)
             },
-            generator = { id -> repository.generateAllShotsInEpisode(id) }
+            generator = { id ->
+                repository.generateAllShotsInEpisodeImpl(id, enableTailFrameChaining = true) { error ->
+                    if (!classifyWorkerError(error).second) throw error
+                }
+            }
         )
     }
 
@@ -911,7 +967,7 @@ class BatchGenerationWorker(
         internal const val NOTIFICATION_ID_RANGE = 10000
         internal const val NOTIFICATION_ID = 41001
         internal const val FOREGROUND_UPDATE_MIN_INTERVAL_MS = 750L
-        /** Android 15 mediaProcessing 前台服务单次配额为 6 小时，提前在 5.5 小时落盘断点并 Result.retry() 交接。 */
+        /** Android 15 同类型前台服务共享 6 小时配额，预留半小时用于收尾。 */
         const val SAFE_TIMEOUT_MS = 5L * 60L * 60L * 1000L + 30L * 60L * 1000L
         private const val DEFAULT_ESTIMATED_SHOT_COST_CNY = 1.50
 
@@ -1011,6 +1067,8 @@ class BatchGenerationWorker(
                 .mapNotNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
                 .joinToString(" | ")
             val lower = combinedMessage.lowercase(Locale.ROOT)
+            if (lower.contains("预算熔断") || lower.contains("超出预算") || lower.contains("预算超限") || lower.contains("预算已超限") ||
+                lower.contains("budget exceeded")) return ERROR_CATEGORY_BUDGET to false
 
             if (HTTP_401_403_REGEX.containsMatchIn(lower) ||
                 lower.contains("unauthorized") ||
@@ -1268,6 +1326,10 @@ class BatchGenerationWorker(
                     val okCount = summary.videosSucceeded.coerceAtLeast(0)
                     val failCount = summary.videosFailed.coerceAtLeast(0)
                     if (exportedPath.isBlank() || (okCount == 0 && failCount > 0)) {
+                        terminalFailure(summary.notes)?.let { (category, message) ->
+                            return@coroutineScope Result.failure(workDataOf(KEY_EPISODE_ID to cleanEpisodeId,
+                                KEY_ERROR_CATEGORY to category, KEY_ERROR_MESSAGE to message, KEY_FAIL_COUNT to failCount))
+                        }
                         return@coroutineScope if (safeAttemptCount < MAX_RETRY_ATTEMPTS) {
                             Result.retry()
                         } else {
@@ -1647,6 +1709,9 @@ class BatchGenerationWorker(
                                     transientFailureCount = 0
                                 )
                             }
+                            if (err != null && !classifyWorkerError(err).second) {
+                                return@executeAutoProduceProjectWork kotlin.Result.failure(err)
+                            }
                             reportStepProgress(
                                 "已完成 ${index + 1}/${epIds.size} 章",
                                 completedPercent,
@@ -1804,6 +1869,16 @@ class BatchGenerationWorker(
                     val report = result.getOrThrow()
                     val okCount = report.succeededEpisodes.coerceAtLeast(0)
                     val failCount = report.failedEpisodes.coerceAtLeast(0)
+                    if (failCount > 0) {
+                        val errors = report.episodeResults.filterNot { it.success }.flatMap {
+                            it.summary?.notes.orEmpty() + it.errorMessage
+                        } + report.notes
+                        terminalFailure(errors)?.let { (category, message) ->
+                            return@coroutineScope Result.failure(workDataOf(KEY_PROJECT_ID to cleanProjectId,
+                                KEY_ERROR_CATEGORY to category, KEY_ERROR_MESSAGE to message,
+                                KEY_OK_COUNT to okCount, KEY_FAIL_COUNT to failCount))
+                        }
+                    }
                     if (okCount == 0 && failCount > 0) {
                         val shouldRetry = checkpointStore?.load(resolvedWorkName)?.paused != true &&
                             recordTransientFailureAndShouldRetry(
@@ -1879,6 +1954,14 @@ class BatchGenerationWorker(
                     progressChannel.close()
                 }
             }
+        }
+
+        private fun terminalFailure(messages: List<String>): Pair<String, String>? {
+            for (message in messages) {
+                val (category, retryable) = classifyWorkerError(IllegalStateException(message))
+                if (!retryable) return category to message.take(1000)
+            }
+            return null
         }
 
         internal suspend fun executeAssembleEpisodeWork(
@@ -2627,6 +2710,32 @@ data class BackgroundJobSpec(
 }
 
 object BatchGenerationScheduler {
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    internal fun cleanupIfCancelled(context: Context, id: UUID, tags: Set<String>) {
+        val app = context.applicationContext ?: context
+        cleanupScope.launch {
+            runCatching {
+                val name = BackgroundJobSpec.fromTags(tags)?.workName ?: return@launch
+                val jobs = WorkManager.getInstance(app).getWorkInfosForUniqueWork(name).get()
+                if (jobs.none { it.id == id && it.state == WorkInfo.State.CANCELLED } ||
+                    jobs.any { !it.state.isFinished }) return@launch
+                if (WorkerCheckpointStore(app).deleteIfNotPaused(name)) {
+                    WorkerPayloadManifestStore(app).delete(name)
+                }
+            }
+        }
+    }
+
+    fun cancel(context: Context, info: WorkInfo) {
+        val app = context.applicationContext ?: context
+        val operation = WorkManager.getInstance(app).cancelWorkById(info.id)
+        cleanupScope.launch {
+            runCatching { operation.result.get() }.onSuccess {
+                cleanupIfCancelled(app, info.id, info.tags)
+            }
+        }
+    }
 
     fun enqueueEpisode(
         context: Context,
@@ -2971,8 +3080,13 @@ object BatchGenerationScheduler {
     }
 
     fun cancelAllGenerationWork(context: Context) {
-        runCatching {
-            WorkManager.getInstance(context).cancelAllWorkByTag(TAG_GENERATION_WORK)
+        val app = context.applicationContext ?: context
+        cleanupScope.launch {
+            runCatching {
+                val manager = WorkManager.getInstance(app)
+                val active = manager.getWorkInfosByTag(TAG_GENERATION_WORK).get().filterNot { it.state.isFinished }
+                active.forEach { cancel(app, it) }
+            }
         }
     }
 

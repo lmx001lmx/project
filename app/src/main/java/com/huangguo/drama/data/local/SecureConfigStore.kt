@@ -229,21 +229,26 @@ class SecureConfigStore(
         decodeOrDefault(prefs[costGovernanceConfigKey], CostGovernanceConfig()).sanitized()
     }
 
-    val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map { prefs ->
+    val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map { videoConcurrency(it) }
+
+    private fun videoConcurrency(prefs: Preferences): Int =
         (prefs[maxVideoConcurrencyKey] ?: DEFAULT_MAX_VIDEO_CONCURRENCY)
             .coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
-    }
 
-    val activeProviderIdFlow: Flow<String> = safeDataFlow.map { prefs ->
+    val activeProviderIdFlow: Flow<String> = safeDataFlow.map { activeProvider(it) }
+
+    private fun activeProvider(prefs: Preferences): String {
         val normalized = prefs[activeProviderIdKey]?.trim().orEmpty()
-        if (normalized.isNotEmpty() && VideoProviderType.entries.any { it.id == normalized }) {
+        return if (normalized.isNotEmpty() && VideoProviderType.entries.any { it.id == normalized }) {
             normalized
         } else {
             VideoProviderType.LOCAL_DEMO.id
         }
     }
 
-    val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = safeDataFlow.map { prefs ->
+    val backgroundWorkPolicyFlow: Flow<BackgroundWorkPolicy> = safeDataFlow.map { backgroundPolicy(it) }
+
+    private fun backgroundPolicy(prefs: Preferences): BackgroundWorkPolicy =
         BackgroundWorkPolicy(
             network = BackgroundNetworkPolicy.fromId(prefs[backgroundNetworkPolicyKey]),
             requireCharging = prefs[backgroundRequireChargingKey] ?: true,
@@ -251,7 +256,6 @@ class SecureConfigStore(
             minBatteryPercent = prefs[backgroundMinBatteryPercentKey]
                 ?: BackgroundWorkPolicy.DEFAULT_MIN_BATTERY_PERCENT
         ).sanitized()
-    }
 
     suspend fun getConfigHealthState(): ConfigHealthState = configHealthStateFlow.first()
 
@@ -441,22 +445,45 @@ class SecureConfigStore(
         }
     }
 
+    private inline fun <reified T> decodeForExport(
+        prefs: Preferences,
+        key: Preferences.Key<String>,
+        default: T,
+        includeSecrets: Boolean
+    ): T {
+        val raw = prefs[key] ?: return default
+        if (!includeSecrets) return decodeOrDefault(raw, default)
+        val result = cipher.decryptWithStatus(raw)
+        if (!result.isHealthy || result.plainText.isBlank()) {
+            throw KeystoreInvalidatedException("无法解密配置 ${key.name}，已取消导出。", key.name)
+        }
+        return json.decodeFromString<T>(result.plainText)
+    }
+
     suspend fun exportSanitizedConfigJson(includeSecrets: Boolean = false): String {
-        val videoConfigs = getVideoConfigs().map { cfg ->
+        // Read and decrypt each value once. A successful health check cannot guarantee a later read.
+        val prefs = if (includeSecrets) appContext.modelConfigDataStore.data.first() else safeDataFlow.first()
+        val stored = decodeForExport(prefs, videoConfigsKey, emptyList<VideoModelConfig>(), includeSecrets)
+        val videoConfigs = mergeWithDefaults(stored).map { cfg ->
             if (includeSecrets) cfg else cfg.copy(apiKey = "", secondaryKey = "")
         }
-        val llmCfg = getLlmConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val imgCfg = getImageConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val ttsCfg = getTtsConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val lipCfg = getLipSyncConfig().let {
+        val llmCfg = decodeForExport(prefs, llmConfigKey, LlmModelConfig(), includeSecrets)
+            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val imgCfg = decodeForExport(prefs, imageConfigKey, ImageModelConfig(), includeSecrets)
+            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val ttsCfg = decodeForExport(prefs, ttsConfigKey, TtsModelConfig(), includeSecrets)
+            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val lipCfg = decodeForExport(prefs, lipSyncConfigKey, LipSyncModelConfig(), includeSecrets).let {
             if (includeSecrets) it else it.copy(apiKey = "", secondaryKey = "")
         }
-        val hostCfg = getImageHostConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val audioHostCfg = getAudioHostConfig().let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val costCfg = getCostGovernanceConfig()
-        val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(getBackgroundWorkPolicy())
-        val activeId = activeProviderIdFlow.first()
-        val concurrency = getMaxVideoConcurrency()
+        val hostCfg = decodeForExport(prefs, imageHostConfigKey, ImageHostConfig(), includeSecrets)
+            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val audioHostCfg = decodeForExport(prefs, audioHostConfigKey, AudioHostConfig(), includeSecrets)
+            .let { if (includeSecrets) it else it.copy(apiKey = "") }
+        val costCfg = decodeForExport(prefs, costGovernanceConfigKey, CostGovernanceConfig(), includeSecrets).sanitized()
+        val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(backgroundPolicy(prefs))
+        val activeId = activeProvider(prefs)
+        val concurrency = videoConcurrency(prefs)
 
         val bundle = ExportedConfigBundle(
             schemaVersion = 2,
@@ -537,46 +564,8 @@ class SecureConfigStore(
             }
 
             val bundle = json.decodeFromString<ExportedConfigBundle>(trimmed)
-            if (allowOverwriteInvalidated) {
-                val importedKeys = buildSet {
-                    if (bundle.videoConfigs.isNotEmpty()) add(videoConfigsKey)
-                    if (bundle.llmConfig != null) add(llmConfigKey)
-                    if (bundle.imageConfig != null) add(imageConfigKey)
-                    if (bundle.ttsConfig != null) add(ttsConfigKey)
-                    if (bundle.lipSyncConfig != null) add(lipSyncConfigKey)
-                    if (bundle.imageHostConfig != null) add(imageHostConfigKey)
-                    if (bundle.audioHostConfig != null) add(audioHostConfigKey)
-                    if (bundle.costGovernanceConfig != null) add(costGovernanceConfigKey)
-                }
-                var shouldResetKeyAlias = false
-                appContext.modelConfigDataStore.edit { prefs ->
-                    val health = evaluateHealth(prefs)
-                    if (health.status == ConfigHealthStatus.KEYSTORE_INVALIDATED) {
-                        val unreadableKeys = mutableListOf<Preferences.Key<String>>()
-                        var remainingHealthy = 0
-                        for (key in encryptedPreferenceKeys) {
-                            val raw = prefs[key]
-                            if (!raw.isNullOrBlank()) {
-                                val result = cipher.decryptWithStatus(raw)
-                                if (result.isKeystoreFailure) {
-                                    unreadableKeys += key
-                                } else {
-                                    remainingHealthy++
-                                }
-                            }
-                        }
-                        if (unreadableKeys.isNotEmpty() && remainingHealthy == 0) {
-                            unreadableKeys
-                                .filter { it !in importedKeys }
-                                .forEach { prefs.remove(it) }
-                            shouldResetKeyAlias = true
-                        }
-                    }
-                }
-                if (shouldResetKeyAlias) {
-                    cipher.resetKeyAlias()
-                }
-            }
+            // An authenticated restore may overwrite the imported settings, but it must never
+            // rotate the alias shared with the agent store or erase unrelated unreadable settings.
             var updatedCount = 0
 
             if (bundle.videoConfigs.isNotEmpty()) {

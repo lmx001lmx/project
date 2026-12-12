@@ -144,7 +144,7 @@ class CustomRestVideoAdapter(
             taskId = taskId,
             pollEndpointHint = joinUrl(config.baseUrl, pollPath),
             rawResponse = resp.body,
-            immediateVideoUrl = immediateVideo
+            immediateVideoUrl = if (immediateVideo.isBlank()) "" else requireRemoteVideoUrl(immediateVideo)
         )
     }
 
@@ -157,7 +157,7 @@ class CustomRestVideoAdapter(
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.SUCCEEDED,
                 progressPercent = 100,
-                videoUrl = submission.immediateVideoUrl,
+                videoUrl = requireRemoteVideoUrl(submission.immediateVideoUrl),
                 rawResponse = submission.rawResponse
             )
         }
@@ -208,7 +208,7 @@ class CustomRestVideoAdapter(
                     taskId = submission.taskId,
                     phase = RemoteTaskPhase.SUCCEEDED,
                     progressPercent = 100,
-                    videoUrl = videoUrl,
+                    videoUrl = requireRemoteVideoUrl(videoUrl),
                     rawResponse = resp.body
                 )
             }

@@ -1819,6 +1819,9 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
     val currentShots = dao.getEpisodeShots(episodeId)
         .map { it.toDomain() }
         .sortedBy { it.shotIndex }
+    require(currentShots.none { isShotLocked(it.id) } && restoredShots.none { isShotLocked(it.id) }) {
+        "章节中有已锁定分镜，请先解锁再恢复快照"
+    }
     if (currentShots.isNotEmpty()) {
         val resolvedProjectId = currentShots.first().projectId
             .ifBlank { dao.getEpisode(episodeId)?.projectId.orEmpty() }
@@ -1868,8 +1871,9 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                 )
             }
     }
+    val restoredIds = normalized.mapTo(hashSetOf()) { it.id }
     runInRoomTransaction {
-        dao.deleteShotsByEpisode(episodeId)
+        currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
         if (normalized.isNotEmpty()) {
             dao.upsertShots(normalized.map { it.toEntity() })
         }

@@ -3,6 +3,7 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -149,13 +150,13 @@ class SingleShotAiRewriter(
             )
             if (!resp.isSuccessful) {
                 return Result.failure(
-                    AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+                    AdapterException(resp.code, support.extractErrorMessage(resp), SecretRedactor.redactKnown(resp.body, config.apiKey))
                 )
             }
 
             val respJson = resp.parsedJson as? JsonObject
                 ?: return Result.failure(
-                    AdapterException(resp.code, "LLM 返回非 JSON 对象响应", resp.body)
+                    AdapterException(resp.code, "LLM 返回非 JSON 对象响应", SecretRedactor.redactKnown(resp.body, config.apiKey))
                 )
 
             val content = JsonPathExtractor.firstNonBlank(
@@ -165,7 +166,7 @@ class SingleShotAiRewriter(
             )
             if (content.isBlank()) {
                 return Result.failure(
-                    AdapterException(resp.code, "LLM 返回空文本内容", resp.body)
+                    AdapterException(resp.code, "LLM 返回空文本内容", SecretRedactor.redactKnown(resp.body, config.apiKey))
                 )
             }
 
@@ -175,9 +176,9 @@ class SingleShotAiRewriter(
         } catch (be: BudgetExceededException) {
             Result.failure(be)
         } catch (err: Exception) {
-            val safeMsg = SecretRedactor.redact(err.message ?: err.javaClass.simpleName)
+            val safeMsg = SecretRedactor.redactKnown(err.message ?: err.javaClass.simpleName, config.apiKey)
             Result.failure(
-                IllegalStateException("单镜 AI 改写请求失败（离线或网络异常）：$safeMsg", err)
+                IllegalStateException("单镜 AI 改写请求失败（离线或网络异常）：$safeMsg")
             )
         }
     }
@@ -218,6 +219,7 @@ class SingleShotAiRewriter(
         """.trimIndent()
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .lanOnlyCleartext()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -284,7 +286,7 @@ class SingleShotAiRewriter(
                 lenientJson.parseToJsonElement(extracted)
             } catch (err: Exception) {
                 return Result.failure(
-                    IllegalArgumentException("AI 改写响应 JSON 解析失败：${err.message}", err)
+                    IllegalArgumentException("AI 改写响应 JSON 解析失败")
                 )
             }
 

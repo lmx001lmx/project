@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -63,19 +64,22 @@ class NovelAgentCore(
     private val controlLock = Any()
     private val runGeneration = AtomicLong(0L)
     private var activeLoopJob: Job? = null
+    private var queueOwner: Any? = null
     private val pendingMessageQueue = ArrayDeque<QueuedUserMessage>()
 
     private val _queuedMessageCount = MutableStateFlow(0)
     val queuedMessageCount: StateFlow<Int> = _queuedMessageCount.asStateFlow()
 
-    // 内核层一次性审批放行令牌（由 respondToApproval(approved=true) 注入，工具消费一次后自动失效）
-    private val pendingPortraitApprovalProjectId = AtomicReference<String?>(null)
-    private val pendingBudgetApprovalEpisodeId = AtomicReference<String?>(null)
-    private val pendingBudgetApprovalToolName = AtomicReference<String?>(null)
-    private val pendingStoryboardApprovalEpisodeId = AtomicReference<String?>(null)
+    // 仅由本次审批恢复的循环持有，完成、暂停、异常或进入下一个审批时自动失效。
+    private class ApprovalGrant(
+        var portraitProject: String? = null,
+        var budgetScope: String? = null,
+        var budgetTool: String? = null,
+        var storyboardEpisode: String? = null
+    )
 
     private val _sessionState = MutableStateFlow(
-        initialSession ?: AgentSessionState(
+        initialSession?.sanitizedCosts() ?: AgentSessionState(
             sessionId = newSessionId(),
             approvalPolicy = modelSlotStore.loadApprovalPolicy()
         )
@@ -121,32 +125,22 @@ class NovelAgentCore(
         val cleanNovel = attachedNovelText?.trim().orEmpty()
         if (cleanText.isEmpty() && cleanNovel.isEmpty()) return
 
-        val enqueued = synchronized(controlLock) {
-            if (_sessionState.value.isRunning || activeLoopJob != null) {
-                pendingMessageQueue.addLast(
-                    QueuedUserMessage(
-                        text = cleanText,
-                        attachedNovelTitle = attachedNovelTitle,
-                        attachedNovelText = cleanNovel.ifEmpty { null }
-                    )
-                )
-                _queuedMessageCount.value = pendingMessageQueue.size
-                true
-            } else {
-                false
-            }
+        val owner = Any()
+        synchronized(controlLock) {
+            pendingMessageQueue.addLast(QueuedUserMessage(cleanText, attachedNovelTitle, cleanNovel.ifEmpty { null }))
+            _queuedMessageCount.value = pendingMessageQueue.size
+            if (queueOwner != null) return
+            queueOwner = owner
         }
-        if (enqueued) return
+        try {
+            runMutex.withLock { processUserMessageQueueLocked(owner) }
+        } finally {
+            releaseQueue(owner)
+        }
+    }
 
-        runMutex.withLock {
-            processUserMessageQueueLocked(
-                initialItem = QueuedUserMessage(
-                    text = cleanText,
-                    attachedNovelTitle = attachedNovelTitle,
-                    attachedNovelText = cleanNovel.ifEmpty { null }
-                )
-            )
-        }
+    private fun releaseQueue(owner: Any) = synchronized(controlLock) {
+        if (queueOwner === owner) queueOwner = null
     }
 
     fun clearQueuedMessages() {
@@ -156,12 +150,18 @@ class NovelAgentCore(
         }
     }
 
-    private suspend fun processUserMessageQueueLocked(initialItem: QueuedUserMessage) {
-        var nextItem: QueuedUserMessage? = initialItem
-        while (nextItem != null) {
-            val item = nextItem
-            val runGen = synchronized(controlLock) {
-                runGeneration.incrementAndGet()
+    private suspend fun processUserMessageQueueLocked(owner: Any) {
+        while (true) {
+            val (item, runGen) = synchronized(controlLock) {
+                if (queueOwner !== owner) return
+                // 判空与释放必须原子化，否则此处入队的消息会无人处理。
+                if (pendingMessageQueue.isEmpty()) {
+                    queueOwner = null
+                    return
+                }
+                val next = pendingMessageQueue.removeFirst()
+                _queuedMessageCount.value = pendingMessageQueue.size
+                next to runGeneration.incrementAndGet()
             }
 
             val currentSessionId = _sessionState.value.sessionId
@@ -177,7 +177,7 @@ class NovelAgentCore(
                 if (cleanNovel.isNotEmpty()) {
                     if (isNotEmpty()) append("\n\n")
                     if (cleanNovel.length > LARGE_NOVEL_INLINE_THRESHOLD) {
-                        val file = withContext(ioDispatcher) {
+                        val file = withContext(ioDispatcher + NonCancellable) {
                             sessionStore.saveAttachedNovelText(
                                 sessionId = currentSessionId,
                                 title = titleLabel,
@@ -187,7 +187,7 @@ class NovelAgentCore(
                         savedNovelPath = file.absolutePath
                         append("【已附带完整原著小说文件：《$titleLabel》（共 ${cleanNovel.length} 字，已安全缓存至本地工作区，请直接调用 import_novel_text 导入全书）】\n")
                         append("开头节选：")
-                        append(cleanNovel.take(LARGE_NOVEL_PREVIEW_CHARS))
+                        append(AgentContextCompactor.safeHeadSlice(cleanNovel, LARGE_NOVEL_PREVIEW_CHARS))
                         append("...")
                     } else {
                         append("【已附带完整原著小说：《$titleLabel》（共 ${cleanNovel.length} 字）】\n")
@@ -196,26 +196,22 @@ class NovelAgentCore(
                 }
             }
 
-            if (!isGenerationActive(runGen)) return
-
             val userMessage = AgentChatMessage(
                 id = newMessageId(),
                 role = AgentMessageRole.USER,
                 content = composedUserContent
             )
 
-            // 若当前存在未决审批或 WAITING_APPROVAL 工具调用，先彻底清理旧审批态与放行令牌
+            // 新指令取代未决审批。
             val snapshotBeforeSend = _sessionState.value
             val hasStaleApproval = snapshotBeforeSend.pendingApproval != null ||
                 snapshotBeforeSend.messages.any { msg ->
                     msg.toolInvocations.any { it.status == ToolCallStatus.WAITING_APPROVAL }
                 }
-            if (hasStaleApproval) {
-                clearAllApprovalTokens()
-            }
-
             val now = System.currentTimeMillis()
-            updateAndPersist { current ->
+            try {
+                currentCoroutineContext().ensureActive()
+                updateAndPersistForGeneration(runGen) { current ->
                 val cleanedMessages = if (hasStaleApproval) {
                     convergeWaitingApprovalInvocations(current.messages, now)
                 } else {
@@ -225,11 +221,16 @@ class NovelAgentCore(
                     projectTitle = current.projectTitle.ifBlank { item.attachedNovelTitle?.trim().orEmpty() },
                     messages = cleanedMessages + userMessage,
                     pendingApproval = null,
-                    // 同会话发新短文本小说或新指令时，若本次未附带新大文件，清空过期附件路径防止覆盖新输入
-                    attachedNovelFilePath = savedNovelPath,
+                    attachedNovelFilePath = if (cleanNovel.isEmpty()) current.attachedNovelFilePath else savedNovelPath,
                     approvalPolicy = modelSlotStore.approvalPolicyState.value,
                     updatedAtMs = now
                 )
+                }
+            } finally {
+                val path = savedNovelPath
+                if (path != null && _sessionState.value.attachedNovelFilePath != path) {
+                    withContext(NonCancellable) { sessionStore.discardUnreferencedAttachment(path) }
+                }
             }
 
             if (!isGenerationActive(runGen)) return
@@ -240,20 +241,7 @@ class NovelAgentCore(
 
             if (!isGenerationActive(runGen)) return
 
-            val completedNormally = executeAgentLoopLocked(runGen)
-            nextItem = if (completedNormally) {
-                synchronized(controlLock) {
-                    if (runGeneration.get() == runGen && pendingMessageQueue.isNotEmpty()) {
-                        val dequeued = pendingMessageQueue.removeFirst()
-                        _queuedMessageCount.value = pendingMessageQueue.size
-                        dequeued
-                    } else {
-                        null
-                    }
-                }
-            } else {
-                null
-            }
+            if (!executeAgentLoopLocked(runGen)) return
         }
     }
 
@@ -282,6 +270,7 @@ class NovelAgentCore(
     ) {
         val safePolicy = newPolicy.sanitized()
         runMutex.withLock {
+            if (_sessionState.value.pendingApproval?.id != approvalId) return@withLock
             modelSlotStore.saveApprovalPolicy(safePolicy)
             secureConfigStore?.let { cfg ->
                 safeRunCatching { modelSlotStore.syncBackToLegacyConfig(cfg) }
@@ -312,16 +301,26 @@ class NovelAgentCore(
             return
         }
 
+        val owner = Any()
         val runGen = synchronized(controlLock) {
+            queueOwner = owner
             runGeneration.incrementAndGet()
         }
-
-        if (approved) {
-            grantOneTimeApprovalToken(pending, current)
-        } else {
-            clearApprovalTokenForKind(pending.kind)
+        try {
+            resumeApprovalLocked(runGen, current, pending, approved, cleanFeedback, owner)
+        } finally {
+            releaseQueue(owner)
         }
+    }
 
+    private suspend fun resumeApprovalLocked(
+        runGen: Long,
+        current: AgentSessionState,
+        pending: AgentApprovalRequest,
+        approved: Boolean,
+        cleanFeedback: String,
+        owner: Any
+    ) {
         val updatedMessages = updateInvocationStatusInMessages(
             messages = current.messages,
             invocationId = pending.toolInvocationId,
@@ -344,7 +343,7 @@ class NovelAgentCore(
             content = decisionPrompt
         )
 
-        updateAndPersist { state ->
+        updateAndPersistForGeneration(runGen) { state ->
             state.copy(
                 messages = updatedMessages + userDecisionMsg,
                 pendingApproval = null,
@@ -362,12 +361,14 @@ class NovelAgentCore(
 
         if (!isGenerationActive(runGen)) return
 
-        executeAgentLoopLocked(runGen)
+        val grant = if (approved) approvalGrant(pending, current) else ApprovalGrant()
+        if (executeAgentLoopLocked(runGen, grant)) processUserMessageQueueLocked(owner)
     }
 
     fun pauseRun() {
         val jobToCancel = synchronized(controlLock) {
             runGeneration.incrementAndGet()
+            queueOwner = null
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
             val current = activeLoopJob
@@ -448,7 +449,6 @@ class NovelAgentCore(
     suspend fun switchProjectSession(projectId: String, title: String) {
         pauseRun()
         runMutex.withLock {
-            clearAllApprovalTokens()
             val existing = sessionStore.findLatestSessionForProject(projectId)
             val next = existing?.let { loaded ->
                 convergeDanglingInvocations(
@@ -473,7 +473,6 @@ class NovelAgentCore(
     suspend fun loadSession(sessionId: String): Boolean {
         pauseRun()
         return runMutex.withLock {
-            clearAllApprovalTokens()
             val loaded = sessionStore.loadSession(sessionId) ?: return@withLock false
             val normalized = convergeDanglingInvocations(
                 state = loaded.copy(
@@ -493,7 +492,6 @@ class NovelAgentCore(
     ): AgentSessionState {
         pauseRun()
         return runMutex.withLock {
-            clearAllApprovalTokens()
             val created = AgentSessionState(
                 sessionId = newSessionId(),
                 projectId = projectId.trim(),
@@ -533,7 +531,7 @@ class NovelAgentCore(
         return false
     }
 
-    private suspend fun executeAgentLoopLocked(runGen: Long): Boolean {
+    private suspend fun executeAgentLoopLocked(runGen: Long, grant: ApprovalGrant = ApprovalGrant()): Boolean {
         val directorPair = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR) ?: return false
         val (directorProfile, directorApiKey) = directorPair
         val toolSpecs = toolExecutor.toolSpecs()
@@ -583,6 +581,8 @@ class NovelAgentCore(
                                 )
                             } catch (ce: CancellationException) {
                                 throw ce
+                            } catch (err: NonRetryableHttpException) {
+                                throw err
                             } catch (err: Exception) {
                                 consecutiveFailures++
                                 lastFailureDetail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
@@ -677,23 +677,25 @@ class NovelAgentCore(
                                             projectId = currentState.projectId,
                                             approvalPolicy = currentState.approvalPolicy,
                                             spentCny = currentState.spentCny,
-                                            approvedPortraitProjectId = pendingPortraitApprovalProjectId.get(),
-                                            approvedBudgetEpisodeId = pendingBudgetApprovalEpisodeId.get(),
-                                            approvedBudgetToolName = pendingBudgetApprovalToolName.get(),
-                                            approvedStoryboardEpisodeId = pendingStoryboardApprovalEpisodeId.get(),
+                                            approvedPortraitProjectId = grant.portraitProject,
+                                            approvedBudgetEpisodeId = grant.budgetScope,
+                                            approvedBudgetToolName = grant.budgetTool,
+                                            approvedStoryboardEpisodeId = grant.storyboardEpisode,
                                             attachedNovelFilePath = currentState.attachedNovelFilePath,
                                             attachedNovelTitle = currentState.projectTitle,
-                                            onConsumePortraitApproval = { pendingPortraitApprovalProjectId.set(null) },
+                                            onConsumePortraitApproval = { grant.portraitProject = null },
                                             onConsumeBudgetApproval = {
-                                                pendingBudgetApprovalEpisodeId.set(null)
-                                                pendingBudgetApprovalToolName.set(null)
+                                                grant.budgetScope = null
+                                                grant.budgetTool = null
                                             },
-                                            onConsumeStoryboardApproval = { pendingStoryboardApprovalEpisodeId.set(null) },
+                                            onConsumeStoryboardApproval = { grant.storyboardEpisode = null },
                                             onStatusUpdate = { status -> updateStatusOnlyForGeneration(runGen, status) }
                                         )
                                     )
                                 } catch (ce: CancellationException) {
                                     throw ce
+                                } catch (err: NonRetryableHttpException) {
+                                    throw err
                                 } catch (err: Exception) {
                                     val detail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
                                     AgentToolExecutionResult(
@@ -706,7 +708,8 @@ class NovelAgentCore(
                                 if (!isGenerationActive(runGen)) return@launch
 
                                 val finishedAt = System.currentTimeMillis()
-                                val approvalReq = execResult.approvalRequest?.copy(toolInvocationId = call.id)
+                                val delta = execResult.costDeltaCny.safeCny()
+                                val approvalReq = execResult.approvalRequest?.sanitized()?.copy(toolInvocationId = call.id)
                                 val newStatus = when {
                                     approvalReq != null -> ToolCallStatus.WAITING_APPROVAL
                                     execResult.ok -> ToolCallStatus.SUCCEEDED
@@ -732,7 +735,8 @@ class NovelAgentCore(
                                     fallbackTitle = _sessionState.value.projectTitle
                                 )
                                 val importedNovelSucceeded =
-                                    call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT && execResult.ok
+                                    call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT &&
+                                        execResult.ok && approvalReq == null
 
                                 updateAndPersistForGeneration(runGen) { state ->
                                     val nextMessages = state.messages.map { msg ->
@@ -747,7 +751,7 @@ class NovelAgentCore(
                                                         payloadJson = execResult.payloadJson,
                                                         artifactPaths = execResult.artifactPaths,
                                                         previewVideoPath = execResult.previewVideoPath,
-                                                        costDeltaCny = execResult.costDeltaCny,
+                                                        costDeltaCny = delta,
                                                         finishedAtMs = finishedAt
                                                     )
                                                     approvalReq != null && inv.status == ToolCallStatus.PENDING -> inv.copy(
@@ -777,7 +781,7 @@ class NovelAgentCore(
                                         projectId = boundProjectId,
                                         projectTitle = boundProjectTitle,
                                         messages = nextMessages,
-                                        spentCny = (state.spentCny + execResult.costDeltaCny).coerceAtLeast(0.0),
+                                        spentCny = (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
                                         latestPreviewVideoPath = execResult.previewVideoPath ?: state.latestPreviewVideoPath,
                                         pendingApproval = approvalReq ?: state.pendingApproval,
                                         attachedNovelFilePath = if (importedNovelSucceeded) null else state.attachedNovelFilePath,
@@ -1032,7 +1036,7 @@ class NovelAgentCore(
                 val content = msg.content.orEmpty()
                 if (content.length > MAX_OLD_TOOL_PAYLOAD_CHARS) {
                     result[idx] = msg.copy(
-                        content = content.take(MAX_OLD_TOOL_PAYLOAD_CHARS) + "\n...[历史工具输出过长已自动截断]"
+                        content = AgentContextCompactor.compactJson(content, MAX_OLD_TOOL_PAYLOAD_CHARS)
                     )
                 }
             }
@@ -1130,49 +1134,25 @@ class NovelAgentCore(
         }
     }
 
-    private fun grantOneTimeApprovalToken(
+    private fun approvalGrant(
         pending: AgentApprovalRequest,
         state: AgentSessionState
-    ) {
+    ): ApprovalGrant {
         val meta = safeRunCatching { json.parseToJsonElement(pending.metadataJson).jsonObject }.getOrNull()
-        val metaProjectId = meta?.get("project_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val metaEpisodeId = meta?.get("episode_id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val metaToolName = meta?.get("tool_name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-
-        when (pending.kind) {
-            ApprovalKind.CHARACTER_PORTRAITS -> {
-                pendingPortraitApprovalProjectId.set(
-                    metaProjectId.ifBlank { state.projectId.ifBlank { "*" } }
-                )
-            }
+        fun scope(key: String) = (meta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeUnless { it.isEmpty() || it == "*" }
+        return when (pending.kind) {
+            ApprovalKind.CHARACTER_PORTRAITS -> ApprovalGrant(
+                portraitProject = scope("project_id") ?: state.projectId.takeUnless { it.isBlank() || it == "*" }
+            )
             ApprovalKind.BUDGET_LIMIT -> {
-                pendingBudgetApprovalEpisodeId.set(
-                    metaEpisodeId.ifBlank { metaProjectId.ifBlank { "*" } }
-                )
-                pendingBudgetApprovalToolName.set(metaToolName.ifBlank { null })
+                val tool = scope("tool_name") ?: state.messages.asSequence().flatMap { it.toolInvocations.asSequence() }
+                    .firstOrNull { it.id == pending.toolInvocationId }?.toolName?.takeIf { it.isNotBlank() }
+                if (tool == null) ApprovalGrant()
+                else ApprovalGrant(budgetScope = scope("episode_id") ?: scope("project_id"), budgetTool = tool)
             }
-            ApprovalKind.STORYBOARD_REVIEW -> {
-                pendingStoryboardApprovalEpisodeId.set(metaEpisodeId.ifBlank { "*" })
-            }
+            ApprovalKind.STORYBOARD_REVIEW -> ApprovalGrant(storyboardEpisode = scope("episode_id"))
         }
-    }
-
-    private fun clearApprovalTokenForKind(kind: ApprovalKind) {
-        when (kind) {
-            ApprovalKind.CHARACTER_PORTRAITS -> pendingPortraitApprovalProjectId.set(null)
-            ApprovalKind.BUDGET_LIMIT -> {
-                pendingBudgetApprovalEpisodeId.set(null)
-                pendingBudgetApprovalToolName.set(null)
-            }
-            ApprovalKind.STORYBOARD_REVIEW -> pendingStoryboardApprovalEpisodeId.set(null)
-        }
-    }
-
-    private fun clearAllApprovalTokens() {
-        pendingPortraitApprovalProjectId.set(null)
-        pendingBudgetApprovalEpisodeId.set(null)
-        pendingBudgetApprovalToolName.set(null)
-        pendingStoryboardApprovalEpisodeId.set(null)
     }
 
     private fun convergeWaitingApprovalInvocations(

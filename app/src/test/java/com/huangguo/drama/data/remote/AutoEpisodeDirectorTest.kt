@@ -392,7 +392,7 @@ class AutoEpisodeDirectorTest {
                     stateMap[id] = updated
                     Result.success(updated)
                 },
-                generateVideo = { id ->
+                generateVideo = { id, _ ->
                     val videoFile = makeValidFile("$id.mp4")
                     val updated = stateMap.getValue(id).copy(
                         localVideoPath = videoFile.absolutePath,

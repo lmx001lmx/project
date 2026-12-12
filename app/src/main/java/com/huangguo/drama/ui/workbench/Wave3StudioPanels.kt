@@ -106,7 +106,6 @@ object Wave3TestTags {
     const val EXPORT_FCPXML_BTN = "wave3_export_fcpxml_btn"
     const val EXPORT_PROJECT_FCPXML_BTN = "wave3_export_project_fcpxml_btn"
     const val EXPORT_ASS_BTN = "wave3_export_ass_btn"
-    const val EXPORT_BILINGUAL_BTN = "wave3_export_bilingual_btn"
     const val EXPORT_PUBLISH_PACK_BTN = "wave3_export_publish_pack_btn"
     const val EXPORT_STATUS_BANNER = "wave3_export_status_banner"
     const val EXPORT_PLATFORM_PREFIX = "wave5_platform_"
@@ -145,7 +144,6 @@ enum class ProExportActionUi(val label: String) {
     FCPXML_1_10("导出 FCPXML 1.10（达芬奇/FCP）"),
     FCPXML_MULTI_CHAPTER("全项目多章 FCPXML 1.10"),
     ASS_SUBTITLE("导出 ASS 样式字幕"),
-    BILINGUAL_SRT_VTT("导出双语 SRT/VTT"),
     MULTI_PLATFORM_PUBLISH_PACK("生成多平台发行包（B站/YouTube/抖音/小红书）")
 }
 
@@ -1017,7 +1015,7 @@ private fun PromptPresetCard(
 
 /**
  * 面板 3：专业后期导出与多平台发行面板。
- * 提供 FCPXML 1.10、ASS 样式字幕、双语 SRT/VTT 与多平台发行包四大入口与状态回显。
+ * 提供 FCPXML 1.10、ASS 样式字幕与多平台发行包入口与状态回显。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1027,7 +1025,6 @@ fun ProExportAndPublishPanel(
     initiallyExpanded: Boolean = true,
     onExportFcpxml: () -> Unit,
     onExportAssSubtitle: () -> Unit,
-    onExportBilingualSubtitles: () -> Unit,
     onGeneratePublishPack: () -> Unit,
     modifier: Modifier = Modifier,
     selectedPlatform: PublishPlatformPreset = PublishPlatformPreset.BILIBILI_1080P,
@@ -1099,17 +1096,6 @@ fun ProExportAndPublishPanel(
                 isActive = status.isBusy && status.activeAction == ProExportActionUi.ASS_SUBTITLE,
                 onClick = onExportAssSubtitle,
                 testTag = Wave3TestTags.EXPORT_ASS_BTN
-            )
-
-            ProExportActionRow(
-                title = ProExportActionUi.BILINGUAL_SRT_VTT.label,
-                description = "同步导出中英双语 SRT 与 WebVTT (.vtt) 字幕文件，适配海外分发",
-                icon = HuangguoIcons.Subtitles,
-                isPrimary = false,
-                enabled = actionsEnabled,
-                isActive = status.isBusy && status.activeAction == ProExportActionUi.BILINGUAL_SRT_VTT,
-                onClick = onExportBilingualSubtitles,
-                testTag = Wave3TestTags.EXPORT_BILINGUAL_BTN
             )
 
             // Wave-5：多平台发行规格预设切换（紧贴发行包按钮上方）

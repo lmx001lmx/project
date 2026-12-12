@@ -364,6 +364,7 @@ object PublishPackageGenerator {
      * 3. 原子写入 `metadata.json` 与 `publish_copy.txt`；
      * 4. 若 `createZip = true`，经 `.tmp` 原子生成标准 `.zip` 发行包。
      */
+    @Synchronized
     fun generatePublishPackage(
         request: PublishPackageRequest,
         outputRootDir: File,
@@ -385,17 +386,21 @@ object PublishPackageGenerator {
         }
 
         var copiedAssets = 0
-        val directStoredZipEntries = mutableListOf<Pair<String, File>>()
+        val packageFiles = mutableListOf<File>()
+        val videoDir = File(packageDir, "video")
+        val coverDir = File(packageDir, "cover")
+        val subtitleDir = File(packageDir, "subtitles")
+        val assetDirs = listOf(videoDir, coverDir, subtitleDir)
+        require(!Files.isSymbolicLink(packageDir.toPath()) && assetDirs.none { Files.isSymbolicLink(it.toPath()) }) {
+            "Publish directories must not be symbolic links"
+        }
 
-        val videoFile = request.videoFile
-        if (videoFile != null && videoFile.exists() && videoFile.isFile) {
-            if (createZip) {
-                // 打 ZIP 时直接从源视频流式 STORED 写入，避免重复落盘拷贝与无效 DEFLATE 压缩
-                val safeVideoName = videoFile.name.ifBlank { "master.mp4" }
-                directStoredZipEntries += "video/$safeVideoName" to videoFile
-            } else {
-                val videoDir = File(packageDir, "video")
-                copyFileAtomically(videoFile, uniqueTargetFile(videoDir, videoFile.name))
+        val videoFile = request.videoFile?.takeIf { it.isFile }
+        if (videoFile != null) {
+            if (!createZip) {
+                val target = File(videoDir, videoFile.name)
+                copyFileAtomically(videoFile, target)
+                packageFiles += target
             }
             copiedAssets++
         }
@@ -417,8 +422,7 @@ object PublishPackageGenerator {
             projectAspectRatio = effectiveRequest.project.aspectRatio
         )
         if (selectedCoverFile != null && selectedCoverFile.exists() && selectedCoverFile.isFile) {
-            val coverDir = File(packageDir, "cover")
-            val targetCover = uniqueTargetFile(coverDir, selectedCoverFile.name)
+            val targetCover = File(coverDir, selectedCoverFile.name)
             if (isNativeAspectCover) {
                 copyFileAtomically(selectedCoverFile, targetCover)
             } else {
@@ -428,33 +432,49 @@ object PublishPackageGenerator {
                     coverAspectRatioSpec = effectiveRequest.platform.coverAspectRatio
                 )
             }
+            packageFiles += targetCover
             copiedAssets++
         }
 
-        val subtitleDir = File(packageDir, "subtitles")
-        for (subtitleFile in request.subtitleFiles) {
-            if (subtitleFile.exists() && subtitleFile.isFile) {
-                copyFileAtomically(subtitleFile, uniqueTargetFile(subtitleDir, subtitleFile.name))
-                copiedAssets++
-            }
+        // 只在本次请求内处理同名字幕冲突，重复导出时覆盖同名旧文件。
+        val usedSubtitleNames = mutableSetOf<String>()
+        val subtitles = request.subtitleFiles.filter { it.isFile }.distinctBy { it.canonicalPath }.map { source ->
+            val target = uniqueTargetFile(subtitleDir, source.name, usedSubtitleNames)
+            copyFileAtomically(source, target)
+            target
         }
+        packageFiles += subtitles
+        copiedAssets += subtitles.size
 
         val metadataJsonFile = File(packageDir, METADATA_FILE_NAME)
-        writeTextAtomically(buildMetadataJson(effectiveRequest), metadataJsonFile)
+        writeTextAtomically(buildMetadataJson(effectiveRequest.copy(subtitleFiles = subtitles)), metadataJsonFile)
+        packageFiles += metadataJsonFile
 
         val publishCopyFile = File(packageDir, PUBLISH_COPY_FILE_NAME)
         writeTextAtomically(buildPublishCopy(request), publishCopyFile)
+        packageFiles += publishCopyFile
 
         val zipFile = if (createZip) {
             val targetZip = File(outputRootDir, "$packageDirName.zip")
-            zipDirectoryAtomically(
+            zipPackageAtomically(
                 sourceDir = packageDir,
                 targetZip = targetZip,
-                directStoredEntries = directStoredZipEntries
+                packageFiles = packageFiles,
+                videoFile = videoFile
             )
             targetZip
         } else {
             null
+        }
+
+        // 仅清理导出器管理的媒体目录。ZIP 始终只包含本次导出的文件。
+        val currentFiles = packageFiles.toSet()
+        for (dir in assetDirs) {
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file !in currentFiles && file != videoFile) {
+                    Files.deleteIfExists(file.toPath())
+                }
+            }
         }
 
         return PublishPackageResult(
@@ -643,19 +663,18 @@ object PublishPackageGenerator {
         return if (cleaned.isEmpty()) "project" else cleaned.take(48)
     }
 
-    private fun uniqueTargetFile(parentDir: File, originalName: String): File {
+    private fun uniqueTargetFile(parentDir: File, originalName: String, usedNames: MutableSet<String>): File {
         val safeName = originalName.ifBlank { "asset.bin" }
-        var candidate = File(parentDir, safeName)
-        if (!candidate.exists()) return candidate
+        var candidate = safeName
         val dotIdx = safeName.lastIndexOf('.')
         val base = if (dotIdx > 0) safeName.substring(0, dotIdx) else safeName
         val ext = if (dotIdx > 0) safeName.substring(dotIdx) else ""
         var counter = 1
-        while (candidate.exists()) {
-            candidate = File(parentDir, "${base}_$counter$ext")
+        while (!usedNames.add(candidate.lowercase(Locale.ROOT))) {
+            candidate = "${base}_$counter$ext"
             counter++
         }
-        return candidate
+        return File(parentDir, candidate)
     }
 
     private fun safeAddDuration(baseMs: Long, deltaMs: Long): Long {
@@ -947,10 +966,11 @@ object PublishPackageGenerator {
         return crc.value
     }
 
-    private fun zipDirectoryAtomically(
+    private fun zipPackageAtomically(
         sourceDir: File,
         targetZip: File,
-        directStoredEntries: List<Pair<String, File>> = emptyList()
+        packageFiles: List<File>,
+        videoFile: File?
     ) {
         val parent = targetZip.parentFile ?: File(".")
         if (!parent.exists() && !parent.mkdirs()) {
@@ -959,28 +979,12 @@ object PublishPackageGenerator {
         val tmpFile = File(parent, ".${targetZip.name}.${System.nanoTime()}.tmp")
         var succeeded = false
         try {
-            val basePath = sourceDir.toPath().toAbsolutePath().normalize()
-            val directEntryMap = LinkedHashMap<String, File>()
-            for ((entryName, file) in directStoredEntries) {
-                if (file.exists() && file.isFile) {
-                    directEntryMap[entryName.replace(File.separatorChar, '/')] = file
-                }
+            val allEntries = packageFiles.mapTo(mutableListOf()) { file ->
+                Triple(file.relativeTo(sourceDir).invariantSeparatorsPath, file, false)
             }
-
-            val allEntries = mutableListOf<Triple<String, File, Boolean>>()
-            sourceDir.walkTopDown()
-                .filter { it.isFile && !it.name.endsWith(".tmp") }
-                .forEach { file ->
-                    val relPath = basePath
-                        .relativize(file.toPath().toAbsolutePath().normalize())
-                        .toString()
-                        .replace(File.separatorChar, '/')
-                    if (relPath !in directEntryMap) {
-                        allEntries += Triple(relPath, file, false)
-                    }
-                }
-            for ((entryName, file) in directEntryMap) {
-                allEntries += Triple(entryName, file, true)
+            if (videoFile != null) {
+                // 直接从源视频流式 STORED 写入，避免重复落盘和压缩。
+                allEntries += Triple("video/${videoFile.name}", videoFile, true)
             }
             allEntries.sortBy { it.first }
 

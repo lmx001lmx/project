@@ -190,9 +190,14 @@ class FcpXmlTimelineExporterTest {
         assertEquals(1, notes.size)
         assertTrue(notes[0].textContent.contains("[已解决][口型] 口型已重生成对齐"))
 
-        // 校验多音轨 lane="1/2/3" 与 role="dialogue/music/effects"
+        // FCPXML 1.10 DTD requires notes before connected clips, then markers.
+        assertEquals(
+            listOf("note", "asset-clip", "asset-clip", "asset-clip", "marker"),
+            directChildElements(directClips[0]).map { it.tagName }
+        )
         val attachedClips = directChildElements(directClips[0], "asset-clip")
-        val laneRoleMap = attachedClips.associate { it.getAttribute("lane") to it.getAttribute("role") }
+        assertTrue(attachedClips.none { it.hasAttribute("role") })
+        val laneRoleMap = attachedClips.associate { it.getAttribute("lane") to it.getAttribute("audioRole") }
         assertEquals("dialogue", laneRoleMap["1"])
         assertEquals("music", laneRoleMap["2"])
         assertEquals("effects", laneRoleMap["3"])
@@ -290,8 +295,28 @@ class FcpXmlTimelineExporterTest {
         assertEquals("第2章 血战孤城", ch2Markers[0].getAttribute("value"))
 
         // includeBgmAndSfxTracks = false 时不应生成 music/effects 子轨
-        assertFalse(rawXml.contains("role=\"music\""))
-        assertFalse(rawXml.contains("role=\"effects\""))
+        assertFalse(rawXml.contains("audioRole=\"music\""))
+        assertFalse(rawXml.contains("audioRole=\"effects\""))
+    }
+
+    @Test
+    fun chapterAudioPrecedesMarkerAndXmlPreservesSupplementaryCharactersAtClipNameLimit() {
+        val project = sampleProject("p", "🎬\u0000𠮷\uD800 & \uDC00剧")
+        val episode = sampleEpisode("e", project.id, 1, "𠮷✨")
+        val voice = tempFolder.newFile("voice.mp3").apply { writeText("voice") }
+        val prefix = "镜".repeat(23)
+        val shot = sampleShot("s", episode.id, project.id, 1, visualPrompt = "${prefix}🎬余",
+            localAudioPath = voice.path, audioDurationMs = 1000L)
+        val output = tempFolder.newFile("unicode.fcpxml")
+        FcpXmlTimelineExporter().exportMultiChapterFcpXml(
+            project, listOf(episode to listOf(shot)), emptyList(), output,
+            options = FcpXmlExportOptions(includeBgmAndSfxTracks = false)
+        )
+        val doc = parseXml(output.readText())
+        assertEquals("🎬𠮷 & 剧", (doc.getElementsByTagName("event").item(0) as Element).getAttribute("name"))
+        val clip = doc.getElementsByTagName("asset-clip").item(0) as Element
+        assertEquals("E1_S1_${prefix}🎬", clip.getAttribute("name"))
+        assertEquals(listOf("asset-clip", "chapter-marker"), directChildElements(clip).map { it.tagName })
     }
 
     private fun parseXml(xml: String) =
@@ -299,12 +324,12 @@ class FcpXmlTimelineExporterTest {
             isNamespaceAware = false
         }.newDocumentBuilder().parse(xml.byteInputStream(Charsets.UTF_8))
 
-    private fun directChildElements(parent: Element, tagName: String): List<Element> {
+    private fun directChildElements(parent: Element, tagName: String? = null): List<Element> {
         val result = mutableListOf<Element>()
         val children = parent.childNodes
         for (i in 0 until children.length) {
             val node = children.item(i)
-            if (node is Element && node.tagName == tagName) {
+            if (node is Element && (tagName == null || node.tagName == tagName)) {
                 result += node
             }
         }

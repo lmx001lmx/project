@@ -9,6 +9,7 @@ import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +59,9 @@ class AgentModelSlotStore(
     }
 ) {
     private val ioMutex = Mutex()
+    private val costSyncMutex = Mutex()
+    // Legacy governance is shared by all agent sessions. Do not overlap paid operations.
+    internal val mediaOperationMutex = Mutex()
     private val registryFile: File = File(filesDir, REGISTRY_FILE_NAME)
     private val encryptedSecretsFile: File = File(filesDir, SECRETS_FILE_NAME)
     private val stringMapSerializer = MapSerializer(String.serializer(), String.serializer())
@@ -426,7 +430,7 @@ class AgentModelSlotStore(
                 val directorProfile = AgentModelProfile(
                     id = "profile_director_default",
                     name = llmCfg.providerLabel.ifBlank { "总控导演模型" },
-                    providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.modelName),
+                    providerKind = inferLlmProviderKind(llmCfg.baseUrl),
                     baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
                     modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
                     apiKeyAlias = ALIAS_DIRECTOR_KEY,
@@ -440,7 +444,7 @@ class AgentModelSlotStore(
                 val scriptProfile = AgentModelProfile(
                     id = "profile_script_default",
                     name = llmCfg.providerLabel.ifBlank { "编剧改编模型" },
-                    providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.modelName),
+                    providerKind = inferLlmProviderKind(llmCfg.baseUrl),
                     baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
                     modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
                     apiKeyAlias = ALIAS_SCRIPT_KEY,
@@ -487,7 +491,7 @@ class AgentModelSlotStore(
                     timeoutSec = 90
                 )
 
-                val visionProfile = buildDefaultVisionProfile(llmCfg.baseUrl)
+                val visionProfile = buildDefaultVisionProfile(llmCfg.baseUrl, llmCfg.modelName)
 
                 val defaultSlotProfiles = linkedMapOf(
                     AgentModelSlot.DIRECTOR to directorProfile,
@@ -647,8 +651,8 @@ class AgentModelSlotStore(
             )
             return block()
         } finally {
-            activeBudgetBypassCount.decrementAndGet()
-            runCatching {
+            withContext(NonCancellable) {
+                activeBudgetBypassCount.decrementAndGet()
                 syncCostGovernanceToLegacy(
                     secureConfigStore = secureConfigStore,
                     policy = _approvalPolicyState.value.sanitized(),
@@ -689,7 +693,7 @@ class AgentModelSlotStore(
         if (scriptProfile != null) {
             val existingLlm = secureConfigStore.getLlmConfig()
             val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
-            val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl, existingLlm.modelName)
+            val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl)
             val resolvedKey = resolveLegacySyncApiKey(
                 profile = scriptProfile,
                 targetBaseUrl = targetBaseUrl,
@@ -803,7 +807,7 @@ class AgentModelSlotStore(
         secureConfigStore: SecureConfigStore,
         policy: AgentApprovalPolicy,
         bypassBudgetHardStop: Boolean
-    ) {
+    ) = costSyncMutex.withLock {
         val existingCost = secureConfigStore.getCostGovernanceConfig().sanitized()
         val desiredCap = policy.sanitized().budgetCapCny
         val desiredHardStop = resolveLegacyHardStopEnabled(
@@ -891,17 +895,23 @@ class AgentModelSlotStore(
         return normalized.trimEnd('/')
     }
 
-    private fun buildDefaultVisionProfile(legacyLlmBaseUrl: String): AgentModelProfile {
+    private fun buildDefaultVisionProfile(legacyLlmBaseUrl: String, legacyModel: String): AgentModelProfile {
         val cleanBase = legacyLlmBaseUrl.trim()
         val lower = cleanBase.lowercase(Locale.ROOT)
+        val protocol = inferLlmProviderKind(cleanBase)
         val (providerKind, resolvedBaseUrl, resolvedModel) = when {
             lower.contains("deepseek") || cleanBase.isEmpty() -> Triple(
                 AgentProviderKind.OPENAI_COMPATIBLE,
                 "https://api.openai.com/v1",
                 "gpt-4o-mini"
             )
-            lower.contains("generativelanguage.googleapis.com") -> Triple(
-                AgentProviderKind.GEMINI,
+            protocol == AgentProviderKind.ANTHROPIC -> Triple(
+                protocol,
+                cleanBase,
+                legacyModel.trim().takeIf { it.startsWith("claude-", ignoreCase = true) } ?: "claude-sonnet-4-20250514"
+            )
+            protocol == AgentProviderKind.GEMINI -> Triple(
+                protocol,
                 cleanBase,
                 "gemini-2.5-flash"
             )
@@ -1143,14 +1153,15 @@ class AgentModelSlotStore(
         }
     }
 
-    private fun inferLlmProviderKind(baseUrl: String, modelName: String): AgentProviderKind {
-        val lowerUrl = baseUrl.lowercase(Locale.ROOT)
-        val lowerModel = modelName.lowercase(Locale.ROOT)
+    private fun inferLlmProviderKind(baseUrl: String): AgentProviderKind {
+        // Compatible gateways can serve both Claude and Gemini through chat/completions.
+        val uri = runCatching { URI(baseUrl.trim()) }.getOrNull()
+        val host = uri?.host?.lowercase(Locale.ROOT)
+        val path = uri?.path.orEmpty().trimEnd('/').lowercase(Locale.ROOT)
         return when {
-            lowerUrl.contains("generativelanguage.googleapis.com") || lowerModel.startsWith("gemini") ->
-                AgentProviderKind.GEMINI
-            lowerUrl.contains("anthropic.com") || lowerModel.startsWith("claude") ->
-                AgentProviderKind.ANTHROPIC
+            path.endsWith("/openai") || path.endsWith("/chat/completions") -> AgentProviderKind.OPENAI_COMPATIBLE
+            host == "generativelanguage.googleapis.com" -> AgentProviderKind.GEMINI
+            host == "api.anthropic.com" || path.endsWith("/v1/messages") -> AgentProviderKind.ANTHROPIC
             else -> AgentProviderKind.OPENAI_COMPATIBLE
         }
     }

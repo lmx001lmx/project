@@ -35,8 +35,11 @@ class ProviderCircuitBreaker(
         var openUntilMs: Long = 0L,
         var lastError: String = "",
         var halfOpenProbeInFlight: Boolean = false,
-        var halfOpenProbeStartedAtMs: Long = 0L
+        var halfOpenProbeStartedAtMs: Long = 0L,
+        var probeOwner: RequestPermit? = null
     )
+
+    internal class RequestPermit(val providerId: String, val probe: Boolean)
 
     @Serializable
     private data class PersistedCircuitEntry(
@@ -78,6 +81,35 @@ class ProviderCircuitBreaker(
         }
     }
 
+    // Live video jobs can poll for much longer than the legacy unowned probe timeout.
+    // Keep the slot until the owning attempt finishes, even across dispatcher changes.
+    internal fun tryAcquireRequest(providerId: String): RequestPermit? = synchronized(lock) {
+        val key = providerId.trim()
+        if (!isAllowingRequest(key)) return@synchronized null
+        val entry = entries[key]
+        val permit = RequestPermit(key, entry?.state == CircuitState.HALF_OPEN)
+        if (permit.probe) entry?.probeOwner = permit
+        permit
+    }
+
+    internal fun finishRequest(permit: RequestPermit, success: Boolean, fatalReason: String? = null) {
+        synchronized(lock) {
+            val entry = entries[permit.providerId]
+            if (permit.probe) {
+                if (entry == null || entry.probeOwner !== permit) return
+                entry.probeOwner = null
+                releaseHalfOpenProbe(permit.providerId)
+            } else if (entry != null && entry.state != CircuitState.CLOSED) {
+                // An older concurrent request cannot settle a newer circuit or probe.
+                return
+            }
+            when {
+                success -> recordSuccess(permit.providerId)
+                fatalReason != null -> recordFatalFailure(permit.providerId, fatalReason)
+            }
+        }
+    }
+
     fun isAllowingRequest(providerId: String): Boolean {
         val key = providerId.trim()
         if (key.isEmpty()) return true
@@ -99,6 +131,7 @@ class ProviderCircuitBreaker(
                     }
                 }
                 CircuitState.HALF_OPEN -> {
+                    if (entry.probeOwner != null) return false
                     if (entry.halfOpenProbeInFlight) {
                         val elapsed = now - entry.halfOpenProbeStartedAtMs
                         if (elapsed >= effectiveHalfOpenProbeTimeoutMs) {
@@ -122,7 +155,7 @@ class ProviderCircuitBreaker(
         if (key.isEmpty()) return
         synchronized(lock) {
             val entry = entries[key] ?: return
-            if (entry.state == CircuitState.HALF_OPEN && entry.halfOpenProbeInFlight) {
+            if (entry.state == CircuitState.HALF_OPEN && entry.halfOpenProbeInFlight && entry.probeOwner == null) {
                 entry.halfOpenProbeInFlight = false
                 entry.halfOpenProbeStartedAtMs = 0L
             }
@@ -157,6 +190,7 @@ class ProviderCircuitBreaker(
             }
             entry.consecutiveFailures += 1
             entry.lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
+            entry.probeOwner = null
             entry.halfOpenProbeInFlight = false
             entry.halfOpenProbeStartedAtMs = 0L
             if (entry.state == CircuitState.HALF_OPEN || entry.consecutiveFailures >= effectiveFailureThreshold) {

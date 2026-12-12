@@ -433,11 +433,7 @@ internal fun ProjectStudioAssembleTabHost(
         isExportingZip = session.isExportingZip,
         isPublishing = session.isPublishing,
         mergeProgress = session.mergeProgress,
-        onPreviewSequence = { clips, bgmPath, bgmVolume ->
-            session.previewClips = clips
-            session.previewBgmPath = bgmPath
-            session.previewBgmVolume = bgmVolume
-        },
+        onPreviewSequence = { episodeState.preview = it },
         hasActiveExportJob = session.exportJobTracker.hasActiveJob,
         onCancelExport = {
             session.exportJobTracker.cancelActive()
@@ -1239,53 +1235,6 @@ internal fun ProjectStudioAssembleTabHost(
                 }
             }
         },
-        onExportBilingualSubtitles = { epId ->
-            val exporter = wave3Actions.onExportBilingualSubtitles
-            if (exporter == null) {
-                session.statusBanner = "当前环境暂未接入双语 SRT/VTT 导出服务"
-            } else if (!session.proExportStatus.isBusy) {
-                scope.launch {
-                    session.proExportStatus = ProExportStatusUi(
-                        isBusy = true,
-                        activeAction = ProExportActionUi.BILINGUAL_SRT_VTT
-                    )
-                    session.statusBanner = "正在导出中英双语 SRT/VTT 字幕..."
-                    try {
-                        exporter(epId).fold(
-                            onSuccess = { (srtFile, vttFile) ->
-                                val msg = "双语字幕已导出：${srtFile.name} + ${vttFile.name}"
-                                session.proExportStatus = ProExportStatusUi(
-                                    isBusy = false,
-                                    lastMessage = msg,
-                                    lastOutputPath = srtFile.absolutePath,
-                                    isError = false
-                                )
-                                session.statusBanner = msg
-                            },
-                            onFailure = { err ->
-                                val msg = "导出双语字幕失败：${err.message ?: "未知错误"}"
-                                session.proExportStatus = ProExportStatusUi(
-                                    isBusy = false,
-                                    lastMessage = msg,
-                                    isError = true
-                                )
-                                session.statusBanner = msg
-                            }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        val msg = "导出双语字幕失败：${e.message ?: "未知错误"}"
-                        session.proExportStatus = ProExportStatusUi(
-                            isBusy = false,
-                            lastMessage = msg,
-                            isError = true
-                        )
-                        session.statusBanner = msg
-                    }
-                }
-            }
-        },
         onGeneratePublishPack = { epId ->
             val generator = wave3Actions.onGeneratePublishPack
             if (generator == null) {
@@ -1443,7 +1392,7 @@ private fun AssembleAndPublishTab(
     isExportingZip: Boolean,
     isPublishing: Boolean,
     mergeProgress: Int,
-    onPreviewSequence: (clips: List<PreviewClip>, bgmPath: String, bgmVolume: Float) -> Unit,
+    onPreviewSequence: (StudioPreview) -> Unit,
     lastExportedSrtFile: File?,
     lastCoverPosterFile: File?,
     lastJianyingZipFile: File?,
@@ -1512,7 +1461,6 @@ private fun AssembleAndPublishTab(
     onExportFcpXml: (episodeId: String) -> Unit = {},
     onExportProjectFcpxml: (() -> Unit)? = null,
     onExportAssSubtitles: (episodeId: String) -> Unit = {},
-    onExportBilingualSubtitles: (episodeId: String) -> Unit = {},
     onGeneratePublishPack: (episodeId: String) -> Unit = {},
     onExportStoryboardPdf: (episodeId: String) -> Unit = {},
     onOpenTheater: () -> Unit,
@@ -1542,8 +1490,9 @@ private fun AssembleAndPublishTab(
             computeAssembleMediaReadiness(shots)
         }
     }
-    val readyClips = remember(shots, mediaReadiness.readyClipShotIds) {
-        shots.filter { it.id in mediaReadiness.readyClipShotIds }
+    val previewClips = remember(shots, characters) { buildStudioPreviewClips(shots, characters) }
+    val readyClips = remember(previewClips, mediaReadiness.readyClipShotIds) {
+        previewClips.filter { it.shotId in mediaReadiness.readyClipShotIds }
     }
     val audioReadyCount = mediaReadiness.audioReadyCount
     var exportArtifacts by remember(currentEp?.id) { mutableStateOf(AssembleExportArtifactsSnapshot()) }
@@ -1746,7 +1695,7 @@ private fun AssembleAndPublishTab(
         }
 
         if (currentEp != null) {
-            item(key = "inline_cinema_preview_${currentEp.id}") {
+            item(key = "inline_cinema_preview_${currentEp.id}_${currentEp.exportedAt}") {
                 InlineCinemaPreviewPlayer(
                     videoPath = currentEp.exportedVideoPath,
                     aspectRatio = projectAspectRatio,
@@ -1756,6 +1705,7 @@ private fun AssembleAndPublishTab(
                         "第${currentEp.episodeNumber}集 ${currentEp.title}"
                     },
                     currentShotId = resolvedCurrentShotId,
+                    clips = previewClips,
                     onAddQuickReviewNote = onAddQuickReviewNote,
                     seekRequest = inlineSeekRequest,
                     onPositionChanged = { posMs ->
@@ -1969,17 +1919,7 @@ private fun AssembleAndPublishTab(
                                 label = "预览成片 MP4",
                                 selected = true
                             ) {
-                                onPreviewSequence(
-                                    listOf(
-                                        PreviewClip(
-                                            shotId = "exported_episode",
-                                            shotNumber = 0,
-                                            videoPath = exportedMp4File.absolutePath
-                                        )
-                                    ),
-                                    "",
-                                    0f
-                                )
+                                onPreviewSequence(StudioPreview(previewClips, renderedVideoPath = exportedMp4File.absolutePath))
                             }
                         }
                         ChipButton(
@@ -2247,25 +2187,7 @@ private fun AssembleAndPublishTab(
                             .background(HuangguoColors.SurfaceElevated)
                             .clickable(enabled = readyClips.isNotEmpty()) {
                                 onPreviewSequence(
-                                    readyClips.map { shot ->
-                                        PreviewClip(
-                                            shotId = shot.id,
-                                            shotNumber = shot.shotIndex,
-                                            videoPath = shot.localVideoPath,
-                                            audioPath = shot.localAudioPath,
-                                            dialogue = shot.dialogue,
-                                            narration = shot.narration,
-                                            trimStartMs = shot.trimStartMs,
-                                            trimEndMs = shot.trimEndMs,
-                                            durationMs = shot.durationSeconds * 1000L,
-                                            audioDurationMs = shot.audioDurationMs,
-                                            audioOffsetMs = shot.audioOffsetMs,
-                                            transitionLabel = shot.transitionType.ifBlank { "切" },
-                                            speakerName = characters.firstOrNull { it.id in shot.characterIds }?.name.orEmpty()
-                                        )
-                                    },
-                                    selectedBgmFile?.absolutePath.orEmpty(),
-                                    bgmVolume
+                                    StudioPreview(readyClips, selectedBgmFile?.absolutePath.orEmpty(), bgmVolume)
                                 )
                             }
                             .padding(vertical = 10.dp),
@@ -2344,7 +2266,6 @@ private fun AssembleAndPublishTab(
                     onExportFcpXml = onExportFcpXml,
                     onExportProjectFcpxml = onExportProjectFcpxml,
                     onExportAssSubtitles = onExportAssSubtitles,
-                    onExportBilingualSubtitles = onExportBilingualSubtitles,
                     onGeneratePublishPack = onGeneratePublishPack,
                     onStatusMessage = onStatusMessage
                 )

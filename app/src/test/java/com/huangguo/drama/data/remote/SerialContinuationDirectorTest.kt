@@ -332,7 +332,7 @@ class SerialContinuationDirectorTest {
                 shotState[shotId] = updated
                 Result.success(updated)
             },
-            generateVideo = { shotId ->
+            generateVideo = { shotId, _ ->
                 val videoFile = if (shotId == "ep1_s1") validVideo1 else validVideo2
                 val updated = shotState.getValue(shotId).copy(
                     localVideoPath = videoFile.absolutePath,
@@ -380,7 +380,7 @@ class SerialContinuationDirectorTest {
                 generateAudio = { Result.failure(IllegalStateException("unused")) },
                 generateKeyframe = { Result.failure(IllegalStateException("unused")) },
                 extractPrevTailFrame = { Result.failure(IllegalStateException("unused")) },
-                generateVideo = { Result.failure(IllegalStateException("unused")) },
+                generateVideo = { _, _ -> Result.failure(IllegalStateException("unused")) },
                 assembleEpisode = { _, _, _, _ -> Result.failure(IllegalStateException("unused")) }
             )
             fail("Expected CancellationException to propagate")

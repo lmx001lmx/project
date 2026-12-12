@@ -124,6 +124,24 @@ class DocxMarkdownFidelityAndSfxTest {
         }
     }
 
+    @Test
+    fun docxChecksTheEntireXmlAcrossReaderBoundaries() {
+        val prefix = "<!--" + "x".repeat(9 * 8192 - 11) + "-->"
+        val body = "<document><p><t>正文内容</t></p></document>"
+        for (charset in listOf(Charsets.UTF_8, Charsets.UTF_16)) {
+            fun doc(xml: String) = ByteArrayInputStream(buildZipBytes(mapOf(
+                "word/document.xml" to xml.toByteArray(charset)
+            )))
+            assertTrue(NovelChapterParser.parseDocx(doc(prefix + body)).totalWordCount > 0)
+            try {
+                NovelChapterParser.parseDocx(doc(prefix + "<!DOCTYPE document>" + body))
+                fail("Late DTD must be rejected for $charset")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message.orEmpty().contains("DOCTYPE"))
+            }
+        }
+    }
+
     // --- 2. Markdown parsing & symbol cleaning & fallback ---
 
     @Test

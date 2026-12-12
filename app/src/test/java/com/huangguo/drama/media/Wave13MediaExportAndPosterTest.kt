@@ -233,7 +233,8 @@ class Wave13MediaExportAndPosterTest {
                 visualPrompt = "霓虹天台",
                 dialogue = "",
                 emotionMood = "平静",
-                durationSeconds = 5,
+                durationSeconds = 6,
+                trimStartMs = 1000L,
                 firstFrameUrl = "",
                 lastFrameUrl = "",
                 providerId = "default",
@@ -288,24 +289,26 @@ class Wave13MediaExportAndPosterTest {
         val bgmAsset = assets.first { it.getAttribute("name") == shortBgmWav.name }
         assertEquals("4s", bgmAsset.getAttribute("duration"))
 
-        // 4. Spine first clip has dialogue clip (2s) + 3 looped BGM clips (4s @ 0s, 4s @ 4s, 2s @ 8s)
+        // 4. Loops start at timeline 0s, 4s, 8s. The last starts 3s into the trimmed second shot.
         val spine = root.getElementsByTagName("spine").item(0) as Element
         val spineClips = directChildElements(spine, "asset-clip")
         assertEquals(2, spineClips.size)
 
         val attached = directChildElements(spineClips[0], "asset-clip")
-        val dialogueClips = attached.filter { it.getAttribute("lane") == "1" && it.getAttribute("role") == "dialogue" }
+        val dialogueClips = attached.filter { it.getAttribute("lane") == "1" && it.getAttribute("audioRole") == "dialogue" }
         assertEquals(1, dialogueClips.size)
         assertEquals("2s", dialogueClips[0].getAttribute("duration"))
 
-        val bgmClips = attached.filter { it.getAttribute("lane") == "2" && it.getAttribute("role") == "music" }
-        assertEquals("10s chapter with 4s BGM should emit 3 looped clips", 3, bgmClips.size)
+        val bgmClips = attached.filter { it.getAttribute("lane") == "2" && it.getAttribute("audioRole") == "music" }
+        assertEquals(2, bgmClips.size)
         assertEquals("0s", bgmClips[0].getAttribute("offset"))
         assertEquals("4s", bgmClips[0].getAttribute("duration"))
         assertEquals("4s", bgmClips[1].getAttribute("offset"))
         assertEquals("4s", bgmClips[1].getAttribute("duration"))
-        assertEquals("8s", bgmClips[2].getAttribute("offset"))
-        assertEquals("2s", bgmClips[2].getAttribute("duration"))
+        val lastLoop = directChildElements(spineClips[1], "asset-clip").single()
+        assertEquals("music", lastLoop.getAttribute("audioRole"))
+        assertEquals("4s", lastLoop.getAttribute("offset"))
+        assertEquals("2s", lastLoop.getAttribute("duration"))
     }
 
     private fun createPcmWavFile(
