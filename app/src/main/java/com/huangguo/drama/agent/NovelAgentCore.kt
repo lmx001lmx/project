@@ -241,7 +241,22 @@ class NovelAgentCore(
 
             if (!isGenerationActive(runGen)) return
 
-            if (!executeAgentLoopLocked(runGen)) return
+            if (!executeAgentLoopLocked(runGen)) {
+                val shouldContinue = synchronized(controlLock) {
+                    when {
+                        queueOwner !== owner -> false
+                        pendingMessageQueue.isNotEmpty() -> true
+                        else -> {
+                            // Release ownership atomically with the empty check so a concurrent
+                            // sender cannot enqueue work after the check and leave it stranded.
+                            queueOwner = null
+                            false
+                        }
+                    }
+                }
+                if (shouldContinue) continue
+                return
+            }
         }
     }
 
@@ -362,7 +377,8 @@ class NovelAgentCore(
         if (!isGenerationActive(runGen)) return
 
         val grant = if (approved) approvalGrant(pending, current) else ApprovalGrant()
-        if (executeAgentLoopLocked(runGen, grant)) processUserMessageQueueLocked(owner)
+        executeAgentLoopLocked(runGen, grant)
+        processUserMessageQueueLocked(owner)
     }
 
     fun pauseRun() {

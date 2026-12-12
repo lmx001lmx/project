@@ -1003,6 +1003,16 @@ class VideoGenerationCoordinator(
                         }
                     }
                 }
+                withContext(NonCancellable) {
+                    current = current.copy(
+                        status = ShotStatus.POLLING,
+                        progressPercent = 25,
+                        remoteTaskId = sub.taskId,
+                        remotePollEndpoint = sub.pollEndpointHint,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    dao.upsertShot(current.toEntity())
+                }
                 logEvent(
                     providerName = config.providerType.displayName,
                     shotId = shotId,
@@ -1012,14 +1022,6 @@ class VideoGenerationCoordinator(
                     message = "任务已提交 taskId=${sub.taskId}",
                     rawSnippet = sub.rawResponse
                 )
-                current = current.copy(
-                    status = ShotStatus.POLLING,
-                    progressPercent = 25,
-                    remoteTaskId = sub.taskId,
-                    remotePollEndpoint = sub.pollEndpointHint,
-                    updatedAt = System.currentTimeMillis()
-                )
-                dao.upsertShot(current.toEntity())
                 sub
             }
 
@@ -1116,8 +1118,6 @@ class VideoGenerationCoordinator(
                 throw VideoQualityException(qualityReport.reason)
             }
 
-            circuitBreaker.recordSuccess(config.providerType.id)
-
             val done = current.copy(
                 status = ShotStatus.COMPLETED,
                 progressPercent = 100,
@@ -1126,8 +1126,6 @@ class VideoGenerationCoordinator(
                 errorMessage = "",
                 updatedAt = System.currentTimeMillis()
             )
-            dao.upsertShot(done.toEntity())
-
             // Record into multi-version gacha takes pool
             val takeNoteParts = mutableListOf(
                 "${config.providerType.shortBadge} · ${shot.scale.label}",

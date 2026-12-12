@@ -401,6 +401,14 @@ class Wave13StreamingExportAndBackupTest {
             }
         }
         val tamperedRestoreDir = File(testRootDir, "restore_tampered").apply { mkdirs() }
+        val assetEntryName = ZipFile(zipOut).use { zip ->
+            zip.entries().asSequence().map { it.name }
+                .first { it.startsWith("assets/") && !it.endsWith("/") }
+        }
+        val preservedAsset = File(tamperedRestoreDir, assetEntryName)
+        preservedAsset.parentFile?.mkdirs()
+        val previousAssetBytes = "pre-existing asset".toByteArray(Charsets.UTF_8)
+        preservedAsset.writeBytes(previousAssetBytes)
         try {
             ProjectBackupManager.importPortableArchiveZip(tamperedZip, tamperedRestoreDir)
             fail("Tampered project.json should fail SHA-256 verification")
@@ -412,6 +420,11 @@ class Wave13StreamingExportAndBackupTest {
                     e.message.orEmpty().contains("篡改", ignoreCase = true)
             )
         }
+        assertArrayEquals(
+            "A failed restore must put pre-existing asset files back",
+            previousAssetBytes,
+            preservedAsset.readBytes()
+        )
 
         // 4. Bounded stream check still enforces maxBytes
         val oversized = ByteArray(128) { 'A'.code.toByte() }

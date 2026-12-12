@@ -64,6 +64,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -626,7 +627,7 @@ class Wave7RepoCoreFixesTest {
         val imported = ProjectBackupManager.importPortableArchiveZip(zipFile, okTargetDir)
         assertEquals("校验工程", imported.project.title)
 
-        // Tamper asset entry inside zip -> import fails with IOException and leaves zero orphan files
+        // Tamper asset entry inside zip -> import fails and restores any pre-existing destination file.
         val tamperedZip = File(backupDir, "tampered.zip")
         ZipInputStream(FileInputStream(zipFile)).use { zis ->
             ZipOutputStream(FileOutputStream(tamperedZip)).use { zos ->
@@ -647,6 +648,14 @@ class Wave7RepoCoreFixesTest {
             }
         }
         val tamperedTargetDir = File(backupDir, "import_tampered")
+        val archiveAssetName = ZipFile(zipFile).use { zf ->
+            java.util.Collections.list(zf.entries()).first { it.name.startsWith("assets/") }.name
+        }
+        val preExistingAsset = File(tamperedTargetDir, archiveAssetName).apply {
+            parentFile?.mkdirs()
+            writeBytes("pre-existing-user-data".toByteArray())
+        }
+        val preExistingBytes = preExistingAsset.readBytes()
         var tamperedFailed = false
         try {
             ProjectBackupManager.importPortableArchiveZip(tamperedZip, tamperedTargetDir)
@@ -654,8 +663,10 @@ class Wave7RepoCoreFixesTest {
             tamperedFailed = true
         }
         assertTrue("篡改条目应触发 SHA-256 校验失败", tamperedFailed)
+        assertTrue("校验失败后应还原目标目录中原有资源", preExistingAsset.isFile)
+        assertArrayEquals(preExistingBytes, preExistingAsset.readBytes())
         val remainingTamperedFiles = tamperedTargetDir.walkTopDown().filter { it.isFile }.toList()
-        assertTrue("校验失败后不应残留孤儿文件: $remainingTamperedFiles", remainingTamperedFiles.isEmpty())
+        assertEquals("校验失败后不应残留临时或孤儿文件: $remainingTamperedFiles", 1, remainingTamperedFiles.size)
 
         // Corrupt project_backup.json -> fails during JSON parse and cleans up already-extracted asset files
         val badJsonZip = File(backupDir, "bad_json.zip")

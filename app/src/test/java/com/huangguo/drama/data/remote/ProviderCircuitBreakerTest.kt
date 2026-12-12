@@ -258,4 +258,19 @@ class ProviderCircuitBreakerTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun `success from an older request cannot close a circuit opened by newer failures`() {
+        val breaker = ProviderCircuitBreaker(failureThreshold = 2, cooldownMs = 60_000L)
+        val olderRequest = breaker.tryAcquireRequest("seedance")!!
+
+        breaker.recordFatalFailure("seedance", "HTTP 503 first failure")
+        breaker.recordFatalFailure("seedance", "HTTP 503 second failure")
+        assertEquals(CircuitState.OPEN, breaker.getStatus("seedance").state)
+
+        breaker.finishRequest(olderRequest, success = true)
+
+        assertEquals(CircuitState.OPEN, breaker.getStatus("seedance").state)
+        assertEquals(2, breaker.getStatus("seedance").consecutiveFailures)
+    }
 }

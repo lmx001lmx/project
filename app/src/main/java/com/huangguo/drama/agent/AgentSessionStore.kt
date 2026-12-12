@@ -323,13 +323,17 @@ class AgentSessionStore(
 
     private fun isSafePrivateAttachment(candidate: File): Boolean {
         if (!candidate.exists() || !candidate.isFile) return false
-        if (runCatching { Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(true)) {
+        if (runCatching { Files.isSymbolicLink(sessionsDir.toPath()) }.getOrDefault(true) ||
+            runCatching { Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(true) ||
+            runCatching { Files.isSymbolicLink(attachmentsDir.toPath()) }.getOrDefault(true)
+        ) {
             return false
         }
-        val basePath = runCatching { attachmentsDir.canonicalFile.toPath() }
-            .getOrElse { attachmentsDir.absoluteFile.toPath().normalize() }
-        val targetPath = runCatching { candidate.canonicalFile.toPath() }
-            .getOrElse { candidate.absoluteFile.toPath().normalize() }
+        val sessionsPath = runCatching { sessionsDir.canonicalFile.toPath() }.getOrNull() ?: return false
+        val basePath = runCatching { attachmentsDir.canonicalFile.toPath() }.getOrNull() ?: return false
+        val expectedBasePath = sessionsPath.resolve(ATTACHMENTS_DIR_NAME).normalize()
+        if (basePath != expectedBasePath) return false
+        val targetPath = runCatching { candidate.canonicalFile.toPath() }.getOrNull() ?: return false
         return targetPath != basePath && targetPath.startsWith(basePath)
     }
 

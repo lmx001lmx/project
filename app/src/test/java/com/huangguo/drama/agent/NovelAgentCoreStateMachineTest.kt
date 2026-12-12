@@ -685,4 +685,67 @@ class NovelAgentCoreStateMachineTest {
         assertTrue(contents.contains("第二条排队指令"))
         assertTrue(contents.contains("第二条排队指令完成。"))
     }
+
+    @Test
+    fun queuedMessage_afterRunPausesForApproval_isDrainedAndSupersedesApproval() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val filesDir = tempFolder.newFolder("queued_message_approval")
+        val slotStore = setupSlotStore(filesDir)
+        val sessionStore = AgentSessionStore(filesDir)
+
+        val firstTurnEntered = CompletableDeferred<Unit>()
+        val releaseFirstTurn = CompletableDeferred<Unit>()
+        val llmTurn = AtomicInteger(0)
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            when (llmTurn.incrementAndGet()) {
+                1 -> {
+                    firstTurnEntered.complete(Unit)
+                    releaseFirstTurn.await()
+                    AgentLlmTurnResult(
+                        content = "需要用户审批。",
+                        toolCalls = listOf(AgentLlmToolCall("approval_call", "generate_character_portraits", "{}"))
+                    )
+                }
+                else -> AgentLlmTurnResult(content = "已按排队的新指令完成。")
+            }
+        }
+        val executor = LambdaToolExecutor { _, _, _ ->
+            AgentToolExecutionResult(
+                ok = true,
+                summary = "等待用户审批",
+                payloadJson = buildJsonObject { put("awaiting_approval", true) }.toString(),
+                approvalRequest = AgentApprovalRequest(
+                    id = "queued_approval",
+                    kind = ApprovalKind.CHARACTER_PORTRAITS,
+                    title = "请审批角色定妆照",
+                    description = "请审阅生成结果"
+                )
+            )
+        }
+        val core = NovelAgentCore(
+            modelSlotStore = slotStore,
+            sessionStore = sessionStore,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher
+        )
+
+        val firstJob = launch(dispatcher) { core.sendUserMessage("第一条指令") }
+        firstTurnEntered.await()
+        core.sendUserMessage("审批前排队的新指令")
+        assertEquals(1, core.queuedMessageCount.value)
+
+        releaseFirstTurn.complete(Unit)
+        firstJob.join()
+
+        val state = core.sessionState.value
+        assertEquals(0, core.queuedMessageCount.value)
+        assertEquals(2, llmTurn.get())
+        assertNull("排队的新指令应取代并清除待审批请求", state.pendingApproval)
+        assertTrue(state.messages.any { it.content == "审批前排队的新指令" })
+        assertTrue(state.messages.any { it.content == "已按排队的新指令完成。" })
+        val approvalInvocation = state.messages.flatMap { it.toolInvocations }
+            .firstOrNull { it.id == "approval_call" }
+        assertEquals(ToolCallStatus.FAILED, approvalInvocation?.status)
+    }
 }
