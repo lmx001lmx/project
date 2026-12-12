@@ -82,13 +82,15 @@ class RepositoryNovelToolExecutor(
     private val repository: DramaRepository,
     private val modelSlotStore: AgentModelSlotStore,
     private val agentClient: AgentLlmBackend,
+    private val skillAndCheckTools: NovelAgentSkillAndCheckTools? = null,
     private val json: Json = Json {
         ignoreUnknownKeys = true
         isLenient = true
     }
 ) : NovelToolExecutor {
 
-    override fun toolSpecs(): List<AgentToolSpec> = DEFAULT_TOOL_SPECS
+    override fun toolSpecs(): List<AgentToolSpec> =
+        DEFAULT_TOOL_SPECS + skillAndCheckTools?.toolSpecs().orEmpty()
 
     override suspend fun execute(
         toolName: String,
@@ -115,7 +117,13 @@ class RepositoryNovelToolExecutor(
                 TOOL_GENERATE_CHAPTER_VOICEOVER -> handleGenerateChapterVoiceover(args, context)
                 TOOL_COMPOSE_CHAPTER_VIDEO -> handleComposeChapterVideo(args, context)
                 TOOL_MERGE_LONG_FILM -> handleMergeLongFilm(args, context)
-                else -> AgentToolExecutionResult(
+                else -> if (skillAndCheckTools != null && skillAndCheckTools.handlesTool(toolName)) {
+                    skillAndCheckTools.executeTool(
+                        toolName = toolName,
+                        arguments = args,
+                        projectId = resolveProjectId(args, context)
+                    ).toAgentToolExecutionResult()
+                } else AgentToolExecutionResult(
                     ok = false,
                     summary = "未知工具: $toolName",
                     payloadJson = buildJsonObject { put("error", "unknown_tool:$toolName") }.toString()

@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -17,10 +19,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
@@ -112,8 +112,8 @@ interface AgentLlmBackend {
 }
 
 /**
- * OpenAI 兼容 Function Calling + 多模态 Vision 质检客户端。
- * 内置 429 / 5xx 指数退避 + 抖动重试，4xx 不可重试错误快速失败，支持协程取消即时中断 HTTP 请求。
+ * 多协议（OpenAI 兼容 / Anthropic Claude / Google Gemini）Function Calling + 多模态 Vision 质检客户端。
+ * 内置 429 / 5xx 指数退避 + 抖动重试，4xx 不可重试错误快速失败，支持协程取消即时中断 HTTP 请求与响应体读取。
  */
 class NovelAgentClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
@@ -122,47 +122,37 @@ class NovelAgentClient(
     private val baseRetryDelayMs: Long = 800L
 ) : AgentLlmBackend {
 
+    internal data class EncodedVisionImage(
+        val mimeType: String,
+        val base64Data: String
+    ) {
+        fun toDataUrl(): String = "data:$mimeType;base64,$base64Data"
+    }
+
+    private data class RawHttpResponse(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val body: String,
+        val retryAfterHeader: String?
+    )
+
     override suspend fun completeWithTools(
         profile: AgentModelProfile,
         apiKey: String,
         messages: List<AgentLlmMessage>,
         tools: List<AgentToolSpec>
     ): AgentLlmTurnResult {
-        val endpoint = resolveChatCompletionsEndpoint(profile.baseUrl)
-        val payload = buildJsonObject {
-            put("model", profile.modelName.trim())
-            put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-            if (profile.maxTokens > 0) {
-                put("max_tokens", profile.maxTokens)
-            }
-            put(
-                "messages",
-                buildJsonArray {
-                    messages.forEach { msg ->
-                        add(encodeMessage(msg))
-                    }
-                }
-            )
-            if (tools.isNotEmpty()) {
-                put(
-                    "tools",
-                    buildJsonArray {
-                        tools.forEach { spec ->
-                            add(encodeToolSpec(spec))
-                        }
-                    }
-                )
-                put("tool_choice", "auto")
-            }
-        }
+        val endpoint = resolveEndpointForProvider(profile)
+        val payload = buildChatPayload(profile, messages, tools)
+        val headers = buildAuthHeaders(profile.providerKind, apiKey)
 
         val responseText = executePostWithRetry(
             endpoint = endpoint,
-            apiKey = apiKey,
+            headers = headers,
             bodyJson = payload.toString(),
             timeoutSec = profile.timeoutSec
         )
-        return parseTurnResult(responseText)
+        return parseTurnResult(profile.providerKind, responseText)
     }
 
     override suspend fun inspectImageWithVision(
@@ -193,8 +183,11 @@ class NovelAgentClient(
             )
         }
 
-        val imageUrlForPayload: String = if (isRemoteHttpUrl(cleanPath)) {
-            cleanPath
+        val remoteUrl: String?
+        val encodedLocalImage: EncodedVisionImage?
+        if (isRemoteHttpUrl(cleanPath)) {
+            remoteUrl = cleanPath
+            encodedLocalImage = null
         } else {
             val imageFile = File(cleanPath)
             if (!imageFile.exists() || !imageFile.isFile || imageFile.length() <= 0L) {
@@ -205,12 +198,24 @@ class NovelAgentClient(
                     issues = listOf("图片文件缺失")
                 )
             }
-            withContext(Dispatchers.IO) {
-                encodeLocalImageToDataUrl(imageFile)
+            remoteUrl = null
+            encodedLocalImage = try {
+                withContext(Dispatchers.IO) {
+                    encodeLocalImageSafely(imageFile)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                return VisionInspectionResult(
+                    passed = false,
+                    score = 0,
+                    summary = err.message.orEmpty().ifBlank { "待检图片加载失败或超过安全体积上限" },
+                    issues = listOf("图片体积超限或无法安全解码")
+                )
             }
         }
 
-        val endpoint = resolveChatCompletionsEndpoint(profile.baseUrl)
+        val endpoint = resolveEndpointForProvider(profile)
         val promptText = buildString {
             appendLine("你是专业影视美术与视觉一致性审核导演。请根据预期描述严格检查这张图片：")
             appendLine("预期描述：$expectedDescription")
@@ -219,32 +224,511 @@ class NovelAgentClient(
             append("""{"passed": true, "score": 88, "summary": "一句话总结", "issues": ["问题1"]}""")
         }
 
-        val payload = buildJsonObject {
+        val payload = buildVisionPayload(
+            profile = profile,
+            promptText = promptText,
+            remoteImageUrl = remoteUrl,
+            encodedLocalImage = encodedLocalImage
+        )
+        val headers = buildAuthHeaders(profile.providerKind, apiKey)
+
+        val responseText = executePostWithRetry(
+            endpoint = endpoint,
+            headers = headers,
+            bodyJson = payload.toString(),
+            timeoutSec = profile.timeoutSec
+        )
+        val turn = parseTurnResult(profile.providerKind, responseText)
+        return parseVisionInspectionResult(turn.content)
+    }
+
+    internal fun resolveEndpointForProvider(profile: AgentModelProfile): String {
+        return when (profile.providerKind) {
+            AgentProviderKind.ANTHROPIC -> resolveAnthropicMessagesEndpoint(profile.baseUrl)
+            AgentProviderKind.GEMINI -> resolveGeminiGenerateContentEndpoint(profile.baseUrl, profile.modelName)
+            else -> resolveChatCompletionsEndpoint(profile.baseUrl)
+        }
+    }
+
+    internal fun buildAuthHeaders(providerKind: AgentProviderKind, apiKey: String): Map<String, String> {
+        val trimmedKey = apiKey.trim()
+        val headers = LinkedHashMap<String, String>()
+        when (providerKind) {
+            AgentProviderKind.ANTHROPIC -> {
+                headers["anthropic-version"] = ANTHROPIC_API_VERSION
+                if (trimmedKey.isNotEmpty()) {
+                    headers["x-api-key"] = trimmedKey
+                }
+            }
+            AgentProviderKind.GEMINI -> {
+                if (trimmedKey.isNotEmpty()) {
+                    headers["x-goog-api-key"] = trimmedKey
+                }
+            }
+            else -> {
+                if (trimmedKey.isNotEmpty()) {
+                    headers["Authorization"] = "Bearer $trimmedKey"
+                }
+            }
+        }
+        return headers
+    }
+
+    internal fun buildChatPayload(
+        profile: AgentModelProfile,
+        messages: List<AgentLlmMessage>,
+        tools: List<AgentToolSpec>
+    ): JsonObject {
+        return when (profile.providerKind) {
+            AgentProviderKind.ANTHROPIC -> buildAnthropicChatPayload(profile, messages, tools)
+            AgentProviderKind.GEMINI -> buildGeminiChatPayload(profile, messages, tools)
+            else -> buildOpenAiChatPayload(profile, messages, tools)
+        }
+    }
+
+    private fun buildOpenAiChatPayload(
+        profile: AgentModelProfile,
+        messages: List<AgentLlmMessage>,
+        tools: List<AgentToolSpec>
+    ): JsonObject = buildJsonObject {
+        put("model", profile.modelName.trim())
+        put("temperature", profile.temperature.coerceIn(0.0, 2.0))
+        if (profile.maxTokens > 0) {
+            put("max_tokens", profile.maxTokens)
+        }
+        put(
+            "messages",
+            buildJsonArray {
+                messages.forEach { msg ->
+                    add(encodeMessage(msg))
+                }
+            }
+        )
+        if (tools.isNotEmpty()) {
+            put(
+                "tools",
+                buildJsonArray {
+                    tools.forEach { spec ->
+                        add(encodeOpenAiToolSpec(spec))
+                    }
+                }
+            )
+            put("tool_choice", "auto")
+        }
+    }
+
+    private fun buildAnthropicChatPayload(
+        profile: AgentModelProfile,
+        messages: List<AgentLlmMessage>,
+        tools: List<AgentToolSpec>
+    ): JsonObject {
+        val systemPrompt = messages
+            .filter { it.role.equals("system", ignoreCase = true) }
+            .mapNotNull { it.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .joinToString("\n\n")
+
+        val mergedMessages = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+
+        fun appendBlocks(targetRole: String, blocks: List<JsonObject>) {
+            if (blocks.isEmpty()) return
+            val last = mergedMessages.lastOrNull()
+            if (last != null && last.first == targetRole) {
+                last.second.addAll(blocks)
+            } else {
+                mergedMessages.add(targetRole to blocks.toMutableList())
+            }
+        }
+
+        messages.forEach { msg ->
+            when (msg.role.lowercase(Locale.ROOT)) {
+                "system" -> Unit
+                "tool" -> {
+                    val toolUseId = msg.toolCallId?.trim().orEmpty().ifBlank { "tool_call_unknown" }
+                    val block = buildJsonObject {
+                        put("type", "tool_result")
+                        put("tool_use_id", toolUseId)
+                        put("content", msg.content.orEmpty())
+                    }
+                    appendBlocks("user", listOf(block))
+                }
+                "assistant" -> {
+                    val blocks = mutableListOf<JsonObject>()
+                    val text = msg.content.orEmpty()
+                    if (text.isNotEmpty()) {
+                        blocks.add(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", text)
+                            }
+                        )
+                    }
+                    msg.toolCalls.forEach { call ->
+                        blocks.add(
+                            buildJsonObject {
+                                put("type", "tool_use")
+                                put("id", call.id.ifBlank { "toolu_unknown" })
+                                put("name", call.name)
+                                put("input", parseJsonObjectOrEmpty(call.argumentsJson))
+                            }
+                        )
+                    }
+                    if (blocks.isEmpty()) {
+                        blocks.add(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", "")
+                            }
+                        )
+                    }
+                    appendBlocks("assistant", blocks)
+                }
+                else -> {
+                    val block = buildJsonObject {
+                        put("type", "text")
+                        put("text", msg.content.orEmpty())
+                    }
+                    appendBlocks("user", listOf(block))
+                }
+            }
+        }
+
+        return buildJsonObject {
             put("model", profile.modelName.trim())
-            put("temperature", 0.1)
-            put("max_tokens", min(profile.maxTokens.coerceAtLeast(512), 2048))
+            put("max_tokens", if (profile.maxTokens > 0) profile.maxTokens else DEFAULT_ANTHROPIC_MAX_TOKENS)
+            put("temperature", profile.temperature.coerceIn(0.0, 1.0))
+            if (systemPrompt.isNotEmpty()) {
+                put("system", systemPrompt)
+            }
             put(
                 "messages",
                 buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("role", "user")
-                            put(
-                                "content",
-                                buildJsonArray {
-                                    add(
-                                        buildJsonObject {
-                                            put("type", "text")
-                                            put("text", promptText)
+                    mergedMessages.forEach { (role, blocks) ->
+                        add(
+                            buildJsonObject {
+                                put("role", role)
+                                put(
+                                    "content",
+                                    buildJsonArray {
+                                        blocks.forEach { add(it) }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+            )
+            if (tools.isNotEmpty()) {
+                put(
+                    "tools",
+                    buildJsonArray {
+                        tools.forEach { spec ->
+                            add(encodeAnthropicToolSpec(spec))
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun buildGeminiChatPayload(
+        profile: AgentModelProfile,
+        messages: List<AgentLlmMessage>,
+        tools: List<AgentToolSpec>
+    ): JsonObject {
+        val systemPrompt = messages
+            .filter { it.role.equals("system", ignoreCase = true) }
+            .mapNotNull { it.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .joinToString("\n\n")
+
+        val toolCallIdToName = HashMap<String, String>()
+        val mergedContents = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+
+        fun appendParts(targetRole: String, parts: List<JsonObject>) {
+            if (parts.isEmpty()) return
+            val last = mergedContents.lastOrNull()
+            if (last != null && last.first == targetRole) {
+                last.second.addAll(parts)
+            } else {
+                mergedContents.add(targetRole to parts.toMutableList())
+            }
+        }
+
+        messages.forEach { msg ->
+            when (msg.role.lowercase(Locale.ROOT)) {
+                "system" -> Unit
+                "tool" -> {
+                    val fnName = msg.name?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: msg.toolCallId?.trim()?.let { toolCallIdToName[it] }
+                        ?: "tool_response"
+                    val responseObj = parseToolResponseAsGeminiObject(msg.content.orEmpty())
+                    val part = buildJsonObject {
+                        put(
+                            "functionResponse",
+                            buildJsonObject {
+                                put("name", fnName)
+                                put("response", responseObj)
+                            }
+                        )
+                    }
+                    appendParts("user", listOf(part))
+                }
+                "assistant" -> {
+                    val parts = mutableListOf<JsonObject>()
+                    val text = msg.content.orEmpty()
+                    if (text.isNotEmpty()) {
+                        parts.add(
+                            buildJsonObject {
+                                put("text", text)
+                            }
+                        )
+                    }
+                    msg.toolCalls.forEach { call ->
+                        if (call.id.isNotBlank() && call.name.isNotBlank()) {
+                            toolCallIdToName[call.id] = call.name
+                        }
+                        parts.add(
+                            buildJsonObject {
+                                put(
+                                    "functionCall",
+                                    buildJsonObject {
+                                        put("name", call.name)
+                                        put("args", parseJsonObjectOrEmpty(call.argumentsJson))
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    if (parts.isEmpty()) {
+                        parts.add(
+                            buildJsonObject {
+                                put("text", "")
+                            }
+                        )
+                    }
+                    appendParts("model", parts)
+                }
+                else -> {
+                    val part = buildJsonObject {
+                        put("text", msg.content.orEmpty())
+                    }
+                    appendParts("user", listOf(part))
+                }
+            }
+        }
+
+        return buildJsonObject {
+            if (systemPrompt.isNotEmpty()) {
+                put(
+                    "systemInstruction",
+                    buildJsonObject {
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("text", systemPrompt)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+            put(
+                "contents",
+                buildJsonArray {
+                    mergedContents.forEach { (role, parts) ->
+                        add(
+                            buildJsonObject {
+                                put("role", role)
+                                put(
+                                    "parts",
+                                    buildJsonArray {
+                                        parts.forEach { add(it) }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+            )
+            if (tools.isNotEmpty()) {
+                put(
+                    "tools",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put(
+                                    "functionDeclarations",
+                                    buildJsonArray {
+                                        tools.forEach { spec ->
+                                            add(encodeGeminiFunctionDeclaration(spec))
                                         }
-                                    )
-                                    add(
-                                        buildJsonObject {
-                                            put("type", "image_url")
-                                            put(
-                                                "image_url",
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("temperature", profile.temperature.coerceIn(0.0, 2.0))
+                    if (profile.maxTokens > 0) {
+                        put("maxOutputTokens", profile.maxTokens)
+                    }
+                }
+            )
+        }
+    }
+
+    private fun buildVisionPayload(
+        profile: AgentModelProfile,
+        promptText: String,
+        remoteImageUrl: String?,
+        encodedLocalImage: EncodedVisionImage?
+    ): JsonObject {
+        val visionMaxTokens = min(profile.maxTokens.coerceAtLeast(512), 2048)
+        return when (profile.providerKind) {
+            AgentProviderKind.ANTHROPIC -> buildJsonObject {
+                put("model", profile.modelName.trim())
+                put("temperature", 0.1)
+                put("max_tokens", visionMaxTokens)
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put(
+                                    "content",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "text")
+                                                put("text", promptText)
+                                            }
+                                        )
+                                        if (encodedLocalImage != null) {
+                                            add(
                                                 buildJsonObject {
-                                                    put("url", imageUrlForPayload)
+                                                    put("type", "image")
+                                                    put(
+                                                        "source",
+                                                        buildJsonObject {
+                                                            put("type", "base64")
+                                                            put("media_type", encodedLocalImage.mimeType)
+                                                            put("data", encodedLocalImage.base64Data)
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        } else if (!remoteImageUrl.isNullOrBlank()) {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "image")
+                                                    put(
+                                                        "source",
+                                                        buildJsonObject {
+                                                            put("type", "url")
+                                                            put("url", remoteImageUrl)
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+            AgentProviderKind.GEMINI -> buildJsonObject {
+                put(
+                    "contents",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put(
+                                    "parts",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put("text", promptText)
+                                            }
+                                        )
+                                        if (encodedLocalImage != null) {
+                                            add(
+                                                buildJsonObject {
+                                                    put(
+                                                        "inlineData",
+                                                        buildJsonObject {
+                                                            put("mimeType", encodedLocalImage.mimeType)
+                                                            put("data", encodedLocalImage.base64Data)
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        } else if (!remoteImageUrl.isNullOrBlank()) {
+                                            add(
+                                                buildJsonObject {
+                                                    put(
+                                                        "fileData",
+                                                        buildJsonObject {
+                                                            put("mimeType", detectImageMimeTypeFromPath(remoteImageUrl))
+                                                            put("fileUri", remoteImageUrl)
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "generationConfig",
+                    buildJsonObject {
+                        put("temperature", 0.1)
+                        put("maxOutputTokens", visionMaxTokens)
+                    }
+                )
+            }
+            else -> {
+                val imageUrlForPayload = encodedLocalImage?.toDataUrl() ?: remoteImageUrl.orEmpty()
+                buildJsonObject {
+                    put("model", profile.modelName.trim())
+                    put("temperature", 0.1)
+                    put("max_tokens", visionMaxTokens)
+                    put(
+                        "messages",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", promptText)
+                                                }
+                                            )
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "image_url")
+                                                    put(
+                                                        "image_url",
+                                                        buildJsonObject {
+                                                            put("url", imageUrlForPayload)
+                                                        }
+                                                    )
                                                 }
                                             )
                                         }
@@ -254,22 +738,13 @@ class NovelAgentClient(
                         }
                     )
                 }
-            )
+            }
         }
-
-        val responseText = executePostWithRetry(
-            endpoint = endpoint,
-            apiKey = apiKey,
-            bodyJson = payload.toString(),
-            timeoutSec = profile.timeoutSec
-        )
-        val turn = parseTurnResult(responseText)
-        return parseVisionInspectionResult(turn.content)
     }
 
     private suspend fun executePostWithRetry(
         endpoint: String,
-        apiKey: String,
+        headers: Map<String, String>,
         bodyJson: String,
         timeoutSec: Int
     ): String = withContext(Dispatchers.IO) {
@@ -287,6 +762,7 @@ class NovelAgentClient(
         var lastError: Throwable? = null
         val totalAttempts = (maxRetries.coerceAtLeast(0)) + 1
         for (attempt in 0 until totalAttempts) {
+            currentCoroutineContext().ensureActive()
             try {
                 val requestBuilder = Request.Builder()
                     .url(endpoint)
@@ -294,36 +770,33 @@ class NovelAgentClient(
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
 
-                val trimmedKey = apiKey.trim()
-                if (trimmedKey.isNotEmpty()) {
-                    requestBuilder.header("Authorization", "Bearer $trimmedKey")
+                headers.forEach { (key, value) ->
+                    requestBuilder.header(key, value)
                 }
 
-                client.newCall(requestBuilder.build()).awaitResponse().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (response.isSuccessful) {
-                        return@withContext rawBody
-                    }
+                val response = client.newCall(requestBuilder.build()).awaitRawResponse()
+                if (response.isSuccessful) {
+                    return@withContext response.body
+                }
 
-                    val isRetryable = response.code == 429 || response.code in 500..599
-                    val errorDetail = extractApiErrorMessage(rawBody)
-                        .ifBlank { "HTTP ${response.code}: ${rawBody.take(300)}" }
+                val isRetryable = response.code == 429 || response.code in 500..599
+                val errorDetail = extractApiErrorMessage(response.body)
+                    .ifBlank { "HTTP ${response.code}: ${response.body.take(300)}" }
 
-                    if (!isRetryable) {
-                        throw NonRetryableHttpException(
-                            statusCode = response.code,
-                            message = "LLM 请求失败 (HTTP ${response.code}): $errorDetail"
-                        )
-                    }
+                if (!isRetryable) {
+                    throw NonRetryableHttpException(
+                        statusCode = response.code,
+                        message = "LLM 请求失败 (HTTP ${response.code}): $errorDetail"
+                    )
+                }
 
-                    if (attempt < totalAttempts - 1) {
-                        val retryAfterSec = response.header("Retry-After")?.trim()?.toLongOrNull()
-                        val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
-                        delay(delayMs)
-                        lastError = IOException("LLM 请求限流/服务繁忙 (HTTP ${response.code}): $errorDetail")
-                    } else {
-                        throw IOException("LLM 请求失败 (HTTP ${response.code}): $errorDetail")
-                    }
+                if (attempt < totalAttempts - 1) {
+                    val retryAfterSec = response.retryAfterHeader?.trim()?.toLongOrNull()
+                    val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
+                    delay(delayMs)
+                    lastError = IOException("LLM 请求限流/服务繁忙 (HTTP ${response.code}): $errorDetail")
+                } else {
+                    throw IOException("LLM 请求失败 (HTTP ${response.code}): $errorDetail")
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -341,9 +814,13 @@ class NovelAgentClient(
         throw lastError ?: IOException("LLM 请求失败")
     }
 
-    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+    private suspend fun Call.awaitRawResponse(): RawHttpResponse = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation {
-            runCatching { cancel() }
+            try {
+                cancel()
+            } catch (_: Throwable) {
+                // ignore cancellation close error
+            }
         }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -353,10 +830,29 @@ class NovelAgentClient(
             }
 
             override fun onResponse(call: Call, response: Response) {
-                if (cont.isActive) {
-                    cont.resume(response)
-                } else {
-                    runCatching { response.close() }
+                try {
+                    response.use { res ->
+                        val rawBody = res.body?.string().orEmpty()
+                        val rawResponse = RawHttpResponse(
+                            code = res.code,
+                            isSuccessful = res.isSuccessful,
+                            body = rawBody,
+                            retryAfterHeader = res.header("Retry-After")
+                        )
+                        if (cont.isActive) {
+                            cont.resume(rawResponse)
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ioe: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(ioe)
+                    }
+                } catch (err: Throwable) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(err)
+                    }
                 }
             }
         })
@@ -410,15 +906,8 @@ class NovelAgentClient(
         }
     }
 
-    private fun encodeToolSpec(spec: AgentToolSpec): JsonObject {
-        val parametersElement: JsonElement = runCatching {
-            json.parseToJsonElement(spec.parametersSchemaJson)
-        }.getOrElse {
-            buildJsonObject {
-                put("type", "object")
-                put("properties", buildJsonObject {})
-            }
-        }
+    private fun encodeOpenAiToolSpec(spec: AgentToolSpec): JsonObject {
+        val parametersElement = parseSchemaObjectOrDefault(spec.parametersSchemaJson)
         return buildJsonObject {
             put("type", "function")
             put(
@@ -432,31 +921,64 @@ class NovelAgentClient(
         }
     }
 
-    internal fun parseTurnResult(rawResponse: String): AgentLlmTurnResult {
+    private fun encodeAnthropicToolSpec(spec: AgentToolSpec): JsonObject {
+        val schemaElement = parseSchemaObjectOrDefault(spec.parametersSchemaJson)
+        return buildJsonObject {
+            put("name", spec.name)
+            put("description", spec.description)
+            put("input_schema", schemaElement)
+        }
+    }
+
+    private fun encodeGeminiFunctionDeclaration(spec: AgentToolSpec): JsonObject {
+        val sanitizedSchema = sanitizeSchemaForGemini(parseSchemaObjectOrDefault(spec.parametersSchemaJson))
+        return buildJsonObject {
+            put("name", spec.name)
+            put("description", spec.description)
+            put("parameters", sanitizedSchema)
+        }
+    }
+
+    internal fun parseTurnResult(rawResponse: String): AgentLlmTurnResult =
+        parseOpenAiTurnResult(rawResponse)
+
+    internal fun parseTurnResult(providerKind: AgentProviderKind, rawResponse: String): AgentLlmTurnResult {
+        return when (providerKind) {
+            AgentProviderKind.ANTHROPIC -> parseAnthropicTurnResult(rawResponse)
+            AgentProviderKind.GEMINI -> parseGeminiTurnResult(rawResponse)
+            else -> parseOpenAiTurnResult(rawResponse)
+        }
+    }
+
+    private fun parseOpenAiTurnResult(rawResponse: String): AgentLlmTurnResult {
         return try {
-            val root = json.parseToJsonElement(rawResponse).jsonObject
-            val choices = root["choices"]?.jsonArray
+            val root = json.parseToJsonElement(rawResponse).asJsonObjectOrNull()
+                ?: throw IOException("LLM 响应根节点不是 JSON 对象: ${rawResponse.take(300)}")
+            val choices = root["choices"].asJsonArrayOrNull()
                 ?: throw IOException("LLM 响应缺少 choices 字段: ${rawResponse.take(300)}")
             if (choices.isEmpty()) {
                 throw IOException("LLM 响应 choices 为空")
             }
-            val firstChoice = choices[0].jsonObject
-            val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val messageObj = firstChoice["message"]?.jsonObject
+            val firstChoice = choices[0].asJsonObjectOrNull()
+                ?: throw IOException("LLM 响应 choices[0] 不是对象")
+            val finishReason = firstChoice["finish_reason"].asStringOrNull().orEmpty()
+            val messageObj = firstChoice["message"].asJsonObjectOrNull()
                 ?: throw IOException("LLM 响应缺少 message 对象")
 
             val content = extractContentText(messageObj["content"])
-            val reasoningContent = messageObj["reasoning_content"]?.jsonPrimitive?.contentOrNull
-                ?: messageObj["reasoning"]?.jsonPrimitive?.contentOrNull
+            val reasoningContent = messageObj["reasoning_content"].asStringOrNull()
+                ?: messageObj["reasoning"].asStringOrNull()
                 ?: ""
 
-            val toolCalls = parseToolCalls(messageObj["tool_calls"])
+            val toolCalls = parseOpenAiToolCalls(messageObj["tool_calls"])
             AgentLlmTurnResult(
                 content = content,
                 reasoningContent = reasoningContent,
                 toolCalls = toolCalls,
                 finishReason = finishReason
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (ioe: IOException) {
             throw ioe
         } catch (err: Exception) {
@@ -467,35 +989,174 @@ class NovelAgentClient(
         }
     }
 
+    private fun parseAnthropicTurnResult(rawResponse: String): AgentLlmTurnResult {
+        return try {
+            val root = json.parseToJsonElement(rawResponse).asJsonObjectOrNull()
+                ?: throw IOException("Anthropic 响应根节点不是 JSON 对象: ${rawResponse.take(300)}")
+            val contentBlocks = root["content"].asJsonArrayOrNull()
+                ?: throw IOException("Anthropic 响应缺少 content 数组: ${rawResponse.take(300)}")
+            val finishReason = root["stop_reason"].asStringOrNull().orEmpty()
+
+            val textParts = mutableListOf<String>()
+            val thinkingParts = mutableListOf<String>()
+            val toolCalls = mutableListOf<AgentLlmToolCall>()
+
+            contentBlocks.forEachIndexed { idx, element ->
+                val block = element.asJsonObjectOrNull() ?: return@forEachIndexed
+                when (block["type"].asStringOrNull()?.lowercase(Locale.ROOT)) {
+                    "text" -> {
+                        block["text"].asStringOrNull()?.let { textParts.add(it) }
+                    }
+                    "thinking" -> {
+                        val thinkingText = block["thinking"].asStringOrNull()
+                            ?: block["text"].asStringOrNull()
+                        if (!thinkingText.isNullOrEmpty()) {
+                            thinkingParts.add(thinkingText)
+                        }
+                    }
+                    "tool_use" -> {
+                        val name = block["name"].asStringOrNull()?.trim().orEmpty()
+                        if (name.isEmpty()) return@forEachIndexed
+                        val id = block["id"].asStringOrNull()?.trim().orEmpty()
+                            .ifBlank { "toolu_${System.currentTimeMillis()}_$idx" }
+                        val argsJson = encodeToolArgumentsElement(block["input"])
+                        toolCalls.add(
+                            AgentLlmToolCall(
+                                id = id,
+                                name = name,
+                                argumentsJson = argsJson
+                            )
+                        )
+                    }
+                }
+            }
+
+            AgentLlmTurnResult(
+                content = textParts.joinToString("\n"),
+                reasoningContent = thinkingParts.joinToString("\n"),
+                toolCalls = toolCalls,
+                finishReason = finishReason
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ioe: IOException) {
+            throw ioe
+        } catch (err: Exception) {
+            throw IOException(
+                "Anthropic 响应 JSON 解析失败: ${err.message.orEmpty().ifBlank { err.javaClass.simpleName }}",
+                err
+            )
+        }
+    }
+
+    private fun parseGeminiTurnResult(rawResponse: String): AgentLlmTurnResult {
+        return try {
+            val root = json.parseToJsonElement(rawResponse).asJsonObjectOrNull()
+                ?: throw IOException("Gemini 响应根节点不是 JSON 对象: ${rawResponse.take(300)}")
+            val candidates = root["candidates"].asJsonArrayOrNull()
+                ?: throw IOException("Gemini 响应缺少 candidates 字段: ${rawResponse.take(300)}")
+            if (candidates.isEmpty()) {
+                throw IOException("Gemini 响应 candidates 为空")
+            }
+            val firstCandidate = candidates[0].asJsonObjectOrNull()
+                ?: throw IOException("Gemini 响应 candidates[0] 不是对象")
+            val finishReason = firstCandidate["finishReason"].asStringOrNull().orEmpty()
+            val contentObj = firstCandidate["content"].asJsonObjectOrNull()
+            val parts = contentObj?.get("parts").asJsonArrayOrNull().orEmpty()
+
+            val textParts = mutableListOf<String>()
+            val thoughtParts = mutableListOf<String>()
+            val toolCalls = mutableListOf<AgentLlmToolCall>()
+
+            parts.forEachIndexed { idx, element ->
+                val part = element.asJsonObjectOrNull() ?: return@forEachIndexed
+                val thoughtFlag = part["thought"].asBooleanOrNull() == true
+                val thoughtTextField = if (part["thought"] is JsonPrimitive && part["thought"].asBooleanOrNull() == null) {
+                    part["thought"].asStringOrNull()
+                } else {
+                    null
+                }
+                if (!thoughtTextField.isNullOrEmpty()) {
+                    thoughtParts.add(thoughtTextField)
+                }
+
+                val text = part["text"].asStringOrNull()
+                if (!text.isNullOrEmpty()) {
+                    if (thoughtFlag) {
+                        thoughtParts.add(text)
+                    } else {
+                        textParts.add(text)
+                    }
+                }
+
+                val fnCall = part["functionCall"].asJsonObjectOrNull()
+                if (fnCall != null) {
+                    val name = fnCall["name"].asStringOrNull()?.trim().orEmpty()
+                    if (name.isNotEmpty()) {
+                        val id = fnCall["id"].asStringOrNull()?.trim().orEmpty()
+                            .ifBlank { "gemini_call_${System.currentTimeMillis()}_$idx" }
+                        val argsJson = encodeToolArgumentsElement(fnCall["args"])
+                        toolCalls.add(
+                            AgentLlmToolCall(
+                                id = id,
+                                name = name,
+                                argumentsJson = argsJson
+                            )
+                        )
+                    }
+                }
+            }
+
+            AgentLlmTurnResult(
+                content = textParts.joinToString("\n"),
+                reasoningContent = thoughtParts.joinToString("\n"),
+                toolCalls = toolCalls,
+                finishReason = finishReason
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ioe: IOException) {
+            throw ioe
+        } catch (err: Exception) {
+            throw IOException(
+                "Gemini 响应 JSON 解析失败: ${err.message.orEmpty().ifBlank { err.javaClass.simpleName }}",
+                err
+            )
+        }
+    }
+
     private fun extractContentText(element: JsonElement?): String {
         if (element == null) return ""
         return when (element) {
             is JsonPrimitive -> element.contentOrNull.orEmpty()
             is JsonArray -> element.mapNotNull { item ->
-                val obj = item as? JsonObject ?: return@mapNotNull null
-                obj["text"]?.jsonPrimitive?.contentOrNull
+                val obj = item.asJsonObjectOrNull() ?: return@mapNotNull null
+                obj["text"].asStringOrNull()
             }.joinToString("\n")
             else -> ""
         }
     }
 
-    private fun parseToolCalls(element: JsonElement?): List<AgentLlmToolCall> {
-        val array = element as? JsonArray ?: return emptyList()
+    private fun parseOpenAiToolCalls(element: JsonElement?): List<AgentLlmToolCall> {
+        val array = element.asJsonArrayOrNull() ?: return emptyList()
         return array.mapIndexedNotNull { idx, item ->
-            val obj = item as? JsonObject ?: return@mapIndexedNotNull null
-            val fn = obj["function"] as? JsonObject ?: return@mapIndexedNotNull null
-            val name = fn["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val obj = item.asJsonObjectOrNull() ?: return@mapIndexedNotNull null
+            val fn = obj["function"].asJsonObjectOrNull() ?: return@mapIndexedNotNull null
+            val name = fn["name"].asStringOrNull()?.trim().orEmpty()
             if (name.isEmpty()) return@mapIndexedNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()
+            val id = obj["id"].asStringOrNull()?.trim()
                 .orEmpty()
                 .ifBlank { "call_${System.currentTimeMillis()}_$idx" }
-            val argsElement = fn["arguments"]
-            val argsJson = when (argsElement) {
-                is JsonPrimitive -> argsElement.contentOrNull.orEmpty().ifBlank { "{}" }
-                is JsonObject -> argsElement.toString()
-                else -> "{}"
-            }
+            val argsJson = encodeToolArgumentsElement(fn["arguments"])
             AgentLlmToolCall(id = id, name = name, argumentsJson = argsJson)
+        }
+    }
+
+    private fun encodeToolArgumentsElement(argsElement: JsonElement?): String {
+        return when (argsElement) {
+            is JsonPrimitive -> argsElement.contentOrNull.orEmpty().ifBlank { "{}" }
+            is JsonObject -> argsElement.toString()
+            else -> "{}"
         }
     }
 
@@ -503,14 +1164,20 @@ class NovelAgentClient(
         val cleaned = stripMarkdownCodeFences(rawContent).trim()
         val jsonBlock = extractFirstJsonObject(cleaned)
         if (jsonBlock != null) {
-            val parsed = runCatching { json.parseToJsonElement(jsonBlock).jsonObject }.getOrNull()
+            val parsed = try {
+                json.parseToJsonElement(jsonBlock).asJsonObjectOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
             if (parsed != null) {
-                val score = (parsed["score"]?.jsonPrimitive?.intOrNull ?: 80).coerceIn(0, 100)
-                val passed = parsed["passed"]?.jsonPrimitive?.booleanOrNull ?: (score >= 70)
-                val summary = parsed["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val score = (parsed["score"].asIntOrNull() ?: 80).coerceIn(0, 100)
+                val passed = parsed["passed"].asBooleanOrNull() ?: (score >= 70)
+                val summary = parsed["summary"].asStringOrNull().orEmpty()
                     .ifBlank { if (passed) "视觉质检通过" else "视觉质检发现一致性问题" }
-                val issues = (parsed["issues"] as? JsonArray)?.mapNotNull {
-                    it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() }
+                val issues = parsed["issues"].asJsonArrayOrNull()?.mapNotNull { item ->
+                    extractIssueString(item)
                 }.orEmpty()
                 return VisionInspectionResult(
                     passed = passed,
@@ -532,23 +1199,64 @@ class NovelAgentClient(
         )
     }
 
-    private fun encodeLocalImageToDataUrl(imageFile: File): String {
-        val compressedJpeg = downsampleAndCompressToJpeg(imageFile)
-        if (compressedJpeg != null) {
-            return "data:image/jpeg;base64,${Base64.getEncoder().encodeToString(compressedJpeg)}"
+    private fun extractIssueString(item: JsonElement): String? {
+        return when (item) {
+            is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            is JsonObject -> {
+                item["message"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: item["description"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: item["text"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: item.toString().take(160)
+            }
+            else -> null
         }
-        val rawBytes = imageFile.readBytes()
-        val mimeType = detectImageMimeType(imageFile)
-        return "data:$mimeType;base64,${Base64.getEncoder().encodeToString(rawBytes)}"
     }
 
-    private fun downsampleAndCompressToJpeg(imageFile: File): ByteArray? {
-        return runCatching {
+    internal fun encodeLocalImageSafely(imageFile: File): EncodedVisionImage {
+        val fileLength = imageFile.length()
+        if (!imageFile.exists() || !imageFile.isFile || fileLength <= 0L) {
+            throw IOException("待检图片不存在或为空: ${imageFile.absolutePath}")
+        }
+
+        val forceCompress = fileLength > VISION_COMPRESS_THRESHOLD_BYTES
+        val compressedJpeg = downsampleAndCompressToJpeg(imageFile, fileLength, forceCompress)
+        if (compressedJpeg != null) {
+            if (compressedJpeg.size.toLong() > VISION_RAW_FALLBACK_MAX_BYTES) {
+                throw IOException("图片压缩后仍超过安全体积上限 (4MB)")
+            }
+            return EncodedVisionImage(
+                mimeType = "image/jpeg",
+                base64Data = Base64.getEncoder().encodeToString(compressedJpeg)
+            )
+        }
+
+        if (fileLength > VISION_RAW_FALLBACK_MAX_BYTES) {
+            val sizeMb = String.format(Locale.US, "%.2f", fileLength.toDouble() / (1024.0 * 1024.0))
+            throw IOException("待检图片过大 (${sizeMb}MB)，超过安全上限 4MB 且当前环境无法降采样压缩")
+        }
+
+        val rawBytes = imageFile.readBytes()
+        val mimeType = detectImageMimeType(imageFile)
+        return EncodedVisionImage(
+            mimeType = mimeType,
+            base64Data = Base64.getEncoder().encodeToString(rawBytes)
+        )
+    }
+
+    private fun downsampleAndCompressToJpeg(
+        imageFile: File,
+        fileLength: Long,
+        forceCompress: Boolean
+    ): ByteArray? {
+        return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
             val srcW = bounds.outWidth
             val srcH = bounds.outHeight
-            if (srcW <= 0 || srcH <= 0) return@runCatching null
+            if (srcW <= 0 || srcH <= 0) return null
+            if (!forceCompress && max(srcW, srcH) <= VISION_MAX_EDGE_PX && fileLength <= VISION_MAX_BYTES) {
+                return null
+            }
 
             var sampleSize = 1
             while (max(srcW / sampleSize, srcH / sampleSize) > VISION_MAX_EDGE_PX * 2) {
@@ -560,7 +1268,7 @@ class NovelAgentClient(
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
             val decoded = BitmapFactory.decodeFile(imageFile.absolutePath, decodeOpts)
-                ?: return@runCatching null
+                ?: return null
 
             val longest = max(decoded.width, decoded.height)
             val workingBitmap: Bitmap = if (longest > VISION_MAX_EDGE_PX) {
@@ -585,11 +1293,80 @@ class NovelAgentClient(
                     quality -= 10
                     workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
                 }
-                baos.toByteArray()
+                val bytes = baos.toByteArray()
+                if (bytes.isEmpty()) null else bytes
             } finally {
                 workingBitmap.recycle()
             }
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun parseSchemaObjectOrDefault(schemaJson: String): JsonObject {
+        val parsed = try {
+            json.parseToJsonElement(schemaJson).asJsonObjectOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+        return parsed ?: buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {})
+        }
+    }
+
+    private fun sanitizeSchemaForGemini(element: JsonElement): JsonElement {
+        return when (element) {
+            is JsonObject -> buildJsonObject {
+                element.forEach { (key, value) ->
+                    if (key != "additionalProperties" && key != "\$schema") {
+                        put(key, sanitizeSchemaForGemini(value))
+                    }
+                }
+            }
+            is JsonArray -> buildJsonArray {
+                element.forEach { item ->
+                    add(sanitizeSchemaForGemini(item))
+                }
+            }
+            else -> element
+        }
+    }
+
+    private fun parseJsonObjectOrEmpty(rawJson: String): JsonObject {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return buildJsonObject {}
+        val parsed = try {
+            json.parseToJsonElement(trimmed).asJsonObjectOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+        return parsed ?: buildJsonObject {}
+    }
+
+    private fun parseToolResponseAsGeminiObject(rawContent: String): JsonObject {
+        val trimmed = rawContent.trim()
+        if (trimmed.startsWith("{")) {
+            val parsedObj = try {
+                json.parseToJsonElement(trimmed).asJsonObjectOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+            if (parsedObj != null) {
+                return parsedObj
+            }
+        }
+        return buildJsonObject {
+            put("result", rawContent)
+        }
     }
 
     private fun isRemoteHttpUrl(path: String): Boolean =
@@ -597,13 +1374,20 @@ class NovelAgentClient(
 
     private fun extractApiErrorMessage(rawBody: String): String {
         if (rawBody.isBlank()) return ""
-        return runCatching {
-            val obj = json.parseToJsonElement(rawBody).jsonObject
-            val errObj = obj["error"] as? JsonObject
-            errObj?.get("message")?.jsonPrimitive?.contentOrNull
-                ?: obj["message"]?.jsonPrimitive?.contentOrNull
+        return try {
+            val rootElement = json.parseToJsonElement(rawBody)
+            val obj = rootElement.asJsonObjectOrNull()
+                ?: rootElement.asJsonArrayOrNull()?.firstOrNull().asJsonObjectOrNull()
+                ?: return ""
+            val errObj = obj["error"].asJsonObjectOrNull()
+            errObj?.get("message").asStringOrNull()
+                ?: obj["message"].asStringOrNull()
                 ?: ""
-        }.getOrDefault("")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun stripMarkdownCodeFences(text: String): String {
@@ -623,16 +1407,43 @@ class NovelAgentClient(
         return text.substring(start, end + 1)
     }
 
-    private fun resolveChatCompletionsEndpoint(baseUrl: String): String {
+    internal fun resolveChatCompletionsEndpoint(baseUrl: String): String {
         val trimmed = baseUrl.trim().trimEnd('/')
         return when {
-            trimmed.endsWith("/chat/completions") -> trimmed
+            trimmed.endsWith("/chat/completions", ignoreCase = true) -> trimmed
             else -> "$trimmed/chat/completions"
         }
     }
 
-    private fun detectImageMimeType(file: File): String {
-        return when (file.extension.lowercase(Locale.ROOT)) {
+    internal fun resolveAnthropicMessagesEndpoint(baseUrl: String): String {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        return when {
+            trimmed.endsWith("/v1/messages", ignoreCase = true) -> trimmed
+            trimmed.endsWith("/messages", ignoreCase = true) -> trimmed
+            trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/messages"
+            else -> "$trimmed/v1/messages"
+        }
+    }
+
+    internal fun resolveGeminiGenerateContentEndpoint(baseUrl: String, modelName: String): String {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        val cleanModel = modelName.trim().removePrefix("models/")
+        return when {
+            trimmed.contains(":generateContent", ignoreCase = true) -> trimmed
+            trimmed.endsWith("/models", ignoreCase = true) -> "$trimmed/$cleanModel:generateContent"
+            trimmed.contains("/models/", ignoreCase = true) -> "$trimmed:generateContent"
+            trimmed.endsWith("/v1beta", ignoreCase = true) || trimmed.endsWith("/v1", ignoreCase = true) ->
+                "$trimmed/models/$cleanModel:generateContent"
+            else -> "$trimmed/v1beta/models/$cleanModel:generateContent"
+        }
+    }
+
+    private fun detectImageMimeType(file: File): String = detectImageMimeTypeFromPath(file.name)
+
+    private fun detectImageMimeTypeFromPath(path: String): String {
+        val clean = path.substringBefore('?').substringBefore('#')
+        val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
             "png" -> "image/png"
             "webp" -> "image/webp"
             "gif" -> "image/gif"
@@ -640,10 +1451,27 @@ class NovelAgentClient(
         }
     }
 
+    private fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
+
+    private fun JsonElement?.asJsonArrayOrNull(): JsonArray? = this as? JsonArray
+
+    private fun JsonElement?.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.asIntOrNull(): Int? {
+        val primitive = this as? JsonPrimitive ?: return null
+        return primitive.intOrNull ?: primitive.doubleOrNull?.roundToInt()
+    }
+
+    private fun JsonElement?.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val ANTHROPIC_API_VERSION = "2023-06-01"
+        private const val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
         private const val VISION_MAX_EDGE_PX = 1536
         private const val VISION_MAX_BYTES = 1_500_000
+        internal const val VISION_COMPRESS_THRESHOLD_BYTES = 2L * 1024L * 1024L
+        internal const val VISION_RAW_FALLBACK_MAX_BYTES = 4L * 1024L * 1024L
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

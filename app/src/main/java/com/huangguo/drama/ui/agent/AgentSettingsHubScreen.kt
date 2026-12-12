@@ -57,6 +57,9 @@ fun AgentSettingsHubScreen(
     onBack: () -> Unit,
     onOpenModelSettings: () -> Unit,
     onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
+    onOpenSkills: (() -> Unit)? = null,
+    enabledSkillCount: Int = 0,
+    totalSkillCount: Int = 0,
     onOpenQueue: (() -> Unit)? = null,
     onOpenLegacyStudio: (() -> Unit)? = null,
     onOpenModelHub: (() -> Unit)? = null,
@@ -153,6 +156,15 @@ fun AgentSettingsHubScreen(
                 value = modelSummary,
                 onClick = onOpenModelSettings
             )
+
+            if (onOpenSkills != null) {
+                WarmPaperSettingRow(
+                    title = "Agent 技能（Skills）",
+                    subtitle = "自定义可复用导演与质检工作流指令，总脑 Agent 按需加载并调度生图/生视频/检查工具。",
+                    value = if (totalSkillCount > 0) "已启用 $enabledSkillCount / $totalSkillCount 个技能 · 管理技能" else "管理技能",
+                    onClick = onOpenSkills
+                )
+            }
 
             WarmPaperSettingRow(
                 title = "审批与预算策略",

@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -39,6 +40,7 @@ fun AgentDirectorRouteHost(
     repository: DramaRepository,
     agentCore: NovelAgentCore,
     modelSlotStore: AgentModelSlotStore,
+    skillStore: AgentSkillStore? = null,
     projects: List<DramaProject>,
     pendingExternalUri: Uri? = null,
     onExternalUriConsumed: (Uri) -> Unit = {},
@@ -79,6 +81,32 @@ fun AgentDirectorRouteHost(
     var pendingImportError by remember { mutableStateOf<String?>(null) }
     var isImportingNovel by remember { mutableStateOf(false) }
     var isExportingVideo by remember { mutableStateOf(false) }
+    var skillItems by remember { mutableStateOf<List<AgentSkillUiItem>>(emptyList()) }
+
+    fun reloadSkills() {
+        val store = skillStore ?: return
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.listSkills().map { s ->
+                        AgentSkillUiItem(
+                            name = s.name,
+                            title = s.title,
+                            description = s.description,
+                            body = s.body,
+                            enabled = s.enabled,
+                            builtIn = s.builtIn
+                        )
+                    }
+                }.getOrDefault(emptyList())
+            }
+            skillItems = loaded
+        }
+    }
+
+    LaunchedEffect(skillStore) {
+        reloadSkills()
+    }
 
     fun importNovelFromUri(uri: Uri) {
         if (isImportingNovel) return
@@ -336,6 +364,71 @@ fun AgentDirectorRouteHost(
                 withContext(Dispatchers.IO) {
                     modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
                 }
+            }
+        },
+        skills = skillItems,
+        onSaveSkill = { item ->
+            val store = skillStore ?: return@AgentDirectorScreen
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    store.saveSkill(
+                        name = item.name,
+                        title = item.title,
+                        description = item.description,
+                        body = item.body,
+                        enabled = item.enabled
+                    )
+                }
+                res.onSuccess {
+                    reloadSkills()
+                    Toast.makeText(context, "已保存技能：${item.title.ifBlank { item.name }}", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "保存技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        },
+        onToggleSkillEnabled = { name, enabled ->
+            val store = skillStore ?: return@AgentDirectorScreen
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { store.setSkillEnabled(name, enabled) }
+                res.onSuccess { reloadSkills() }
+                    .onFailure { err ->
+                        Toast.makeText(context, "切换技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+                    }
+            }
+        },
+        onDeleteSkill = { name ->
+            val store = skillStore ?: return@AgentDirectorScreen
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { store.deleteSkill(name) }
+                res.onSuccess {
+                    reloadSkills()
+                    Toast.makeText(context, "已删除技能：$name", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onResetBuiltInSkill = { name ->
+            val store = skillStore ?: return@AgentDirectorScreen
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { store.resetBuiltInSkill(name) }
+                res.onSuccess {
+                    reloadSkills()
+                    Toast.makeText(context, "已恢复默认技能：$name", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "恢复失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onCompactContext = {
+            scope.launch {
+                val compacted = agentCore.compactContextNow()
+                Toast.makeText(
+                    context,
+                    if (compacted) "已压缩历史上下文，节省 Token" else "当前上下文较精简，无需压缩",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     )

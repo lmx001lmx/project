@@ -7,11 +7,25 @@ import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
+import com.huangguo.drama.agent.AgentContextCompactor
 import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentQualityBackend
+import com.huangguo.drama.agent.AgentQualityInspector
 import com.huangguo.drama.agent.AgentSessionStore
+import com.huangguo.drama.agent.AgentSkillBackend
+import com.huangguo.drama.agent.AgentSkillStore
+import com.huangguo.drama.agent.EpisodeQualitySnapshot
 import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.NovelAgentCore
+import com.huangguo.drama.agent.NovelAgentSkillAndCheckTools
+import com.huangguo.drama.agent.PreflightCheckEntry
+import com.huangguo.drama.agent.PreflightCheckSnapshot
 import com.huangguo.drama.agent.RepositoryNovelToolExecutor
+import com.huangguo.drama.agent.RepositoryShotMediaRegenerator
+import com.huangguo.drama.agent.SkillCatalogEntry
+import com.huangguo.drama.agent.SkillDocument
+import com.huangguo.drama.agent.SkillSaveInput
+import kotlinx.coroutines.flow.first
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.purgeExpiredTrashedProjects
 import com.huangguo.drama.data.local.DramaDatabase
@@ -70,6 +84,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     lateinit var agentModelSlotStore: AgentModelSlotStore
         private set
     lateinit var agentSessionStore: AgentSessionStore
+        private set
+    lateinit var agentSkillStore: AgentSkillStore
         private set
     lateinit var novelAgentCore: NovelAgentCore
         private set
@@ -167,18 +183,156 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         agentModelSlotStore = AgentModelSlotStore(filesDir)
         agentModelSlotStore.markBootstrapPending()
         agentSessionStore = AgentSessionStore(filesDir)
+        agentSkillStore = AgentSkillStore(File(filesDir, "agent_skills"))
         val agentClient = NovelAgentClient(httpClient = okHttpClient)
+        val skillBackend = object : AgentSkillBackend {
+            override suspend fun listSkills(includeDisabled: Boolean): List<SkillCatalogEntry> =
+                agentSkillStore.listSkills()
+                    .filter { includeDisabled || it.enabled }
+                    .map { s ->
+                        SkillCatalogEntry(
+                            name = s.name,
+                            displayName = s.title,
+                            description = s.description,
+                            enabled = s.enabled,
+                            builtIn = s.builtIn
+                        )
+                    }
+
+            override suspend fun loadSkill(name: String): SkillDocument? =
+                agentSkillStore.getSkill(name)?.let { s ->
+                    SkillDocument(
+                        name = s.name,
+                        displayName = s.title,
+                        description = s.description,
+                        markdownContent = s.body,
+                        enabled = s.enabled,
+                        builtIn = s.builtIn
+                    )
+                }
+
+            override suspend fun saveSkill(input: SkillSaveInput): SkillDocument {
+                val saved = agentSkillStore.saveSkill(
+                    name = input.name,
+                    title = input.displayName,
+                    description = input.description,
+                    body = input.markdownContent,
+                    enabled = input.enabled
+                ).getOrThrow()
+                return SkillDocument(
+                    name = saved.name,
+                    displayName = saved.title,
+                    description = saved.description,
+                    markdownContent = saved.body,
+                    enabled = saved.enabled,
+                    builtIn = saved.builtIn
+                )
+            }
+        }
+        val qualityBackend = object : AgentQualityBackend {
+            override suspend fun preflightCheck(projectId: String): PreflightCheckSnapshot {
+                val projects = repository.projectsFlow.first()
+                val project = projects.firstOrNull { it.id == projectId }
+                val chars = if (project != null) repository.observeCharacters(project.id).first() else emptyList()
+                val scenes = if (project != null) repository.observeScenes(project.id).first() else emptyList()
+                val availMb = runCatching { filesDir.usableSpace / (1024L * 1024L) }.getOrNull()
+                val report = AgentQualityInspector.inspectProductionPreflight(
+                    registry = agentModelSlotStore.registryState.value,
+                    configuredKeyAliases = agentModelSlotStore.configuredKeyAliasesState.value,
+                    project = project,
+                    characters = chars,
+                    scenes = scenes,
+                    availableStorageMb = availMb
+                )
+                return PreflightCheckSnapshot(
+                    passed = report.ready,
+                    summary = report.summary,
+                    items = report.issues.map { issue ->
+                        PreflightCheckEntry(
+                            category = issue.code,
+                            name = issue.targetId.ifBlank { issue.code },
+                            status = issue.severity,
+                            detail = issue.message,
+                            blocking = issue.severity == AgentQualityInspector.SEVERITY_BLOCKER
+                        )
+                    },
+                    recommendations = report.issues.map { it.suggestedAction }.filter { it.isNotBlank() }.distinct()
+                )
+            }
+
+            override suspend fun inspectEpisodeQuality(
+                projectId: String,
+                episodeId: String?,
+                chapterNumber: Int?
+            ): EpisodeQualitySnapshot {
+                val episodes = if (projectId.isNotBlank()) {
+                    repository.observeEpisodes(projectId).first()
+                } else {
+                    emptyList()
+                }
+                val episode = when {
+                    !episodeId.isNullOrBlank() -> episodes.firstOrNull { it.id == episodeId }
+                    chapterNumber != null -> episodes.firstOrNull { it.episodeNumber == chapterNumber }
+                    else -> episodes.lastOrNull()
+                } ?: return EpisodeQualitySnapshot(
+                    episodeId = episodeId.orEmpty(),
+                    chapterNumber = chapterNumber,
+                    passed = false,
+                    score = 0,
+                    summary = "未找到目标章节，请先确认 project_id 或先导入小说解析章节。"
+                )
+                val shots = repository.observeShots(episode.id).first()
+                val report = AgentQualityInspector.inspectEpisodeQuality(
+                    episode = episode,
+                    shots = shots,
+                    verifyLocalFiles = true
+                )
+                val score = if (report.totalShots <= 0) 0 else {
+                    ((report.shotsWithVideo * 100) / report.totalShots).coerceIn(0, 100)
+                }
+                val exportedValid = episode.exportedVideoPath.isNotBlank() && File(episode.exportedVideoPath).let {
+                    it.isFile && it.length() > AgentQualityInspector.MIN_VALID_MEDIA_BYTES
+                }
+                return EpisodeQualitySnapshot(
+                    episodeId = report.episodeId,
+                    chapterNumber = report.episodeNumber,
+                    episodeTitle = episode.title,
+                    passed = report.readyToAssemble,
+                    score = score,
+                    totalShots = report.totalShots,
+                    completedShots = report.shotsWithVideo,
+                    missingKeyframeShotIds = report.missingKeyframeShotIds,
+                    missingVideoShotIds = report.missingVideoShotIds,
+                    failedShotIds = report.failedShotIds,
+                    exportedVideoPath = episode.exportedVideoPath,
+                    exportedVideoValid = exportedValid,
+                    summary = report.summary,
+                    issues = report.issues.map { "[${it.severity}] ${it.message}" },
+                    repairSuggestions = report.issues.map { it.suggestedAction }.filter { it.isNotBlank() }.distinct()
+                )
+            }
+        }
+        val skillAndCheckTools = NovelAgentSkillAndCheckTools(
+            skillBackend = skillBackend,
+            qualityBackend = qualityBackend,
+            shotRegenerator = RepositoryShotMediaRegenerator(repository)
+        )
         val agentToolExecutor = RepositoryNovelToolExecutor(
             repository = repository,
             modelSlotStore = agentModelSlotStore,
-            agentClient = agentClient
+            agentClient = agentClient,
+            skillAndCheckTools = skillAndCheckTools
         )
         novelAgentCore = NovelAgentCore(
             modelSlotStore = agentModelSlotStore,
             sessionStore = agentSessionStore,
             llmBackend = agentClient,
             toolExecutor = agentToolExecutor,
-            secureConfigStore = configStore
+            secureConfigStore = configStore,
+            skillCatalogProvider = { agentSkillStore.buildActiveSkillsCatalogPrompt() },
+            contextCompactor = { messages, projectTitle ->
+                AgentContextCompactor.compact(messages = messages, projectTitle = projectTitle).messages
+            }
         )
         appScope.launch {
             try {

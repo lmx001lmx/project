@@ -77,6 +77,7 @@ import com.huangguo.drama.ui.workbench.discardWorkerCheckpoint
 import com.huangguo.drama.ui.workbench.loadWorkerCheckpointUiItems
 import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.ui.agent.AgentDirectorRouteHost
 import com.huangguo.drama.data.DramaRepository
@@ -155,6 +156,7 @@ class MainActivity : ComponentActivity() {
                     repository = app.repository,
                     agentCore = app.novelAgentCore,
                     agentModelSlotStore = app.agentModelSlotStore,
+                    agentSkillStore = app.agentSkillStore,
                     onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
                     pendingExternalUri = pendingExternalUri,
                     onExternalUriConsumed = { consumedUri ->
@@ -393,7 +395,8 @@ fun HuangguoRootApp(
     onExternalUriConsumed: (Uri) -> Unit = {},
     onRenderingActiveChanged: (Boolean) -> Unit = {},
     agentCore: NovelAgentCore? = null,
-    agentModelSlotStore: AgentModelSlotStore? = null
+    agentModelSlotStore: AgentModelSlotStore? = null,
+    agentSkillStore: AgentSkillStore? = null
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -536,6 +539,7 @@ fun HuangguoRootApp(
                         repository = repository,
                         agentCore = agentCore,
                         modelSlotStore = agentModelSlotStore,
+                        skillStore = agentSkillStore,
                         projects = projects,
                         pendingExternalUri = pendingExternalUri,
                         onExternalUriConsumed = onExternalUriConsumed,

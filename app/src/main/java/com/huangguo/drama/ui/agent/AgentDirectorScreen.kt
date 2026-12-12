@@ -79,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -116,7 +117,8 @@ import java.util.Locale
 private enum class AgentSubPage {
     NONE,
     SETTINGS_HUB,
-    MODEL_SETTINGS
+    MODEL_SETTINGS,
+    SKILLS
 }
 
 @Composable
@@ -150,6 +152,12 @@ fun AgentDirectorScreen(
     onDeleteProject: ((String) -> Unit)? = null,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelHub: (() -> Unit)? = null,
+    skills: List<AgentSkillUiItem> = emptyList(),
+    onSaveSkill: (AgentSkillUiItem) -> Unit = {},
+    onToggleSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteSkill: (String) -> Unit = {},
+    onResetBuiltInSkill: (String) -> Unit = {},
+    onCompactContext: (() -> Unit)? = null,
     onUpdatePolicyAndRespondApproval: (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
@@ -163,7 +171,10 @@ fun AgentDirectorScreen(
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val clipboardManager = LocalClipboardManager.current
     var showBibleSheet by rememberSaveable { mutableStateOf(false) }
+    var showPipelineSheet by rememberSaveable { mutableStateOf(false) }
+    var inspectedToolInvocation by remember { mutableStateOf<AgentToolInvocation?>(null) }
     var activeSubPage by rememberSaveable { mutableStateOf(AgentSubPage.NONE) }
     var composerText by rememberSaveable { mutableStateOf("") }
     var showPlusMenuDialog by remember { mutableStateOf(false) }
@@ -221,6 +232,7 @@ fun AgentDirectorScreen(
     BackHandler(enabled = activeSubPage != AgentSubPage.NONE) {
         activeSubPage = when (activeSubPage) {
             AgentSubPage.MODEL_SETTINGS -> AgentSubPage.NONE
+            AgentSubPage.SKILLS -> AgentSubPage.NONE
             AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
             AgentSubPage.NONE -> AgentSubPage.NONE
         }
@@ -327,17 +339,23 @@ fun AgentDirectorScreen(
                                 }
                                 onUpdateApprovalPolicy(next)
                             }
-                            if (onOpenQueue != null) {
-                                WarmPaperSandChip(label = "队列") { onOpenQueue() }
+                            WarmPaperSandChip(label = "技能") {
+                                activeSubPage = AgentSubPage.SKILLS
                             }
                             WarmPaperSandChip(
                                 label = if (episodes.isNotEmpty()) {
-                                    "进度(${completedEpisodes.size}/${episodes.size})"
+                                    "监控(${completedEpisodes.size}/${episodes.size})"
                                 } else {
-                                    "进度"
+                                    "监控"
                                 }
                             ) {
-                                showBibleSheet = true
+                                showPipelineSheet = true
+                            }
+                            if (onOpenQueue != null) {
+                                WarmPaperSandChip(label = "队列") { onOpenQueue() }
+                            }
+                            if (onCompactContext != null && sessionState.messages.size >= 4) {
+                                WarmPaperSandChip(label = "压缩") { onCompactContext() }
                             }
                             if (sessionState.spentCny > 0.0) {
                                 WarmPaperSandChip(
@@ -363,7 +381,8 @@ fun AgentDirectorScreen(
                                 },
                                 badge = if (isImportingNovel) "导入中" else "执行中",
                                 canStop = sessionState.isRunning && !isImportingNovel,
-                                onStop = onPauseRun
+                                onStop = onPauseRun,
+                                onClick = { showPipelineSheet = true }
                             )
                         }
 
@@ -498,7 +517,8 @@ fun AgentDirectorScreen(
                                         DirectorMessageCard(
                                             message = message,
                                             onPlayVideo = onPlayVideo,
-                                            onExportVideo = onExportVideo
+                                            onExportVideo = onExportVideo,
+                                            onInspectTool = { inspectedToolInvocation = it }
                                         )
                                     }
                                 }
@@ -560,6 +580,9 @@ fun AgentDirectorScreen(
                     onOpenModelSettings()
                 },
                 onUpdateApprovalPolicy = onUpdateApprovalPolicy,
+                onOpenSkills = { activeSubPage = AgentSubPage.SKILLS },
+                enabledSkillCount = skills.count { it.enabled },
+                totalSkillCount = skills.size,
                 onOpenQueue = onOpenQueue?.let { openQ ->
                     {
                         activeSubPage = AgentSubPage.NONE
@@ -597,6 +620,19 @@ fun AgentDirectorScreen(
                 onClearApiKey = onClearApiKey
             )
         }
+
+        // 覆盖层：暖纸技能管理页（AgentSkillsScreen）
+        if (activeSubPage == AgentSubPage.SKILLS) {
+            AgentSkillsScreen(
+                skills = skills,
+                onBack = { activeSubPage = AgentSubPage.NONE },
+                onSaveSkill = onSaveSkill,
+                onToggleEnabled = onToggleSkillEnabled,
+                onDeleteSkill = onDeleteSkill,
+                onResetBuiltIn = onResetBuiltInSkill,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 
     if (showBibleSheet) {
@@ -607,6 +643,56 @@ fun AgentDirectorScreen(
             episodes = episodes,
             onPlayVideo = onPlayVideo,
             onDismiss = { showBibleSheet = false }
+        )
+    }
+
+    if (showPipelineSheet) {
+        AgentPipelineStatusSheet(
+            sessionState = sessionState,
+            activeProject = activeProject,
+            episodes = episodes,
+            characters = characters,
+            scenes = scenes,
+            onDismiss = { showPipelineSheet = false },
+            onPauseRun = onPauseRun,
+            onOpenBible = {
+                showPipelineSheet = false
+                showBibleSheet = true
+            },
+            onOpenQueue = onOpenQueue?.let { openQ ->
+                {
+                    showPipelineSheet = false
+                    openQ()
+                }
+            },
+            onOpenLegacyStudio = onOpenLegacyStudio?.let { openS ->
+                {
+                    showPipelineSheet = false
+                    openS()
+                }
+            },
+            onTriggerQualityCheck = {
+                showPipelineSheet = false
+                if (!sessionState.isRunning) {
+                    onSendMessage("请调用 preflight_check_production 和 inspect_episode_quality 对当前小说项目执行全面质检，并汇报缺失资产或直接定点重绘修复。")
+                }
+            }
+        )
+    }
+
+    val detailTarget = inspectedToolInvocation
+    if (detailTarget != null) {
+        AgentToolDetailDialog(
+            invocation = detailTarget,
+            onDismiss = { inspectedToolInvocation = null },
+            onCopyText = { textToCopy ->
+                clipboardManager.setText(AnnotatedString(textToCopy))
+                Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            },
+            onPlayVideo = { path ->
+                inspectedToolInvocation = null
+                onPlayVideo(path)
+            }
         )
     }
 
@@ -720,7 +806,8 @@ private fun WarmPaperLiveRunCard(
     title: String,
     badge: String,
     canStop: Boolean,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onClick: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -728,6 +815,7 @@ private fun WarmPaperLiveRunCard(
             .clip(RoundedCornerShape(16.dp))
             .background(HuangguoColors.SurfaceCard)
             .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
@@ -1192,7 +1280,8 @@ private fun SystemNoticePill(content: String) {
 private fun DirectorMessageCard(
     message: AgentChatMessage,
     onPlayVideo: (String) -> Unit,
-    onExportVideo: (String) -> Unit
+    onExportVideo: (String) -> Unit,
+    onInspectTool: (AgentToolInvocation) -> Unit = {}
 ) {
     var thinkingExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val formattedContent = remember(message.content) { formatCleanProse(message.content) }
@@ -1309,7 +1398,10 @@ private fun DirectorMessageCard(
         if (message.toolInvocations.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 message.toolInvocations.forEach { invocation ->
-                    InlineToolInvocationCard(invocation = invocation)
+                    InlineToolInvocationCard(
+                        invocation = invocation,
+                        onOpenDetail = { onInspectTool(invocation) }
+                    )
                 }
             }
         }
@@ -1329,7 +1421,10 @@ private fun DirectorMessageCard(
 }
 
 @Composable
-private fun InlineToolInvocationCard(invocation: AgentToolInvocation) {
+private fun InlineToolInvocationCard(
+    invocation: AgentToolInvocation,
+    onOpenDetail: () -> Unit = {}
+) {
     var expanded by rememberSaveable(invocation.id) { mutableStateOf(false) }
     val hasExpandableDetails = invocation.summary.isNotBlank() || invocation.artifactPaths.isNotEmpty()
     val elapsedText = remember(invocation.startedAtMs, invocation.finishedAtMs) {
@@ -1354,7 +1449,7 @@ private fun InlineToolInvocationCard(invocation: AgentToolInvocation) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = hasExpandableDetails) { expanded = !expanded }
+                .clickable { onOpenDetail() }
                 .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1441,9 +1536,13 @@ private fun InlineToolInvocationCard(invocation: AgentToolInvocation) {
                     } else {
                         Icons.Rounded.KeyboardArrowDown
                     },
-                    contentDescription = null,
+                    contentDescription = if (expanded) "收起摘要" else "展开摘要",
                     tint = HuangguoColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { expanded = !expanded }
+                        .padding(2.dp)
                 )
             }
         }

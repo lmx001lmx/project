@@ -1,0 +1,686 @@
+package com.huangguo.drama.agent
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.TimeUnit
+
+class NovelAgentClientProtocolTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private val sampleToolSpec = AgentToolSpec(
+        name = "adapt_chapter_storyboard",
+        displayTitle = "改编章节分镜",
+        description = "将指定章节改编为 16:9 电影分镜脚本",
+        parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "chapter_number": {
+                  "type": "integer",
+                  "description": "章节序号"
+                }
+              },
+              "required": ["chapter_number"],
+              "additionalProperties": false
+            }
+        """.trimIndent()
+    )
+
+    private val sampleConversation = listOf(
+        AgentLlmMessage(role = "system", content = "你是影视导演 Agent。"),
+        AgentLlmMessage(role = "user", content = "请帮我改编第 1 章分镜。"),
+        AgentLlmMessage(
+            role = "assistant",
+            content = "我先调用分镜改编工具。",
+            toolCalls = listOf(
+                AgentLlmToolCall(
+                    id = "call_001",
+                    name = "adapt_chapter_storyboard",
+                    argumentsJson = """{"chapter_number":1}"""
+                )
+            )
+        ),
+        AgentLlmMessage(
+            role = "tool",
+            toolCallId = "call_001",
+            name = "adapt_chapter_storyboard",
+            content = """{"status":"ok","shot_count":12}"""
+        )
+    )
+
+    @Test
+    fun openAiCompatible_buildsRequestAndParsesToolCalls() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """
+                        {
+                          "choices": [
+                            {
+                              "finish_reason": "tool_calls",
+                              "message": {
+                                "role": "assistant",
+                                "content": "准备生成关键帧。",
+                                "reasoning_content": "先确认分镜已完成。",
+                                "tool_calls": [
+                                  {
+                                    "id": "call_oa_99",
+                                    "type": "function",
+                                    "function": {
+                                      "name": "generate_chapter_keyframes",
+                                      "arguments": "{\"chapter_number\":1}"
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+
+            val client = NovelAgentClient(maxRetries = 0, baseRetryDelayMs = 10L)
+            val profile = AgentModelProfile(
+                id = "p_openai",
+                name = "OpenAI",
+                providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+                baseUrl = server.url("/v1").toString(),
+                modelName = "gpt-4o",
+                apiKeyAlias = "k"
+            )
+
+            val result = client.completeWithTools(
+                profile = profile,
+                apiKey = "sk-openai-123",
+                messages = sampleConversation,
+                tools = listOf(sampleToolSpec)
+            )
+
+            val recorded = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(recorded)
+            assertEquals("/v1/chat/completions", recorded?.path)
+            assertEquals("Bearer sk-openai-123", recorded?.getHeader("Authorization"))
+
+            val reqJson = json.parseToJsonElement(recorded?.body?.readUtf8().orEmpty()) as JsonObject
+            assertEquals("gpt-4o", (reqJson["model"] as? JsonPrimitive)?.contentOrNull)
+            assertEquals("auto", (reqJson["tool_choice"] as? JsonPrimitive)?.contentOrNull)
+            val toolsArr = reqJson["tools"] as JsonArray
+            assertEquals(1, toolsArr.size)
+            val firstTool = toolsArr[0] as JsonObject
+            assertEquals("function", (firstTool["type"] as? JsonPrimitive)?.contentOrNull)
+
+            assertEquals("准备生成关键帧。", result.content)
+            assertEquals("先确认分镜已完成。", result.reasoningContent)
+            assertEquals("tool_calls", result.finishReason)
+            assertEquals(1, result.toolCalls.size)
+            assertEquals("call_oa_99", result.toolCalls[0].id)
+            assertEquals("generate_chapter_keyframes", result.toolCalls[0].name)
+            assertEquals("""{"chapter_number":1}""", result.toolCalls[0].argumentsJson)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun anthropic_endpointNormalization_avoidsDuplicateV1() {
+        val client = NovelAgentClient()
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            client.resolveAnthropicMessagesEndpoint("https://api.anthropic.com")
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            client.resolveAnthropicMessagesEndpoint("https://api.anthropic.com/")
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            client.resolveAnthropicMessagesEndpoint("https://api.anthropic.com/v1")
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            client.resolveAnthropicMessagesEndpoint("https://api.anthropic.com/v1/")
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            client.resolveAnthropicMessagesEndpoint("https://api.anthropic.com/v1/messages")
+        )
+    }
+
+    @Test
+    fun anthropic_buildsNativePayloadAndParsesThinkingAndToolUse() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """
+                        {
+                          "id": "msg_01",
+                          "type": "message",
+                          "role": "assistant",
+                          "stop_reason": "tool_use",
+                          "content": [
+                            {
+                              "type": "thinking",
+                              "thinking": "分析章节节奏与机位。"
+                            },
+                            {
+                              "type": "text",
+                              "text": "开始调用分镜脚本工具。"
+                            },
+                            {
+                              "type": "tool_use",
+                              "id": "toolu_abc123",
+                              "name": "adapt_chapter_storyboard",
+                              "input": {
+                                "chapter_number": 1
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+
+            val client = NovelAgentClient(maxRetries = 0, baseRetryDelayMs = 10L)
+            val profile = AgentModelProfile(
+                id = "p_claude",
+                name = "Claude",
+                providerKind = AgentProviderKind.ANTHROPIC,
+                baseUrl = server.url("/v1").toString(),
+                modelName = "claude-sonnet-4-20250514",
+                apiKeyAlias = "k"
+            )
+
+            val result = client.completeWithTools(
+                profile = profile,
+                apiKey = "sk-ant-999",
+                messages = sampleConversation,
+                tools = listOf(sampleToolSpec)
+            )
+
+            val recorded = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(recorded)
+            assertEquals("/v1/messages", recorded?.path)
+            assertEquals("sk-ant-999", recorded?.getHeader("x-api-key"))
+            assertEquals("2023-06-01", recorded?.getHeader("anthropic-version"))
+            assertNull(recorded?.getHeader("Authorization"))
+
+            val reqJson = json.parseToJsonElement(recorded?.body?.readUtf8().orEmpty()) as JsonObject
+            assertEquals("你是影视导演 Agent。", (reqJson["system"] as? JsonPrimitive)?.contentOrNull)
+            val toolsArr = reqJson["tools"] as JsonArray
+            val toolObj = toolsArr[0] as JsonObject
+            assertEquals("adapt_chapter_storyboard", (toolObj["name"] as? JsonPrimitive)?.contentOrNull)
+            assertTrue(toolObj["input_schema"] is JsonObject)
+
+            val messagesArr = reqJson["messages"] as JsonArray
+            assertEquals(3, messagesArr.size)
+            val assistantMsg = messagesArr[1] as JsonObject
+            val assistantBlocks = assistantMsg["content"] as JsonArray
+            assertTrue(
+                assistantBlocks.any { block ->
+                    ((block as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "tool_use"
+                }
+            )
+            val toolResultMsg = messagesArr[2] as JsonObject
+            assertEquals("user", (toolResultMsg["role"] as? JsonPrimitive)?.contentOrNull)
+            val toolResultBlock = (toolResultMsg["content"] as JsonArray)[0] as JsonObject
+            assertEquals("tool_result", (toolResultBlock["type"] as? JsonPrimitive)?.contentOrNull)
+            assertEquals("call_001", (toolResultBlock["tool_use_id"] as? JsonPrimitive)?.contentOrNull)
+
+            assertEquals("开始调用分镜脚本工具。", result.content)
+            assertEquals("分析章节节奏与机位。", result.reasoningContent)
+            assertEquals("tool_use", result.finishReason)
+            assertEquals(1, result.toolCalls.size)
+            assertEquals("toolu_abc123", result.toolCalls[0].id)
+            assertEquals("adapt_chapter_storyboard", result.toolCalls[0].name)
+            assertEquals("""{"chapter_number":1}""", result.toolCalls[0].argumentsJson)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun gemini_endpointNormalization_handlesBaseAndFullUrls() {
+        val client = NovelAgentClient()
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+            client.resolveGeminiGenerateContentEndpoint(
+                "https://generativelanguage.googleapis.com",
+                "gemini-2.5-pro"
+            )
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+            client.resolveGeminiGenerateContentEndpoint(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.5-pro"
+            )
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+            client.resolveGeminiGenerateContentEndpoint(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro",
+                "gemini-2.5-pro"
+            )
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+            client.resolveGeminiGenerateContentEndpoint(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+                "gemini-2.5-pro"
+            )
+        )
+    }
+
+    @Test
+    fun gemini_buildsNativePayloadAndParsesThoughtAndFunctionCall() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """
+                        {
+                          "candidates": [
+                            {
+                              "finishReason": "STOP",
+                              "content": {
+                                "role": "model",
+                                "parts": [
+                                  {
+                                    "thought": true,
+                                    "text": "先评估原著情绪基调。"
+                                  },
+                                  {
+                                    "text": "我已准备好执行第 1 章改编。"
+                                  },
+                                  {
+                                    "functionCall": {
+                                      "name": "adapt_chapter_storyboard",
+                                      "args": {
+                                        "chapter_number": 1
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+
+            val client = NovelAgentClient(maxRetries = 0, baseRetryDelayMs = 10L)
+            val profile = AgentModelProfile(
+                id = "p_gemini",
+                name = "Gemini",
+                providerKind = AgentProviderKind.GEMINI,
+                baseUrl = server.url("").toString().trimEnd('/'),
+                modelName = "gemini-2.5-pro",
+                apiKeyAlias = "k"
+            )
+
+            val messagesWithoutToolName = listOf(
+                AgentLlmMessage(role = "system", content = "你是总控导演。"),
+                AgentLlmMessage(role = "user", content = "改编第 1 章。"),
+                AgentLlmMessage(
+                    role = "assistant",
+                    content = "正在调用工具。",
+                    toolCalls = listOf(
+                        AgentLlmToolCall(
+                            id = "g_call_1",
+                            name = "adapt_chapter_storyboard",
+                            argumentsJson = """{"chapter_number":1}"""
+                        )
+                    )
+                ),
+                AgentLlmMessage(
+                    role = "tool",
+                    toolCallId = "g_call_1",
+                    content = "纯文本工具输出"
+                )
+            )
+
+            val result = client.completeWithTools(
+                profile = profile,
+                apiKey = "AIza-test-key",
+                messages = messagesWithoutToolName,
+                tools = listOf(sampleToolSpec)
+            )
+
+            val recorded = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(recorded)
+            assertEquals("/v1beta/models/gemini-2.5-pro:generateContent", recorded?.path)
+            assertEquals("AIza-test-key", recorded?.getHeader("x-goog-api-key"))
+            assertNull(recorded?.getHeader("Authorization"))
+
+            val reqJson = json.parseToJsonElement(recorded?.body?.readUtf8().orEmpty()) as JsonObject
+            val sysInst = reqJson["systemInstruction"] as JsonObject
+            val sysText = (((sysInst["parts"] as JsonArray)[0] as JsonObject)["text"] as? JsonPrimitive)?.contentOrNull
+            assertEquals("你是总控导演。", sysText)
+
+            val toolsArr = reqJson["tools"] as JsonArray
+            val fnDecls = (toolsArr[0] as JsonObject)["functionDeclarations"] as JsonArray
+            val decl = fnDecls[0] as JsonObject
+            assertEquals("adapt_chapter_storyboard", (decl["name"] as? JsonPrimitive)?.contentOrNull)
+            val paramsObj = decl["parameters"] as JsonObject
+            assertFalse("additionalProperties should be stripped for Gemini", paramsObj.containsKey("additionalProperties"))
+
+            val contentsArr = reqJson["contents"] as JsonArray
+            assertEquals(3, contentsArr.size)
+            val toolRespParts = (contentsArr[2] as JsonObject)["parts"] as JsonArray
+            val fnResp = (toolRespParts[0] as JsonObject)["functionResponse"] as JsonObject
+            assertEquals("adapt_chapter_storyboard", (fnResp["name"] as? JsonPrimitive)?.contentOrNull)
+            val respObj = fnResp["response"] as JsonObject
+            assertEquals("纯文本工具输出", (respObj["result"] as? JsonPrimitive)?.contentOrNull)
+
+            assertEquals("我已准备好执行第 1 章改编。", result.content)
+            assertEquals("先评估原著情绪基调。", result.reasoningContent)
+            assertEquals("STOP", result.finishReason)
+            assertEquals(1, result.toolCalls.size)
+            assertEquals("adapt_chapter_storyboard", result.toolCalls[0].name)
+            assertEquals("""{"chapter_number":1}""", result.toolCalls[0].argumentsJson)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun malformedJson_doesNotThrowPrimitiveCastExceptions() {
+        val client = NovelAgentClient()
+
+        // Vision response where score/passed/summary/issues contain nested objects/arrays instead of primitives
+        val malformedVisionJson = """
+            ```json
+            {
+              "passed": {"unexpected": true},
+              "score": [99],
+              "summary": {"zh": "对象类型摘要"},
+              "issues": [
+                {"message": "人物手指多出一条"},
+                ["nested_array"],
+                null,
+                "背景光影略暗"
+              ]
+            }
+            ```
+        """.trimIndent()
+        val visionResult = client.parseVisionInspectionResult(malformedVisionJson)
+        assertTrue(visionResult.passed)
+        assertEquals(80, visionResult.score)
+        assertEquals("视觉质检通过", visionResult.summary)
+        assertEquals(listOf("人物手指多出一条", "背景光影略暗"), visionResult.issues)
+
+        // OpenAI response with non-primitive finish_reason and reasoning_content
+        val malformedOpenAi = """
+            {
+              "choices": [
+                {
+                  "finish_reason": {"code": "stop"},
+                  "message": {
+                    "content": [{"text": "正常段落"}, {"text": {"bad": 1}}],
+                    "reasoning_content": ["not_a_string"],
+                    "tool_calls": [
+                      {
+                        "id": {"bad": "id"},
+                        "function": {
+                          "name": "tool_x",
+                          "arguments": {"k": "v"}
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val turn = client.parseTurnResult(AgentProviderKind.OPENAI_COMPATIBLE, malformedOpenAi)
+        assertEquals("正常段落", turn.content)
+        assertEquals("", turn.reasoningContent)
+        assertEquals("", turn.finishReason)
+        assertEquals(1, turn.toolCalls.size)
+        assertEquals("tool_x", turn.toolCalls[0].name)
+        assertEquals("""{"k":"v"}""", turn.toolCalls[0].argumentsJson)
+
+        // Invalid root type must throw IOException rather than IllegalArgumentException
+        try {
+            client.parseTurnResult(AgentProviderKind.ANTHROPIC, """["unexpected_root_array"]""")
+            fail("Expected IOException for non-object Anthropic root")
+        } catch (_: IOException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun oversizedLocalImage_isRejectedSafelyWithoutOomOrHttpCall() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val oversizedFile = File(tempFolder.root, "huge_image.png")
+            RandomAccessFile(oversizedFile, "rw").use { raf ->
+                raf.setLength(NovelAgentClient.VISION_RAW_FALLBACK_MAX_BYTES + 1024L * 1024L)
+            }
+
+            val client = NovelAgentClient(maxRetries = 0)
+
+            // Direct helper must refuse to read >4MB raw bytes when BitmapFactory is unavailable on JVM
+            try {
+                client.encodeLocalImageSafely(oversizedFile)
+                fail("Expected IOException for oversized image > 4MB")
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty().contains("4MB"))
+            }
+
+            // inspectImage must return structured failure without firing an HTTP request
+            val profile = AgentModelProfile(
+                id = "p_vision",
+                name = "Vision",
+                providerKind = AgentProviderKind.GEMINI,
+                baseUrl = server.url("").toString().trimEnd('/'),
+                modelName = "gemini-2.5-flash",
+                apiKeyAlias = "k"
+            )
+            val result = client.inspectImage(
+                profile = profile,
+                apiKey = "test-key",
+                imagePath = oversizedFile.absolutePath,
+                expectedDescription = "雪夜孤城剧照"
+            )
+
+            assertFalse(result.passed)
+            assertEquals(0, result.score)
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun visionInspection_supportsAnthropicAndGeminiPayloads() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val smallImage = File(tempFolder.root, "frame.png")
+            smallImage.writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+
+            // 1. Anthropic Vision
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "stop_reason": "end_turn",
+                          "content": [
+                            {"type": "text", "text": "{\"passed\": true, \"score\": 92, \"summary\": \"画面质感优秀\", \"issues\": []}"}
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+            // 2. Gemini Vision
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "candidates": [
+                            {
+                              "finishReason": "STOP",
+                              "content": {
+                                "role": "model",
+                                "parts": [
+                                  {"text": "{\"passed\": false, \"score\": 55, \"summary\": \"服装颜色不符\", \"issues\": [\"主角应穿黑衣\"]}"}
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+
+            val client = NovelAgentClient(maxRetries = 0)
+
+            val anthropicProfile = AgentModelProfile(
+                id = "v_ant",
+                name = "Claude Vision",
+                providerKind = AgentProviderKind.ANTHROPIC,
+                baseUrl = server.url("/v1").toString(),
+                modelName = "claude-sonnet-4-20250514",
+                apiKeyAlias = "k"
+            )
+            val antResult = client.inspectImage(anthropicProfile, "sk-ant", smallImage.absolutePath, "雪夜黑衣剑客")
+            assertTrue(antResult.passed)
+            assertEquals(92, antResult.score)
+
+            val antReq = server.takeRequest(5, TimeUnit.SECONDS)
+            val antJson = json.parseToJsonElement(antReq?.body?.readUtf8().orEmpty()) as JsonObject
+            val antContent = ((antJson["messages"] as JsonArray)[0] as JsonObject)["content"] as JsonArray
+            val antImageBlock = antContent[1] as JsonObject
+            assertEquals("image", (antImageBlock["type"] as? JsonPrimitive)?.contentOrNull)
+            assertEquals(
+                "base64",
+                ((antImageBlock["source"] as JsonObject)["type"] as? JsonPrimitive)?.contentOrNull
+            )
+
+            val geminiProfile = AgentModelProfile(
+                id = "v_gem",
+                name = "Gemini Vision",
+                providerKind = AgentProviderKind.GEMINI,
+                baseUrl = server.url("").toString().trimEnd('/'),
+                modelName = "gemini-2.5-flash",
+                apiKeyAlias = "k"
+            )
+            val gemResult = client.inspectImage(geminiProfile, "AIza-key", smallImage.absolutePath, "雪夜黑衣剑客")
+            assertFalse(gemResult.passed)
+            assertEquals(55, gemResult.score)
+            assertEquals(listOf("主角应穿黑衣"), gemResult.issues)
+
+            val gemReq = server.takeRequest(5, TimeUnit.SECONDS)
+            val gemJson = json.parseToJsonElement(gemReq?.body?.readUtf8().orEmpty()) as JsonObject
+            val gemParts = ((gemJson["contents"] as JsonArray)[0] as JsonObject)["parts"] as JsonArray
+            val inlineData = (gemParts[1] as JsonObject)["inlineData"] as JsonObject
+            assertEquals("image/png", (inlineData["mimeType"] as? JsonPrimitive)?.contentOrNull)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun cancellation_abortsInFlightHttpRequestPromptly() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setHeadersDelay(5, TimeUnit.SECONDS)
+                    .setResponseCode(200)
+                    .setBody("""{"choices":[{"message":{"content":"late"}}]}""")
+            )
+
+            val client = NovelAgentClient(
+                httpClient = OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .build(),
+                maxRetries = 0
+            )
+            val profile = AgentModelProfile(
+                id = "p_cancel",
+                name = "CancelTest",
+                providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+                baseUrl = server.url("/v1").toString(),
+                modelName = "gpt-4o",
+                apiKeyAlias = "k",
+                timeoutSec = 15
+            )
+
+            val startMs = System.currentTimeMillis()
+            val deferred = async {
+                client.completeWithTools(
+                    profile = profile,
+                    apiKey = "sk-test",
+                    messages = listOf(AgentLlmMessage(role = "user", content = "hello")),
+                    tools = emptyList()
+                )
+            }
+            delay(150L)
+            deferred.cancel()
+            try {
+                deferred.await()
+                fail("Expected CancellationException")
+            } catch (_: CancellationException) {
+                // expected
+            }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            assertTrue("Cancellation should abort promptly, took ${elapsedMs}ms", elapsedMs < 2_500L)
+        } finally {
+            server.shutdown()
+        }
+    }
+}
