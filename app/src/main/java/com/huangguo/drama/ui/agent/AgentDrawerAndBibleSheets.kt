@@ -1,8 +1,11 @@
 package com.huangguo.drama.ui.agent
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +25,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -55,7 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,8 +76,10 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal fun resolveAgentImageModel(rawPathOrUrl: String?): Any? {
     val trimmed = rawPathOrUrl?.trim().orEmpty()
@@ -78,8 +87,9 @@ internal fun resolveAgentImageModel(rawPathOrUrl: String?): Any? {
     return when {
         trimmed.startsWith("/") -> File(trimmed)
         trimmed.startsWith("file://", ignoreCase = true) -> {
-            val path = trimmed.removePrefix("file://")
-            if (path.isNotBlank()) File(path) else null
+            val decoded = runCatching { android.net.Uri.parse(trimmed).path }.getOrNull()
+                ?: trimmed.removePrefix("file://")
+            if (decoded.isNotBlank()) File(decoded) else null
         }
         trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true) ||
@@ -88,13 +98,44 @@ internal fun resolveAgentImageModel(rawPathOrUrl: String?): Any? {
     }
 }
 
+private fun drawerCalendarDayDiff(epochMs: Long): Int {
+    if (epochMs <= 0L) return 0
+    fun startOfDay(millis: Long): Long = Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val diffMs = startOfDay(System.currentTimeMillis()) - startOfDay(epochMs)
+    return (diffMs / 86_400_000.0).roundToInt()
+}
+
+private fun drawerGroupLabel(epochMs: Long): String {
+    val dayDiff = drawerCalendarDayDiff(epochMs)
+    return when {
+        dayDiff <= 0 -> "今天"
+        dayDiff == 1 -> "昨天"
+        dayDiff <= 7 -> "7 天内"
+        else -> "更早"
+    }
+}
+
 private fun formatDrawerTimestamp(epochMs: Long): String {
     if (epochMs <= 0L) return "刚刚"
+    val now = System.currentTimeMillis()
+    if (now >= epochMs && now - epochMs < 60_000L) return "刚刚"
+    val dayDiff = drawerCalendarDayDiff(epochMs)
     return runCatching {
-        SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(epochMs))
+        when {
+            dayDiff <= 0 -> SimpleDateFormat("HH:mm", Locale.US).format(Date(epochMs))
+            dayDiff == 1 -> "昨天"
+            else -> SimpleDateFormat("MM-dd", Locale.US).format(Date(epochMs))
+        }
     }.getOrDefault("刚刚")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AgentBookshelfDrawerContent(
     projects: List<DramaProject>,
@@ -107,139 +148,282 @@ fun AgentBookshelfDrawerContent(
     onOpenLegacyStudio: (() -> Unit)? = null,
     onCloseDrawer: () -> Unit,
     modifier: Modifier = Modifier,
-    onDeleteProject: ((String) -> Unit)? = null
+    onDeleteProject: ((String) -> Unit)? = null,
+    onOpenModelSettings: (() -> Unit)? = null,
+    onOpenQueue: (() -> Unit)? = null
 ) {
-    var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var pendingDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingDeleteLabel by remember { mutableStateOf("") }
+    var showQuickCleanDialog by remember { mutableStateOf(false) }
+
+    val sortedProjects = remember(projects) {
+        projects.sortedByDescending { it.updatedAt }
+    }
+    val filteredProjects = remember(sortedProjects, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) {
+            sortedProjects
+        } else {
+            sortedProjects.filter { p ->
+                p.title.lowercase(Locale.ROOT).contains(q) ||
+                    p.genre.label.lowercase(Locale.ROOT).contains(q)
+            }
+        }
+    }
+    val groupedProjects = remember(filteredProjects) {
+        val order = listOf("今天", "昨天", "7 天内", "更早")
+        val map = filteredProjects.groupBy { drawerGroupLabel(it.updatedAt) }
+        order.mapNotNull { label -> map[label]?.takeIf { it.isNotEmpty() }?.let { label to it } }
+    }
     val completedEpisodes = remember(episodes) {
         episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
     }
 
     ModalDrawerSheet(
-        drawerContainerColor = HuangguoColors.SurfaceCard,
+        drawerContainerColor = HuangguoColors.ObsidianBg,
         drawerContentColor = HuangguoColors.TextPrimary,
-        modifier = modifier.widthIn(max = 324.dp)
+        modifier = modifier.widthIn(max = 316.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // Drawer header
+            // 1. 顶部标题栏（对齐 NativeChatDrawer）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(HuangguoColors.MangoGradient),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = HuangguoIcons.MovieCreation,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "小说影视书架",
+                        text = "会话历史",
                         color = HuangguoColors.TextPrimary,
-                        fontSize = 15.5.sp,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${projects.size} 部作品 · 总导演工作空间",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.5.sp,
                         maxLines = 1
                     )
+                    Text(
+                        text = if (searchQuery.isBlank()) {
+                            "${projects.size} 部小说作品"
+                        } else {
+                            "匹配 ${filteredProjects.size}/${projects.size}"
+                        },
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp
+                    )
                 }
-                IconButton(onClick = onCloseDrawer) {
+                IconButton(onClick = onCloseDrawer, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭书架",
+                        contentDescription = "关闭抽屉",
                         tint = HuangguoColors.TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            // New session CTA
-            Button(
-                onClick = {
-                    onCreateNewNovelChat()
-                    onCloseDrawer()
-                },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = HuangguoColors.MangoGold,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 2. 暖纸搜索框
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(HuangguoColors.SurfaceCard)
+                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Add,
+                    imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    tint = HuangguoColors.TextMuted,
+                    modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "新建小说影视会话",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "搜索小说或会话标题…",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 13.sp,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 13.sp
+                        ),
+                        cursorBrush = SolidColor(HuangguoColors.MangoGold),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "清除搜索",
+                        tint = HuangguoColors.TextMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { searchQuery = "" }
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 3. 常规操作行 / 多选批量操作栏
+            if (!selectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(HuangguoColors.MangoGold)
+                            .clickable {
+                                onCreateNewNovelChat()
+                                onCloseDrawer()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "新建对话",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (onDeleteProject != null && projects.isNotEmpty()) {
+                        Text(
+                            text = "多选",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(HuangguoColors.SandContainer)
+                                .clickable {
+                                    selectionMode = true
+                                    selectedIds = emptySet()
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp)
+                        )
+                        Text(
+                            text = "清理",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(HuangguoColors.SandContainer)
+                                .clickable { showQuickCleanDialog = true }
+                                .padding(horizontal = 11.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            } else {
+                val allVisibleIds = filteredProjects.map { it.id }.toSet()
+                val allSelected = allVisibleIds.isNotEmpty() && allVisibleIds.all { it in selectedIds }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HuangguoColors.SandContainer)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "已选 ${selectedIds.size}",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (allSelected) "取消全选" else "全选",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            selectedIds = if (allSelected) emptySet() else allVisibleIds
+                        }
+                    )
+                    Text(
+                        text = if (selectedIds.isNotEmpty()) "删除(${selectedIds.size})" else "删除",
+                        color = if (selectedIds.isNotEmpty()) HuangguoColors.CrimsonHot else HuangguoColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) {
+                            pendingDeleteIds = selectedIds.toList()
+                            pendingDeleteLabel = "确定删除已选中的 ${selectedIds.size} 部小说作品吗？"
+                        }
+                    )
+                    Text(
+                        text = "完成",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clickable {
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(color = HuangguoColors.BorderSubtle)
 
+            // 4. 分组会话/作品列表（今天 / 昨天 / 7 天内 / 更早）
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                item(key = "section_projects") {
-                    Text(
-                        text = "全部小说项目",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-
-                if (projects.isEmpty()) {
+                if (filteredProjects.isEmpty()) {
                     item(key = "empty_projects") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(HuangguoColors.InsetSurface)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(HuangguoColors.SurfaceCard)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "暂未创建小说项目",
+                                text = if (searchQuery.isBlank()) "暂无小说作品" else "没有匹配的作品",
                                 color = HuangguoColors.TextPrimary,
-                                fontSize = 13.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "点击上方按钮或在对话中导入 TXT / EPUB 小说即可开始制作。",
+                                text = "点击「新建对话」或在底部点「+」导入 TXT / EPUB 小说即可开始创作。",
                                 color = HuangguoColors.TextMuted,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp
@@ -247,113 +431,149 @@ fun AgentBookshelfDrawerContent(
                         }
                     }
                 } else {
-                    items(projects, key = { it.id }) { project ->
-                        val isSelected = project.id == activeProjectId
-                        val cardBg = if (isSelected) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface
-                        val cardBorder = if (isSelected) {
-                            HuangguoColors.MangoGold.copy(alpha = 0.45f)
-                        } else {
-                            HuangguoColors.BorderSubtle
+                    groupedProjects.forEach { (groupLabel, groupItems) ->
+                        item(key = "group_$groupLabel") {
+                            Text(
+                                text = groupLabel,
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
+                            )
                         }
+                        items(groupItems, key = { it.id }) { project ->
+                            val isActive = project.id == activeProjectId
+                            val isChecked = project.id in selectedIds
+                            val cardBg = when {
+                                selectionMode && isChecked -> HuangguoColors.AccentSoftBg
+                                isActive -> HuangguoColors.AccentSoftBg
+                                else -> HuangguoColors.SurfaceCard
+                            }
+                            val cardBorder = when {
+                                selectionMode && isChecked -> HuangguoColors.MangoGold
+                                isActive -> HuangguoColors.MangoGold.copy(alpha = 0.65f)
+                                else -> HuangguoColors.BorderSubtle
+                            }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(cardBg)
-                                .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onSelectProject(project.id)
-                                    onCloseDrawer()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = project.title.ifBlank { "未命名小说" },
-                                    color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (isSelected && episodes.isNotEmpty()) {
-                                    Text(
-                                        text = "${episodes.size} 章",
-                                        color = HuangguoColors.MangoGold,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Color.White)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(cardBg)
+                                    .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (selectionMode) {
+                                                selectedIds = if (isChecked) {
+                                                    selectedIds - project.id
+                                                } else {
+                                                    selectedIds + project.id
+                                                }
+                                            } else {
+                                                onSelectProject(project.id)
+                                                onCloseDrawer()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (onDeleteProject != null) {
+                                                selectionMode = true
+                                                selectedIds = selectedIds + project.id
+                                            }
+                                        }
                                     )
-                                }
-                                if (onDeleteProject != null) {
-                                    IconButton(
-                                        onClick = { pendingDeleteProject = project },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (selectionMode) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "删除项目",
-                                            tint = HuangguoColors.TextMuted,
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (isChecked) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
+                                    Text(
+                                        text = project.title.ifBlank { "未命名小说" },
+                                        color = if (isActive) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isActive && episodes.isNotEmpty()) {
+                                        Text(
+                                            text = "${episodes.size} 章",
+                                            color = HuangguoColors.MangoGold,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(HuangguoColors.SurfaceCard)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (!selectionMode && onDeleteProject != null) {
+                                        IconButton(
+                                            onClick = {
+                                                pendingDeleteIds = listOf(project.id)
+                                                pendingDeleteLabel = "确定要删除「${project.title.ifBlank { "未命名小说" }}」吗？该项目下的章节、角色和分镜数据将一并删除。"
+                                            },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "删除项目",
+                                                tint = HuangguoColors.TextMuted,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                DrawerMetaPill(text = project.aspectRatio)
-                                DrawerMetaPill(text = project.genre.label)
-                                Spacer(modifier = Modifier.weight(1f))
-                                Text(
-                                    text = formatDrawerTimestamp(project.updatedAt),
-                                    color = HuangguoColors.TextMuted,
-                                    fontSize = 11.sp
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    DrawerMetaPill(text = project.aspectRatio)
+                                    DrawerMetaPill(text = project.genre.label)
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = formatDrawerTimestamp(project.updatedAt),
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // Completed chapter videos quick list
+                // 已成片章节快捷入口
                 if (completedEpisodes.isNotEmpty()) {
                     item(key = "section_completed_videos") {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "已成片章节 (${completedEpisodes.size})",
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        Text(
+                            text = "已成片章节 (${completedEpisodes.size})",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
                     }
 
                     items(completedEpisodes, key = { "video_${it.id}" }) { ep ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(HuangguoColors.SurfaceCard)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
                                 .clickable {
                                     onPlayVideo(ep.exportedVideoPath)
                                     onCloseDrawer()
@@ -400,14 +620,11 @@ fun AgentBookshelfDrawerContent(
                                 onMergeLongFilm()
                                 onCloseDrawer()
                             },
-                            shape = RoundedCornerShape(12.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                HuangguoColors.MangoGold.copy(alpha = 0.45f)
-                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, HuangguoColors.MangoGold),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = HuangguoColors.MangoGold,
-                                containerColor = HuangguoColors.AccentSoftBg
+                                containerColor = HuangguoColors.SurfaceCard
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -421,59 +638,117 @@ fun AgentBookshelfDrawerContent(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "合并整部长片 (${completedEpisodes.size} 章)",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
             }
 
-            if (onOpenLegacyStudio != null) {
+            // 5. 底部快捷入口条（模型 / 队列 / 工作台）
+            if (onOpenModelSettings != null || onOpenQueue != null || onOpenLegacyStudio != null) {
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onOpenLegacyStudio()
-                            onCloseDrawer()
-                        }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = HuangguoIcons.Tune,
-                        contentDescription = null,
-                        tint = HuangguoColors.TextMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "切换到高级手动工作台",
-                        color = HuangguoColors.TextSecondary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = HuangguoColors.TextMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (onOpenModelSettings != null) {
+                        DrawerFooterChip(
+                            label = "模型",
+                            onClick = {
+                                onCloseDrawer()
+                                onOpenModelSettings()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (onOpenQueue != null) {
+                        DrawerFooterChip(
+                            label = "队列",
+                            onClick = {
+                                onCloseDrawer()
+                                onOpenQueue()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (onOpenLegacyStudio != null) {
+                        DrawerFooterChip(
+                            label = "工作台",
+                            onClick = {
+                                onCloseDrawer()
+                                onOpenLegacyStudio()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
     }
 
-    val projectToDelete = pendingDeleteProject
-    if (projectToDelete != null && onDeleteProject != null) {
+    if (showQuickCleanDialog && onDeleteProject != null) {
+        val otherIds = projects.filter { it.id != activeProjectId }.map { it.id }
+        val oldIds = projects.filter {
+            it.id != activeProjectId && it.updatedAt > 0L && drawerCalendarDayDiff(it.updatedAt) > 7
+        }.map { it.id }
         AlertDialog(
-            onDismissRequest = { pendingDeleteProject = null },
+            onDismissRequest = { showQuickCleanDialog = false },
             containerColor = HuangguoColors.SurfaceCard,
             title = {
                 Text(
-                    text = "删除小说项目",
+                    text = "一键清理作品",
+                    color = HuangguoColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "保留当前正在编辑的作品，按条件快速清理其它历史项目：",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.5.sp
+                    )
+                    QuickCleanOptionCard(
+                        title = "清理全部其它作品（${otherIds.size} 部）",
+                        subtitle = "仅保留当前正在使用的作品",
+                        enabled = otherIds.isNotEmpty(),
+                        onClick = {
+                            showQuickCleanDialog = false
+                            pendingDeleteIds = otherIds
+                            pendingDeleteLabel = "确定删除除当前作品外的全部 ${otherIds.size} 部小说作品吗？"
+                        }
+                    )
+                    QuickCleanOptionCard(
+                        title = "清理 7 天前旧作品（${oldIds.size} 部）",
+                        subtitle = "最后更新时间超过 7 天的非当前作品",
+                        enabled = oldIds.isNotEmpty(),
+                        onClick = {
+                            showQuickCleanDialog = false
+                            pendingDeleteIds = oldIds
+                            pendingDeleteLabel = "确定删除这 ${oldIds.size} 部 7 天前的旧作品吗？"
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQuickCleanDialog = false }) {
+                    Text("取消", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteIds.isNotEmpty() && onDeleteProject != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteIds = emptyList() },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = {
+                Text(
+                    text = if (pendingDeleteIds.size > 1) "批量删除作品" else "删除小说作品",
                     color = HuangguoColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
@@ -481,7 +756,7 @@ fun AgentBookshelfDrawerContent(
             },
             text = {
                 Text(
-                    text = "确定要删除「${projectToDelete.title.ifBlank { "未命名小说" }}」吗？该项目下的章节、角色和分镜数据将一并删除，且无法恢复。",
+                    text = pendingDeleteLabel,
                     color = HuangguoColors.TextSecondary,
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp
@@ -490,22 +765,79 @@ fun AgentBookshelfDrawerContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteProject(projectToDelete.id)
-                        pendingDeleteProject = null
+                        val targets = pendingDeleteIds.toList()
+                        pendingDeleteIds = emptyList()
+                        selectedIds = selectedIds - targets.toSet()
+                        if (selectedIds.isEmpty()) selectionMode = false
+                        targets.forEach { id -> onDeleteProject(id) }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HuangguoColors.CrimsonHot,
                         contentColor = Color.White
                     )
                 ) {
-                    Text("确认删除")
+                    Text("确认删除 (${pendingDeleteIds.size})")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteProject = null }) {
+                TextButton(onClick = { pendingDeleteIds = emptyList() }) {
                     Text("取消", color = HuangguoColors.TextSecondary)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun DrawerFooterChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(HuangguoColors.SandContainer)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = HuangguoColors.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun QuickCleanOptionCard(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (enabled) HuangguoColors.InsetSurface else HuangguoColors.SurfaceElevated.copy(alpha = 0.45f))
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = title,
+            color = if (enabled) HuangguoColors.TextPrimary else HuangguoColors.TextMuted,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = subtitle,
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.5.sp
         )
     }
 }

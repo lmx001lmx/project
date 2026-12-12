@@ -42,7 +42,9 @@ fun AgentDirectorRouteHost(
     projects: List<DramaProject>,
     pendingExternalUri: Uri? = null,
     onExternalUriConsumed: (Uri) -> Unit = {},
-    onOpenLegacyStudio: (projectId: String?) -> Unit
+    onOpenLegacyStudio: (projectId: String?) -> Unit,
+    onOpenQueue: (() -> Unit)? = null,
+    onOpenModelHub: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -203,6 +205,8 @@ fun AgentDirectorRouteHost(
         onOpenLegacyStudio = {
             onOpenLegacyStudio(activeProject?.id)
         },
+        onOpenQueue = onOpenQueue,
+        onOpenModelHub = onOpenModelHub,
         onPlayVideo = { rawPath ->
             val trimmed = rawPath.trim()
             val resolvedUri: Uri? = when {

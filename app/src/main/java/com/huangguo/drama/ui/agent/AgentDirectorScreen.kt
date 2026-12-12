@@ -35,8 +35,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -51,7 +57,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
@@ -108,6 +113,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class AgentSubPage {
+    NONE,
+    SETTINGS_HUB,
+    MODEL_SETTINGS
+}
+
 @Composable
 fun AgentDirectorScreen(
     sessionState: AgentSessionState,
@@ -137,6 +148,8 @@ fun AgentDirectorScreen(
     isImportingNovel: Boolean = false,
     onClearApiKey: (String) -> Unit = {},
     onDeleteProject: ((String) -> Unit)? = null,
+    onOpenQueue: (() -> Unit)? = null,
+    onOpenModelHub: (() -> Unit)? = null,
     onUpdatePolicyAndRespondApproval: (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
@@ -147,15 +160,20 @@ fun AgentDirectorScreen(
         onRespondApproval(approvalId, approved, feedback)
     }
 ) {
+    val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showBibleSheet by rememberSaveable { mutableStateOf(false) }
-    var showInlineModelSettings by rememberSaveable { mutableStateOf(false) }
+    var activeSubPage by rememberSaveable { mutableStateOf(AgentSubPage.NONE) }
     var composerText by rememberSaveable { mutableStateOf("") }
+    var showPlusMenuDialog by remember { mutableStateOf(false) }
 
     val openModelSettings: () -> Unit = {
-        showInlineModelSettings = true
+        activeSubPage = AgentSubPage.MODEL_SETTINGS
         onOpenModelSettings()
+    }
+    val openSettingsHub: () -> Unit = {
+        activeSubPage = AgentSubPage.SETTINGS_HUB
     }
 
     val readySlotCount = remember(registryState, configuredKeyAliases) {
@@ -170,178 +188,411 @@ fun AgentDirectorScreen(
             (!directorProfile.requiresApiKey || directorProfile.apiKeyAlias in configuredKeyAliases)
     }
 
-    BackHandler(enabled = showInlineModelSettings) {
-        showInlineModelSettings = false
+    val modelBannerSummary = remember(registryState, configuredKeyAliases) {
+        fun slotShort(slot: AgentModelSlot): String {
+            val profile = registryState.profileFor(slot) ?: return "未配置"
+            val ready = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases
+            val label = profile.displayName.ifBlank { profile.modelId }.ifBlank { "未配置" }
+            return if (ready) label else "$label(缺密钥)"
+        }
+        "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 视频 ${slotShort(AgentModelSlot.VIDEO)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
     }
-    BackHandler(enabled = !showInlineModelSettings && drawerState.isOpen) {
+
+    val completedEpisodes = remember(episodes) {
+        episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
+    }
+    val latestExportedVideoPath = remember(completedEpisodes, sessionState.messages) {
+        completedEpisodes.lastOrNull()?.exportedVideoPath
+            ?: sessionState.messages.asReversed().firstNotNullOfOrNull { msg ->
+                msg.previewVideoPath?.takeIf { it.isNotBlank() }
+                    ?: msg.toolInvocations.lastOrNull { !it.previewVideoPath.isNullOrBlank() }?.previewVideoPath
+            }
+    }
+
+    val approvalShortLabel = remember(sessionState.approvalPolicy) {
+        when {
+            sessionState.approvalPolicy.autoApproveAll -> "审批:关"
+            !sessionState.approvalPolicy.requireCharacterApproval &&
+                !sessionState.approvalPolicy.requireEpisodeStartApproval -> "审批:半自动"
+            else -> "审批:开"
+        }
+    }
+
+    BackHandler(enabled = activeSubPage != AgentSubPage.NONE) {
+        activeSubPage = when (activeSubPage) {
+            AgentSubPage.MODEL_SETTINGS -> AgentSubPage.NONE
+            AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
+            AgentSubPage.NONE -> AgentSubPage.NONE
+        }
+    }
+    BackHandler(enabled = activeSubPage == AgentSubPage.NONE && drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
 
-    if (showInlineModelSettings) {
-        AgentModelSettingsScreen(
-            registryState = registryState,
-            approvalPolicy = sessionState.approvalPolicy,
-            onBack = { showInlineModelSettings = false },
-            onSaveProfile = onSaveProfile,
-            onDeleteProfile = onDeleteProfile,
-            onAssignSlot = onAssignSlot,
-            onUpdateApprovalPolicy = onUpdateApprovalPolicy,
-            modifier = modifier,
-            configuredKeyAliases = configuredKeyAliases,
-            onClearApiKey = onClearApiKey
-        )
-        return
-    }
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        modifier = modifier,
-        drawerContent = {
-            AgentBookshelfDrawerContent(
-                projects = projects,
-                activeProjectId = activeProject?.id ?: sessionState.projectId.ifBlank { null },
-                episodes = episodes,
-                onSelectProject = onSelectProject,
-                onCreateNewNovelChat = onCreateNewNovelChat,
-                onPlayVideo = onPlayVideo,
-                onMergeLongFilm = onMergeLongFilm,
-                onOpenLegacyStudio = onOpenLegacyStudio,
-                onCloseDrawer = { scope.launch { drawerState.close() } },
-                onDeleteProject = onDeleteProject
-            )
-        }
-    ) {
-        Scaffold(
-            containerColor = HuangguoColors.ObsidianBg,
-            topBar = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    AgentDirectorTopBar(
-                        title = activeProject?.title?.ifBlank { sessionState.projectTitle }
-                            ?: sessionState.projectTitle.ifBlank { "长篇小说 AI 影视总导演" },
-                        isRunning = sessionState.isRunning,
-                        isDirectorReady = isDirectorReady,
-                        activeStatusText = sessionState.activeStatusText,
-                        hasPendingApproval = sessionState.pendingApproval != null,
-                        spentCny = sessionState.spentCny,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
-                        onOpenBible = { showBibleSheet = true },
-                        onOpenModelSettings = openModelSettings
-                    )
-                    if (isImportingNovel) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(HuangguoColors.AccentSoftBg)
-                        ) {
-                            Text(
-                                text = "正在解析并导入小说文件…",
-                                color = HuangguoColors.MangoGold,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp),
-                                color = HuangguoColors.MangoGold,
-                                trackColor = HuangguoColors.BorderSubtle
-                            )
-                        }
-                    }
-                }
-            },
-            bottomBar = {
-                AgentComposerBar(
-                    text = composerText,
-                    onTextChange = { composerText = it },
-                    isRunning = sessionState.isRunning,
-                    isImportingNovel = isImportingNovel,
-                    onImportNovelFile = onImportNovelFile,
-                    onSend = {
-                        val trimmed = composerText.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onSendMessage(trimmed)
-                            composerText = ""
-                        }
-                    },
-                    onPauseRun = onPauseRun
+    // 始终保持 ModalNavigationDrawer 与聊天列表状态存活，二级页面作为覆盖层挂载，彻底避免返回后丢失滚动位置
+    Box(modifier = modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            modifier = Modifier.fillMaxSize(),
+            drawerContent = {
+                AgentBookshelfDrawerContent(
+                    projects = projects,
+                    activeProjectId = activeProject?.id ?: sessionState.projectId.ifBlank { null },
+                    episodes = episodes,
+                    onSelectProject = onSelectProject,
+                    onCreateNewNovelChat = onCreateNewNovelChat,
+                    onPlayVideo = onPlayVideo,
+                    onMergeLongFilm = onMergeLongFilm,
+                    onOpenLegacyStudio = onOpenLegacyStudio,
+                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                    onDeleteProject = onDeleteProject,
+                    onOpenModelSettings = openModelSettings,
+                    onOpenQueue = onOpenQueue
                 )
             }
-        ) { innerPadding ->
-            val pendingApproval = sessionState.pendingApproval
-            if (sessionState.messages.isEmpty() && pendingApproval == null) {
-                AgentEmptyWelcomeHero(
-                    readySlotCount = readySlotCount,
-                    isDirectorReady = isDirectorReady,
-                    onImportNovelFile = onImportNovelFile,
-                    onQuickPrompt = onSendMessage,
-                    onOpenModelSettings = openModelSettings,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                )
-            } else {
-                val listState = rememberLazyListState()
-                val lastMessage = sessionState.messages.lastOrNull()
-                val totalItems = sessionState.messages.size + if (pendingApproval != null) 1 else 0
-                LaunchedEffect(
-                    totalItems,
-                    lastMessage?.content?.length,
-                    lastMessage?.toolInvocations?.size,
-                    pendingApproval?.id
-                ) {
-                    if (totalItems > 0) {
-                        val layoutInfo = listState.layoutInfo
-                        val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        val isNearBottom = layoutInfo.totalItemsCount <= 1 ||
-                            lastVisibleIndex >= layoutInfo.totalItemsCount - 3
-                        if (isNearBottom) {
-                            listState.animateScrollToItem(totalItems - 1)
+        ) {
+            Scaffold(
+                containerColor = HuangguoColors.ObsidianBg,
+                topBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(HuangguoColors.ObsidianBg)
+                            .statusBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // 1. 顶部书卷标题栏（对齐 NativeChatActivity）
+                        AgentDirectorTopBar(
+                            title = activeProject?.title?.ifBlank { sessionState.projectTitle }
+                                ?: sessionState.projectTitle.ifBlank { "新对话" },
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenBible = { showBibleSheet = true },
+                            onOpenLegacyStudio = onOpenLegacyStudio,
+                            onOpenSettings = openSettingsHub
+                        )
+
+                        // 2. 模型状态胶囊 Banner（点击直达双标签模型设置）
+                        Text(
+                            text = modelBannerSummary,
+                            color = if (isDirectorReady) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isDirectorReady) HuangguoColors.SandContainer else HuangguoColors.WarningSoftBg
+                                )
+                                .clickable(onClick = openModelSettings)
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+
+                        // 3. 轻量横向工具条（新对话 / 审批开关 / 队列 / 进度 / 长片）
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WarmPaperSandChip(label = "新对话") {
+                                onCreateNewNovelChat()
+                                Toast.makeText(context, "已新建对话", Toast.LENGTH_SHORT).show()
+                            }
+                            WarmPaperSandChip(
+                                label = approvalShortLabel,
+                                accentText = !sessionState.approvalPolicy.autoApproveAll
+                            ) {
+                                val cur = sessionState.approvalPolicy
+                                val next = when {
+                                    cur.autoApproveAll -> cur.copy(
+                                        autoApproveAll = false,
+                                        requireCharacterApproval = true,
+                                        requireEpisodeStartApproval = true
+                                    )
+                                    cur.requireCharacterApproval || cur.requireEpisodeStartApproval -> cur.copy(
+                                        autoApproveAll = false,
+                                        requireCharacterApproval = false,
+                                        requireEpisodeStartApproval = false
+                                    )
+                                    else -> cur.copy(
+                                        autoApproveAll = true,
+                                        requireCharacterApproval = false,
+                                        requireEpisodeStartApproval = false
+                                    )
+                                }
+                                onUpdateApprovalPolicy(next)
+                            }
+                            if (onOpenQueue != null) {
+                                WarmPaperSandChip(label = "队列") { onOpenQueue() }
+                            }
+                            WarmPaperSandChip(
+                                label = if (episodes.isNotEmpty()) {
+                                    "进度(${completedEpisodes.size}/${episodes.size})"
+                                } else {
+                                    "进度"
+                                }
+                            ) {
+                                showBibleSheet = true
+                            }
+                            if (sessionState.spentCny > 0.0) {
+                                WarmPaperSandChip(
+                                    label = "已用 ¥${String.format(Locale.US, "%.1f", sessionState.spentCny)}"
+                                ) {
+                                    openSettingsHub()
+                                }
+                            }
+                            if (completedEpisodes.isNotEmpty()) {
+                                WarmPaperSandChip(label = "合并长片", accentText = true) {
+                                    onMergeLongFilm()
+                                }
+                            }
+                        }
+
+                        // 4. 暖纸实时任务进度卡（仅在运行或导入时展示）
+                        if (sessionState.isRunning || isImportingNovel) {
+                            WarmPaperLiveRunCard(
+                                title = if (isImportingNovel) {
+                                    "正在解析并导入小说文件…"
+                                } else {
+                                    sessionState.activeStatusText.ifBlank { "总导演正在调度执行…" }
+                                },
+                                badge = if (isImportingNovel) "导入中" else "执行中",
+                                canStop = sessionState.isRunning && !isImportingNovel,
+                                onStop = onPauseRun
+                            )
+                        }
+
+                        // 5. 成品快捷播放 / 导出栏（有成片时自动浮现，对齐 NativeChatActivity 导出栏）
+                        if (!latestExportedVideoPath.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(HuangguoColors.MangoGold)
+                                        .clickable { onPlayVideo(latestExportedVideoPath) }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "播放最新成片",
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(HuangguoColors.SurfaceCard)
+                                        .border(1.dp, HuangguoColors.MangoGold, RoundedCornerShape(999.dp))
+                                        .clickable { onExportVideo(latestExportedVideoPath) }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "导出/分享成片",
+                                        color = HuangguoColors.MangoGold,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
+                },
+                bottomBar = {
+                    AgentComposerBar(
+                        text = composerText,
+                        onTextChange = { composerText = it },
+                        isRunning = sessionState.isRunning,
+                        isImportingNovel = isImportingNovel,
+                        hasProject = activeProject != null,
+                        hasCompletedEpisodes = completedEpisodes.isNotEmpty(),
+                        onOpenPlusMenu = { showPlusMenuDialog = true },
+                        onImportNovelFile = onImportNovelFile,
+                        onQuickPrompt = { prompt ->
+                            if (sessionState.isRunning) {
+                                Toast.makeText(context, "当前正在执行，请稍候", Toast.LENGTH_SHORT).show()
+                            } else if (!isDirectorReady) {
+                                Toast.makeText(context, "请先配置总导演 API Key", Toast.LENGTH_SHORT).show()
+                                openModelSettings()
+                            } else {
+                                onSendMessage(prompt)
+                            }
+                        },
+                        onSend = {
+                            val trimmed = composerText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onSendMessage(trimmed)
+                                composerText = ""
+                            }
+                        },
+                        onPauseRun = onPauseRun
+                    )
                 }
+            ) { innerPadding ->
+                val pendingApproval = sessionState.pendingApproval
+                if (sessionState.messages.isEmpty() && pendingApproval == null) {
+                    AgentEmptyWelcomeHero(
+                        readySlotCount = readySlotCount,
+                        isDirectorReady = isDirectorReady,
+                        onImportNovelFile = onImportNovelFile,
+                        onQuickPrompt = onSendMessage,
+                        onOpenModelSettings = openModelSettings,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    )
+                } else {
+                    val listState = rememberLazyListState()
+                    val totalItems = sessionState.messages.size + if (pendingApproval != null) 1 else 0
+                    val showScrollToBottom by remember {
+                        derivedStateOf { listState.canScrollForward }
+                    }
+                    LaunchedEffect(totalItems, pendingApproval?.id) {
+                        if (totalItems > 0) {
+                            val layoutInfo = listState.layoutInfo
+                            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            val isNearBottom = layoutInfo.totalItemsCount <= 1 ||
+                                lastVisibleIndex >= layoutInfo.totalItemsCount - 3
+                            if (isNearBottom) {
+                                listState.animateScrollToItem(totalItems - 1)
+                            }
+                        }
+                    }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(sessionState.messages, key = { it.id }) { message ->
-                        when (message.role) {
-                            AgentMessageRole.USER -> {
-                                UserMessageBubble(message = message)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(sessionState.messages, key = { it.id }) { message ->
+                                when (message.role) {
+                                    AgentMessageRole.USER -> {
+                                        UserMessageBubble(message = message)
+                                    }
+
+                                    AgentMessageRole.SYSTEM -> {
+                                        SystemNoticePill(content = message.content)
+                                    }
+
+                                    AgentMessageRole.ASSISTANT -> {
+                                        DirectorMessageCard(
+                                            message = message,
+                                            onPlayVideo = onPlayVideo,
+                                            onExportVideo = onExportVideo
+                                        )
+                                    }
+                                }
                             }
 
-                            AgentMessageRole.SYSTEM -> {
-                                SystemNoticePill(content = message.content)
+                            if (pendingApproval != null) {
+                                item(key = "pending_approval_${pendingApproval.id}") {
+                                    AgentApprovalCard(
+                                        approval = pendingApproval,
+                                        sessionState = sessionState,
+                                        onRespondApproval = onRespondApproval,
+                                        onUpdatePolicyAndRespondApproval = onUpdatePolicyAndRespondApproval
+                                    )
+                                }
                             }
+                        }
 
-                            AgentMessageRole.ASSISTANT -> {
-                                DirectorMessageCard(
-                                    message = message,
-                                    onPlayVideo = onPlayVideo,
-                                    onExportVideo = onExportVideo
+                        // 悬浮一键回底圆形按钮（对齐 NativeChatActivity scrollBottomBtn）
+                        if (showScrollToBottom && totalItems > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 12.dp, bottom = 12.dp)
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, CircleShape)
+                                    .clickable {
+                                        scope.launch {
+                                            listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "↓",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
                     }
-
-                    if (pendingApproval != null) {
-                        item(key = "pending_approval_${pendingApproval.id}") {
-                            AgentApprovalCard(
-                                approval = pendingApproval,
-                                sessionState = sessionState,
-                                onRespondApproval = onRespondApproval,
-                                onUpdatePolicyAndRespondApproval = onUpdatePolicyAndRespondApproval
-                            )
-                        }
-                    }
                 }
             }
+        }
+
+        // 覆盖层：统一设置总控页（TaskSettingsActivity 架构）
+        if (activeSubPage == AgentSubPage.SETTINGS_HUB) {
+            AgentSettingsHubScreen(
+                registryState = registryState,
+                configuredKeyAliases = configuredKeyAliases,
+                approvalPolicy = sessionState.approvalPolicy,
+                spentCny = sessionState.spentCny,
+                projectCount = projects.size,
+                onBack = { activeSubPage = AgentSubPage.NONE },
+                onOpenModelSettings = {
+                    activeSubPage = AgentSubPage.MODEL_SETTINGS
+                    onOpenModelSettings()
+                },
+                onUpdateApprovalPolicy = onUpdateApprovalPolicy,
+                onOpenQueue = onOpenQueue?.let { openQ ->
+                    {
+                        activeSubPage = AgentSubPage.NONE
+                        openQ()
+                    }
+                },
+                onOpenLegacyStudio = onOpenLegacyStudio?.let { openS ->
+                    {
+                        activeSubPage = AgentSubPage.NONE
+                        openS()
+                    }
+                },
+                onOpenModelHub = onOpenModelHub?.let { openH ->
+                    {
+                        activeSubPage = AgentSubPage.NONE
+                        openH()
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // 覆盖层：方案 A 双标签模型设置页（ModelSettingsActivity 架构）
+        if (activeSubPage == AgentSubPage.MODEL_SETTINGS) {
+            AgentModelSettingsScreen(
+                registryState = registryState,
+                approvalPolicy = sessionState.approvalPolicy,
+                onBack = { activeSubPage = AgentSubPage.NONE },
+                onSaveProfile = onSaveProfile,
+                onDeleteProfile = onDeleteProfile,
+                onAssignSlot = onAssignSlot,
+                onUpdateApprovalPolicy = onUpdateApprovalPolicy,
+                modifier = Modifier.fillMaxSize(),
+                configuredKeyAliases = configuredKeyAliases,
+                onClearApiKey = onClearApiKey
+            )
         }
     }
 
@@ -355,147 +606,246 @@ fun AgentDirectorScreen(
             onDismiss = { showBibleSheet = false }
         )
     }
+
+    if (showPlusMenuDialog) {
+        AlertDialog(
+            onDismissRequest = { showPlusMenuDialog = false },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = {
+                Text(
+                    text = "快捷操作",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WarmPaperOptionItem(
+                        title = "导入小说文件",
+                        subtitle = "支持 TXT / EPUB / DOCX / MD，自动解析章节"
+                    ) {
+                        showPlusMenuDialog = false
+                        onImportNovelFile()
+                    }
+                    WarmPaperOptionItem(
+                        title = "新建小说影视对话",
+                        subtitle = "保留已有作品，开启新的长篇改编会话"
+                    ) {
+                        showPlusMenuDialog = false
+                        onCreateNewNovelChat()
+                    }
+                    WarmPaperOptionItem(
+                        title = "模型与槽位设置",
+                        subtitle = "配置总导演、绘图、视频与配音模型"
+                    ) {
+                        showPlusMenuDialog = false
+                        openModelSettings()
+                    }
+                    if (onOpenLegacyStudio != null) {
+                        WarmPaperOptionItem(
+                            title = "打开专业精细工作台",
+                            subtitle = "进入时间轴、分镜微调与专业工程导出"
+                        ) {
+                            showPlusMenuDialog = false
+                            onOpenLegacyStudio()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPlusMenuDialog = false }) {
+                    Text("关闭", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WarmPaperOptionItem(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.InsetSurface)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = title,
+            color = HuangguoColors.TextPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = subtitle,
+            color = HuangguoColors.TextMuted,
+            fontSize = 12.sp
+        )
+    }
+}
+
+@Composable
+private fun WarmPaperSandChip(
+    label: String,
+    accentText: Boolean = false,
+    onClick: () -> Unit
+) {
+    Text(
+        text = label,
+        color = if (accentText) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+        fontSize = 12.5.sp,
+        fontWeight = if (accentText) FontWeight.Bold else FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(HuangguoColors.SandContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun WarmPaperLiveRunCard(
+    title: String,
+    badge: String,
+    canStop: Boolean,
+    onStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                color = HuangguoColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = badge,
+                color = HuangguoColors.TextMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HuangguoColors.SandContainer)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            )
+            if (canStop) {
+                Text(
+                    text = "停止",
+                    color = HuangguoColors.CrimsonHot,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HuangguoColors.ErrorSoftBg)
+                        .clickable(onClick = onStop)
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+            }
+        }
+        LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = HuangguoColors.MangoGold,
+            trackColor = HuangguoColors.SandContainer
+        )
+    }
 }
 
 @Composable
 private fun AgentDirectorTopBar(
     title: String,
-    isRunning: Boolean,
-    isDirectorReady: Boolean,
-    activeStatusText: String,
-    hasPendingApproval: Boolean,
-    spentCny: Double,
     onOpenDrawer: () -> Unit,
     onOpenBible: () -> Unit,
-    onOpenModelSettings: () -> Unit
+    onOpenLegacyStudio: (() -> Unit)?,
+    onOpenSettings: () -> Unit
 ) {
-    val dotColor = when {
-        hasPendingApproval -> HuangguoColors.FlameOrange
-        isRunning -> HuangguoColors.MangoGold
-        !isDirectorReady -> HuangguoColors.FlameOrange
-        else -> HuangguoColors.EmeraldDone
-    }
-    val statusText = when {
-        hasPendingApproval -> "等待导演确认"
-        isRunning -> activeStatusText.ifBlank { "总导演调度中…" }
-        !isDirectorReady -> "待配置总导演密钥"
-        spentCny > 0.0 -> "总导演就绪 · 已用 ¥${String.format(Locale.US, "%.1f", spentCny)}"
-        else -> "总导演就绪"
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(HuangguoColors.SurfaceCard)
-            .statusBarsPadding()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
+        // 圆形暖沙抽屉按钮 ☰
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(HuangguoColors.SandContainer)
+                .clickable(onClick = onOpenDrawer),
+            contentAlignment = Alignment.Center
         ) {
-            IconButton(onClick = onOpenDrawer) {
-                Icon(
-                    imageVector = Icons.Rounded.Menu,
-                    contentDescription = "打开小说书架",
-                    tint = HuangguoColors.TextPrimary
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val highlightStatus = isRunning || hasPendingApproval || !isDirectorReady
-                Row(
-                    modifier = if (!isDirectorReady && !isRunning && !hasPendingApproval) {
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(HuangguoColors.WarningSoftBg)
-                            .clickable(onClick = onOpenModelSettings)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    } else {
-                        Modifier
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Text(
-                        text = statusText,
-                        color = when {
-                            !isDirectorReady && !isRunning && !hasPendingApproval -> HuangguoColors.WarningInk
-                            highlightStatus -> dotColor
-                            else -> HuangguoColors.TextMuted
-                        },
-                        fontSize = 11.5.sp,
-                        fontWeight = if (highlightStatus) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            TopBarActionPill(
-                icon = HuangguoIcons.Bookmark,
-                label = "设定集",
-                onClick = onOpenBible
+            Icon(
+                imageVector = Icons.Rounded.Menu,
+                contentDescription = "打开会话历史",
+                tint = HuangguoColors.TextPrimary,
+                modifier = Modifier.size(19.dp)
             )
-            TopBarActionPill(
-                icon = HuangguoIcons.Tune,
-                label = "模型",
-                onClick = onOpenModelSettings
-            )
-            Spacer(modifier = Modifier.width(4.dp))
         }
-        HorizontalDivider(color = HuangguoColors.BorderSubtle)
+
+        // 可点击书卷标题（点击打开抽屉）
+        Text(
+            text = "$title ▾",
+            color = HuangguoColors.TextPrimary,
+            fontSize = 18.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onOpenDrawer)
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+        )
+
+        TopBarActionPill(label = "设定", onClick = onOpenBible)
+        if (onOpenLegacyStudio != null) {
+            TopBarActionPill(label = "工作台", onClick = onOpenLegacyStudio)
+        }
+        TopBarActionPill(label = "设置", onClick = onOpenSettings)
     }
 }
 
 @Composable
 private fun TopBarActionPill(
-    icon: ImageVector,
     label: String,
     onClick: () -> Unit
 ) {
-    Row(
+    Text(
+        text = label,
+        color = HuangguoColors.TextPrimary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(HuangguoColors.InsetSurface)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(999.dp))
+            .background(HuangguoColors.SandContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = HuangguoColors.TextSecondary,
-            modifier = Modifier.size(15.dp)
-        )
-        Text(
-            text = label,
-            color = HuangguoColors.TextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    )
 }
 
 @Composable
@@ -801,16 +1151,16 @@ private fun UserMessageBubble(message: AgentChatMessage) {
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 300.dp)
-                .clip(RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp))
-                .background(HuangguoColors.MangoGold)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .widthIn(max = 308.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(HuangguoColors.UserBubbleBg)
+                .padding(horizontal = 14.dp, vertical = 11.dp)
         ) {
             Text(
                 text = message.content,
-                color = Color.White,
-                fontSize = 14.sp,
-                lineHeight = 20.sp
+                color = HuangguoColors.TextPrimary,
+                fontSize = 14.5.sp,
+                lineHeight = 21.sp
             )
         }
     }
@@ -1139,7 +1489,7 @@ private fun AgentApprovalCard(
     ) -> Unit
 ) {
     var feedbackText by rememberSaveable(approval.id) { mutableStateOf("") }
-    var isSubmittingApproval by remember(approval.id) { mutableStateOf(false) }
+    var isSubmittingApproval by remember(approval.id, sessionState.isRunning) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1605,92 +1955,139 @@ private fun AgentComposerBar(
     onTextChange: (String) -> Unit,
     isRunning: Boolean,
     isImportingNovel: Boolean,
+    hasProject: Boolean,
+    hasCompletedEpisodes: Boolean,
+    onOpenPlusMenu: () -> Unit,
     onImportNovelFile: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
     onSend: () -> Unit,
     onPauseRun: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(HuangguoColors.SurfaceCard)
+            .background(HuangguoColors.ObsidianBg)
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        HorizontalDivider(color = HuangguoColors.BorderSubtle)
+        // 暖沙快捷指令胶囊行（对齐 NativeChatActivity quickScroll）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            WarmPaperSandChip(label = "导入小说") {
+                if (!isImportingNovel) onImportNovelFile()
+            }
+            if (hasProject) {
+                WarmPaperSandChip(label = "角色定妆") {
+                    onQuickPrompt("请检查当前小说主要角色并生成真人定妆照供我确认")
+                }
+                WarmPaperSandChip(label = "生成第1集") {
+                    onQuickPrompt("请按 16:9 影视标准改编并生成第 1 集完整成片")
+                }
+                WarmPaperSandChip(label = "继续出片") {
+                    onQuickPrompt("请继续推进当前小说尚未完成的下一集制作并汇报进度")
+                }
+                if (hasCompletedEpisodes) {
+                    WarmPaperSandChip(label = "合成长片") {
+                        onQuickPrompt("请把当前小说所有已完成章节按顺序合成一部完整长片 MP4")
+                    }
+                }
+            } else {
+                WarmPaperSandChip(label = "试做样片") {
+                    onQuickPrompt("帮我创作一段 60 秒赛博修仙雨夜对决短剧，按 16:9 影视标准出片")
+                }
+                WarmPaperSandChip(label = "古风悬疑") {
+                    onQuickPrompt("帮我创作一段 60 秒唐代长安雨夜探案短片，先建角色定妆照给我确认")
+                }
+            }
+        }
+
+        // 28dp 全圆角纸白悬浮胶囊输入框（对齐 NativeChatActivity composer）
+        val hasDraft = text.isNotBlank()
+        val showStop = isRunning && !hasDraft
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(HuangguoColors.SurfaceCard)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(28.dp))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // 左侧 40dp 圆形暖沙 "+" 按钮
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(HuangguoColors.InsetSurface)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                    .clickable(enabled = !isImportingNovel, onClick = onImportNovelFile),
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(HuangguoColors.SandContainer)
+                    .clickable(enabled = !isImportingNovel, onClick = onOpenPlusMenu),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "导入小说文件",
-                    tint = HuangguoColors.TextPrimary,
-                    modifier = Modifier.size(22.dp)
+                Text(
+                    text = "+",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Normal
                 )
             }
 
-            OutlinedTextField(
-                value = text,
-                onValueChange = onTextChange,
-                placeholder = {
+            // 中间透明多行输入框
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            ) {
+                if (text.isEmpty()) {
                     Text(
-                        text = "告诉总导演你要制作哪几章、画风或要求…",
+                        text = "输入需求，或点 + 导入 TXT / EPUB 小说…",
                         color = HuangguoColors.TextMuted,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                },
-                maxLines = 4,
-                shape = RoundedCornerShape(20.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = HuangguoColors.MangoGold,
-                    unfocusedBorderColor = HuangguoColors.BorderSubtle,
-                    focusedContainerColor = HuangguoColors.SurfaceCard,
-                    unfocusedContainerColor = HuangguoColors.InsetSurface,
-                    focusedTextColor = HuangguoColors.TextPrimary,
-                    unfocusedTextColor = HuangguoColors.TextPrimary
-                ),
-                modifier = Modifier.weight(1f)
-            )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    maxLines = 4,
+                    textStyle = TextStyle(
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp
+                    ),
+                    cursorBrush = SolidColor(HuangguoColors.MangoGold),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
-            val sendEnabled = text.isNotBlank()
+            // 右侧 40dp 圆形发送 (↑) / 停止 (■) 按钮
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(
                         when {
-                            isRunning -> HuangguoColors.CrimsonHot
-                            sendEnabled -> HuangguoColors.MangoGold
-                            else -> HuangguoColors.SurfaceElevated
+                            showStop -> HuangguoColors.CrimsonHot
+                            hasDraft -> HuangguoColors.MangoGold
+                            else -> HuangguoColors.SandContainer
                         }
                     )
-                    .clickable(enabled = isRunning || sendEnabled) {
-                        if (isRunning) onPauseRun() else onSend()
+                    .clickable(enabled = showStop || hasDraft) {
+                        if (showStop) onPauseRun() else onSend()
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isRunning) {
-                        HuangguoIcons.Pause
-                    } else {
-                        Icons.AutoMirrored.Rounded.Send
-                    },
-                    contentDescription = if (isRunning) "暂停运行" else "发送给总导演",
-                    tint = if (isRunning || sendEnabled) Color.White else HuangguoColors.TextMuted,
-                    modifier = Modifier.size(20.dp)
+                Text(
+                    text = if (showStop) "■" else "↑",
+                    color = if (showStop || hasDraft) Color.White else HuangguoColors.TextMuted,
+                    fontSize = if (showStop) 14.sp else 18.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }

@@ -548,6 +548,16 @@ fun HuangguoRootApp(
                             navController.navigate(targetRoute) {
                                 launchSingleTop = true
                             }
+                        },
+                        onOpenQueue = {
+                            navController.navigate(TopTab.QUEUE.route) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenModelHub = {
+                            navController.navigate(TopTab.MODELS.route) {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }
