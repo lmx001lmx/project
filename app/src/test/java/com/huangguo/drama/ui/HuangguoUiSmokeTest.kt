@@ -1128,7 +1128,7 @@ class HuangguoUiSmokeTest {
             scrollLazyListToText("预览成片 MP4")
             composeRule.onNodeWithText("预览成片 MP4").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("分镜预演 (1 段连播)").assertIsDisplayed()
+            composeRule.onNodeWithText("成片审片台").assertIsDisplayed()
             composeRule.onNodeWithText("关闭预演").performClick()
         } finally {
             exportedMp4.delete()

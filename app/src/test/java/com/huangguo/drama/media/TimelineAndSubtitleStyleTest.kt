@@ -289,7 +289,8 @@ class TimelineAndSubtitleStyleTest {
                 trimEndMs = 0L,
                 audioOffsetMs = 350L
             ),
-            // Shot 3: raw 3000ms, trimmed [0..2000] -> effective 2000ms; cursor=5_500_000us, audioOffset=-200ms -> 5_300_000us
+            // Shot 3: raw 3000ms, trimmed [0..2000] -> effective 2000ms; cursor=5_500_000us.
+            // Negative audio offset trims its source range while keeping the clip's target start.
             StoryboardShot(
                 id = "shot_3",
                 episodeId = episode.id,
@@ -347,11 +348,12 @@ class TimelineAndSubtitleStyleTest {
         assertEquals(5_500_000L, videoSegments[2].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
         assertEquals(2_000_000L, videoSegments[2].jsonObject["target_timerange"]!!.jsonObject["duration"]!!.jsonPrimitive.long)
 
-        // Audio segments reflect audioOffsetMs with lower clamp at 0L
+        // Positive offsets delay audio; negative offsets trim the source range within each shot.
         assertEquals(3, audioSegments.size)
         assertEquals(0L, audioSegments[0].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
         assertEquals(2_850_000L, audioSegments[1].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
-        assertEquals(5_300_000L, audioSegments[2].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
+        assertEquals(5_500_000L, audioSegments[2].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
+        assertEquals(200_000L, audioSegments[2].jsonObject["source_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)
 
         // Text segments align with trimmed timeline cursor
         assertEquals(0L, textSegments[0].jsonObject["target_timerange"]!!.jsonObject["start"]!!.jsonPrimitive.long)

@@ -31,14 +31,18 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class Wave6VideoConsistencyAndBudgetTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -148,7 +152,7 @@ class Wave6VideoConsistencyAndBudgetTest {
                 capturedRequest = request
                 return VideoTaskSubmission(
                     taskId = "task_ctx_ok",
-                    immediateVideoUrl = validVideoFile.absolutePath
+                    immediateVideoUrl = videoServer.serve(validVideoFile)
                 )
             }
 

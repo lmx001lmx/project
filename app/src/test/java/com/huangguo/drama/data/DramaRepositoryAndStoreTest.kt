@@ -64,15 +64,19 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipFile
 
 @RunWith(RobolectricTestRunner::class)
 class DramaRepositoryAndStoreTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -1184,7 +1188,7 @@ class DramaRepositoryAndStoreTest {
                 request: VideoGenerationRequest
             ): VideoTaskSubmission = VideoTaskSubmission(
                 taskId = "kling_failover_task_1",
-                immediateVideoUrl = backupMp4.absolutePath
+                immediateVideoUrl = videoServer.serve(backupMp4)
             )
 
             override suspend fun pollStatus(
@@ -1194,7 +1198,7 @@ class DramaRepositoryAndStoreTest {
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.SUCCEEDED,
                 progressPercent = 100,
-                videoUrl = backupMp4.absolutePath
+                videoUrl = videoServer.serve(backupMp4)
             )
 
             override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
@@ -1245,7 +1249,7 @@ class DramaRepositoryAndStoreTest {
         val completed = failoverRes.getOrThrow()
         assertEquals(ShotStatus.COMPLETED, completed.status)
         assertEquals(VideoProviderType.KLING.id, completed.providerId)
-        assertEquals(backupMp4.absolutePath, completed.localVideoPath)
+        assertTrue(backupMp4.readBytes().contentEquals(File(completed.localVideoPath).readBytes()))
 
         val takes = dao.getShotTakes(shot.id).map { it.toDomain() }
         assertEquals(1, takes.size)

@@ -34,14 +34,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class Wave9RoutingAndBudgetGuardTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -191,7 +195,7 @@ class Wave9RoutingAndBudgetGuardTest {
                 capturedRequest = request
                 return VideoTaskSubmission(
                     taskId = "kling_task_1",
-                    immediateVideoUrl = validVideoFile.absolutePath
+                    immediateVideoUrl = videoServer.serve(validVideoFile)
                 )
             }
 
@@ -202,7 +206,7 @@ class Wave9RoutingAndBudgetGuardTest {
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.SUCCEEDED,
                 progressPercent = 100,
-                videoUrl = validVideoFile.absolutePath
+                videoUrl = videoServer.serve(validVideoFile)
             )
 
             override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =

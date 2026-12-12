@@ -35,14 +35,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class KeystoreCryptoAndCoordinatorTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -229,11 +233,11 @@ class KeystoreCryptoAndCoordinatorTest {
                     1 -> throw AdapterException(429, "rate limited")
                     2 -> VideoTaskSubmission(
                         taskId = "quality_bad",
-                        immediateVideoUrl = rejectedVideo.absolutePath
+                        immediateVideoUrl = videoServer.serve(rejectedVideo)
                     )
                     else -> VideoTaskSubmission(
                         taskId = "quality_good",
-                        immediateVideoUrl = acceptedVideo.absolutePath
+                        immediateVideoUrl = videoServer.serve(acceptedVideo)
                     )
                 }
             }
@@ -279,9 +283,10 @@ class KeystoreCryptoAndCoordinatorTest {
 
         assertTrue("Expected quality retry to succeed: ${result.exceptionOrNull()}", result.isSuccess)
         assertEquals(ShotStatus.COMPLETED, result.getOrThrow().status)
-        assertEquals(acceptedVideo.absolutePath, result.getOrThrow().localVideoPath)
+        val downloadedVideo = File(result.getOrThrow().localVideoPath)
+        assertTrue(acceptedVideo.readBytes().contentEquals(downloadedVideo.readBytes()))
         assertEquals(3, submitCount)
-        assertTrue("Rejected download must be deleted", !rejectedVideo.exists())
+        assertEquals("Rejected download must be deleted", listOf(downloadedVideo.name), shotsDir.listFiles()!!.map { it.name })
 
         val ledgerFile = File(rootDir, "actual_cost_ledger.jsonl")
         assertTrue(ledgerFile.isFile)

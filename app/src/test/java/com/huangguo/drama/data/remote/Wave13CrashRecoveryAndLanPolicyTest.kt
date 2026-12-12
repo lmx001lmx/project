@@ -39,9 +39,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.io.IOException
 import java.net.UnknownServiceException
@@ -52,6 +54,8 @@ import java.util.concurrent.atomic.AtomicReference
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class Wave13CrashRecoveryAndLanPolicyTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -208,7 +212,7 @@ class Wave13CrashRecoveryAndLanPolicyTest {
                     taskId = submission.taskId,
                     phase = RemoteTaskPhase.SUCCEEDED,
                     progressPercent = 100,
-                    videoUrl = fakeVideoFile.absolutePath
+                    videoUrl = videoServer.serve(fakeVideoFile)
                 )
             }
 

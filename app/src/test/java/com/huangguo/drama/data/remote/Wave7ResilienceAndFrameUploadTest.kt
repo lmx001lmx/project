@@ -42,11 +42,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -55,6 +57,8 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Wave7ResilienceAndFrameUploadTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -352,7 +356,7 @@ class Wave7ResilienceAndFrameUploadTest {
                     request: VideoGenerationRequest
                 ): VideoTaskSubmission {
                     capturedRequests.add(request)
-                    return VideoTaskSubmission("task_${request.shotId}", immediateVideoUrl = validVideoFile.absolutePath)
+                    return VideoTaskSubmission("task_${request.shotId}", immediateVideoUrl = videoServer.serve(validVideoFile))
                 }
 
                 override suspend fun pollStatus(
@@ -459,7 +463,7 @@ class Wave7ResilienceAndFrameUploadTest {
                     request: VideoGenerationRequest
                 ): VideoTaskSubmission {
                     capturedReq = request
-                    return VideoTaskSubmission("task_sanitized", immediateVideoUrl = validVideoFile.absolutePath)
+                    return VideoTaskSubmission("task_sanitized", immediateVideoUrl = videoServer.serve(validVideoFile))
                 }
 
                 override suspend fun pollStatus(
@@ -544,7 +548,7 @@ class Wave7ResilienceAndFrameUploadTest {
                         retryAfterMs = 3_000L
                     )
                 }
-                return VideoTaskSubmission("task_ok", immediateVideoUrl = validVideoFile.absolutePath)
+                return VideoTaskSubmission("task_ok", immediateVideoUrl = videoServer.serve(validVideoFile))
             }
 
             override suspend fun pollStatus(
@@ -643,7 +647,7 @@ class Wave7ResilienceAndFrameUploadTest {
                             entered3.complete(Unit)
                         }
                     }
-                    return VideoTaskSubmission("task_${request.shotId}", immediateVideoUrl = validVideoFile.absolutePath)
+                    return VideoTaskSubmission("task_${request.shotId}", immediateVideoUrl = videoServer.serve(validVideoFile))
                 } finally {
                     currentInFlight.decrementAndGet()
                 }

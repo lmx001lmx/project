@@ -53,9 +53,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,6 +65,8 @@ import java.util.concurrent.atomic.AtomicInteger
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class Wave12BudgetGovernanceTest {
+    @get:Rule
+    val videoServer = VideoDownloadServer()
 
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
@@ -159,7 +163,7 @@ class Wave12BudgetGovernanceTest {
                 }
                 return VideoTaskSubmission(
                     taskId = "seedance_task_$n",
-                    immediateVideoUrl = validVideoFile.absolutePath
+                    immediateVideoUrl = videoServer.serve(validVideoFile)
                 )
             }
 
@@ -170,7 +174,7 @@ class Wave12BudgetGovernanceTest {
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.SUCCEEDED,
                 progressPercent = 100,
-                videoUrl = validVideoFile.absolutePath
+                videoUrl = videoServer.serve(validVideoFile)
             )
 
             override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
@@ -279,7 +283,7 @@ class Wave12BudgetGovernanceTest {
                 request: VideoGenerationRequest
             ): VideoTaskSubmission = VideoTaskSubmission(
                 taskId = "task_persist_1",
-                immediateVideoUrl = validVideoFile.absolutePath
+                immediateVideoUrl = videoServer.serve(validVideoFile)
             )
 
             override suspend fun pollStatus(
@@ -289,7 +293,7 @@ class Wave12BudgetGovernanceTest {
                 taskId = submission.taskId,
                 phase = RemoteTaskPhase.SUCCEEDED,
                 progressPercent = 100,
-                videoUrl = validVideoFile.absolutePath
+                videoUrl = videoServer.serve(validVideoFile)
             )
 
             override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
