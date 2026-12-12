@@ -102,7 +102,9 @@ fun AgentModelSettingsScreen(
     onDeleteProfile: (String) -> Unit,
     onAssignSlot: (AgentModelSlot, String) -> Unit,
     onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    configuredKeyAliases: Set<String> = emptySet(),
+    onClearApiKey: (String) -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var editingProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
@@ -213,6 +215,7 @@ fun AgentModelSettingsScreen(
             SlotAssignmentTabContent(
                 registryState = registryState,
                 profileById = profileById,
+                configuredKeyAliases = configuredKeyAliases,
                 approvalPolicy = approvalPolicy,
                 onAssignSlot = onAssignSlot,
                 onUpdateApprovalPolicy = onUpdateApprovalPolicy,
@@ -224,6 +227,7 @@ fun AgentModelSettingsScreen(
         } else {
             ModelLibraryTabContent(
                 registryState = registryState,
+                configuredKeyAliases = configuredKeyAliases,
                 onEditProfile = { profile ->
                     editingProfile = profile
                     isAddingNewProfile = false
@@ -243,8 +247,16 @@ fun AgentModelSettingsScreen(
     }
 
     if (isAddingNewProfile || editingProfile != null) {
+        val currentEditing = editingProfile
+        val hasStoredKey = currentEditing != null &&
+            currentEditing.requiresApiKey &&
+            currentEditing.apiKeyAlias in configuredKeyAliases
         AgentModelProfileEditorDialog(
-            initialProfile = editingProfile,
+            initialProfile = currentEditing,
+            hasStoredKey = hasStoredKey,
+            onClearApiKey = currentEditing?.apiKeyAlias?.takeIf { it.isNotBlank() }?.let { alias ->
+                { onClearApiKey(alias) }
+            },
             onDismiss = {
                 isAddingNewProfile = false
                 editingProfile = null
@@ -306,12 +318,19 @@ fun AgentModelSettingsScreen(
 private fun SlotAssignmentTabContent(
     registryState: AgentModelRegistryState,
     profileById: Map<String, AgentModelProfile>,
+    configuredKeyAliases: Set<String>,
     approvalPolicy: AgentApprovalPolicy,
     onAssignSlot: (AgentModelSlot, String) -> Unit,
     onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
     onJumpToLibrary: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val readySlotCount = remember(registryState, profileById, configuredKeyAliases) {
+        AgentModelSlot.entries.count { slot ->
+            val profile = registryState.assignments[slot]?.let { profileById[it] }
+            profile != null && (!profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases)
+        }
+    }
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -420,7 +439,7 @@ private fun SlotAssignmentTabContent(
             StudioTierHeader(
                 title = "6 个专业模型槽位",
                 subtitle = "按影视工序独立分配模型，可随时从模型库切换",
-                badge = "${registryState.assignments.size}/${AgentModelSlot.entries.size} 已绑定"
+                badge = "$readySlotCount/${AgentModelSlot.entries.size} 已就绪"
             )
         }
 
@@ -430,6 +449,7 @@ private fun SlotAssignmentTabContent(
             SlotAssignmentCard(
                 slot = slot,
                 assignedProfile = assignedProfile,
+                configuredKeyAliases = configuredKeyAliases,
                 allProfiles = registryState.profiles,
                 onSelectProfile = { profileId -> onAssignSlot(slot, profileId) },
                 onJumpToLibrary = onJumpToLibrary
@@ -488,6 +508,7 @@ private fun ApprovalSwitchRow(
 private fun SlotAssignmentCard(
     slot: AgentModelSlot,
     assignedProfile: AgentModelProfile?,
+    configuredKeyAliases: Set<String>,
     allProfiles: List<AgentModelProfile>,
     onSelectProfile: (String) -> Unit,
     onJumpToLibrary: () -> Unit
@@ -526,14 +547,16 @@ private fun SlotAssignmentCard(
                 }
             }
             if (assignedProfile != null) {
+                val isSlotReady = !assignedProfile.requiresApiKey ||
+                    assignedProfile.apiKeyAlias in configuredKeyAliases
                 Text(
-                    text = assignedProfile.providerKind.label,
-                    color = HuangguoColors.MangoGold,
+                    text = if (isSlotReady) assignedProfile.providerKind.label else "未配置密钥",
+                    color = if (isSlotReady) HuangguoColors.MangoGold else HuangguoColors.WarningInk,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(HuangguoColors.AccentSoftBg)
+                        .background(if (isSlotReady) HuangguoColors.AccentSoftBg else HuangguoColors.WarningSoftBg)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
@@ -637,6 +660,7 @@ private fun SlotAssignmentCard(
 @Composable
 private fun ModelLibraryTabContent(
     registryState: AgentModelRegistryState,
+    configuredKeyAliases: Set<String>,
     onEditProfile: (AgentModelProfile) -> Unit,
     onRequestDeleteProfile: (AgentModelProfile) -> Unit,
     onAddNewProfile: () -> Unit,
@@ -712,6 +736,7 @@ private fun ModelLibraryTabContent(
                 ModelProfileLibraryCard(
                     profile = profile,
                     assignedSlots = assignedSlots,
+                    isKeyConfigured = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases,
                     onEdit = { onEditProfile(profile) },
                     onDelete = { onRequestDeleteProfile(profile) }
                 )
@@ -725,6 +750,7 @@ private fun ModelLibraryTabContent(
 private fun ModelProfileLibraryCard(
     profile: AgentModelProfile,
     assignedSlots: List<AgentModelSlot>,
+    isKeyConfigured: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -809,6 +835,23 @@ private fun ModelProfileLibraryCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val keyBadgeLabel = when {
+                !profile.requiresApiKey -> "免密钥"
+                isKeyConfigured -> "已配置密钥"
+                else -> "未配置密钥"
+            }
+            val keyBadgeBg = if (isKeyConfigured) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
+            val keyBadgeFg = if (isKeyConfigured) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk
+            Text(
+                text = keyBadgeLabel,
+                color = keyBadgeFg,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(keyBadgeBg)
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            )
             LibraryStatPill("并发 ${profile.maxConcurrency}")
             LibraryStatPill("${profile.rpmLimit} RPM")
             LibraryStatPill("超时 ${profile.timeoutSec}s")
@@ -848,10 +891,13 @@ private fun LibraryStatPill(text: String) {
 @Composable
 private fun AgentModelProfileEditorDialog(
     initialProfile: AgentModelProfile?,
+    hasStoredKey: Boolean,
+    onClearApiKey: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (AgentModelProfile, String?) -> Unit
 ) {
     val isEditing = initialProfile != null
+    var keyClearedInDialog by remember(initialProfile) { mutableStateOf(false) }
     var name by remember(initialProfile) { mutableStateOf(initialProfile?.name.orEmpty()) }
     var providerKind by remember(initialProfile) {
         mutableStateOf(initialProfile?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE)
@@ -880,7 +926,26 @@ private fun AgentModelProfileEditorDialog(
     var providerMenuExpanded by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(false) }
 
-    val canSave = name.isNotBlank() && modelName.isNotBlank()
+    val requiresBaseUrl = providerKind != AgentProviderKind.LOCAL_BUILTIN
+    val isBaseUrlInvalid = requiresBaseUrl && baseUrl.isBlank()
+    val concurrencyParsed = maxConcurrencyText.toIntOrNull()
+    val isConcurrencyOutOfRange = maxConcurrencyText.isNotBlank() &&
+        (concurrencyParsed == null || concurrencyParsed !in 1..32)
+    val rpmParsed = rpmLimitText.toIntOrNull()
+    val isRpmOutOfRange = rpmLimitText.isNotBlank() &&
+        (rpmParsed == null || rpmParsed !in 1..6000)
+    val timeoutParsed = timeoutSecText.toIntOrNull()
+    val isTimeoutOutOfRange = timeoutSecText.isNotBlank() &&
+        (timeoutParsed == null || timeoutParsed !in 10..1800)
+    val tempParsed = temperatureText.toDoubleOrNull()
+    val isTempOutOfRange = temperatureText.isNotBlank() &&
+        (tempParsed == null || tempParsed < 0.0 || tempParsed > 2.0)
+    val maxTokensParsed = maxTokensText.toIntOrNull()
+    val isMaxTokensOutOfRange = maxTokensText.isNotBlank() &&
+        (maxTokensParsed == null || maxTokensParsed !in 256..262144)
+
+    val effectiveHasStoredKey = hasStoredKey && !keyClearedInDialog
+    val canSave = name.isNotBlank() && modelName.isNotBlank() && !isBaseUrlInvalid
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = HuangguoColors.MangoGold,
         unfocusedBorderColor = HuangguoColors.BorderSubtle,
@@ -1013,8 +1078,20 @@ private fun AgentModelProfileEditorDialog(
                     OutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
-                        label = { Text("Base URL") },
+                        label = { Text(if (requiresBaseUrl) "Base URL *" else "Base URL（可选）") },
                         placeholder = { Text("https://api.openai.com/v1（本地内置可留空）") },
+                        isError = isBaseUrlInvalid,
+                        supportingText = if (isBaseUrlInvalid) {
+                            {
+                                Text(
+                                    text = "非本地内置服务商需填写有效的 Base URL",
+                                    color = HuangguoColors.ErrorInk,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         colors = fieldColors,
@@ -1032,13 +1109,70 @@ private fun AgentModelProfileEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "密钥状态",
+                            color = HuangguoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        val statusLabel = when {
+                            providerKind == AgentProviderKind.LOCAL_BUILTIN -> "本地免密钥"
+                            effectiveHasStoredKey -> "已配置密钥"
+                            else -> "未配置密钥"
+                        }
+                        val statusReady = providerKind == AgentProviderKind.LOCAL_BUILTIN || effectiveHasStoredKey
+                        Text(
+                            text = statusLabel,
+                            color = if (statusReady) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (statusReady) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (isEditing &&
+                            providerKind != AgentProviderKind.LOCAL_BUILTIN &&
+                            effectiveHasStoredKey &&
+                            onClearApiKey != null
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    onClearApiKey()
+                                    keyClearedInDialog = true
+                                    apiKey = ""
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "清除密钥",
+                                    color = HuangguoColors.CrimsonHot,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = { Text("API Key") },
                         placeholder = {
                             Text(
-                                if (isEditing) "留空则保留已加密保存的密钥" else "输入 API Key（本地加密存储）"
+                                if (isEditing && effectiveHasStoredKey) {
+                                    "留空则保留已加密保存的密钥"
+                                } else {
+                                    "输入 API Key（本地加密存储）"
+                                }
                             )
                         },
                         singleLine = true,
@@ -1077,6 +1211,12 @@ private fun AgentModelProfileEditorDialog(
                                 maxConcurrencyText = input.filter { it.isDigit() }.take(3)
                             },
                             label = { Text("最大并发") },
+                            isError = isConcurrencyOutOfRange,
+                            supportingText = if (isConcurrencyOutOfRange) {
+                                { Text("范围 1–32", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
+                            } else {
+                                null
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
@@ -1089,6 +1229,12 @@ private fun AgentModelProfileEditorDialog(
                                 rpmLimitText = input.filter { it.isDigit() }.take(5)
                             },
                             label = { Text("RPM 限速") },
+                            isError = isRpmOutOfRange,
+                            supportingText = if (isRpmOutOfRange) {
+                                { Text("范围 1–6000", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
+                            } else {
+                                null
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
@@ -1121,6 +1267,12 @@ private fun AgentModelProfileEditorDialog(
                                     timeoutSecText = input.filter { it.isDigit() }.take(4)
                                 },
                                 label = { Text("请求超时 (秒)") },
+                                isError = isTimeoutOutOfRange,
+                                supportingText = if (isTimeoutOutOfRange) {
+                                    { Text("范围 10–1800 秒", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
+                                } else {
+                                    null
+                                },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 shape = RoundedCornerShape(10.dp),
@@ -1137,6 +1289,12 @@ private fun AgentModelProfileEditorDialog(
                                         temperatureText = input.filter { it.isDigit() || it == '.' }.take(5)
                                     },
                                     label = { Text("Temperature") },
+                                    isError = isTempOutOfRange,
+                                    supportingText = if (isTempOutOfRange) {
+                                        { Text("范围 0.0–2.0", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
+                                    } else {
+                                        null
+                                    },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     shape = RoundedCornerShape(10.dp),
@@ -1149,6 +1307,12 @@ private fun AgentModelProfileEditorDialog(
                                         maxTokensText = input.filter { it.isDigit() }.take(7)
                                     },
                                     label = { Text("Max Tokens") },
+                                    isError = isMaxTokensOutOfRange,
+                                    supportingText = if (isMaxTokensOutOfRange) {
+                                        { Text("范围 256–262144", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
+                                    } else {
+                                        null
+                                    },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     shape = RoundedCornerShape(10.dp),

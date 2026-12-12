@@ -387,20 +387,23 @@ class VideoModelAdaptersTest {
         assertTrue(wanxBody.contains("reference_image_urls"))
         assertTrue(wanxBody.contains("https://cdn.example.com/c2.png"))
 
-        // Hailuo
+        // Hailuo (S2V fallback when firstFrameUrl is blank: emits subject_reference without colliding first_frame_image, clamps 10s to 768P)
         val hailuo = MiniMaxHailuoAdapter(support)
         hailuo.submitTask(
             VideoModelConfig(
                 providerType = VideoProviderType.HAILUO,
                 baseUrl = server.url("").toString(),
-                apiKey = "hl_key"
+                apiKey = "hl_key",
+                defaultResolution = "1080p"
             ),
             VideoGenerationRequest(shotId = "s_h", prompt = "海螺参考", durationSeconds = 7, referenceImageUrls = refs)
         )
         val hailuoBody = server.takeRequest().body.readUtf8()
-        assertTrue(hailuoBody.contains("\"first_frame_image\":\"https://cdn.example.com/c1.png\""))
+        assertFalse(hailuoBody.contains("first_frame_image"))
         assertTrue(hailuoBody.contains("subject_reference"))
+        assertTrue(hailuoBody.contains("https://cdn.example.com/c1.png"))
         assertTrue(hailuoBody.contains("\"duration\":10"))
+        assertTrue(hailuoBody.contains("\"resolution\":\"768P\""))
 
         // Custom REST
         val custom = CustomRestVideoAdapter(support)
@@ -416,5 +419,63 @@ class VideoModelAdaptersTest {
         assertTrue(customBody.contains("\"image_url\":\"https://cdn.example.com/c1.png\""))
         assertTrue(customBody.contains("reference_image_urls"))
         assertTrue(customBody.contains("https://cdn.example.com/c2.png"))
+    }
+
+    @Test
+    fun `wave16 hardening validates runway ratios, wanx discrete duration, custom rest raw json array, and blocks local paths`() = runTest {
+        // 1. Runway official ratios never emit 1920:1080 and default unknown to 1280:720
+        val runway = RunwayVideoAdapter(support)
+        assertEquals("1280:720", runway.resolveRatio("1080p", "16:9"))
+        assertEquals("720:1280", runway.resolveRatio("1080p", "9:16"))
+        assertEquals("1584:672", runway.resolveRatio("1080p", "21:9"))
+        assertEquals("1280:720", runway.resolveRatio("1080p", ""))
+
+        // 2. DashScope Wanx defaults unknown ratio to 16:9 and clamps duration to 5 or 10, stripping local paths
+        val wanx = DashScopeWanxAdapter(support)
+        assertEquals("1280*720", wanx.resolveSize("720p", ""))
+        assertEquals("1920*1080", wanx.resolveSize("1080p", "unknown"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"output":{"task_id":"wan_w16","task_status":"PENDING"}}"""))
+        wanx.submitTask(
+            VideoModelConfig(
+                providerType = VideoProviderType.WANX,
+                baseUrl = server.url("").toString(),
+                apiKey = "sk-dash"
+            ),
+            VideoGenerationRequest(
+                shotId = "s_w16",
+                prompt = "测试",
+                aspectRatio = "",
+                durationSeconds = 7,
+                firstFrameUrl = "/data/user/0/com.huangguo.drama/files/kf.png",
+                referenceImageUrls = listOf("/data/user/0/local.png", "https://cdn.example.com/ok.png")
+            )
+        )
+        val wanxReqBody = server.takeRequest().body.readUtf8()
+        assertFalse(wanxReqBody.contains("/data/user/0/"))
+        assertTrue(wanxReqBody.contains("\"size\":\"1280*720\""))
+        assertTrue(wanxReqBody.contains("\"duration\":10"))
+
+        // 3. CustomRestVideoAdapter inserts {{reference_image_urls}} as raw JSON array, never escaped string
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"cr_raw_arr"}"""))
+        val custom = CustomRestVideoAdapter(support)
+        custom.submitTask(
+            VideoModelConfig(
+                providerType = VideoProviderType.CUSTOM_REST,
+                baseUrl = server.url("").toString(),
+                apiKey = "cr_key",
+                customTemplate = CustomApiTemplate(
+                    requestBodyTemplate = """{"model":"{{model}}","prompt":"{{prompt}}","reference_image_urls":{{reference_image_urls}}}"""
+                )
+            ),
+            VideoGenerationRequest(
+                shotId = "s_cr_arr",
+                prompt = "raw array test",
+                referenceImageUrls = listOf("/data/user/0/bad.png", "https://cdn.example.com/r1.png", "https://cdn.example.com/r2.png")
+            )
+        )
+        val customReqBody = server.takeRequest().body.readUtf8()
+        assertFalse(customReqBody.contains("/data/user/0/bad.png"))
+        assertFalse(customReqBody.contains("\\\"https://"))
+        assertTrue(customReqBody.contains("\"reference_image_urls\":[\"https://cdn.example.com/r1.png\",\"https://cdn.example.com/r2.png\"]"))
     }
 }

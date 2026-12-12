@@ -28,6 +28,9 @@ class DashScopeWanxAdapter(
             }
         }
 
+    private fun isRemoteHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
     internal fun resolveSize(resolution: String, aspectRatio: String): String {
         val res = resolution.trim().lowercase()
         val ratio = aspectRatio.trim()
@@ -38,7 +41,7 @@ class DashScopeWanxAdapter(
                 "1:1" -> "1440*1440"
                 "4:3" -> "1632*1248"
                 "3:4" -> "1248*1632"
-                else -> "1080*1920"
+                else -> "1920*1080"
             }
 
             res.contains("480") -> when (ratio) {
@@ -47,7 +50,7 @@ class DashScopeWanxAdapter(
                 "1:1" -> "624*624"
                 "4:3" -> "720*544"
                 "3:4" -> "544*720"
-                else -> "480*832"
+                else -> "832*480"
             }
 
             else -> when (ratio) {
@@ -56,7 +59,7 @@ class DashScopeWanxAdapter(
                 "1:1" -> "960*960"
                 "4:3" -> "1088*832"
                 "3:4" -> "832*1088"
-                else -> "720*1280"
+                else -> "1280*720"
             }
         }
     }
@@ -72,9 +75,9 @@ class DashScopeWanxAdapter(
 
         val validRefUrls = request.referenceImageUrls
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { isRemoteHttpUrl(it) }
             .distinct()
-        val effectiveImgUrl = request.firstFrameUrl.trim().ifBlank {
+        val effectiveImgUrl = request.firstFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty().ifBlank {
             validRefUrls.firstOrNull().orEmpty()
         }
         val hasFirstFrame = effectiveImgUrl.isNotBlank()
@@ -102,7 +105,7 @@ class DashScopeWanxAdapter(
         }
         val paramsObj = buildJsonObject {
             put("size", size)
-            put("duration", request.durationSeconds.coerceIn(4, 10))
+            put("duration", if (request.durationSeconds > 5) 10 else 5)
             put("prompt_extend", true)
             request.seed?.let { put("seed", it) }
         }

@@ -203,7 +203,7 @@ object NovelFidelityChecker {
                 storyboardCorpus.contains(needleCore) -> 1.0
                 else -> {
                     val bestShotRatio = shotCoreTexts.maxOfOrNull { shotCore ->
-                        lcsLength(needleCore, shotCore).toDouble() / needleCore.length.toDouble()
+                        computeValidatedMatchRatio(needleCore, shotCore)
                     } ?: 0.0
                     val corpusRatio = computeCorpusLcsRatio(needleCore, storyboardCorpus)
                     val best = maxOf(bestShotRatio, corpusRatio)
@@ -224,12 +224,54 @@ object NovelFidelityChecker {
 
     private fun computeCorpusLcsRatio(needleCore: String, storyboardCorpus: String): Double {
         if (needleCore.isEmpty() || storyboardCorpus.isEmpty()) return 0.0
-        if (storyboardCorpus.length <= MAX_LCS_TEXT_LEN) {
-            return lcsLength(needleCore, storyboardCorpus).toDouble() / needleCore.length.toDouble()
+        val windowSize = (needleCore.length * 3).coerceIn(64, MAX_LCS_TEXT_LEN)
+        val candidateWindow = if (storyboardCorpus.length <= windowSize) {
+            storyboardCorpus
+        } else {
+            selectBestCorpusWindow(needleCore, storyboardCorpus, windowSize)
         }
-        val windowSize = maxOf(MAX_LCS_TEXT_LEN, (needleCore.length * 2).coerceAtMost(MAX_LCS_TEXT_LEN))
-        val bestWindow = selectBestCorpusWindow(needleCore, storyboardCorpus, windowSize)
-        return lcsLength(needleCore, bestWindow).toDouble() / needleCore.length.toDouble()
+        return computeValidatedMatchRatio(needleCore, candidateWindow)
+    }
+
+    private fun computeValidatedMatchRatio(needleCore: String, haystack: String): Double {
+        if (needleCore.isEmpty() || haystack.isEmpty()) return 0.0
+        if (haystack.contains(needleCore)) return 1.0
+        val lcsRatio = lcsLength(needleCore, haystack).toDouble() / needleCore.length.toDouble()
+        if (lcsRatio < FAITHFUL_MATCH_THRESHOLD) return 0.0
+
+        val bigramRecall = computeBigramRecall(needleCore, haystack)
+        val minBigramRecall = when {
+            needleCore.length <= 6 -> 0.50
+            needleCore.length <= 14 -> 0.35
+            else -> 0.25
+        }
+        if (bigramRecall < minBigramRecall) {
+            return 0.0
+        }
+        return if (needleCore.length <= 6) {
+            minOf(lcsRatio, bigramRecall)
+        } else {
+            lcsRatio
+        }
+    }
+
+    private fun computeBigramRecall(needleCore: String, haystack: String): Double {
+        if (needleCore.length < 2) {
+            return if (haystack.contains(needleCore)) 1.0 else 0.0
+        }
+        if (haystack.length < 2) return 0.0
+        val haystackBigrams = HashSet<String>(minOf(haystack.length, 1024))
+        for (i in 0 until haystack.length - 1) {
+            haystackBigrams.add(haystack.substring(i, i + 2))
+        }
+        val totalBigrams = needleCore.length - 1
+        var matchedBigrams = 0
+        for (i in 0 until totalBigrams) {
+            if (needleCore.substring(i, i + 2) in haystackBigrams) {
+                matchedBigrams++
+            }
+        }
+        return matchedBigrams.toDouble() / totalBigrams.toDouble()
     }
 
     private fun selectBestCorpusWindow(

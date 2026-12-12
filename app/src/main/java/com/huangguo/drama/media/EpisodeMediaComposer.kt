@@ -179,7 +179,8 @@ class EpisodeMediaComposer(private val context: Context) {
         val displayWidth: Int,
         val displayHeight: Int = 0,
         val hasVideo: Boolean?,
-        val hasAudio: Boolean? = null
+        val hasAudio: Boolean? = null,
+        val frameRate: Float = 0f
     )
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -193,7 +194,9 @@ class EpisodeMediaComposer(private val context: Context) {
         val outroDurationMs: Long = 0L,
         val introHasAudio: Boolean = false,
         val outroHasAudio: Boolean = false,
-        val voiceDurationsMs: List<Long> = emptyList()
+        val voiceDurationsMs: List<Long> = emptyList(),
+        val introProbe: MediaProbeInfo? = null,
+        val outroProbe: MediaProbeInfo? = null
     )
 
     @OptIn(UnstableApi::class)
@@ -507,7 +510,9 @@ class EpisodeMediaComposer(private val context: Context) {
                     outroDurationMs = probedOutroDurationMs,
                     introHasAudio = introHasAudio,
                     outroHasAudio = outroHasAudio,
-                    voiceDurationsMs = segmentAudioResult.voiceDurationsMs
+                    voiceDurationsMs = segmentAudioResult.voiceDurationsMs,
+                    introProbe = introProbe,
+                    outroProbe = outroProbe
                 )
             }
 
@@ -527,8 +532,27 @@ class EpisodeMediaComposer(private val context: Context) {
                 )
                 val targetWidth = safeExportSpec.recommendedWidth
                 val targetHeight = safeExportSpec.recommendedHeight
-                val shouldClampResolution = normalizeResolution || safeExportSpec.downgraded
-                val shouldClampFps = safeExportSpec.recommendedFps < safeExportSpec.requestedFps
+                val allVideoProbes = buildList {
+                    prepared.introProbe?.let { add(it) }
+                    addAll(probeResults)
+                    prepared.outroProbe?.let { add(it) }
+                }
+                val hasMultipleClips = validSegments.size > 1 || validIntroVideoFile != null || validOutroVideoFile != null
+                val validDimensionProbes = allVideoProbes.filter { it.displayWidth > 0 && it.displayHeight > 0 }
+                val hasMismatchedDimensions = hasMultipleClips && validDimensionProbes.size >= 2 && validDimensionProbes.any { p ->
+                    val first = validDimensionProbes.first()
+                    p.displayWidth != first.displayWidth || p.displayHeight != first.displayHeight
+                }
+                val hasMixedAspectRatio = hasMultipleClips && validDimensionProbes.any { p ->
+                    val clipRatio = p.displayWidth.toFloat() / p.displayHeight.toFloat()
+                    val targetRatio = targetWidth.toFloat() / targetHeight.toFloat()
+                    kotlin.math.abs(clipRatio - targetRatio) > 0.05f
+                }
+                val validFpsValues = allVideoProbes.map { it.frameRate }.filter { it.isFinite() && it > 1f }
+                val hasMixedFrameRates = hasMultipleClips && validFpsValues.size >= 2 &&
+                    ((validFpsValues.maxOrNull() ?: 0f) - (validFpsValues.minOrNull() ?: 0f) > 1.5f)
+                val shouldClampResolution = normalizeResolution || safeExportSpec.downgraded || hasMismatchedDimensions || hasMixedAspectRatio
+                val shouldClampFps = safeExportSpec.recommendedFps < safeExportSpec.requestedFps || hasMixedFrameRates
                 val isLandscape = targetAspectRatio.isLandscape
                 val subtitleCanvasWidth = if (isLandscape) LANDSCAPE_SUBTITLE_CANVAS_WIDTH else SUBTITLE_CANVAS_WIDTH
                 val referenceWidth = if (shouldClampResolution) {
@@ -827,8 +851,9 @@ class EpisodeMediaComposer(private val context: Context) {
                         }
                         val incomingTransition = if (chunkIdx == 0) segIncomingTransition else ResolvedTransitionKind.CUT
                         val outgoingTransition = if (chunkIdx == clipPlan.lastIndex) segOutgoingTransition else ResolvedTransitionKind.CUT
-                        val chunkDurationUs = chunkDurMs.coerceAtLeast(1000L) * 1000L
-                        val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, chunkDurationUs / 3L).coerceAtLeast(1L)
+                        val realChunkDurationUs = chunkDurMs.coerceAtLeast(1L) * 1000L
+                        val chunkDurationUs = realChunkDurationUs
+                        val transitionHalfDurUs = minOf(transitionDurationPreset.halfDurationUs, realChunkDurationUs / 2L).coerceAtLeast(1L)
 
                         val hasMotionTransition = incomingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
                             outgoingTransition == ResolvedTransitionKind.SLIDE_LEFT ||
@@ -1184,12 +1209,33 @@ class EpisodeMediaComposer(private val context: Context) {
             val hasAudio = retriever
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
                 ?.equals("yes", ignoreCase = true)
+            val captureFps = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toFloatOrNull()
+                ?.takeIf { it.isFinite() && it > 1f }
+                ?: 0f
+            val derivedFps = if (captureFps > 1f) {
+                captureFps
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P && durationMs > 0L) {
+                val frameCount = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    ?.toLongOrNull()
+                    ?: 0L
+                if (frameCount > 1L) {
+                    (frameCount.toFloat() * 1000f / durationMs.toFloat()).takeIf { it.isFinite() && it > 1f } ?: 0f
+                } else {
+                    0f
+                }
+            } else {
+                0f
+            }
             MediaProbeInfo(
                 durationMs = durationMs,
                 displayWidth = displayWidth,
                 displayHeight = displayHeight,
                 hasVideo = hasVideo,
-                hasAudio = hasAudio
+                hasAudio = hasAudio,
+                frameRate = derivedFps
             )
         } catch (e: CancellationException) {
             throw e
@@ -1374,6 +1420,10 @@ class EpisodeMediaComposer(private val context: Context) {
         var remainingMs = safeTargetMs
         while (remainingMs > 0L) {
             val chunkDurMs = minOf(baseDurMs, remainingMs)
+            if (chunkDurMs < MIN_TRIM_DURATION_MS && plan.isNotEmpty()) {
+                // Absorb tiny trailing chunk (< 200ms) instead of emitting a sub-frame clip that crashes Media3 Transformer.
+                break
+            }
             plan += safeStart to (safeStart + chunkDurMs)
             remainingMs -= chunkDurMs
         }

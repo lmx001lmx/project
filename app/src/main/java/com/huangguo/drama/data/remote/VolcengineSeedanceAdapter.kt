@@ -22,6 +22,9 @@ class VolcengineSeedanceAdapter(
         return if (clean.endsWith("/api/v3", ignoreCase = true)) clean else "$clean/api/v3"
     }
 
+    private fun isRemoteHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
     private fun authHeaders(config: VideoModelConfig): Map<String, String> = mapOf(
         "Authorization" to "Bearer ${config.apiKey.trim()}"
     )
@@ -31,27 +34,22 @@ class VolcengineSeedanceAdapter(
         request: VideoGenerationRequest
     ): VideoTaskSubmission {
         val endpoint = "${apiRoot(config.baseUrl)}/contents/generations/tasks"
-        val firstFrame = request.firstFrameUrl.trim()
-        val lastFrame = request.lastFrameUrl.trim()
+        val firstFrame = request.firstFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
+        val lastFrame = request.lastFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
         val hasFirstFrame = firstFrame.isNotBlank()
         val hasLastFrame = lastFrame.isNotBlank()
         val hasFirstAndLastFrame = hasFirstFrame && hasLastFrame
-        val usedFrameUrls = buildSet {
-            if (hasFirstFrame) add(firstFrame)
-            if (hasFirstAndLastFrame) add(lastFrame)
-        }
-        // Only suppress reference_image when BOTH first_frame and last_frame are set (first+last frame mode);
-        // otherwise keep referenceImageUrls so character/scene references are not blindly dropped.
-        val extraReferenceUrls = if (hasFirstAndLastFrame) {
+        // Seedance API forbids mixing first_frame with reference_image, and requires first_frame before last_frame.
+        val extraReferenceUrls = if (hasFirstFrame) {
             emptyList()
         } else {
             request.referenceImageUrls
                 .map { it.trim() }
-                .filter { it.isNotBlank() && it !in usedFrameUrls }
+                .filter { isRemoteHttpUrl(it) }
                 .distinct()
                 .take(MAX_REFERENCE_IMAGES)
         }
-        val includeLastFrame = hasLastFrame && (hasFirstAndLastFrame || extraReferenceUrls.isEmpty())
+        val includeLastFrame = hasFirstAndLastFrame
 
         val contentArray = buildJsonArray {
             add(buildJsonObject {

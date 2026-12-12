@@ -1,5 +1,7 @@
 package com.huangguo.drama.ui.agent
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,19 +12,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -67,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -124,13 +132,50 @@ fun AgentDirectorScreen(
     onDeleteProfile: (String) -> Unit,
     onAssignSlot: (AgentModelSlot, String) -> Unit,
     onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    configuredKeyAliases: Set<String> = emptySet(),
+    isImportingNovel: Boolean = false,
+    onClearApiKey: (String) -> Unit = {},
+    onDeleteProject: ((String) -> Unit)? = null,
+    onUpdatePolicyAndRespondApproval: (
+        newPolicy: AgentApprovalPolicy,
+        approvalId: String,
+        approved: Boolean,
+        feedback: String
+    ) -> Unit = { newPolicy, approvalId, approved, feedback ->
+        onUpdateApprovalPolicy(newPolicy)
+        onRespondApproval(approvalId, approved, feedback)
+    }
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showBibleSheet by rememberSaveable { mutableStateOf(false) }
     var showInlineModelSettings by rememberSaveable { mutableStateOf(false) }
     var composerText by rememberSaveable { mutableStateOf("") }
+
+    val openModelSettings: () -> Unit = {
+        showInlineModelSettings = true
+        onOpenModelSettings()
+    }
+
+    val readySlotCount = remember(registryState, configuredKeyAliases) {
+        AgentModelSlot.entries.count { slot ->
+            val profile = registryState.profileFor(slot)
+            profile != null && (!profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases)
+        }
+    }
+    val isDirectorReady = remember(registryState, configuredKeyAliases) {
+        val directorProfile = registryState.profileFor(AgentModelSlot.DIRECTOR)
+        directorProfile != null &&
+            (!directorProfile.requiresApiKey || directorProfile.apiKeyAlias in configuredKeyAliases)
+    }
+
+    BackHandler(enabled = showInlineModelSettings) {
+        showInlineModelSettings = false
+    }
+    BackHandler(enabled = !showInlineModelSettings && drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     if (showInlineModelSettings) {
         AgentModelSettingsScreen(
@@ -141,7 +186,9 @@ fun AgentDirectorScreen(
             onDeleteProfile = onDeleteProfile,
             onAssignSlot = onAssignSlot,
             onUpdateApprovalPolicy = onUpdateApprovalPolicy,
-            modifier = modifier
+            modifier = modifier,
+            configuredKeyAliases = configuredKeyAliases,
+            onClearApiKey = onClearApiKey
         )
         return
     }
@@ -159,30 +206,57 @@ fun AgentDirectorScreen(
                 onPlayVideo = onPlayVideo,
                 onMergeLongFilm = onMergeLongFilm,
                 onOpenLegacyStudio = onOpenLegacyStudio,
-                onCloseDrawer = { scope.launch { drawerState.close() } }
+                onCloseDrawer = { scope.launch { drawerState.close() } },
+                onDeleteProject = onDeleteProject
             )
         }
     ) {
         Scaffold(
             containerColor = HuangguoColors.ObsidianBg,
             topBar = {
-                AgentDirectorTopBar(
-                    title = activeProject?.title?.ifBlank { sessionState.projectTitle }
-                        ?: sessionState.projectTitle.ifBlank { "长篇小说 AI 影视总导演" },
-                    isRunning = sessionState.isRunning,
-                    activeStatusText = sessionState.activeStatusText,
-                    hasPendingApproval = sessionState.pendingApproval != null,
-                    spentCny = sessionState.spentCny,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onOpenBible = { showBibleSheet = true },
-                    onOpenModelSettings = onOpenModelSettings
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AgentDirectorTopBar(
+                        title = activeProject?.title?.ifBlank { sessionState.projectTitle }
+                            ?: sessionState.projectTitle.ifBlank { "长篇小说 AI 影视总导演" },
+                        isRunning = sessionState.isRunning,
+                        isDirectorReady = isDirectorReady,
+                        activeStatusText = sessionState.activeStatusText,
+                        hasPendingApproval = sessionState.pendingApproval != null,
+                        spentCny = sessionState.spentCny,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenBible = { showBibleSheet = true },
+                        onOpenModelSettings = openModelSettings
+                    )
+                    if (isImportingNovel) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(HuangguoColors.AccentSoftBg)
+                        ) {
+                            Text(
+                                text = "正在解析并导入小说文件…",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp),
+                                color = HuangguoColors.MangoGold,
+                                trackColor = HuangguoColors.BorderSubtle
+                            )
+                        }
+                    }
+                }
             },
             bottomBar = {
                 AgentComposerBar(
                     text = composerText,
                     onTextChange = { composerText = it },
                     isRunning = sessionState.isRunning,
+                    isImportingNovel = isImportingNovel,
                     onImportNovelFile = onImportNovelFile,
                     onSend = {
                         val trimmed = composerText.trim()
@@ -198,10 +272,11 @@ fun AgentDirectorScreen(
             val pendingApproval = sessionState.pendingApproval
             if (sessionState.messages.isEmpty() && pendingApproval == null) {
                 AgentEmptyWelcomeHero(
-                    registryState = registryState,
+                    readySlotCount = readySlotCount,
+                    isDirectorReady = isDirectorReady,
                     onImportNovelFile = onImportNovelFile,
                     onQuickPrompt = onSendMessage,
-                    onOpenModelSettings = onOpenModelSettings,
+                    onOpenModelSettings = openModelSettings,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -217,7 +292,13 @@ fun AgentDirectorScreen(
                     pendingApproval?.id
                 ) {
                     if (totalItems > 0) {
-                        listState.animateScrollToItem(totalItems - 1)
+                        val layoutInfo = listState.layoutInfo
+                        val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        val isNearBottom = layoutInfo.totalItemsCount <= 1 ||
+                            lastVisibleIndex >= layoutInfo.totalItemsCount - 3
+                        if (isNearBottom) {
+                            listState.animateScrollToItem(totalItems - 1)
+                        }
                     }
                 }
 
@@ -255,7 +336,7 @@ fun AgentDirectorScreen(
                                 approval = pendingApproval,
                                 sessionState = sessionState,
                                 onRespondApproval = onRespondApproval,
-                                onUpdateApprovalPolicy = onUpdateApprovalPolicy
+                                onUpdatePolicyAndRespondApproval = onUpdatePolicyAndRespondApproval
                             )
                         }
                     }
@@ -280,6 +361,7 @@ fun AgentDirectorScreen(
 private fun AgentDirectorTopBar(
     title: String,
     isRunning: Boolean,
+    isDirectorReady: Boolean,
     activeStatusText: String,
     hasPendingApproval: Boolean,
     spentCny: Double,
@@ -290,11 +372,13 @@ private fun AgentDirectorTopBar(
     val dotColor = when {
         hasPendingApproval -> HuangguoColors.FlameOrange
         isRunning -> HuangguoColors.MangoGold
+        !isDirectorReady -> HuangguoColors.FlameOrange
         else -> HuangguoColors.EmeraldDone
     }
     val statusText = when {
         hasPendingApproval -> "等待导演确认"
         isRunning -> activeStatusText.ifBlank { "总导演调度中…" }
+        !isDirectorReady -> "待配置总导演密钥"
         spentCny > 0.0 -> "总导演就绪 · 已用 ¥${String.format(Locale.US, "%.1f", spentCny)}"
         else -> "总导演就绪"
     }
@@ -332,7 +416,17 @@ private fun AgentDirectorTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val highlightStatus = isRunning || hasPendingApproval || !isDirectorReady
                 Row(
+                    modifier = if (!isDirectorReady && !isRunning && !hasPendingApproval) {
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HuangguoColors.WarningSoftBg)
+                            .clickable(onClick = onOpenModelSettings)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        Modifier
+                    },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -344,9 +438,13 @@ private fun AgentDirectorTopBar(
                     )
                     Text(
                         text = statusText,
-                        color = if (isRunning || hasPendingApproval) dotColor else HuangguoColors.TextMuted,
+                        color = when {
+                            !isDirectorReady && !isRunning && !hasPendingApproval -> HuangguoColors.WarningInk
+                            highlightStatus -> dotColor
+                            else -> HuangguoColors.TextMuted
+                        },
                         fontSize = 11.5.sp,
-                        fontWeight = if (isRunning || hasPendingApproval) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (highlightStatus) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -402,14 +500,24 @@ private fun TopBarActionPill(
 
 @Composable
 private fun AgentEmptyWelcomeHero(
-    registryState: AgentModelRegistryState,
+    readySlotCount: Int,
+    isDirectorReady: Boolean,
     onImportNovelFile: () -> Unit,
     onQuickPrompt: (String) -> Unit,
     onOpenModelSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val assignedCount = registryState.assignments.size
+    val context = LocalContext.current
     val totalSlots = AgentModelSlot.entries.size
+
+    fun runOrGuideToModelSettings(action: () -> Unit) {
+        if (isDirectorReady) {
+            action()
+        } else {
+            Toast.makeText(context, "请先配置总导演 API Key，再开始制作", Toast.LENGTH_SHORT).show()
+            onOpenModelSettings()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -465,6 +573,67 @@ private fun AgentEmptyWelcomeHero(
             WelcomeBadge("定妆 & 预算双闸门")
         }
 
+        if (!isDirectorReady) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(HuangguoColors.WarningSoftBg)
+                    .border(
+                        1.dp,
+                        HuangguoColors.FlameOrange.copy(alpha = 0.45f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = HuangguoColors.FlameOrange,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "尚未配置总导演模型密钥",
+                        color = HuangguoColors.WarningInk,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "首次使用请先填写总控导演模型的 API Key（支持 Gemini / OpenAI 兼容 / Claude），配置完成后即可一键导入小说自动出片。",
+                    color = HuangguoColors.WarningInk,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Button(
+                    onClick = onOpenModelSettings,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.FlameOrange,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = HuangguoIcons.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "先配置总导演 API Key",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(4.dp))
 
         Column(
@@ -474,23 +643,35 @@ private fun AgentEmptyWelcomeHero(
             QuickStartPromptCard(
                 icon = Icons.Rounded.Add,
                 title = "导入小说 TXT / EPUB",
-                subtitle = "自动切分章节并建立全书角色、场景与剧情设定集",
-                accent = true,
-                onClick = onImportNovelFile
+                subtitle = if (isDirectorReady) {
+                    "自动切分章节并建立全书角色、场景与剧情设定集"
+                } else {
+                    "需先配置总导演 API Key · 点击前往配置"
+                },
+                accent = isDirectorReady,
+                onClick = { runOrGuideToModelSettings(onImportNovelFile) }
             )
             QuickStartPromptCard(
                 icon = HuangguoIcons.AutoAwesome,
                 title = "严格按原著制作第 1–3 章",
-                subtitle = "自动完成剧本改编、角色定妆确认、分镜视频渲染与合片",
+                subtitle = if (isDirectorReady) {
+                    "自动完成剧本改编、角色定妆确认、分镜视频渲染与合片"
+                } else {
+                    "需先配置总导演 API Key · 点击前往配置"
+                },
                 accent = false,
-                onClick = { onQuickPrompt("严格按原著制作第 1–3 章") }
+                onClick = { runOrGuideToModelSettings { onQuickPrompt("严格按原著制作第 1–3 章") } }
             )
             QuickStartPromptCard(
                 icon = Icons.Rounded.Person,
                 title = "先提取全书角色并出定妆照",
-                subtitle = "先锁定主要角色外貌、服饰与声线，再批量启动章节制作",
+                subtitle = if (isDirectorReady) {
+                    "先锁定主要角色外貌、服饰与声线，再批量启动章节制作"
+                } else {
+                    "需先配置总导演 API Key · 点击前往配置"
+                },
                 accent = false,
-                onClick = { onQuickPrompt("先提取全书角色并出定妆照") }
+                onClick = { runOrGuideToModelSettings { onQuickPrompt("先提取全书角色并出定妆照") } }
             )
         }
 
@@ -500,8 +681,12 @@ private fun AgentEmptyWelcomeHero(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(HuangguoColors.SurfaceCard)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                .background(if (isDirectorReady) HuangguoColors.SurfaceCard else HuangguoColors.WarningSoftBg)
+                .border(
+                    1.dp,
+                    if (isDirectorReady) HuangguoColors.BorderSubtle else HuangguoColors.FlameOrange.copy(alpha = 0.4f),
+                    RoundedCornerShape(12.dp)
+                )
                 .clickable(onClick = onOpenModelSettings)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -510,25 +695,25 @@ private fun AgentEmptyWelcomeHero(
             Icon(
                 imageVector = HuangguoIcons.Tune,
                 contentDescription = null,
-                tint = HuangguoColors.MangoGold,
+                tint = if (isDirectorReady) HuangguoColors.MangoGold else HuangguoColors.FlameOrange,
                 modifier = Modifier.size(18.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "已绑定 $assignedCount / $totalSlots 个专家模型槽位",
-                    color = HuangguoColors.TextPrimary,
+                    text = "已就绪 $readySlotCount / $totalSlots 个专家模型槽位",
+                    color = if (isDirectorReady) HuangguoColors.TextPrimary else HuangguoColors.WarningInk,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "点击管理模型库、并发限速与审批策略",
-                    color = HuangguoColors.TextMuted,
+                    text = "点击管理模型库、密钥状态、并发限速与审批策略",
+                    color = if (isDirectorReady) HuangguoColors.TextMuted else HuangguoColors.WarningInk.copy(alpha = 0.85f),
                     fontSize = 11.5.sp
                 )
             }
             Text(
                 text = "配置",
-                color = HuangguoColors.MangoGold,
+                color = if (isDirectorReady) HuangguoColors.MangoGold else HuangguoColors.FlameOrange,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -913,7 +1098,11 @@ private fun InlineToolInvocationCard(invocation: AgentToolInvocation) {
         if (expanded && hasExpandableDetails) {
             HorizontalDivider(color = HuangguoColors.BorderSubtle)
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (invocation.summary.isNotBlank()) {
@@ -942,9 +1131,15 @@ private fun AgentApprovalCard(
     approval: AgentApprovalRequest,
     sessionState: AgentSessionState,
     onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
-    onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit
+    onUpdatePolicyAndRespondApproval: (
+        newPolicy: AgentApprovalPolicy,
+        approvalId: String,
+        approved: Boolean,
+        feedback: String
+    ) -> Unit
 ) {
     var feedbackText by rememberSaveable(approval.id) { mutableStateOf("") }
+    var isSubmittingApproval by remember(approval.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -969,7 +1164,7 @@ private fun AgentApprovalCard(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "待确认",
+                text = if (isSubmittingApproval) "提交中…" else "待确认",
                 color = HuangguoColors.WarningInk,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
@@ -990,27 +1185,81 @@ private fun AgentApprovalCard(
             }
 
             // Portrait preview strip for CHARACTER_PORTRAITS
-            if (approval.kind == ApprovalKind.CHARACTER_PORTRAITS && approval.previewPaths.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(approval.previewPaths, key = { it }) { path ->
-                        val imageModel = remember(path) { resolveAgentImageModel(path) }
-                        Box(
-                            modifier = Modifier
-                                .width(102.dp)
-                                .height(134.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(HuangguoColors.InsetSurface)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
-                        ) {
-                            AsyncImage(
-                                model = imageModel,
-                                contentDescription = "角色定妆预览",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+            if (approval.kind == ApprovalKind.CHARACTER_PORTRAITS) {
+                if (approval.previewPaths.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(
+                            items = approval.previewPaths,
+                            key = { idx, path -> "${idx}_$path" }
+                        ) { _, path ->
+                            val imageModel = remember(path) { resolveAgentImageModel(path) }
+                            var loadFailed by remember(path) { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .width(102.dp)
+                                    .height(134.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.InsetSurface)
+                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (imageModel != null && !loadFailed) {
+                                    AsyncImage(
+                                        model = imageModel,
+                                        contentDescription = "角色定妆预览",
+                                        contentScale = ContentScale.Crop,
+                                        onError = { loadFailed = true },
+                                        onSuccess = { loadFailed = false },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = HuangguoColors.TextMuted,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Text(
+                                            text = if (loadFailed) "预览加载失败" else "暂无预览",
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 10.5.sp,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = HuangguoColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "暂未返回角色定妆预览图，可前往顶部「设定集」查看角色资产或点击下方「重绘」。",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
                     }
                 }
             }
@@ -1069,7 +1318,13 @@ private fun AgentApprovalCard(
             when (approval.kind) {
                 ApprovalKind.CHARACTER_PORTRAITS -> {
                     Button(
-                        onClick = { onRespondApproval(approval.id, true, "") },
+                        onClick = {
+                            if (!isSubmittingApproval) {
+                                isSubmittingApproval = true
+                                onRespondApproval(approval.id, true, "")
+                            }
+                        },
+                        enabled = !isSubmittingApproval,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HuangguoColors.MangoGold,
@@ -1078,7 +1333,7 @@ private fun AgentApprovalCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "确认定妆，继续全自动出片",
+                            text = if (isSubmittingApproval) "正在提交…" else "确认定妆，继续全自动出片",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1092,6 +1347,7 @@ private fun AgentApprovalCard(
                         OutlinedTextField(
                             value = feedbackText,
                             onValueChange = { feedbackText = it },
+                            enabled = !isSubmittingApproval,
                             placeholder = { Text("输入修改意见重绘…", fontSize = 12.5.sp) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
@@ -1105,12 +1361,16 @@ private fun AgentApprovalCard(
                         )
                         OutlinedButton(
                             onClick = {
-                                onRespondApproval(
-                                    approval.id,
-                                    false,
-                                    feedbackText.trim().ifBlank { "请根据原著细节重新绘制角色定妆照" }
-                                )
+                                if (!isSubmittingApproval) {
+                                    isSubmittingApproval = true
+                                    onRespondApproval(
+                                        approval.id,
+                                        false,
+                                        feedbackText.trim().ifBlank { "请根据原著细节重新绘制角色定妆照" }
+                                    )
+                                }
                             },
+                            enabled = !isSubmittingApproval,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
@@ -1138,8 +1398,12 @@ private fun AgentApprovalCard(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                onRespondApproval(approval.id, false, "用户选择暂停任务")
+                                if (!isSubmittingApproval) {
+                                    isSubmittingApproval = true
+                                    onRespondApproval(approval.id, false, "用户选择暂停任务")
+                                }
                             },
+                            enabled = !isSubmittingApproval,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
                             modifier = Modifier.weight(1f)
@@ -1148,15 +1412,13 @@ private fun AgentApprovalCard(
                         }
                         Button(
                             onClick = {
-                                onUpdateApprovalPolicy(
-                                    sessionState.approvalPolicy.copy(budgetCapCny = nextCap)
-                                )
-                                onRespondApproval(
-                                    approval.id,
-                                    true,
-                                    "已提高预算上限至 ¥${nextCap.toInt()}，继续制作"
-                                )
+                                if (!isSubmittingApproval) {
+                                    isSubmittingApproval = true
+                                    val newPolicy = sessionState.approvalPolicy.copy(budgetCapCny = nextCap)
+                                    onUpdatePolicyAndRespondApproval(newPolicy, approval.id, true, "")
+                                }
                             },
+                            enabled = !isSubmittingApproval,
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = HuangguoColors.MangoGold,
@@ -1165,7 +1427,7 @@ private fun AgentApprovalCard(
                             modifier = Modifier.weight(1.5f)
                         ) {
                             Text(
-                                text = "提高预算并继续",
+                                text = if (isSubmittingApproval) "正在提交…" else "提高预算并继续",
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -1174,7 +1436,13 @@ private fun AgentApprovalCard(
 
                 ApprovalKind.STORYBOARD_REVIEW -> {
                     Button(
-                        onClick = { onRespondApproval(approval.id, true, "") },
+                        onClick = {
+                            if (!isSubmittingApproval) {
+                                isSubmittingApproval = true
+                                onRespondApproval(approval.id, true, "")
+                            }
+                        },
+                        enabled = !isSubmittingApproval,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HuangguoColors.MangoGold,
@@ -1182,7 +1450,10 @@ private fun AgentApprovalCard(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("确认分镜，继续渲染成片", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isSubmittingApproval) "正在提交…" else "确认分镜，继续渲染成片",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1192,6 +1463,7 @@ private fun AgentApprovalCard(
                         OutlinedTextField(
                             value = feedbackText,
                             onValueChange = { feedbackText = it },
+                            enabled = !isSubmittingApproval,
                             placeholder = { Text("输入分镜修改意见…", fontSize = 12.5.sp) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
@@ -1199,12 +1471,16 @@ private fun AgentApprovalCard(
                         )
                         OutlinedButton(
                             onClick = {
-                                onRespondApproval(
-                                    approval.id,
-                                    false,
-                                    feedbackText.trim().ifBlank { "请调整本章分镜节奏" }
-                                )
+                                if (!isSubmittingApproval) {
+                                    isSubmittingApproval = true
+                                    onRespondApproval(
+                                        approval.id,
+                                        false,
+                                        feedbackText.trim().ifBlank { "请调整本章分镜节奏" }
+                                    )
+                                }
                             },
+                            enabled = !isSubmittingApproval,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
                         ) {
@@ -1328,6 +1604,7 @@ private fun AgentComposerBar(
     text: String,
     onTextChange: (String) -> Unit,
     isRunning: Boolean,
+    isImportingNovel: Boolean,
     onImportNovelFile: () -> Unit,
     onSend: () -> Unit,
     onPauseRun: () -> Unit
@@ -1336,8 +1613,7 @@ private fun AgentComposerBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(HuangguoColors.SurfaceCard)
-            .imePadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
     ) {
         HorizontalDivider(color = HuangguoColors.BorderSubtle)
         Row(
@@ -1353,7 +1629,7 @@ private fun AgentComposerBar(
                     .clip(RoundedCornerShape(14.dp))
                     .background(HuangguoColors.InsetSurface)
                     .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
-                    .clickable(onClick = onImportNovelFile),
+                    .clickable(enabled = !isImportingNovel, onClick = onImportNovelFile),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

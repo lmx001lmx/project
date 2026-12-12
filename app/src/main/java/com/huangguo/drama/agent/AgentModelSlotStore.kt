@@ -7,6 +7,7 @@ import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,9 +21,11 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
 private data class PersistedAgentModelStore(
@@ -34,7 +37,8 @@ private data class PersistedAgentModelStore(
 /**
  * 6 槽位模型路由器与审批策略持久化存储：
  * - 非敏感模型配置与审批策略原子写入 `filesDir/agent_model_registry.json`（绝不写明文 API Key）。
- * - API Key 仅通过 [SecretCipher] 加密存储，并支持与 [SecureConfigStore] 双向同步。
+ * - API Key 仅通过 [SecretCipher] 加密存储，并缓存在内存中减少重复加解密。
+ * - 损坏的持久化文件自动备份为 `.corrupted.<ts>`，且密钥损坏时拒绝静默覆盖直至显式重置。
  */
 class AgentModelSlotStore(
     private val filesDir: File,
@@ -52,13 +56,54 @@ class AgentModelSlotStore(
     private val encryptedSecretsFile: File = File(filesDir, SECRETS_FILE_NAME)
     private val stringMapSerializer = MapSerializer(String.serializer(), String.serializer())
 
+    @Volatile
+    var registryCorrupted: Boolean = false
+        private set
+
+    @Volatile
+    var secretsCorrupted: Boolean = false
+        private set
+
+    private val _secretsCorruptedState = MutableStateFlow(false)
+    val secretsCorruptedState: StateFlow<Boolean> = _secretsCorruptedState.asStateFlow()
+
+    @Volatile
+    private var cachedSecrets: Map<String, String>? = null
+
+    private val bootstrapDeferredRef = AtomicReference<CompletableDeferred<Unit>?>(null)
+
     private val initialStore: PersistedAgentModelStore = readPersistedStoreBlocking()
+    private val initialSecrets: Map<String, String> = loadSecretsIntoCacheBlocking()
 
     private val _registryState = MutableStateFlow(initialStore.registry)
     val registryState: StateFlow<AgentModelRegistryState> = _registryState.asStateFlow()
 
     private val _approvalPolicyState = MutableStateFlow(initialStore.approvalPolicy.sanitized())
     val approvalPolicyState: StateFlow<AgentApprovalPolicy> = _approvalPolicyState.asStateFlow()
+
+    private val _configuredKeyAliasesState = MutableStateFlow(extractConfiguredAliases(initialSecrets))
+    val configuredKeyAliasesState: StateFlow<Set<String>> = _configuredKeyAliasesState.asStateFlow()
+
+    /**
+     * 标记启动阶段的旧配置迁移即将开始，确保 [awaitBootstrap] 在冷启动竞态下可靠等待。
+     */
+    fun markBootstrapPending() {
+        bootstrapDeferredRef.compareAndSet(null, CompletableDeferred())
+    }
+
+    /**
+     * 标记启动阶段旧配置迁移已结束（无论成功或跳过），释放所有等待协程。
+     */
+    fun completeBootstrap() {
+        bootstrapDeferredRef.get()?.complete(Unit)
+    }
+
+    /**
+     * 若启动阶段触发了旧配置迁移，则挂起等待其完成；未触发时立即返回。
+     */
+    suspend fun awaitBootstrap() {
+        bootstrapDeferredRef.get()?.await()
+    }
 
     fun loadRegistry(): AgentModelRegistryState {
         val loaded = readPersistedStoreBlocking().registry
@@ -134,7 +179,7 @@ class AgentModelSlotStore(
                 writePersistedStoreAtomically(current.copy(registry = updatedRegistry))
                 if (target != null && target.apiKeyAlias.isNotBlank()) {
                     val aliasStillUsed = remainingProfiles.any { it.apiKeyAlias == target.apiKeyAlias }
-                    if (!aliasStillUsed) {
+                    if (!aliasStillUsed && !secretsCorrupted) {
                         deleteApiKeyLocked(target.apiKeyAlias)
                     }
                 }
@@ -177,10 +222,24 @@ class AgentModelSlotStore(
     fun getApiKey(apiKeyAlias: String): String {
         val cleanAlias = apiKeyAlias.trim()
         if (cleanAlias.isEmpty()) return ""
-        return readSecretsMapBlocking()[cleanAlias].orEmpty()
+        val map = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+        return map[cleanAlias].orEmpty()
     }
 
-    fun hasApiKey(apiKeyAlias: String): Boolean = getApiKey(apiKeyAlias).isNotBlank()
+    fun hasApiKey(alias: String): Boolean {
+        val cleanAlias = alias.trim()
+        if (cleanAlias.isEmpty()) return false
+        return getApiKey(cleanAlias).isNotBlank()
+    }
+
+    fun isProfileConfigured(
+        profile: AgentModelProfile,
+        configuredAliases: Set<String> = configuredKeyAliasesState.value
+    ): Boolean {
+        if (!profile.requiresApiKey) return true
+        val cleanAlias = profile.apiKeyAlias.trim()
+        return cleanAlias.isNotEmpty() && cleanAlias in configuredAliases
+    }
 
     suspend fun saveApiKey(apiKeyAlias: String, apiKey: String) {
         val cleanAlias = apiKeyAlias.trim()
@@ -190,6 +249,10 @@ class AgentModelSlotStore(
                 saveApiKeyLocked(cleanAlias, apiKey)
             }
         }
+    }
+
+    suspend fun clearApiKey(alias: String) {
+        deleteApiKey(alias)
     }
 
     suspend fun deleteApiKey(apiKeyAlias: String) {
@@ -203,155 +266,169 @@ class AgentModelSlotStore(
     }
 
     /**
+     * 当加密密钥文件损坏并被隔离备份后，用户显式确认重置密钥库，允许重新保存新密钥。
+     */
+    suspend fun resetCorruptedSecrets() {
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (encryptedSecretsFile.exists()) {
+                    encryptedSecretsFile.delete()
+                }
+                secretsCorrupted = false
+                _secretsCorruptedState.value = false
+                cachedSecrets = emptyMap()
+                _configuredKeyAliasesState.value = emptySet()
+            }
+        }
+    }
+
+    /**
      * 首次启动时从旧版 [SecureConfigStore] 预填充 6 槽位配置，确保老用户已有 API Key 开箱即用。
+     * 判空与写入均在 [ioMutex] 内完成，并通过 [CompletableDeferred] 消除冷启动竞态。
      */
     suspend fun bootstrapFromLegacyConfig(
         secureConfigStore: SecureConfigStore,
         forceOverwrite: Boolean = false
     ): AgentModelRegistryState {
-        val existing = loadRegistry()
-        if (!forceOverwrite && existing.profiles.isNotEmpty() && existing.assignments.isNotEmpty()) {
-            return existing
-        }
-
-        val llmCfg = secureConfigStore.getLlmConfig()
-        val imageCfg = secureConfigStore.getImageConfig()
-        val ttsCfg = secureConfigStore.getTtsConfig()
-        val activeVideoId = secureConfigStore.activeProviderIdFlow.first()
-        val videoCfg = secureConfigStore.getProviderConfig(activeVideoId)
-        val costCfg = secureConfigStore.getCostGovernanceConfig()
-
-        val directorProfile = AgentModelProfile(
-            id = "profile_director_default",
-            name = llmCfg.providerLabel.ifBlank { "总控导演模型" },
-            providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.modelName),
-            baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
-            modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
-            apiKeyAlias = ALIAS_DIRECTOR_KEY,
-            maxConcurrency = 2,
-            rpmLimit = 30,
-            timeoutSec = 120,
-            temperature = 0.2,
-            maxTokens = 8192
-        )
-
-        val scriptProfile = AgentModelProfile(
-            id = "profile_script_default",
-            name = llmCfg.providerLabel.ifBlank { "编剧改编模型" },
-            providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.modelName),
-            baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
-            modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
-            apiKeyAlias = ALIAS_SCRIPT_KEY,
-            maxConcurrency = 2,
-            rpmLimit = 30,
-            timeoutSec = 120,
-            temperature = llmCfg.temperature.toDouble().coerceIn(0.0, 1.5),
-            maxTokens = 8192
-        )
-
-        val imageProfile = AgentModelProfile(
-            id = "profile_image_default",
-            name = imageCfg.providerType.displayName,
-            providerKind = mapImageProviderKind(imageCfg.providerType),
-            baseUrl = imageCfg.baseUrl.ifBlank { imageCfg.providerType.defaultBaseUrl },
-            modelName = imageCfg.modelName.ifBlank { imageCfg.providerType.defaultModel },
-            apiKeyAlias = ALIAS_IMAGE_KEY,
-            maxConcurrency = 2,
-            rpmLimit = 20,
-            timeoutSec = 120
-        )
-
-        val videoProfile = AgentModelProfile(
-            id = "profile_video_default",
-            name = videoCfg.providerType.displayName,
-            providerKind = mapVideoProviderKind(videoCfg.providerType),
-            baseUrl = videoCfg.baseUrl.ifBlank { videoCfg.providerType.defaultBaseUrl },
-            modelName = videoCfg.modelName.ifBlank { videoCfg.providerType.defaultModel },
-            apiKeyAlias = ALIAS_VIDEO_KEY,
-            maxConcurrency = secureConfigStore.getMaxVideoConcurrency().coerceIn(1, 4),
-            rpmLimit = 10,
-            timeoutSec = 240
-        )
-
-        val voiceProfile = AgentModelProfile(
-            id = "profile_voice_default",
-            name = ttsCfg.providerType.displayName,
-            providerKind = mapTtsProviderKind(ttsCfg.providerType),
-            baseUrl = ttsCfg.baseUrl.ifBlank { ttsCfg.providerType.defaultBaseUrl },
-            modelName = ttsCfg.modelName.ifBlank { ttsCfg.providerType.defaultModel },
-            apiKeyAlias = ALIAS_VOICE_KEY,
-            maxConcurrency = 3,
-            rpmLimit = 40,
-            timeoutSec = 90
-        )
-
-        val visionProfile = AgentModelProfile(
-            id = "profile_vision_default",
-            name = "视觉质检模型 (Vision)",
-            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
-            baseUrl = llmCfg.baseUrl.ifBlank { "https://api.openai.com/v1" },
-            modelName = "gpt-4o-mini",
-            apiKeyAlias = ALIAS_VISION_KEY,
-            maxConcurrency = 2,
-            rpmLimit = 20,
-            timeoutSec = 90,
-            temperature = 0.1,
-            maxTokens = 2048
-        )
-
-        val profiles = listOf(
-            directorProfile,
-            scriptProfile,
-            imageProfile,
-            videoProfile,
-            voiceProfile,
-            visionProfile
-        )
-        val assignments = mapOf(
-            AgentModelSlot.DIRECTOR to directorProfile.id,
-            AgentModelSlot.SCRIPT to scriptProfile.id,
-            AgentModelSlot.IMAGE to imageProfile.id,
-            AgentModelSlot.VIDEO to videoProfile.id,
-            AgentModelSlot.VOICE to voiceProfile.id,
-            AgentModelSlot.VISION to visionProfile.id
-        )
-        val bootstrappedState = AgentModelRegistryState(
-            profiles = profiles,
-            assignments = assignments
-        )
-
-        ioMutex.withLock {
-            withContext(Dispatchers.IO) {
-                val current = readPersistedStoreBlocking()
-                val updatedPolicy = if (costCfg.projectBudgetCapCny > 0.0 && current.registry.profiles.isEmpty()) {
-                    current.approvalPolicy.copy(budgetCapCny = costCfg.projectBudgetCapCny).sanitized()
-                } else {
-                    current.approvalPolicy.sanitized()
+        markBootstrapPending()
+        return try {
+            ioMutex.withLock {
+                val current = withContext(Dispatchers.IO) { readPersistedStoreBlocking() }
+                if (!forceOverwrite && current.registry.profiles.isNotEmpty() && current.registry.assignments.isNotEmpty()) {
+                    _registryState.value = current.registry
+                    _approvalPolicyState.value = current.approvalPolicy.sanitized()
+                    return@withLock current.registry
                 }
-                writePersistedStoreAtomically(
-                    current.copy(
-                        registry = bootstrappedState,
-                        approvalPolicy = updatedPolicy
-                    )
+
+                val llmCfg = secureConfigStore.getLlmConfig()
+                val imageCfg = secureConfigStore.getImageConfig()
+                val ttsCfg = secureConfigStore.getTtsConfig()
+                val activeVideoId = secureConfigStore.activeProviderIdFlow.first()
+                val videoCfg = secureConfigStore.getProviderConfig(activeVideoId)
+                val costCfg = secureConfigStore.getCostGovernanceConfig()
+
+                val directorProfile = AgentModelProfile(
+                    id = "profile_director_default",
+                    name = llmCfg.providerLabel.ifBlank { "总控导演模型" },
+                    providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.modelName),
+                    baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
+                    modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
+                    apiKeyAlias = ALIAS_DIRECTOR_KEY,
+                    maxConcurrency = 2,
+                    rpmLimit = 30,
+                    timeoutSec = 120,
+                    temperature = 0.2,
+                    maxTokens = 8192
                 )
-                if (llmCfg.apiKey.isNotBlank()) {
-                    saveApiKeyLocked(ALIAS_DIRECTOR_KEY, llmCfg.apiKey)
-                    saveApiKeyLocked(ALIAS_SCRIPT_KEY, llmCfg.apiKey)
+
+                val scriptProfile = AgentModelProfile(
+                    id = "profile_script_default",
+                    name = llmCfg.providerLabel.ifBlank { "编剧改编模型" },
+                    providerKind = inferLlmProviderKind(llmCfg.baseUrl, llmCfg.modelName),
+                    baseUrl = llmCfg.baseUrl.ifBlank { "https://api.deepseek.com/v1" },
+                    modelName = llmCfg.modelName.ifBlank { "deepseek-chat" },
+                    apiKeyAlias = ALIAS_SCRIPT_KEY,
+                    maxConcurrency = 2,
+                    rpmLimit = 30,
+                    timeoutSec = 120,
+                    temperature = llmCfg.temperature.toDouble().coerceIn(0.0, 1.5),
+                    maxTokens = 8192
+                )
+
+                val imageProfile = AgentModelProfile(
+                    id = "profile_image_default",
+                    name = imageCfg.providerType.displayName,
+                    providerKind = mapImageProviderKind(imageCfg.providerType),
+                    baseUrl = imageCfg.baseUrl.ifBlank { imageCfg.providerType.defaultBaseUrl },
+                    modelName = imageCfg.modelName.ifBlank { imageCfg.providerType.defaultModel },
+                    apiKeyAlias = ALIAS_IMAGE_KEY,
+                    maxConcurrency = 2,
+                    rpmLimit = 20,
+                    timeoutSec = 120
+                )
+
+                val videoProfile = AgentModelProfile(
+                    id = "profile_video_default",
+                    name = videoCfg.providerType.displayName,
+                    providerKind = mapVideoProviderKind(videoCfg.providerType),
+                    baseUrl = videoCfg.baseUrl.ifBlank { videoCfg.providerType.defaultBaseUrl },
+                    modelName = videoCfg.modelName.ifBlank { videoCfg.providerType.defaultModel },
+                    apiKeyAlias = ALIAS_VIDEO_KEY,
+                    maxConcurrency = secureConfigStore.getMaxVideoConcurrency().coerceIn(1, 4),
+                    rpmLimit = 10,
+                    timeoutSec = 240
+                )
+
+                val voiceProfile = AgentModelProfile(
+                    id = "profile_voice_default",
+                    name = ttsCfg.providerType.displayName,
+                    providerKind = mapTtsProviderKind(ttsCfg.providerType),
+                    baseUrl = ttsCfg.baseUrl.ifBlank { ttsCfg.providerType.defaultBaseUrl },
+                    modelName = ttsCfg.modelName.ifBlank { ttsCfg.providerType.defaultModel },
+                    apiKeyAlias = ALIAS_VOICE_KEY,
+                    maxConcurrency = 3,
+                    rpmLimit = 40,
+                    timeoutSec = 90
+                )
+
+                val visionProfile = buildDefaultVisionProfile(llmCfg.baseUrl)
+
+                val profiles = listOf(
+                    directorProfile,
+                    scriptProfile,
+                    imageProfile,
+                    videoProfile,
+                    voiceProfile,
+                    visionProfile
+                )
+                val assignments = mapOf(
+                    AgentModelSlot.DIRECTOR to directorProfile.id,
+                    AgentModelSlot.SCRIPT to scriptProfile.id,
+                    AgentModelSlot.IMAGE to imageProfile.id,
+                    AgentModelSlot.VIDEO to videoProfile.id,
+                    AgentModelSlot.VOICE to voiceProfile.id,
+                    AgentModelSlot.VISION to visionProfile.id
+                )
+                val bootstrappedState = AgentModelRegistryState(
+                    profiles = profiles,
+                    assignments = assignments
+                )
+
+                withContext(Dispatchers.IO) {
+                    val updatedPolicy = if (costCfg.projectBudgetCapCny > 0.0 && current.registry.profiles.isEmpty()) {
+                        current.approvalPolicy.copy(budgetCapCny = costCfg.projectBudgetCapCny).sanitized()
+                    } else {
+                        current.approvalPolicy.sanitized()
+                    }
+                    writePersistedStoreAtomically(
+                        current.copy(
+                            registry = bootstrappedState,
+                            approvalPolicy = updatedPolicy
+                        )
+                    )
+                    if (!secretsCorrupted) {
+                        if (llmCfg.apiKey.isNotBlank()) {
+                            saveApiKeyLocked(ALIAS_DIRECTOR_KEY, llmCfg.apiKey)
+                            saveApiKeyLocked(ALIAS_SCRIPT_KEY, llmCfg.apiKey)
+                        }
+                        if (imageCfg.apiKey.isNotBlank()) {
+                            saveApiKeyLocked(ALIAS_IMAGE_KEY, imageCfg.apiKey)
+                        }
+                        if (videoCfg.apiKey.isNotBlank()) {
+                            saveApiKeyLocked(ALIAS_VIDEO_KEY, videoCfg.apiKey)
+                        }
+                        if (ttsCfg.apiKey.isNotBlank()) {
+                            saveApiKeyLocked(ALIAS_VOICE_KEY, ttsCfg.apiKey)
+                        }
+                    }
+                    _registryState.value = bootstrappedState
+                    _approvalPolicyState.value = updatedPolicy
                 }
-                if (imageCfg.apiKey.isNotBlank()) {
-                    saveApiKeyLocked(ALIAS_IMAGE_KEY, imageCfg.apiKey)
-                }
-                if (videoCfg.apiKey.isNotBlank()) {
-                    saveApiKeyLocked(ALIAS_VIDEO_KEY, videoCfg.apiKey)
-                }
-                if (ttsCfg.apiKey.isNotBlank()) {
-                    saveApiKeyLocked(ALIAS_VOICE_KEY, ttsCfg.apiKey)
-                }
-                _registryState.value = bootstrappedState
-                _approvalPolicyState.value = updatedPolicy
+                bootstrappedState
             }
+        } finally {
+            completeBootstrap()
         }
-        return bootstrappedState
     }
 
     /**
@@ -361,7 +438,7 @@ class AgentModelSlotStore(
      */
     suspend fun syncBackToLegacyConfig(secureConfigStore: SecureConfigStore) {
         val registry = _registryState.value
-        val policy = _approvalPolicyState.value
+        val policy = _approvalPolicyState.value.sanitized()
 
         val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
             ?: registry.profileFor(AgentModelSlot.DIRECTOR)
@@ -440,28 +517,71 @@ class AgentModelSlotStore(
         }
 
         val existingCost = secureConfigStore.getCostGovernanceConfig()
-        if (policy.budgetCapCny > 0.0 && existingCost.projectBudgetCapCny != policy.budgetCapCny) {
+        val desiredCap = policy.budgetCapCny
+        if (existingCost.projectBudgetCapCny != desiredCap || existingCost.hardStopEnabled != policy.pauseOnBudgetLimit) {
             secureConfigStore.saveCostGovernanceConfig(
                 existingCost.copy(
-                    projectBudgetCapCny = policy.budgetCapCny,
+                    projectBudgetCapCny = desiredCap,
                     hardStopEnabled = policy.pauseOnBudgetLimit
                 ).sanitized()
             )
         }
     }
 
+    private fun buildDefaultVisionProfile(legacyLlmBaseUrl: String): AgentModelProfile {
+        val cleanBase = legacyLlmBaseUrl.trim()
+        val lower = cleanBase.lowercase()
+        val (providerKind, resolvedBaseUrl, resolvedModel) = when {
+            lower.contains("deepseek") || cleanBase.isEmpty() -> Triple(
+                AgentProviderKind.OPENAI_COMPATIBLE,
+                "https://api.openai.com/v1",
+                "gpt-4o-mini"
+            )
+            lower.contains("generativelanguage.googleapis.com") -> Triple(
+                AgentProviderKind.GEMINI,
+                cleanBase,
+                "gemini-2.5-flash"
+            )
+            lower.contains("dashscope") -> Triple(
+                AgentProviderKind.OPENAI_COMPATIBLE,
+                cleanBase,
+                "qwen-vl-max"
+            )
+            else -> Triple(
+                AgentProviderKind.OPENAI_COMPATIBLE,
+                cleanBase,
+                "gpt-4o-mini"
+            )
+        }
+        return AgentModelProfile(
+            id = "profile_vision_default",
+            name = "视觉质检模型 (Vision)",
+            providerKind = providerKind,
+            baseUrl = resolvedBaseUrl,
+            modelName = resolvedModel,
+            apiKeyAlias = ALIAS_VISION_KEY,
+            maxConcurrency = 2,
+            rpmLimit = 20,
+            timeoutSec = 90,
+            temperature = 0.1,
+            maxTokens = 2048
+        )
+    }
+
     private fun readPersistedStoreBlocking(): PersistedAgentModelStore {
         if (!registryFile.exists() || !registryFile.isFile) {
             return PersistedAgentModelStore()
         }
-        return runCatching {
+        return try {
             val raw = registryFile.readText(Charsets.UTF_8).trim()
             if (raw.isEmpty()) {
                 PersistedAgentModelStore()
             } else {
                 json.decodeFromString(PersistedAgentModelStore.serializer(), raw)
             }
-        }.getOrElse {
+        } catch (_: Exception) {
+            quarantineCorruptedFile(registryFile)
+            registryCorrupted = true
             PersistedAgentModelStore()
         }
     }
@@ -472,11 +592,17 @@ class AgentModelSlotStore(
         writeFileAtomically(registryFile, encoded)
     }
 
+    private fun loadSecretsIntoCacheBlocking(): Map<String, String> {
+        val loaded = readSecretsMapBlocking()
+        cachedSecrets = loaded
+        return loaded
+    }
+
     private fun readSecretsMapBlocking(): Map<String, String> {
         if (!encryptedSecretsFile.exists() || !encryptedSecretsFile.isFile) {
             return emptyMap()
         }
-        return runCatching {
+        return try {
             val cipherText = encryptedSecretsFile.readText(Charsets.UTF_8).trim()
             if (cipherText.isEmpty()) {
                 emptyMap()
@@ -488,13 +614,19 @@ class AgentModelSlotStore(
                     json.decodeFromString(stringMapSerializer, plain)
                 }
             }
-        }.getOrElse {
+        } catch (_: Exception) {
+            quarantineCorruptedFile(encryptedSecretsFile)
+            secretsCorrupted = true
+            _secretsCorruptedState.value = true
             emptyMap()
         }
     }
 
     private fun saveApiKeyLocked(alias: String, apiKey: String) {
-        val map = readSecretsMapBlocking().toMutableMap()
+        ensureSecretsNotCorrupted()
+        val currentMap = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+        ensureSecretsNotCorrupted()
+        val map = currentMap.toMutableMap()
         if (apiKey.isBlank()) {
             map.remove(alias)
         } else {
@@ -504,30 +636,72 @@ class AgentModelSlotStore(
     }
 
     private fun deleteApiKeyLocked(alias: String) {
-        val map = readSecretsMapBlocking().toMutableMap()
+        ensureSecretsNotCorrupted()
+        val currentMap = cachedSecrets ?: loadSecretsIntoCacheBlocking()
+        ensureSecretsNotCorrupted()
+        val map = currentMap.toMutableMap()
         if (map.remove(alias) != null) {
             writeSecretsMapLocked(map)
         }
     }
 
+    private fun ensureSecretsNotCorrupted() {
+        if (secretsCorrupted) {
+            throw IllegalStateException(
+                "加密密钥存储文件已损坏并已备份，为避免覆盖其它已有密钥已拒绝写入；请先调用 resetCorruptedSecrets() 显式重置后再保存。"
+            )
+        }
+    }
+
     private fun writeSecretsMapLocked(map: Map<String, String>) {
         filesDir.mkdirs()
-        if (map.isEmpty()) {
+        val snapshot = map.toMap()
+        if (snapshot.isEmpty()) {
             if (encryptedSecretsFile.exists()) {
                 encryptedSecretsFile.delete()
             }
-            return
+        } else {
+            val plain = json.encodeToString(stringMapSerializer, snapshot)
+            val encrypted = cipher.encrypt(plain)
+            writeFileAtomically(encryptedSecretsFile, encrypted)
         }
-        val plain = json.encodeToString(stringMapSerializer, map)
-        val encrypted = cipher.encrypt(plain)
-        writeFileAtomically(encryptedSecretsFile, encrypted)
+        cachedSecrets = snapshot
+        _configuredKeyAliasesState.value = extractConfiguredAliases(snapshot)
+    }
+
+    private fun extractConfiguredAliases(map: Map<String, String>): Set<String> =
+        map.entries
+            .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+            .map { (k, _) -> k.trim() }
+            .toSet()
+
+    private fun quarantineCorruptedFile(file: File) {
+        runCatching {
+            if (!file.exists()) return
+            val parent = file.parentFile ?: filesDir
+            val backup = File(parent, "${file.name}.corrupted.${System.currentTimeMillis()}")
+            try {
+                Files.move(
+                    file.toPath(),
+                    backup.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: Exception) {
+                file.copyTo(backup, overwrite = true)
+                file.delete()
+            }
+        }
     }
 
     private fun writeFileAtomically(target: File, content: String) {
         val parent = target.parentFile ?: filesDir
         parent.mkdirs()
         val tmp = File(parent, "${target.name}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
+        FileOutputStream(tmp).use { fos ->
+            fos.write(content.toByteArray(Charsets.UTF_8))
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
         try {
             Files.move(
                 tmp.toPath(),
@@ -609,7 +783,7 @@ class AgentModelSlotStore(
 
     companion object {
         const val REGISTRY_FILE_NAME = "agent_model_registry.json"
-        private const val SECRETS_FILE_NAME = "agent_model_secrets.enc"
+        const val SECRETS_FILE_NAME = "agent_model_secrets.enc"
 
         const val ALIAS_DIRECTOR_KEY = "slot_director_api_key"
         const val ALIAS_SCRIPT_KEY = "slot_script_api_key"

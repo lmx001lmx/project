@@ -4,22 +4,28 @@ import com.huangguo.drama.data.local.SecretCipher
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 
 class NovelAgentCoreTest {
 
@@ -33,6 +39,7 @@ class NovelAgentCoreTest {
         }
 
         override fun decrypt(cipherText: String): String {
+            require(cipherText.startsWith("ENC_TEST:")) { "Corrupted ciphertext" }
             val payload = cipherText.removePrefix("ENC_TEST:")
             return String(Base64.getDecoder().decode(payload), Charsets.UTF_8)
         }
@@ -75,17 +82,7 @@ class NovelAgentCoreTest {
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
         val executedTools = mutableListOf<Pair<String, String>>()
 
-        override fun toolSpecs(): List<AgentToolSpec> = listOf(
-            spec("import_novel_text", "导入小说正文"),
-            spec("build_story_bible", "构建故事圣经"),
-            spec("generate_character_portraits", "生成角色定妆照"),
-            spec("adapt_chapter_storyboard", "原著忠实改编分镜"),
-            spec("check_and_repair_fidelity", "原著忠实度核验与修复"),
-            spec("generate_chapter_keyframes", "生成章节分镜首帧"),
-            spec("generate_chapter_videos", "生成章节视频镜头"),
-            spec("generate_chapter_voiceover", "生成章节配音"),
-            spec("compose_chapter_video", "合成章节电影 MP4")
-        )
+        override fun toolSpecs(): List<AgentToolSpec> = RepositoryNovelToolExecutor.DEFAULT_TOOL_SPECS
 
         override suspend fun execute(
             toolName: String,
@@ -115,20 +112,27 @@ class NovelAgentCoreTest {
                     }.toString()
                 )
                 "generate_character_portraits" -> {
-                    val bypass = args?.get("bypass_approval")?.jsonPrimitive?.booleanOrNull ?: false
+                    val hasCoreGrant = context.approvedPortraitProjectId != null &&
+                        (context.approvedPortraitProjectId == context.projectId || context.approvedPortraitProjectId == "*")
+                    if (hasCoreGrant) {
+                        context.onConsumePortraitApproval()
+                    }
                     val feedback = args?.get("appearance_feedback")?.jsonPrimitive?.contentOrNull.orEmpty()
                     val portraitPath = if (feedback.isNotEmpty()) {
                         "/tmp/portraits/hero_v2.png"
                     } else {
                         "/tmp/portraits/hero_v1.png"
                     }
-                    val approval = if (context.approvalPolicy.pauseAfterCharacterPortraits && !bypass) {
+                    val approval = if (context.approvalPolicy.pauseAfterCharacterPortraits && !hasCoreGrant) {
                         AgentApprovalRequest(
                             id = "appr_portrait_${executedTools.size}",
                             kind = ApprovalKind.CHARACTER_PORTRAITS,
                             title = "请确认角色定妆照",
                             description = "请审阅角色定妆照是否符合原著气质",
-                            previewPaths = listOf(portraitPath)
+                            previewPaths = listOf(portraitPath),
+                            metadataJson = buildJsonObject {
+                                put("project_id", context.projectId.ifBlank { "proj_snow_city" })
+                            }.toString()
                         )
                     } else {
                         null
@@ -172,9 +176,20 @@ class NovelAgentCoreTest {
                     artifactPaths = listOf("/tmp/kf/shot_1.png")
                 )
                 "generate_chapter_videos" -> {
-                    val bypass = args?.get("bypass_budget_pause")?.jsonPrimitive?.booleanOrNull ?: false
+                    val episodeId = "ep_1"
+                    val hasBudgetGrant = context.approvedBudgetEpisodeId != null &&
+                        (context.approvedBudgetEpisodeId == episodeId || context.approvedBudgetEpisodeId == "*")
+                    if (hasBudgetGrant) {
+                        context.onConsumeBudgetApproval()
+                    }
                     val cap = context.approvalPolicy.budgetCapCny
-                    if (context.approvalPolicy.pauseOnBudgetLimit && !bypass && cap > 0.0 && (context.spentCny + videoEstimatedCostCny) > cap) {
+                    val shouldBlock = !hasBudgetGrant &&
+                        RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
+                            policy = context.approvalPolicy,
+                            realSpentCny = context.spentCny,
+                            estimatedCostCny = videoEstimatedCostCny
+                        )
+                    if (shouldBlock) {
                         val approval = AgentApprovalRequest(
                             id = "appr_budget_${executedTools.size}",
                             kind = ApprovalKind.BUDGET_LIMIT,
@@ -182,7 +197,12 @@ class NovelAgentCoreTest {
                             description = "预计花费 ¥$videoEstimatedCostCny，超过上限 ¥$cap",
                             estimatedCostCny = videoEstimatedCostCny,
                             currentSpentCny = context.spentCny,
-                            budgetCapCny = cap
+                            budgetCapCny = cap,
+                            metadataJson = buildJsonObject {
+                                put("project_id", context.projectId.ifBlank { "proj_snow_city" })
+                                put("episode_id", episodeId)
+                                put("tool_name", RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VIDEOS)
+                            }.toString()
                         )
                         AgentToolExecutionResult(
                             ok = true,
@@ -225,17 +245,10 @@ class NovelAgentCoreTest {
                 else -> AgentToolExecutionResult(
                     ok = false,
                     summary = "未知工具: $toolName",
-                    payloadJson = "{}"
+                    payloadJson = """{"error":"unknown_tool"}"""
                 )
             }
         }
-
-        private fun spec(name: String, title: String) = AgentToolSpec(
-            name = name,
-            displayTitle = title,
-            description = title,
-            parametersSchemaJson = """{"type":"object","properties":{}}"""
-        )
     }
 
     private suspend fun setupSlotStoreWithDirectorKey(filesDir: File): AgentModelSlotStore {
@@ -251,6 +264,246 @@ class NovelAgentCoreTest {
         store.upsertProfile(directorProfile, apiKey = "sk-test-director-secret-123456")
         store.assignSlot(AgentModelSlot.DIRECTOR, directorProfile.id)
         return store
+    }
+
+    @Test
+    fun toolSchemas_neverExposeBypassParams_andExposeRevisionFeedback() {
+        val specs = RepositoryNovelToolExecutor.DEFAULT_TOOL_SPECS
+        assertTrue(specs.isNotEmpty())
+        specs.forEach { spec ->
+            assertFalse(
+                "Tool ${spec.name} must NOT expose bypass_approval",
+                spec.parametersSchemaJson.contains("bypass_approval")
+            )
+            assertFalse(
+                "Tool ${spec.name} must NOT expose bypass_budget_pause",
+                spec.parametersSchemaJson.contains("bypass_budget_pause")
+            )
+        }
+        val storyboardSpec = specs.firstOrNull {
+            it.name == RepositoryNovelToolExecutor.TOOL_ADAPT_CHAPTER_STORYBOARD
+        }
+        assertNotNull(storyboardSpec)
+        assertTrue(storyboardSpec!!.parametersSchemaJson.contains("revision_feedback"))
+    }
+
+    @Test
+    fun coreApprovalToken_unblocksBudgetWithoutBypassArg_andPreventsInfiniteLoop() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val filesDir = tempFolder.newFolder("core_approval_token")
+        val slotStore = setupSlotStoreWithDirectorKey(filesDir)
+        slotStore.saveApprovalPolicy(
+            AgentApprovalPolicy(
+                pauseAfterCharacterPortraits = true,
+                pauseOnBudgetLimit = true,
+                pauseAfterChapterStoryboard = false,
+                budgetCapCny = 50.0
+            )
+        )
+        val sessionStore = AgentSessionStore(filesDir)
+        val executor = FakeNovelToolExecutor(videoEstimatedCostCny = 120.0)
+
+        val llm = ScriptedLlmBackend(
+            ArrayDeque(
+                listOf(
+                    AgentLlmTurnResult(
+                        content = "开始渲染第 1 章视频。",
+                        toolCalls = listOf(AgentLlmToolCall("b1", "generate_chapter_videos", """{"chapter_number":1}"""))
+                    ),
+                    // LLM re-calls generate_chapter_videos WITHOUT any bypass_* parameter; core grant must allow it once!
+                    AgentLlmTurnResult(
+                        content = "用户已放行预算，重新调用视频渲染。",
+                        toolCalls = listOf(AgentLlmToolCall("b2", "generate_chapter_videos", """{"chapter_number":1}"""))
+                    ),
+                    AgentLlmTurnResult(
+                        content = "第 1 章视频渲染完成！"
+                    )
+                )
+            )
+        )
+
+        val core = NovelAgentCore(
+            modelSlotStore = slotStore,
+            sessionStore = sessionStore,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher
+        )
+
+        core.sendUserMessage("渲染第 1 章视频")
+        val paused = core.sessionState.value
+        assertNotNull(paused.pendingApproval)
+        assertEquals(ApprovalKind.BUDGET_LIMIT, paused.pendingApproval?.kind)
+
+        // Approve WITHOUT raising budget cap — one-time core token must unblock the next call cleanly
+        core.respondToApproval(requestId = paused.pendingApproval!!.id, approved = true)
+
+        val resumed = core.sessionState.value
+        assertNull(resumed.pendingApproval)
+        assertFalse(resumed.isRunning)
+        assertEquals(120.0, resumed.spentCny, 0.01)
+        assertEquals("/tmp/shots/shot_1.mp4", resumed.latestPreviewVideoPath)
+        assertEquals(2, executor.executedTools.count { it.first == "generate_chapter_videos" })
+    }
+
+    @Test
+    fun multiToolCallPause_marksRemainingPendingToolsFailedWithExplicitSkippedPayload() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val filesDir = tempFolder.newFolder("multi_tool_pause")
+        val slotStore = setupSlotStoreWithDirectorKey(filesDir)
+        val sessionStore = AgentSessionStore(filesDir)
+        val executor = FakeNovelToolExecutor()
+
+        val llm = ScriptedLlmBackend(
+            ArrayDeque(
+                listOf(
+                    // Single assistant turn emits 2 tool calls: first pauses for approval, second must be marked FAILED/skipped
+                    AgentLlmTurnResult(
+                        content = "先生成定妆照，再改编第一章分镜。",
+                        toolCalls = listOf(
+                            AgentLlmToolCall("tc_1", "generate_character_portraits", "{}"),
+                            AgentLlmToolCall("tc_2", "adapt_chapter_storyboard", """{"chapter_number":1}""")
+                        )
+                    ),
+                    AgentLlmTurnResult(content = "已收到审批结果并完成后续处理。")
+                )
+            )
+        )
+
+        val core = NovelAgentCore(
+            modelSlotStore = slotStore,
+            sessionStore = sessionStore,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher
+        )
+
+        core.sendUserMessage("生成定妆照并改编第一章")
+
+        val paused = core.sessionState.value
+        assertFalse(paused.isRunning)
+        assertNotNull(paused.pendingApproval)
+        assertEquals(listOf("generate_character_portraits"), executor.executedTools.map { it.first })
+
+        val assistantMsg = paused.messages.last { it.role == AgentMessageRole.ASSISTANT }
+        assertEquals(2, assistantMsg.toolInvocations.size)
+        assertEquals(ToolCallStatus.WAITING_APPROVAL, assistantMsg.toolInvocations[0].status)
+        assertEquals(ToolCallStatus.FAILED, assistantMsg.toolInvocations[1].status)
+        assertEquals(
+            NovelAgentCore.SKIPPED_PAUSED_FOR_APPROVAL_JSON,
+            assistantMsg.toolInvocations[1].payloadJson
+        )
+
+        // Resume and verify the LLM receives explicit skipped payload, NEVER fake "{}"
+        core.respondToApproval(requestId = paused.pendingApproval!!.id, approved = true)
+        val secondTurnMessages = llm.recordedMessages.last()
+        val skippedToolMsg = secondTurnMessages.firstOrNull { it.role == "tool" && it.toolCallId == "tc_2" }
+        assertNotNull(skippedToolMsg)
+        assertEquals(NovelAgentCore.SKIPPED_PAUSED_FOR_APPROVAL_JSON, skippedToolMsg?.content)
+        assertFalse(skippedToolMsg?.content == "{}")
+    }
+
+    @Test
+    fun http400Error_isNotRetriedAndThrowsNonRetryableHttpException() = runTest {
+        val attempts = AtomicInteger(0)
+        val mockHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                attempts.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(400)
+                    .message("Bad Request")
+                    .body("""{"error":{"message":"invalid parameter"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = NovelAgentClient(
+            httpClient = mockHttpClient,
+            maxRetries = 3,
+            baseRetryDelayMs = 10L
+        )
+        val profile = AgentModelProfile(
+            id = "p_400",
+            name = "Test",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.example.com/v1",
+            modelName = "test-model",
+            apiKeyAlias = "k"
+        )
+
+        try {
+            client.completeWithTools(
+                profile = profile,
+                apiKey = "sk-test",
+                messages = listOf(AgentLlmMessage(role = "user", content = "hi")),
+                tools = emptyList()
+            )
+            fail("Expected NonRetryableHttpException for HTTP 400")
+        } catch (e: NonRetryableHttpException) {
+            assertEquals(400, e.statusCode)
+            assertEquals(1, attempts.get())
+        }
+    }
+
+    @Test
+    fun zeroBudgetCap_interceptsPaidCallsWhenPauseOnBudgetLimitEnabled() = runTest {
+        val zeroCapEnabled = AgentApprovalPolicy(
+            pauseAfterCharacterPortraits = false,
+            pauseOnBudgetLimit = true,
+            pauseAfterChapterStoryboard = false,
+            budgetCapCny = 0.0
+        )
+        assertTrue(
+            RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
+                policy = zeroCapEnabled,
+                realSpentCny = 0.0,
+                estimatedCostCny = 0.15
+            )
+        )
+        assertFalse(
+            RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
+                policy = zeroCapEnabled,
+                realSpentCny = 0.0,
+                estimatedCostCny = 0.0
+            )
+        )
+        assertFalse(
+            RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
+                policy = zeroCapEnabled.copy(pauseOnBudgetLimit = false),
+                realSpentCny = 0.0,
+                estimatedCostCny = 50.0
+            )
+        )
+
+        // End-to-end check with NovelAgentCore
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val filesDir = tempFolder.newFolder("zero_cap_e2e")
+        val slotStore = setupSlotStoreWithDirectorKey(filesDir)
+        slotStore.saveApprovalPolicy(zeroCapEnabled)
+        val sessionStore = AgentSessionStore(filesDir)
+        val executor = FakeNovelToolExecutor(videoEstimatedCostCny = 15.0)
+        val llm = ScriptedLlmBackend(
+            ArrayDeque(
+                listOf(
+                    AgentLlmTurnResult(
+                        content = "开始渲染视频。",
+                        toolCalls = listOf(AgentLlmToolCall("z1", "generate_chapter_videos", """{"chapter_number":1}"""))
+                    )
+                )
+            )
+        )
+        val core = NovelAgentCore(
+            modelSlotStore = slotStore,
+            sessionStore = sessionStore,
+            llmBackend = llm,
+            toolExecutor = executor,
+            ioDispatcher = dispatcher
+        )
+        core.sendUserMessage("渲染第一章")
+        assertNotNull(core.sessionState.value.pendingApproval)
+        assertEquals(ApprovalKind.BUDGET_LIMIT, core.sessionState.value.pendingApproval?.kind)
     }
 
     @Test
@@ -324,7 +577,6 @@ class NovelAgentCoreTest {
             attachedNovelText = "第一章 雪夜\n大雪纷飞，他推开木门说道：“今晚谁也别想离开。”"
         )
 
-        // 1) Must pause after generate_character_portraits for user approval
         val pausedState = core.sessionState.value
         assertFalse(pausedState.isRunning)
         assertEquals("proj_snow_city", pausedState.projectId)
@@ -335,7 +587,6 @@ class NovelAgentCoreTest {
             executor.executedTools.map { it.first }
         )
 
-        // 2) User approves portraits -> autonomous pipeline resumes all the way to MP4
         val approvalId = pausedState.pendingApproval?.id.orEmpty()
         core.respondToApproval(requestId = approvalId, approved = true)
 
@@ -359,7 +610,6 @@ class NovelAgentCoreTest {
             executor.executedTools.map { it.first }
         )
 
-        // 3) Verify session persisted to disk cleanly
         val reloaded = sessionStore.loadSession(finalState.sessionId)
         assertNotNull(reloaded)
         assertEquals(finalState.latestPreviewVideoPath, reloaded?.latestPreviewVideoPath)
@@ -367,11 +617,10 @@ class NovelAgentCoreTest {
     }
 
     @Test
-    fun budgetCapPause_andResumeAfterRaisingBudget() = runTest {
+    fun budgetCapPause_andResumeAfterUpdatePolicyAndRespondApproval() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val filesDir = tempFolder.newFolder("budget_pause")
         val slotStore = setupSlotStoreWithDirectorKey(filesDir)
-        // Default budgetCapCny is 200.0; set a lower cap of 50.0 while chapter costs 120.0
         slotStore.saveApprovalPolicy(
             AgentApprovalPolicy(
                 pauseAfterCharacterPortraits = true,
@@ -390,12 +639,9 @@ class NovelAgentCoreTest {
                         content = "开始渲染第 1 章视频。",
                         toolCalls = listOf(AgentLlmToolCall("b1", "generate_chapter_videos", """{"chapter_number":1}"""))
                     ),
-                    // After user raises budget and approves:
                     AgentLlmTurnResult(
                         content = "预算已提高并获批，继续渲染视频。",
-                        toolCalls = listOf(
-                            AgentLlmToolCall("b2", "generate_chapter_videos", """{"chapter_number":1,"bypass_budget_pause":true}""")
-                        )
+                        toolCalls = listOf(AgentLlmToolCall("b2", "generate_chapter_videos", """{"chapter_number":1}"""))
                     ),
                     AgentLlmTurnResult(
                         content = "第 1 章视频已全部渲染完成！"
@@ -420,9 +666,12 @@ class NovelAgentCoreTest {
         assertEquals(120.0, paused.pendingApproval?.estimatedCostCny ?: 0.0, 0.01)
         assertEquals(50.0, paused.pendingApproval?.budgetCapCny ?: 0.0, 0.01)
 
-        // User raises budget cap and approves
-        core.updateApprovalPolicy(paused.approvalPolicy.copy(budgetCapCny = 300.0))
-        core.respondToApproval(requestId = paused.pendingApproval?.id.orEmpty(), approved = true)
+        // Atomically raise budget cap and approve
+        core.updatePolicyAndRespondApproval(
+            newPolicy = paused.approvalPolicy.copy(budgetCapCny = 300.0),
+            approvalId = paused.pendingApproval?.id.orEmpty(),
+            approved = true
+        )
 
         val resumed = core.sessionState.value
         assertNull(resumed.pendingApproval)
@@ -447,7 +696,6 @@ class NovelAgentCoreTest {
                         content = "先生成第一版角色定妆照。",
                         toolCalls = listOf(AgentLlmToolCall("p1", "generate_character_portraits", "{}"))
                     ),
-                    // User rejects with feedback -> Director regenerates with feedback
                     AgentLlmTurnResult(
                         content = "收到反馈，正在按要求调整主角发型并重绘定妆照。",
                         toolCalls = listOf(
@@ -458,7 +706,6 @@ class NovelAgentCoreTest {
                             )
                         )
                     ),
-                    // User approves second version -> Director finishes
                     AgentLlmTurnResult(
                         content = "新版角色定妆照已确认通过，准备进入分镜改编。"
                     )
@@ -481,7 +728,6 @@ class NovelAgentCoreTest {
         assertEquals(ApprovalKind.CHARACTER_PORTRAITS, firstPause?.kind)
         assertEquals(listOf("/tmp/portraits/hero_v1.png"), firstPause?.previewPaths)
 
-        // Reject with concrete feedback
         core.respondToApproval(
             requestId = firstPause?.id.orEmpty(),
             approved = false,
@@ -494,7 +740,6 @@ class NovelAgentCoreTest {
         assertEquals(listOf("/tmp/portraits/hero_v2.png"), secondPause?.previewPaths)
         assertEquals(2, executor.executedTools.count { it.first == "generate_character_portraits" })
 
-        // Approve v2
         core.respondToApproval(requestId = secondPause?.id.orEmpty(), approved = true)
         assertNull(core.sessionState.value.pendingApproval)
         assertTrue(core.sessionState.value.messages.last().content.contains("已确认通过"))
@@ -527,12 +772,11 @@ class NovelAgentCoreTest {
     }
 
     @Test
-    fun modelSlotStore_roundTripPersistence_neverWritesPlaintextApiKeyToRegistryJson() = runTest {
+    fun modelSlotStore_roundTripContractAndCorruptionQuarantine() = runTest {
         val filesDir = tempFolder.newFolder("slot_store_rt")
         val cipher = FakeSecretCipher()
         val store = AgentModelSlotStore(filesDir = filesDir, cipher = cipher)
 
-        // Verify default approval policy matches mandatory defaults
         val defaultPolicy = store.loadApprovalPolicy()
         assertTrue(defaultPolicy.pauseAfterCharacterPortraits)
         assertTrue(defaultPolicy.pauseOnBudgetLimit)
@@ -548,21 +792,48 @@ class NovelAgentCoreTest {
             modelName = "deepseek-chat",
             apiKeyAlias = "alias_deepseek_main"
         )
+        assertFalse(store.isProfileConfigured(profile))
         store.upsertProfile(profile, apiKey = secretKey)
         store.assignSlot(AgentModelSlot.DIRECTOR, profile.id)
         store.saveApprovalPolicy(defaultPolicy.copy(budgetCapCny = 350.0))
 
-        // Verify plaintext API key NEVER appears in agent_model_registry.json
+        assertTrue(store.hasApiKey("alias_deepseek_main"))
+        assertTrue("alias_deepseek_main" in store.configuredKeyAliasesState.value)
+        assertTrue(store.isProfileConfigured(profile))
+
         val rawRegistryJson = File(filesDir, AgentModelSlotStore.REGISTRY_FILE_NAME).readText(Charsets.UTF_8)
         assertFalse("Plaintext API key leaked into JSON!", rawRegistryJson.contains(secretKey))
 
-        // Reload in a brand-new store instance
+        // Clear key via Track B contract
+        store.clearApiKey("alias_deepseek_main")
+        assertFalse(store.hasApiKey("alias_deepseek_main"))
+        assertFalse(store.isProfileConfigured(profile))
+
+        // Restore key & verify reload
+        store.saveApiKey("alias_deepseek_main", secretKey)
         val reloadedStore = AgentModelSlotStore(filesDir = filesDir, cipher = cipher)
         val reloadedProfile = reloadedStore.resolveProfile(AgentModelSlot.DIRECTOR)
         assertNotNull(reloadedProfile)
         assertEquals("deepseek-chat", reloadedProfile?.modelName)
         assertEquals(secretKey, reloadedStore.getApiKey("alias_deepseek_main"))
         assertEquals(350.0, reloadedStore.loadApprovalPolicy().budgetCapCny, 0.001)
+
+        // Corrupt secrets file and verify quarantine + refusal to silently overwrite
+        val secretsFile = File(filesDir, AgentModelSlotStore.SECRETS_FILE_NAME)
+        secretsFile.writeText("INVALID_CORRUPTED_CIPHERTEXT", Charsets.UTF_8)
+        val corruptedStore = AgentModelSlotStore(filesDir = filesDir, cipher = cipher)
+        assertTrue(corruptedStore.secretsCorrupted)
+        assertTrue(filesDir.listFiles().orEmpty().any { it.name.startsWith("${AgentModelSlotStore.SECRETS_FILE_NAME}.corrupted.") })
+        try {
+            corruptedStore.saveApiKey("another_alias", "sk-new")
+            fail("Expected IllegalStateException when saving over corrupted secrets store")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+        corruptedStore.resetCorruptedSecrets()
+        assertFalse(corruptedStore.secretsCorrupted)
+        corruptedStore.saveApiKey("another_alias", "sk-new")
+        assertEquals("sk-new", corruptedStore.getApiKey("another_alias"))
     }
 
     @Test

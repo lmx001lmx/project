@@ -265,7 +265,7 @@ suspend fun DramaRepository.buildProjectPublishPackage(
  * 获取基于 [baseDir] 的跨集服化道与状态连续性台账存储实例。
  */
 fun DramaRepository.continuityStore(baseDir: File): ContinuityStateStore =
-    ContinuityStateStore(baseDir)
+    ContinuityStateStore.shared(baseDir)
 
 /**
  * 获取基于 [baseDir] 的导演镜头语言与光影预设模板库存储实例。

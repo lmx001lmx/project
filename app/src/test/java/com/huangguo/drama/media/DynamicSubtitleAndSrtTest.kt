@@ -376,4 +376,35 @@ class DynamicSubtitleAndSrtTest {
         assertEquals(12250L, entries[1].startMs)
         assertEquals(16250L, entries[1].endMs)
     }
+
+    @Test
+    fun buildExtendedVideoClipPlanAbsorbsSub200msTrailingChunkAndMergeSrtUsesProbedShotDurations() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val composer = EpisodeMediaComposer(context)
+
+        // 5050ms target on a 5000ms clip should absorb the 50ms tail instead of emitting a sub-frame clip
+        val shortTailPlan = composer.buildExtendedVideoClipPlan(0L, 5000L, 5050L)
+        assertEquals(listOf(0L to 5000L), shortTailPlan)
+
+        // 10150ms target on a 5000ms clip should emit two 5000ms chunks and absorb the 150ms tail
+        val multiTailPlan = composer.buildExtendedVideoClipPlan(0L, 5000L, 10150L)
+        assertEquals(listOf(0L to 5000L, 0L to 5000L), multiTailPlan)
+
+        // mergeChapterSrtFiles respects custom probed/trimmed shotDurationResolverMs
+        val ep1 = Episode(id = "ep_p", projectId = "p1", episodeNumber = 1, title = "第一章", synopsis = "")
+        val s1 = StoryboardShot(id = "sp1", episodeId = "ep_p", projectId = "p1", shotIndex = 1, visualPrompt = "v1", dialogue = "第一句。", durationSeconds = 5)
+        val s2 = StoryboardShot(id = "sp2", episodeId = "ep_p", projectId = "p1", shotIndex = 2, visualPrompt = "v2", dialogue = "第二句。", durationSeconds = 5)
+        val outSrt = File(tempFolder.root, "probed_merge.srt")
+        SrtSubtitleExporter.mergeChapterSrtFiles(
+            chapterItems = listOf(Triple(ep1, listOf(s1, s2), 0L)),
+            outputFile = outSrt,
+            shotDurationResolverMs = { shot -> if (shot.id == "sp1") 3200L else 6400L }
+        )
+        val entries = SrtSubtitleExporter.parseSrtEntries(outSrt.readText(Charsets.UTF_8))
+        assertEquals(2, entries.size)
+        assertEquals(0L, entries[0].startMs)
+        assertEquals(3200L, entries[0].endMs)
+        assertEquals(3200L, entries[1].startMs)
+        assertEquals(9600L, entries[1].endMs)
+    }
 }

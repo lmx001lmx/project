@@ -37,6 +37,9 @@ class KlingVideoAdapter(
         return rawKey
     }
 
+    private fun isRemoteHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
     private fun authHeaders(config: VideoModelConfig): Map<String, String> = mapOf(
         "Authorization" to "Bearer ${buildAuthToken(config)}"
     )
@@ -47,21 +50,23 @@ class KlingVideoAdapter(
     ): VideoTaskSubmission {
         val validRefUrls = request.referenceImageUrls
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { isRemoteHttpUrl(it) }
             .distinct()
-        val firstFrame = request.firstFrameUrl.trim()
-        val lastFrame = request.lastFrameUrl.trim()
+        val firstFrame = request.firstFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
+        val lastFrame = request.lastFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
         val hasFirstFrame = firstFrame.isNotBlank()
         val hasLastFrame = lastFrame.isNotBlank()
+        val effectiveFirstFrame = firstFrame.ifBlank { validRefUrls.firstOrNull().orEmpty() }
+        val hasEffectiveFirstFrame = effectiveFirstFrame.isNotBlank()
+        val canUseLastFrame = hasLastFrame && hasEffectiveFirstFrame
         val distinctRefPlusFirstCount = buildSet {
             addAll(validRefUrls)
             if (hasFirstFrame) add(firstFrame)
         }.size
-        // lastFrameUrl takes precedence over multi-image2video so image + image_tail are preserved;
+        // lastFrameUrl takes precedence over multi-image2video when a first frame is available so image + image_tail are preserved;
         // single reference images without lastFrameUrl are never dropped.
-        val isMultiImage = !hasLastFrame && validRefUrls.isNotEmpty() && distinctRefPlusFirstCount >= 2
-        val effectiveFirstFrame = firstFrame.ifBlank { validRefUrls.firstOrNull().orEmpty() }
-        val isI2v = !isMultiImage && (hasLastFrame || effectiveFirstFrame.isNotBlank())
+        val isMultiImage = !canUseLastFrame && validRefUrls.isNotEmpty() && distinctRefPlusFirstCount >= 2
+        val isI2v = !isMultiImage && hasEffectiveFirstFrame
         val modePath = when {
             isI2v -> "image2video"
             isMultiImage -> "multi-image2video"
@@ -112,7 +117,7 @@ class KlingVideoAdapter(
                 if (effectiveFirstFrame.isNotBlank()) {
                     put("image", effectiveFirstFrame)
                 }
-                if (hasLastFrame) {
+                if (canUseLastFrame) {
                     put("image_tail", lastFrame)
                 }
             }

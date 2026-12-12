@@ -640,6 +640,7 @@ class CloudTtsService(
         "zh_female_cold", "zh_female_dramatic", "zh_female_elder" -> "shimmer"
         "zh_narrator_warm", "zh_male_narrator_warm", "zh_narrator_calm" -> "sage"
         else -> when {
+            token.contains("narrator") && token.contains("female") -> "nova"
             token.contains("narrator") -> "sage"
             token.contains("female") -> if (token.contains("cold") || token.contains("dramatic")) "shimmer" else "nova"
             token.contains("boss") || token.contains("villain") -> "ash"
@@ -649,6 +650,7 @@ class CloudTtsService(
     }
 
     private fun mapInternalToEdgeVoice(token: String): String = when {
+        token.contains("narrator") && token.contains("female") -> "zh-CN-XiaoxiaoNeural"
         token.contains("narrator") -> "zh-CN-YunyangNeural"
         token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "zh-CN-XiaoyiNeural"
         token.contains("female") -> "zh-CN-XiaoxiaoNeural"
@@ -657,6 +659,7 @@ class CloudTtsService(
     }
 
     private fun mapInternalToVolcVoice(token: String): String = when {
+        token.contains("narrator") && token.contains("female") -> "zh_female_wenrou_moon_bigtts"
         token.contains("narrator") -> "zh_male_jingqiangkanye_moon_bigtts"
         token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "zh_female_gaolengyujie_moon_bigtts"
         token.contains("female") -> "zh_female_wenrou_moon_bigtts"
@@ -675,6 +678,7 @@ class CloudTtsService(
         "zh_female_sweet", "zh_female_young" -> "female-shaonv"
         "zh_narrator_warm", "zh_male_narrator_warm", "zh_narrator_calm" -> "presenter_male"
         else -> when {
+            token.contains("narrator") && token.contains("female") -> "presenter_female"
             token.contains("narrator") -> "presenter_male"
             token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "female-yujie"
             token.contains("female") && (token.contains("sweet") || token.contains("young")) -> "female-shaonv"
@@ -695,6 +699,7 @@ class CloudTtsService(
         "zh_female_sweet", "zh_female_young" -> "longxiaoxia"
         "zh_narrator_warm", "zh_male_narrator_warm", "zh_narrator_calm" -> "longshu"
         else -> when {
+            token.contains("narrator") && token.contains("female") -> "longxiaochun"
             token.contains("narrator") -> "longshu"
             token.contains("female") && (token.contains("cold") || token.contains("dramatic")) -> "longwan"
             token.contains("female") && (token.contains("sweet") || token.contains("young")) -> "longxiaoxia"
@@ -721,7 +726,7 @@ class CloudTtsService(
             token.contains("xiaochun") ||
             token.contains("xiaoxia") ||
             token.contains("女")
-        val isMale = token.contains("male") ||
+        val isMale = (token.contains("male") && !token.contains("female")) ||
             token.contains("onyx") ||
             token.contains("echo") ||
             token.contains("ash") ||
@@ -740,9 +745,17 @@ class CloudTtsService(
 
         return when {
             isNarrator -> LocalAndroidTtsProfile(
-                pitch = 0.96f,
+                pitch = when {
+                    isFemale -> 1.06f
+                    isMale -> 0.92f
+                    else -> 0.96f
+                },
                 speechRate = (safeBaseSpeed * 0.94f).coerceIn(0.5f, 2.0f),
-                preferFemale = null,
+                preferFemale = when {
+                    isFemale -> true
+                    isMale -> false
+                    else -> null
+                },
                 roleTag = "narrator"
             )
             isElder -> LocalAndroidTtsProfile(
@@ -900,12 +913,14 @@ class CloudTtsService(
                     suspendCancellableCoroutine<Boolean> { cont ->
                         val stateLock = Any()
                         val ttsRef = AtomicReference<TextToSpeech?>(null)
+                        val pendingInitStatus = AtomicReference<Int?>(null)
                         val isDisposed = AtomicBoolean(false)
                         val isResumed = AtomicBoolean(false)
 
                         fun shutdownOnce() {
                             val engineToRelease = synchronized(stateLock) {
                                 isDisposed.set(true)
+                                pendingInitStatus.set(null)
                                 ttsRef.getAndSet(null)
                             }
                             if (engineToRelease != null) {
@@ -921,6 +936,84 @@ class CloudTtsService(
                             }
                         }
 
+                        fun startSynthesisOnInit(engine: TextToSpeech, status: Int) {
+                            if (status != TextToSpeech.SUCCESS || isDisposed.get()) {
+                                finish(false)
+                                return
+                            }
+                            runCatching {
+                                val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                                if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                                ) {
+                                    engine.setLanguage(Locale.CHINESE)
+                                }
+                                val ttsProfile = resolveLocalAndroidTtsProfile(voiceId, speed)
+                                runCatching {
+                                    val zhVoices = engine.voices
+                                        ?.filter { v ->
+                                            !v.isNetworkConnectionRequired &&
+                                                v.locale?.language.equals("zh", ignoreCase = true)
+                                        }
+                                        .orEmpty()
+                                    if (zhVoices.isNotEmpty()) {
+                                        val matchedVoice = when (ttsProfile.preferFemale) {
+                                            true -> zhVoices.firstOrNull { v ->
+                                                val n = v.name.lowercase(Locale.US)
+                                                n.contains("female") || n.contains("woman") || n.contains("cmn-cn-x-ccc") || n.contains("cmn-cn-x-cce")
+                                            }
+                                            false -> zhVoices.firstOrNull { v ->
+                                                val n = v.name.lowercase(Locale.US)
+                                                n.contains("male") && !n.contains("female") || n.contains("cmn-cn-x-ccd") || n.contains("cmn-cn-x-ssa")
+                                            }
+                                            null -> zhVoices.firstOrNull { v ->
+                                                v.locale?.country.equals("CN", ignoreCase = true)
+                                            }
+                                        } ?: zhVoices.firstOrNull { v ->
+                                            v.locale?.country.equals("CN", ignoreCase = true)
+                                        } ?: zhVoices.first()
+                                        engine.voice = matchedVoice
+                                    }
+                                }
+                                engine.setPitch(ttsProfile.pitch)
+                                engine.setSpeechRate(ttsProfile.speechRate)
+                                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                    override fun onStart(id: String?) = Unit
+
+                                    override fun onDone(id: String?) {
+                                        if (id == utteranceId) {
+                                            finish(true)
+                                        }
+                                    }
+
+                                    @Deprecated("Deprecated in Java")
+                                    override fun onError(id: String?) {
+                                        if (id == utteranceId) {
+                                            finish(false)
+                                        }
+                                    }
+
+                                    override fun onError(id: String?, errorCode: Int) {
+                                        if (id == utteranceId) {
+                                            finish(false)
+                                        }
+                                    }
+
+                                    override fun onStop(id: String?, interrupted: Boolean) {
+                                        if (id == utteranceId) {
+                                            finish(false)
+                                        }
+                                    }
+                                })
+                                val synthCode = engine.synthesizeToFile(cleanedText, null, wavFile, utteranceId)
+                                if (synthCode != TextToSpeech.SUCCESS) {
+                                    finish(false)
+                                }
+                            }.onFailure {
+                                finish(false)
+                            }
+                        }
+
                         cont.invokeOnCancellation {
                             isResumed.set(true)
                             shutdownOnce()
@@ -929,95 +1022,35 @@ class CloudTtsService(
                         try {
                             val created = TextToSpeech(appContext) { status ->
                                 val engine = synchronized(stateLock) {
-                                    if (isDisposed.get()) null else ttsRef.get()
+                                    if (isDisposed.get()) {
+                                        null
+                                    } else {
+                                        val current = ttsRef.get()
+                                        if (current == null) {
+                                            pendingInitStatus.set(status)
+                                        }
+                                        current
+                                    }
                                 }
-                                if (status != TextToSpeech.SUCCESS || engine == null) {
-                                    finish(false)
-                                    return@TextToSpeech
-                                }
-                                runCatching {
-                                    val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                                    if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                                    ) {
-                                        engine.setLanguage(Locale.CHINESE)
-                                    }
-                                    val ttsProfile = resolveLocalAndroidTtsProfile(voiceId, speed)
-                                    runCatching {
-                                        val zhVoices = engine.voices
-                                            ?.filter { v ->
-                                                !v.isNetworkConnectionRequired &&
-                                                    v.locale?.language.equals("zh", ignoreCase = true)
-                                            }
-                                            .orEmpty()
-                                        if (zhVoices.isNotEmpty()) {
-                                            val matchedVoice = when (ttsProfile.preferFemale) {
-                                                true -> zhVoices.firstOrNull { v ->
-                                                    val n = v.name.lowercase(Locale.US)
-                                                    n.contains("female") || n.contains("woman") || n.contains("cmn-cn-x-ccc") || n.contains("cmn-cn-x-cce")
-                                                }
-                                                false -> zhVoices.firstOrNull { v ->
-                                                    val n = v.name.lowercase(Locale.US)
-                                                    n.contains("male") && !n.contains("female") || n.contains("cmn-cn-x-ccd") || n.contains("cmn-cn-x-ssa")
-                                                }
-                                                null -> zhVoices.firstOrNull { v ->
-                                                    v.locale?.country.equals("CN", ignoreCase = true)
-                                                }
-                                            } ?: zhVoices.firstOrNull { v ->
-                                                v.locale?.country.equals("CN", ignoreCase = true)
-                                            } ?: zhVoices.first()
-                                            engine.voice = matchedVoice
-                                        }
-                                    }
-                                    engine.setPitch(ttsProfile.pitch)
-                                    engine.setSpeechRate(ttsProfile.speechRate)
-                                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                                        override fun onStart(id: String?) = Unit
-
-                                        override fun onDone(id: String?) {
-                                            if (id == utteranceId) {
-                                                finish(true)
-                                            }
-                                        }
-
-                                        @Deprecated("Deprecated in Java")
-                                        override fun onError(id: String?) {
-                                            if (id == utteranceId) {
-                                                finish(false)
-                                            }
-                                        }
-
-                                        override fun onError(id: String?, errorCode: Int) {
-                                            if (id == utteranceId) {
-                                                finish(false)
-                                            }
-                                        }
-
-                                        override fun onStop(id: String?, interrupted: Boolean) {
-                                            if (id == utteranceId) {
-                                                finish(false)
-                                            }
-                                        }
-                                    })
-                                    val synthCode = engine.synthesizeToFile(cleanedText, null, wavFile, utteranceId)
-                                    if (synthCode != TextToSpeech.SUCCESS) {
-                                        finish(false)
-                                    }
-                                }.onFailure {
-                                    finish(false)
+                                if (engine != null) {
+                                    startSynthesisOnInit(engine, status)
                                 }
                             }
+                            var deferredInitStatus: Int? = null
                             val disposedDuringInit = synchronized(stateLock) {
                                 if (isDisposed.get()) {
                                     true
                                 } else {
                                     ttsRef.set(created)
+                                    deferredInitStatus = pendingInitStatus.getAndSet(null)
                                     false
                                 }
                             }
                             if (disposedDuringInit) {
                                 runCatching { created.stop() }
                                 runCatching { created.shutdown() }
+                            } else if (deferredInitStatus != null) {
+                                startSynthesisOnInit(created, deferredInitStatus!!)
                             }
                         } catch (ce: CancellationException) {
                             shutdownOnce()

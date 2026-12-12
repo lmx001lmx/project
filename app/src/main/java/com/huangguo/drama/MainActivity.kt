@@ -480,7 +480,8 @@ fun HuangguoRootApp(
         }
     }
 
-    LaunchedEffect(pendingExternalUri) {
+    LaunchedEffect(pendingExternalUri, agentCore) {
+        if (agentCore != null) return@LaunchedEffect
         val uri = pendingExternalUri ?: return@LaunchedEffect
         externalImportBanner = "正在导入外部文件..."
         try {
@@ -538,8 +539,13 @@ fun HuangguoRootApp(
                         projects = projects,
                         pendingExternalUri = pendingExternalUri,
                         onExternalUriConsumed = onExternalUriConsumed,
-                        onOpenLegacyStudio = {
-                            navController.navigate(TopTab.WORKBENCH.route) {
+                        onOpenLegacyStudio = { activeProjectId ->
+                            val targetRoute = if (!activeProjectId.isNullOrBlank()) {
+                                buildStudioRoute(activeProjectId)
+                            } else {
+                                TopTab.WORKBENCH.route
+                            }
+                            navController.navigate(targetRoute) {
                                 launchSingleTop = true
                             }
                         }
@@ -755,6 +761,15 @@ fun HuangguoRootApp(
                             }
                             if (updated != null) lifecycleRecords = updated
                         }
+                    },
+                    onBackToAgentDirector = if (agentCore != null) {
+                        {
+                            navController.navigate(ROUTE_AGENT_DIRECTOR) {
+                                launchSingleTop = true
+                            }
+                        }
+                    } else {
+                        null
                     }
                 )
             }

@@ -3003,9 +3003,15 @@ class DramaRepository(
                 .filter { it.isNotEmpty() }
             if (rawLines.isEmpty()) return emptyList()
 
+            fun isNarratorLabel(rawName: String): Boolean {
+                val target = rawName.trim()
+                return target == "旁白" || target == "画外音" || target.equals("Narrator", ignoreCase = true)
+            }
+
             fun resolveSpeakerByName(rawName: String): CharacterAsset? {
                 val target = rawName.trim()
                 if (target.isEmpty()) return primarySpeaker
+                if (isNarratorLabel(target)) return null
                 return characters.firstOrNull { it.name.trim().equals(target, ignoreCase = true) }
                     ?: characters.firstOrNull {
                         val charName = it.name.trim()
@@ -3031,7 +3037,7 @@ class DramaRepository(
                         ch == '「' || ch == '」' || ch == '"'
                 }
                 if (hasClausePunctuation) return null
-                val isNarratorLabel = rawSpeaker == "旁白" || rawSpeaker == "画外音" || rawSpeaker.equals("Narrator", ignoreCase = true)
+                val isNarratorLabel = isNarratorLabel(rawSpeaker)
                 val matchesKnownCharacter = characters.any { ch ->
                     val name = ch.name.trim()
                     name.isNotEmpty() && (

@@ -24,26 +24,18 @@ class RunwayVideoAdapter(
         "X-Runway-Version" to "2024-11-06"
     )
 
-    internal fun resolveRatio(resolution: String, aspectRatio: String): String {
-        val is1080p = resolution.contains("1080", ignoreCase = true)
-        return if (is1080p) {
-            when (aspectRatio.trim()) {
-                "16:9" -> "1920:1080"
-                "9:16" -> "1080:1920"
-                "1:1" -> "1080:1080"
-                "4:3" -> "1440:1080"
-                "3:4" -> "1080:1440"
-                else -> "1080:1920"
-            }
-        } else {
-            when (aspectRatio.trim()) {
-                "16:9" -> "1280:720"
-                "9:16" -> "720:1280"
-                "1:1" -> "960:960"
-                "4:3" -> "1104:832"
-                "3:4" -> "832:1104"
-                else -> "720:1280"
-            }
+    private fun isRemoteHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    internal fun resolveRatio(@Suppress("UNUSED_PARAMETER") resolution: String, aspectRatio: String): String {
+        return when (aspectRatio.trim()) {
+            "16:9" -> "1280:720"
+            "9:16" -> "720:1280"
+            "1:1" -> "960:960"
+            "4:3" -> "1104:832"
+            "3:4" -> "832:1104"
+            "21:9", "2.39:1" -> "1584:672"
+            else -> "1280:720"
         }
     }
 
@@ -54,9 +46,9 @@ class RunwayVideoAdapter(
         val root = rootUrl(config.baseUrl)
         val validRefUrls = request.referenceImageUrls
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { isRemoteHttpUrl(it) }
             .distinct()
-        val effectivePromptImage = request.firstFrameUrl.trim().ifBlank {
+        val effectivePromptImage = request.firstFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty().ifBlank {
             validRefUrls.firstOrNull().orEmpty()
         }
         val extraRefUrls = validRefUrls.filter { it != effectivePromptImage }

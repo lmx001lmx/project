@@ -104,7 +104,9 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
         characters = effectiveChars,
         scene = scene,
         turnaroundCharacterIds = turnaroundCharacterIds,
-        continuityDirectives = continuityDirectives
+        continuityDirectives = continuityDirectives,
+        resolvedCharacterVariants = resolvedVariantsByCharId,
+        customNegativePrompt = styleControls.customNegativePrompt
     )
     val hostCfg = configStore.getImageHostConfig()
     val activeUploader = imageHostUploader?.takeIf { isImageHostReady(hostCfg) }
@@ -170,7 +172,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
         secondaryColor = project.coverColorEnd,
         referenceImageUrls = refUrls,
         aspectRatio = effectiveProject.aspectRatio,
-        seed = styleControls.globalSeed
+        seed = styleControls.globalSeed,
+        negativePrompt = styleControls.customNegativePrompt
     )
     if (generated.usedRemote && estImageCost > 0.0) {
         actualCostLedger.append(

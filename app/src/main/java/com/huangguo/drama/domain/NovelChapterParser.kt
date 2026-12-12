@@ -2,17 +2,23 @@ package com.huangguo.drama.domain
 
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import org.xml.sax.InputSource
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -40,6 +46,7 @@ object NovelChapterParser {
     internal const val MAX_PLAIN_TEXT_FILE_BYTES = 25 * 1024 * 1024L
     internal const val MAX_EPUB_TOTAL_BYTES = 50 * 1024 * 1024L
     private const val MAX_DOCX_XML_BYTES = MAX_ZIP_ENTRY_BYTES
+    private const val ENCODING_PROBE_BYTES = 64 * 1024
 
     private val GB18030_CHARSET: Charset = Charset.forName("GB18030")
     private val UTF_32LE_CHARSET: Charset = Charset.forName("UTF-32LE")
@@ -102,6 +109,10 @@ object NovelChapterParser {
     private val NUMERIC_HEX_ENTITY_REGEX = Regex("""&#[xX]([0-9a-fA-F]+);""")
     private val DOCX_FORBIDDEN_XML_DECL_REGEX = Regex(
         """<!(?:DOCTYPE|ENTITY)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EPUB_FORBIDDEN_ENTITY_DECL_REGEX = Regex(
+        """<!ENTITY\b""",
         RegexOption.IGNORE_CASE
     )
     private val MD_CHAPTER_HEADING_REGEX = Regex("""^\s*(#{1,2})\s+(.+?)\s*#*\s*$""")
@@ -530,10 +541,8 @@ object NovelChapterParser {
                 )
             }
             else -> {
-                val bytes = readBoundedPlainTextFileBytes(file)
-                val text = decodeTextBytes(bytes)
-                parseRawText(
-                    rawText = text,
+                parsePlainTextFileStreaming(
+                    file = file,
                     fallbackTitle = fallbackTitle,
                     cleanWebNovelNoise = cleanWebNovelNoise,
                     mergeTinyChaptersUnderChars = mergeTinyChaptersUnderChars
@@ -607,57 +616,125 @@ object NovelChapterParser {
         }.getOrNull()
     }
 
-    internal fun decodeTextBytes(bytes: ByteArray): String {
-        if (bytes.isEmpty()) return ""
+    internal data class DetectedEncoding(
+        val charset: Charset,
+        val bomSkipBytes: Int,
+        val lenientUtf8: Boolean = false
+    )
+
+    internal fun detectTextEncoding(sample: ByteArray, length: Int = sample.size): DetectedEncoding {
+        val len = length.coerceIn(0, sample.size)
+        if (len == 0) return DetectedEncoding(Charsets.UTF_8, 0)
 
         // UTF-32 LE BOM (FF FE 00 00) MUST be checked before UTF-16 LE BOM (FF FE)
-        if (bytes.size >= 4 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xFE.toByte() &&
-            bytes[2] == 0x00.toByte() &&
-            bytes[3] == 0x00.toByte()
+        if (len >= 4 &&
+            sample[0] == 0xFF.toByte() &&
+            sample[1] == 0xFE.toByte() &&
+            sample[2] == 0x00.toByte() &&
+            sample[3] == 0x00.toByte()
         ) {
-            return String(bytes, 4, bytes.size - 4, UTF_32LE_CHARSET)
+            return DetectedEncoding(UTF_32LE_CHARSET, 4)
         }
         // UTF-32 BE BOM (00 00 FE FF)
-        if (bytes.size >= 4 &&
-            bytes[0] == 0x00.toByte() &&
-            bytes[1] == 0x00.toByte() &&
-            bytes[2] == 0xFE.toByte() &&
-            bytes[3] == 0xFF.toByte()
+        if (len >= 4 &&
+            sample[0] == 0x00.toByte() &&
+            sample[1] == 0x00.toByte() &&
+            sample[2] == 0xFE.toByte() &&
+            sample[3] == 0xFF.toByte()
         ) {
-            return String(bytes, 4, bytes.size - 4, UTF_32BE_CHARSET)
+            return DetectedEncoding(UTF_32BE_CHARSET, 4)
         }
         // UTF-8 BOM (EF BB BF)
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xEF.toByte() &&
-            bytes[1] == 0xBB.toByte() &&
-            bytes[2] == 0xBF.toByte()
+        if (len >= 3 &&
+            sample[0] == 0xEF.toByte() &&
+            sample[1] == 0xBB.toByte() &&
+            sample[2] == 0xBF.toByte()
         ) {
-            return decodeUtf8Tolerant(bytes, 3, bytes.size - 3)
+            return DetectedEncoding(Charsets.UTF_8, 3, lenientUtf8 = true)
         }
         // UTF-16 LE BOM (FF FE)
-        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        if (len >= 2 && sample[0] == 0xFF.toByte() && sample[1] == 0xFE.toByte()) {
+            return DetectedEncoding(Charsets.UTF_16LE, 2)
         }
         // UTF-16 BE BOM (FE FF)
-        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        if (len >= 2 && sample[0] == 0xFE.toByte() && sample[1] == 0xFF.toByte()) {
+            return DetectedEncoding(Charsets.UTF_16BE, 2)
         }
 
-        // Strict UTF-8 first; if isolated byte corruption exists in an otherwise valid UTF-8 book,
-        // use replacement UTF-8 decoding instead of falling back the whole book to GB18030.
-        return try {
+        // No-BOM UTF-16LE / UTF-16BE null-byte parity heuristic
+        if (len >= 4) {
+            val pairEnd = len and 1.inv()
+            var evenNulls = 0
+            var oddNulls = 0
+            var i = 0
+            while (i < pairEnd) {
+                if (sample[i] == 0x00.toByte()) evenNulls++
+                if (sample[i + 1] == 0x00.toByte()) oddNulls++
+                i += 2
+            }
+            if ((oddNulls >= 2 && evenNulls == 0) || (oddNulls >= 4 && oddNulls >= evenNulls * 5)) {
+                return DetectedEncoding(Charsets.UTF_16LE, 0)
+            }
+            if ((evenNulls >= 2 && oddNulls == 0) || (evenNulls >= 4 && evenNulls >= oddNulls * 5)) {
+                return DetectedEncoding(Charsets.UTF_16BE, 0)
+            }
+        }
+
+        // Trim up to 3 trailing incomplete UTF-8 lead/continuation bytes when probing a truncated prefix
+        val safeUtf8Len = if (len >= ENCODING_PROBE_BYTES) trimIncompleteTrailingUtf8(sample, len) else len
+        val isStrictUtf8 = try {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            decoder.decode(ByteBuffer.wrap(sample, 0, safeUtf8Len))
+            true
         } catch (_: CharacterCodingException) {
-            if (shouldUseLenientUtf8(bytes)) {
-                decodeUtf8Tolerant(bytes, 0, bytes.size)
-            } else {
-                String(bytes, GB18030_CHARSET)
+            false
+        }
+        if (isStrictUtf8) {
+            return DetectedEncoding(Charsets.UTF_8, 0)
+        }
+
+        return if (shouldUseLenientUtf8(sample, safeUtf8Len)) {
+            DetectedEncoding(Charsets.UTF_8, 0, lenientUtf8 = true)
+        } else {
+            DetectedEncoding(GB18030_CHARSET, 0)
+        }
+    }
+
+    private fun trimIncompleteTrailingUtf8(bytes: ByteArray, length: Int): Int {
+        var end = length
+        val minEnd = (length - 4).coerceAtLeast(0)
+        var back = end - 1
+        while (back >= minEnd && (bytes[back].toInt() and 0xC0) == 0x80) {
+            back--
+        }
+        if (back >= minEnd) {
+            val lead = bytes[back].toInt() and 0xFF
+            val expectedSeqLen = when {
+                lead <= 0x7F -> 1
+                lead in 0xC2..0xDF -> 2
+                lead in 0xE0..0xEF -> 3
+                lead in 0xF0..0xF4 -> 4
+                else -> 1
             }
+            if (back + expectedSeqLen > length) {
+                end = back
+            }
+        }
+        return end.coerceAtLeast(0)
+    }
+
+    internal fun decodeTextBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val detected = detectTextEncoding(bytes, minOf(bytes.size, ENCODING_PROBE_BYTES))
+        val offset = detected.bomSkipBytes.coerceAtMost(bytes.size)
+        val length = bytes.size - offset
+        if (length <= 0) return ""
+        return if (detected.charset == Charsets.UTF_8) {
+            decodeUtf8Tolerant(bytes, offset, length)
+        } else {
+            String(bytes, offset, length, detected.charset)
         }
     }
 
@@ -668,11 +745,12 @@ object NovelChapterParser {
         return decoder.decode(ByteBuffer.wrap(bytes, offset, length)).toString()
     }
 
-    private fun shouldUseLenientUtf8(bytes: ByteArray): Boolean {
+    private fun shouldUseLenientUtf8(bytes: ByteArray, length: Int = bytes.size): Boolean {
         var i = 0
         var validMultiByteSeqs = 0
+        var validCjkUtf8Seqs = 0
         var invalidBytes = 0
-        val len = bytes.size
+        val len = length.coerceIn(0, bytes.size)
         while (i < len) {
             val b0 = bytes[i].toInt() and 0xFF
             when {
@@ -697,6 +775,9 @@ object NovelChapterParser {
                         }
                         if (validSecond && b2 in 0x80..0xBF) {
                             validMultiByteSeqs++
+                            if (b0 in 0xE3..0xE9) {
+                                validCjkUtf8Seqs++
+                            }
                             i += 3
                         } else {
                             invalidBytes++
@@ -736,7 +817,204 @@ object NovelChapterParser {
             }
         }
         if (invalidBytes == 0) return true
-        return validMultiByteSeqs >= 3 && validMultiByteSeqs >= invalidBytes * 3
+        if (validMultiByteSeqs < 3 || validMultiByteSeqs < invalidBytes * 3) return false
+
+        // CJK-weighted tie-breaker comparing lenient UTF-8 vs GB18030 on up to 8KB sample
+        val evalLen = minOf(len, 8 * 1024)
+        val utf8Text = decodeUtf8Tolerant(bytes, 0, evalLen)
+        val gbText = String(bytes, 0, evalLen, GB18030_CHARSET)
+        val utf8Score = scoreDecodedCjkText(utf8Text) + validCjkUtf8Seqs * 2
+        val gbScore = scoreDecodedCjkText(gbText)
+        return utf8Score >= gbScore
+    }
+
+    private fun scoreDecodedCjkText(text: String): Int {
+        var score = 0
+        for (ch in text) {
+            val code = ch.code
+            when {
+                ch == '\uFFFD' -> score -= 6
+                code in 0x4E00..0x9FFF -> score += 3
+                code in 0x3000..0x303F || code in 0xFF00..0xFFEF -> score += 2
+                ch == '\n' || ch == '\r' || ch == '\t' || code in 0x20..0x7E -> score += 1
+                code < 0x20 -> score -= 4
+            }
+        }
+        return score
+    }
+
+    private fun parsePlainTextFileStreaming(
+        file: File,
+        fallbackTitle: String,
+        cleanWebNovelNoise: Boolean,
+        mergeTinyChaptersUnderChars: Int
+    ): ParsedNovelBook {
+        val declaredLength = file.length()
+        if (declaredLength > MAX_PLAIN_TEXT_FILE_BYTES) {
+            throw IllegalArgumentException("文本文件体积超过安全上限（${MAX_PLAIN_TEXT_FILE_BYTES / (1024 * 1024)}MB）")
+        }
+        val defaultTitle = fallbackTitle.trim().ifBlank { "未命名小说" }
+        if (declaredLength == 0L) {
+            return ParsedNovelBook(
+                bookTitle = defaultTitle,
+                totalWordCount = 0,
+                chapters = emptyList()
+            )
+        }
+
+        val probeBuffer = ByteArray(minOf(declaredLength, ENCODING_PROBE_BYTES.toLong()).toInt())
+        val probeRead = file.inputStream().use { input ->
+            var offset = 0
+            while (offset < probeBuffer.size) {
+                val n = input.read(probeBuffer, offset, probeBuffer.size - offset)
+                if (n < 0) break
+                offset += n
+            }
+            offset
+        }
+        if (probeRead <= 0) {
+            return ParsedNovelBook(
+                bookTitle = defaultTitle,
+                totalWordCount = 0,
+                chapters = emptyList()
+            )
+        }
+        val detected = detectTextEncoding(probeBuffer, probeRead)
+
+        var resolvedBookTitle = defaultTitle
+        val chapters = mutableListOf<ParsedNovelChapter>()
+        var currentHeading: String? = null
+        val currentLines = mutableListOf<String>()
+        var seenAnyHeading = false
+        var consecutiveBlankCount = 0
+        var isFirstLine = true
+
+        fun flushSection() {
+            if (currentLines.isEmpty()) return
+            if (!seenAnyHeading) {
+                val extractedTitle = extractTitleFromPreamble(currentLines)
+                if (resolvedBookTitle == "未命名小说" && !extractedTitle.isNullOrBlank()) {
+                    resolvedBookTitle = extractedTitle
+                }
+                val preambleBody = trimBlankEdgeLines(currentLines)
+                if (shouldKeepPreambleAsChapter(preambleBody, extractedTitle)) {
+                    val wc = countWordChars(preambleBody)
+                    if (wc > 0) {
+                        chapters.add(
+                            ParsedNovelChapter(
+                                chapterNumber = 1,
+                                title = "序章",
+                                content = preambleBody,
+                                wordCount = wc
+                            )
+                        )
+                    }
+                }
+            } else {
+                val heading = currentHeading.orEmpty()
+                val body = trimBlankEdgeLines(currentLines)
+                if (body.isNotBlank()) {
+                    val wc = countWordChars(body)
+                    chapters.add(
+                        ParsedNovelChapter(
+                            chapterNumber = chapters.size + 1,
+                            title = heading,
+                            content = body,
+                            wordCount = wc
+                        )
+                    )
+                }
+            }
+            currentLines.clear()
+        }
+
+        BufferedInputStream(file.inputStream(), 16_384).use { bis ->
+            var remainingSkip = detected.bomSkipBytes.toLong()
+            while (remainingSkip > 0L) {
+                val skipped = bis.skip(remainingSkip)
+                if (skipped <= 0L) {
+                    if (bis.read() < 0) break
+                    remainingSkip--
+                } else {
+                    remainingSkip -= skipped
+                }
+            }
+            val reader = if (detected.charset == Charsets.UTF_8) {
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                BufferedReader(InputStreamReader(bis, decoder), 16_384)
+            } else {
+                BufferedReader(InputStreamReader(bis, detected.charset), 16_384)
+            }
+            reader.use { br ->
+                var rawLine = br.readLine()
+                while (rawLine != null) {
+                    val line = if (isFirstLine) {
+                        isFirstLine = false
+                        rawLine.removePrefix("\uFEFF")
+                    } else {
+                        rawLine
+                    }
+                    val trimmed = line.trim()
+                    if (cleanWebNovelNoise) {
+                        if (trimmed.isEmpty()) {
+                            if (currentLines.isNotEmpty() && consecutiveBlankCount == 0) {
+                                currentLines.add("")
+                            }
+                            consecutiveBlankCount++
+                            rawLine = br.readLine()
+                            continue
+                        }
+                        if (isWebNovelNoiseLine(trimmed)) {
+                            rawLine = br.readLine()
+                            continue
+                        }
+                        consecutiveBlankCount = 0
+                    }
+
+                    if (isChapterHeading(line)) {
+                        flushSection()
+                        seenAnyHeading = true
+                        currentHeading = trimmed
+                        consecutiveBlankCount = 0
+                    } else {
+                        currentLines.add(line)
+                    }
+                    rawLine = br.readLine()
+                }
+            }
+        }
+
+        if (seenAnyHeading) {
+            flushSection()
+        } else if (currentLines.isNotEmpty()) {
+            val cleanedFullText = trimBlankEdgeLines(currentLines)
+            currentLines.clear()
+            if (cleanedFullText.isNotBlank()) {
+                val splitParts = splitByParagraphBoundary(cleanedFullText, DEFAULT_AUTO_SPLIT_TARGET_CHARS)
+                splitParts.forEachIndexed { idx, part ->
+                    val wc = countWordChars(part)
+                    if (wc > 0) {
+                        chapters.add(
+                            ParsedNovelChapter(
+                                chapterNumber = idx + 1,
+                                title = "第${idx + 1}章",
+                                content = part,
+                                wordCount = wc
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val finalChapters = mergeTinyChapters(chapters, mergeTinyChaptersUnderChars)
+        return ParsedNovelBook(
+            bookTitle = resolvedBookTitle,
+            totalWordCount = finalChapters.sumOf { it.wordCount },
+            chapters = finalChapters
+        )
     }
 
     private fun parseEpubFile(
@@ -746,7 +1024,19 @@ object NovelChapterParser {
         mergeTinyChaptersUnderChars: Int = DEFAULT_MERGE_TINY_CHAPTERS_UNDER_CHARS
     ): ParsedNovelBook {
         ZipFile(file).use { zip ->
-            val containerEntry = zip.getEntry("META-INF/container.xml")
+            val entryByLowerPath = HashMap<String, ZipEntry>()
+            val allEntries = zip.entries()
+            while (allEntries.hasMoreElements()) {
+                val e = allEntries.nextElement()
+                if (e.isDirectory) continue
+                val safe = normalizeSafeZipPath(e.name.orEmpty()) ?: continue
+                entryByLowerPath.putIfAbsent(safe.lowercase(), e)
+            }
+
+            fun resolveZipEntry(path: String): ZipEntry? =
+                zip.getEntry(path) ?: entryByLowerPath[path.lowercase()]
+
+            val containerEntry = resolveZipEntry("META-INF/container.xml")
                 ?: throw IllegalArgumentException("无效的 EPUB 文件：缺少 META-INF/container.xml")
             val containerBytes = zip.getInputStream(containerEntry).use {
                 readBoundedZipEntryBytes(
@@ -758,10 +1048,10 @@ object NovelChapterParser {
             }
             val opfRawPath = parseOpfPathFromContainer(containerBytes)
                 ?: throw IllegalArgumentException("无效的 EPUB 文件：container.xml 未指定 OPF 路径")
-            val opfPath = normalizeSafeZipPath(opfRawPath)
+            val opfPath = normalizeSafeZipPath(opfRawPath.trimStart('/'))
                 ?: throw IllegalArgumentException("不安全的 EPUB OPF 路径: $opfRawPath")
 
-            val opfEntry = zip.getEntry(opfPath)
+            val opfEntry = resolveZipEntry(opfPath)
                 ?: throw IllegalArgumentException("无效的 EPUB 文件：找不到 OPF 文件 $opfPath")
             val opfBytes = zip.getInputStream(opfEntry).use {
                 readBoundedZipEntryBytes(
@@ -784,11 +1074,25 @@ object NovelChapterParser {
             val rawSections = mutableListOf<Pair<String?, String>>()
             for (idRef in opfInfo.spineIdRefs) {
                 val rawHref = opfInfo.manifestHrefById[idRef] ?: continue
-                val cleanHref = decodeHrefPath(rawHref.substringBefore('#').substringBefore('?'))
-                val combined = if (opfDir.isEmpty()) cleanHref else "$opfDir/$cleanHref"
-                val safeEntryPath = normalizeSafeZipPath(combined) ?: continue
-                if (!visitedEntryPaths.add(safeEntryPath)) continue
-                val chapterEntry = zip.getEntry(safeEntryPath) ?: continue
+                val decodedHref = decodeHrefPath(rawHref.substringBefore('#').substringBefore('?')).trim()
+                val hadLeadingSlash = decodedHref.startsWith("/")
+                val cleanHref = decodedHref.trimStart('/')
+                if (cleanHref.isEmpty()) continue
+                val primaryCombined = if (hadLeadingSlash || opfDir.isEmpty()) cleanHref else "$opfDir/$cleanHref"
+                var safeEntryPath = normalizeSafeZipPath(primaryCombined)
+                var chapterEntry = safeEntryPath?.let { resolveZipEntry(it) }
+                if (chapterEntry == null && hadLeadingSlash && opfDir.isNotEmpty()) {
+                    val fallbackPath = normalizeSafeZipPath("$opfDir/$cleanHref")
+                    if (fallbackPath != null) {
+                        val fallbackEntry = resolveZipEntry(fallbackPath)
+                        if (fallbackEntry != null) {
+                            safeEntryPath = fallbackPath
+                            chapterEntry = fallbackEntry
+                        }
+                    }
+                }
+                if (safeEntryPath == null || chapterEntry == null) continue
+                if (!visitedEntryPaths.add(safeEntryPath.lowercase())) continue
                 if (chapterEntry.isDirectory) continue
                 val remainingBudget = (MAX_EPUB_TOTAL_BYTES - totalEpubBytes)
                     .coerceAtMost(MAX_ZIP_ENTRY_BYTES.toLong())
@@ -983,10 +1287,10 @@ object NovelChapterParser {
 
     private fun parseOpfPathFromContainer(containerBytes: ByteArray): String? {
         val containerPreview = decodeTextBytes(containerBytes)
-        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(containerPreview)) {
-            throw IllegalArgumentException("不安全的 EPUB container.xml：禁止 DOCTYPE 或外部实体声明")
+        if (EPUB_FORBIDDEN_ENTITY_DECL_REGEX.containsMatchIn(containerPreview)) {
+            throw IllegalArgumentException("不安全的 EPUB container.xml：禁止外部实体声明")
         }
-        val doc = createSafeDocumentBuilder().parse(ByteArrayInputStream(containerBytes))
+        val doc = createSafeEpubDocumentBuilder().parse(ByteArrayInputStream(containerBytes))
         val rootfiles = doc.getElementsByTagName("rootfile")
         for (i in 0 until rootfiles.length) {
             val node = rootfiles.item(i)
@@ -1000,10 +1304,10 @@ object NovelChapterParser {
 
     private fun parseOpfDocument(opfBytes: ByteArray): OpfPackageInfo {
         val opfPreview = decodeTextBytes(opfBytes)
-        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(opfPreview)) {
-            throw IllegalArgumentException("不安全的 EPUB OPF XML：禁止 DOCTYPE 或外部实体声明")
+        if (EPUB_FORBIDDEN_ENTITY_DECL_REGEX.containsMatchIn(opfPreview)) {
+            throw IllegalArgumentException("不安全的 EPUB OPF XML：禁止外部实体声明")
         }
-        val doc = createSafeDocumentBuilder().parse(ByteArrayInputStream(opfBytes))
+        val doc = createSafeEpubDocumentBuilder().parse(ByteArrayInputStream(opfBytes))
         val title = findFirstElementText(doc.documentElement, "title")
 
         val manifestMap = LinkedHashMap<String, String>()
@@ -1032,6 +1336,8 @@ object NovelChapterParser {
             val el = items.item(i) as? Element ?: continue
             val localName = el.localName ?: el.tagName.substringAfter(':')
             if (localName.equals("itemref", ignoreCase = true)) {
+                val linear = el.getAttribute("linear").trim()
+                if (linear.equals("no", ignoreCase = true)) continue
                 val idref = el.getAttribute("idref").trim()
                 if (idref.isNotEmpty()) {
                     spineRefs.add(idref)
@@ -1059,15 +1365,16 @@ object NovelChapterParser {
         return null
     }
 
-    private fun createSafeDocumentBuilder() = DocumentBuilderFactory.newInstance().apply {
+    private fun createSafeEpubDocumentBuilder() = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
-        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
         runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
         runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
         runCatching { isXIncludeAware = false }
         runCatching { isExpandEntityReferences = false }
-    }.newDocumentBuilder()
+    }.newDocumentBuilder().apply {
+        setEntityResolver { _, _ -> InputSource(StringReader("")) }
+    }
 
     internal fun normalizeSafeZipPath(path: String): String? {
         val cleaned = path.replace('\\', '/').trim()
@@ -1146,6 +1453,15 @@ object NovelChapterParser {
             .replace("&rdquo;", "”")
             .replace("&lsquo;", "‘")
             .replace("&rsquo;", "’")
+            .replace("&emsp;", "\u2003")
+            .replace("&ensp;", "\u2002")
+            .replace("&thinsp;", "\u2009")
+            .replace("&middot;", "·")
+            .replace("&bull;", "•")
+            .replace("&laquo;", "«")
+            .replace("&raquo;", "»")
+            .replace("&deg;", "°")
+            .replace("&copy;", "©")
 
         result = NUMERIC_DEC_ENTITY_REGEX.replace(result) { match ->
             val codePoint = match.groupValues[1].toIntOrNull()
@@ -1170,11 +1486,21 @@ object NovelChapterParser {
     private fun isChapterHeading(rawLine: String): Boolean {
         val line = rawLine.trim()
         if (line.isEmpty() || line.length > 80) return false
+        if (isQuotedDialogueLine(line) ||
+            line.startsWith('“') ||
+            line.startsWith('「') ||
+            line.startsWith('『') ||
+            line.startsWith('"')
+        ) {
+            return false
+        }
+        if (line.endsWith('。') || line.endsWith('！') || line.endsWith('？') || line.contains('。')) {
+            return false
+        }
         if (CN_CHAPTER_WITH_SEP_REGEX.matches(line)) return true
         if (CN_SPECIAL_SECTION_REGEX.matches(line)) return true
         if (EN_CHAPTER_REGEX.matches(line)) return true
         if (line.length <= 36 &&
-            !line.contains('。') &&
             !line.contains('，') &&
             !line.contains('；') &&
             CN_CHAPTER_COMPACT_REGEX.matches(line)
@@ -1336,83 +1662,101 @@ object NovelChapterParser {
     }
 
     private fun extractPlainTextFromDocxXml(xmlBytes: ByteArray): String {
-        val xmlPreview = decodeTextBytes(xmlBytes)
-        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(xmlPreview)) {
+        val headerProbeLen = minOf(xmlBytes.size, ENCODING_PROBE_BYTES)
+        val headerPreview = decodeTextBytes(xmlBytes.copyOf(headerProbeLen))
+        if (DOCX_FORBIDDEN_XML_DECL_REGEX.containsMatchIn(headerPreview)) {
             throw IllegalArgumentException("不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明")
         }
 
-        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+        val factory = XmlPullParserFactory.newInstance().apply {
             isNamespaceAware = true
-            isXIncludeAware = false
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+            runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
         }
-        val doc = dbf.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
+        val parser = factory.newPullParser()
+        parser.setInput(ByteArrayInputStream(xmlBytes), null)
 
         val paragraphs = mutableListOf<String>()
         val currentParagraph = StringBuilder()
         var paragraphDepth = 0
+        var textDepth = 0
+        var skipDepth = 0
 
-        fun walk(node: org.w3c.dom.Node) {
-            if (node.nodeType == org.w3c.dom.Node.ELEMENT_NODE) {
-                val rawName = node.nodeName.orEmpty()
-                val localName = (node.localName ?: rawName.substringAfter(':')).orEmpty()
-                val shouldSkipSubtree = localName.equals("Fallback", ignoreCase = true) ||
-                    rawName.equals("mc:Fallback", ignoreCase = true) ||
-                    localName.equals("rt", ignoreCase = true) ||
-                    localName.equals("rp", ignoreCase = true)
-                if (shouldSkipSubtree) return
-
-                when (localName) {
-                    "p" -> {
-                        if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
-                            currentParagraph.append('\n')
-                        }
-                        paragraphDepth++
-                        val children = node.childNodes
-                        for (i in 0 until children.length) {
-                            walk(children.item(i))
-                        }
-                        paragraphDepth = (paragraphDepth - 1).coerceAtLeast(0)
-                        if (paragraphDepth == 0) {
-                            val line = currentParagraph.toString().trim()
-                            if (line.isNotEmpty()) {
-                                paragraphs.add(line)
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.DOCDECL -> {
+                    throw IllegalArgumentException("不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明")
+                }
+                XmlPullParser.START_TAG -> {
+                    if (skipDepth > 0) {
+                        skipDepth++
+                    } else {
+                        val rawName = parser.name.orEmpty()
+                        val localName = rawName.substringAfter(':')
+                        val shouldSkipSubtree = localName.equals("Fallback", ignoreCase = true) ||
+                            rawName.equals("mc:Fallback", ignoreCase = true) ||
+                            localName.equals("rt", ignoreCase = true) ||
+                            localName.equals("rp", ignoreCase = true)
+                        if (shouldSkipSubtree) {
+                            skipDepth = 1
+                        } else {
+                            when (localName) {
+                                "p" -> {
+                                    if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
+                                        currentParagraph.append('\n')
+                                    }
+                                    paragraphDepth++
+                                }
+                                "t" -> {
+                                    if (paragraphDepth > 0) {
+                                        textDepth++
+                                    }
+                                }
+                                "br", "cr" -> {
+                                    if (paragraphDepth > 0) {
+                                        currentParagraph.append('\n')
+                                    }
+                                }
+                                "tab" -> {
+                                    if (paragraphDepth > 0) {
+                                        currentParagraph.append('\t')
+                                    }
+                                }
                             }
-                            currentParagraph.setLength(0)
                         }
-                        return
                     }
-                    "t" -> {
-                        if (paragraphDepth > 0) {
-                            currentParagraph.append(node.textContent.orEmpty())
-                        }
-                        return
+                }
+                XmlPullParser.TEXT -> {
+                    if (skipDepth == 0 && paragraphDepth > 0 && textDepth > 0) {
+                        currentParagraph.append(parser.text.orEmpty())
                     }
-                    "br", "cr" -> {
-                        if (paragraphDepth > 0) {
-                            currentParagraph.append('\n')
+                }
+                XmlPullParser.END_TAG -> {
+                    if (skipDepth > 0) {
+                        skipDepth--
+                    } else {
+                        val localName = parser.name.orEmpty().substringAfter(':')
+                        when (localName) {
+                            "t" -> {
+                                textDepth = (textDepth - 1).coerceAtLeast(0)
+                            }
+                            "p" -> {
+                                paragraphDepth = (paragraphDepth - 1).coerceAtLeast(0)
+                                if (paragraphDepth == 0) {
+                                    val line = currentParagraph.toString().trim()
+                                    if (line.isNotEmpty()) {
+                                        paragraphs.add(line)
+                                    }
+                                    currentParagraph.setLength(0)
+                                }
+                            }
                         }
-                        return
-                    }
-                    "tab" -> {
-                        if (paragraphDepth > 0) {
-                            currentParagraph.append('\t')
-                        }
-                        return
                     }
                 }
             }
-            val children = node.childNodes
-            for (i in 0 until children.length) {
-                walk(children.item(i))
-            }
+            eventType = parser.next()
         }
 
-        doc.documentElement?.let { walk(it) }
         if (currentParagraph.isNotBlank()) {
             paragraphs.add(currentParagraph.toString().trim())
         }

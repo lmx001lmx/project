@@ -1,12 +1,16 @@
 package com.huangguo.drama.agent
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -18,18 +22,34 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.random.Random
+
+/**
+ * 不可重试的 HTTP 客户端错误（如 400 / 401 / 403 / 404），故意不继承 [IOException] 以避免被退避重试。
+ */
+class NonRetryableHttpException(
+    val statusCode: Int,
+    message: String
+) : RuntimeException(message)
 
 data class AgentLlmToolCall(
     val id: String,
@@ -77,11 +97,23 @@ interface AgentLlmBackend {
         imageFile: File,
         expectedDescription: String
     ): VisionInspectionResult
+
+    suspend fun inspectImage(
+        profile: AgentModelProfile,
+        apiKey: String,
+        imagePath: String,
+        expectedDescription: String
+    ): VisionInspectionResult = inspectImageWithVision(
+        profile = profile,
+        apiKey = apiKey,
+        imageFile = File(imagePath),
+        expectedDescription = expectedDescription
+    )
 }
 
 /**
  * OpenAI 兼容 Function Calling + 多模态 Vision 质检客户端。
- * 内置 429 / 5xx 指数退避 + 抖动重试。
+ * 内置 429 / 5xx 指数退避 + 抖动重试，4xx 不可重试错误快速失败，支持协程取消即时中断 HTTP 请求。
  */
 class NovelAgentClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
@@ -138,21 +170,47 @@ class NovelAgentClient(
         apiKey: String,
         imageFile: File,
         expectedDescription: String
+    ): VisionInspectionResult = inspectImage(
+        profile = profile,
+        apiKey = apiKey,
+        imagePath = imageFile.absolutePath,
+        expectedDescription = expectedDescription
+    )
+
+    override suspend fun inspectImage(
+        profile: AgentModelProfile,
+        apiKey: String,
+        imagePath: String,
+        expectedDescription: String
     ): VisionInspectionResult {
-        if (!imageFile.exists() || !imageFile.isFile || imageFile.length() <= 0L) {
+        val cleanPath = imagePath.trim()
+        if (cleanPath.isEmpty()) {
             return VisionInspectionResult(
                 passed = false,
                 score = 0,
-                summary = "待检图片不存在或为空: ${imageFile.absolutePath}",
-                issues = listOf("图片文件缺失")
+                summary = "待检图片路径为空",
+                issues = listOf("图片路径缺失")
             )
         }
 
-        val bytes = withContext(Dispatchers.IO) { imageFile.readBytes() }
-        val mimeType = detectImageMimeType(imageFile)
-        val dataUrl = "data:$mimeType;base64,${Base64.getEncoder().encodeToString(bytes)}"
-        val endpoint = resolveChatCompletionsEndpoint(profile.baseUrl)
+        val imageUrlForPayload: String = if (isRemoteHttpUrl(cleanPath)) {
+            cleanPath
+        } else {
+            val imageFile = File(cleanPath)
+            if (!imageFile.exists() || !imageFile.isFile || imageFile.length() <= 0L) {
+                return VisionInspectionResult(
+                    passed = false,
+                    score = 0,
+                    summary = "待检图片不存在或为空: ${imageFile.absolutePath}",
+                    issues = listOf("图片文件缺失")
+                )
+            }
+            withContext(Dispatchers.IO) {
+                encodeLocalImageToDataUrl(imageFile)
+            }
+        }
 
+        val endpoint = resolveChatCompletionsEndpoint(profile.baseUrl)
         val promptText = buildString {
             appendLine("你是专业影视美术与视觉一致性审核导演。请根据预期描述严格检查这张图片：")
             appendLine("预期描述：$expectedDescription")
@@ -186,7 +244,7 @@ class NovelAgentClient(
                                             put(
                                                 "image_url",
                                                 buildJsonObject {
-                                                    put("url", dataUrl)
+                                                    put("url", imageUrlForPayload)
                                                 }
                                             )
                                         }
@@ -241,7 +299,7 @@ class NovelAgentClient(
                     requestBuilder.header("Authorization", "Bearer $trimmedKey")
                 }
 
-                client.newCall(requestBuilder.build()).execute().use { response ->
+                client.newCall(requestBuilder.build()).awaitResponse().use { response ->
                     val rawBody = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
                         return@withContext rawBody
@@ -251,7 +309,14 @@ class NovelAgentClient(
                     val errorDetail = extractApiErrorMessage(rawBody)
                         .ifBlank { "HTTP ${response.code}: ${rawBody.take(300)}" }
 
-                    if (isRetryable && attempt < totalAttempts - 1) {
+                    if (!isRetryable) {
+                        throw NonRetryableHttpException(
+                            statusCode = response.code,
+                            message = "LLM 请求失败 (HTTP ${response.code}): $errorDetail"
+                        )
+                    }
+
+                    if (attempt < totalAttempts - 1) {
                         val retryAfterSec = response.header("Retry-After")?.trim()?.toLongOrNull()
                         val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
                         delay(delayMs)
@@ -262,6 +327,8 @@ class NovelAgentClient(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (nonRetryable: NonRetryableHttpException) {
+                throw nonRetryable
             } catch (ioe: IOException) {
                 lastError = ioe
                 if (attempt < totalAttempts - 1) {
@@ -274,6 +341,27 @@ class NovelAgentClient(
         throw lastError ?: IOException("LLM 请求失败")
     }
 
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation {
+            runCatching { cancel() }
+        }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response)
+                } else {
+                    runCatching { response.close() }
+                }
+            }
+        })
+    }
+
     private fun computeBackoffDelayMs(attempt: Int, retryAfterSeconds: Long?): Long {
         if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
             return (retryAfterSeconds * 1000L).coerceAtMost(30_000L)
@@ -283,11 +371,13 @@ class NovelAgentClient(
         return (exp + jitter).coerceAtMost(20_000L)
     }
 
-    private fun encodeMessage(msg: AgentLlmMessage): JsonObject = buildJsonObject {
+    internal fun encodeMessage(msg: AgentLlmMessage): JsonObject = buildJsonObject {
         put("role", msg.role)
         if (msg.content != null) {
             put("content", msg.content)
-        } else if (msg.toolCalls.isEmpty()) {
+        } else if (msg.toolCalls.isNotEmpty()) {
+            put("content", JsonNull)
+        } else {
             put("content", "")
         }
         if (msg.toolCalls.isNotEmpty()) {
@@ -343,29 +433,38 @@ class NovelAgentClient(
     }
 
     internal fun parseTurnResult(rawResponse: String): AgentLlmTurnResult {
-        val root = json.parseToJsonElement(rawResponse).jsonObject
-        val choices = root["choices"]?.jsonArray
-            ?: throw IOException("LLM 响应缺少 choices 字段: ${rawResponse.take(300)}")
-        if (choices.isEmpty()) {
-            throw IOException("LLM 响应 choices 为空")
+        return try {
+            val root = json.parseToJsonElement(rawResponse).jsonObject
+            val choices = root["choices"]?.jsonArray
+                ?: throw IOException("LLM 响应缺少 choices 字段: ${rawResponse.take(300)}")
+            if (choices.isEmpty()) {
+                throw IOException("LLM 响应 choices 为空")
+            }
+            val firstChoice = choices[0].jsonObject
+            val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val messageObj = firstChoice["message"]?.jsonObject
+                ?: throw IOException("LLM 响应缺少 message 对象")
+
+            val content = extractContentText(messageObj["content"])
+            val reasoningContent = messageObj["reasoning_content"]?.jsonPrimitive?.contentOrNull
+                ?: messageObj["reasoning"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+
+            val toolCalls = parseToolCalls(messageObj["tool_calls"])
+            AgentLlmTurnResult(
+                content = content,
+                reasoningContent = reasoningContent,
+                toolCalls = toolCalls,
+                finishReason = finishReason
+            )
+        } catch (ioe: IOException) {
+            throw ioe
+        } catch (err: Exception) {
+            throw IOException(
+                "LLM 响应 JSON 解析失败: ${err.message.orEmpty().ifBlank { err.javaClass.simpleName }}",
+                err
+            )
         }
-        val firstChoice = choices[0].jsonObject
-        val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val messageObj = firstChoice["message"]?.jsonObject
-            ?: throw IOException("LLM 响应缺少 message 对象")
-
-        val content = extractContentText(messageObj["content"])
-        val reasoningContent = messageObj["reasoning_content"]?.jsonPrimitive?.contentOrNull
-            ?: messageObj["reasoning"]?.jsonPrimitive?.contentOrNull
-            ?: ""
-
-        val toolCalls = parseToolCalls(messageObj["tool_calls"])
-        return AgentLlmTurnResult(
-            content = content,
-            reasoningContent = reasoningContent,
-            toolCalls = toolCalls,
-            finishReason = finishReason
-        )
     }
 
     private fun extractContentText(element: JsonElement?): String {
@@ -433,6 +532,69 @@ class NovelAgentClient(
         )
     }
 
+    private fun encodeLocalImageToDataUrl(imageFile: File): String {
+        val compressedJpeg = downsampleAndCompressToJpeg(imageFile)
+        if (compressedJpeg != null) {
+            return "data:image/jpeg;base64,${Base64.getEncoder().encodeToString(compressedJpeg)}"
+        }
+        val rawBytes = imageFile.readBytes()
+        val mimeType = detectImageMimeType(imageFile)
+        return "data:$mimeType;base64,${Base64.getEncoder().encodeToString(rawBytes)}"
+    }
+
+    private fun downsampleAndCompressToJpeg(imageFile: File): ByteArray? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return@runCatching null
+
+            var sampleSize = 1
+            while (max(srcW / sampleSize, srcH / sampleSize) > VISION_MAX_EDGE_PX * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val decoded = BitmapFactory.decodeFile(imageFile.absolutePath, decodeOpts)
+                ?: return@runCatching null
+
+            val longest = max(decoded.width, decoded.height)
+            val workingBitmap: Bitmap = if (longest > VISION_MAX_EDGE_PX) {
+                val scale = VISION_MAX_EDGE_PX.toFloat() / longest.toFloat()
+                val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled != decoded) {
+                    decoded.recycle()
+                }
+                scaled
+            } else {
+                decoded
+            }
+
+            try {
+                val baos = ByteArrayOutputStream()
+                var quality = 85
+                workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                while (baos.size() > VISION_MAX_BYTES && quality > 40) {
+                    baos.reset()
+                    quality -= 10
+                    workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                }
+                baos.toByteArray()
+            } finally {
+                workingBitmap.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun isRemoteHttpUrl(path: String): Boolean =
+        path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)
+
     private fun extractApiErrorMessage(rawBody: String): String {
         if (rawBody.isBlank()) return ""
         return runCatching {
@@ -480,6 +642,8 @@ class NovelAgentClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val VISION_MAX_EDGE_PX = 1536
+        private const val VISION_MAX_BYTES = 1_500_000
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

@@ -26,9 +26,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,10 +42,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -102,8 +106,10 @@ fun AgentBookshelfDrawerContent(
     onMergeLongFilm: () -> Unit,
     onOpenLegacyStudio: (() -> Unit)? = null,
     onCloseDrawer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDeleteProject: ((String) -> Unit)? = null
 ) {
+    var pendingDeleteProject by remember { mutableStateOf<DramaProject?>(null) }
     val completedEpisodes = remember(episodes) {
         episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
     }
@@ -289,6 +295,19 @@ fun AgentBookshelfDrawerContent(
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
+                                if (onDeleteProject != null) {
+                                    IconButton(
+                                        onClick = { pendingDeleteProject = project },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "删除项目",
+                                            tint = HuangguoColors.TextMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -445,6 +464,49 @@ fun AgentBookshelfDrawerContent(
                 }
             }
         }
+    }
+
+    val projectToDelete = pendingDeleteProject
+    if (projectToDelete != null && onDeleteProject != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProject = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = {
+                Text(
+                    text = "删除小说项目",
+                    color = HuangguoColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "确定要删除「${projectToDelete.title.ifBlank { "未命名小说" }}」吗？该项目下的章节、角色和分镜数据将一并删除，且无法恢复。",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteProject(projectToDelete.id)
+                        pendingDeleteProject = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HuangguoColors.CrimsonHot,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProject = null }) {
+                    Text("取消", color = HuangguoColors.TextSecondary)
+                }
+            }
+        )
     }
 }
 

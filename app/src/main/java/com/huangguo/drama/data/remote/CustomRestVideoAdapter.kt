@@ -94,9 +94,11 @@ class CustomRestVideoAdapter(
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
         val validRefUrls = request.referenceImageUrls
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { isRemoteHttpUrl(it) }
             .distinct()
-        val effectiveFirstFrame = request.firstFrameUrl.trim().ifBlank {
+        val safeFirstFrame = request.firstFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
+        val safeLastFrame = request.lastFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
+        val effectiveFirstFrame = safeFirstFrame.ifBlank {
             validRefUrls.firstOrNull().orEmpty()
         }
         val refUrlsJson = buildJsonArray {
@@ -112,13 +114,14 @@ class CustomRestVideoAdapter(
                 "duration" to request.durationSeconds.toString(),
                 "resolution" to resolvedResolution,
                 "image_url" to effectiveFirstFrame,
-                "last_frame_url" to request.lastFrameUrl,
+                "last_frame_url" to safeLastFrame,
                 "reference_image_urls" to refUrlsJson,
                 "seed" to (request.seed?.toString() ?: "null"),
                 "fps" to (request.fps?.toString() ?: "null"),
                 "generate_audio" to request.generateAudio.toString(),
                 "camera_movement" to request.cameraMovement
-            )
+            ),
+            rawJsonKeys = setOf("reference_image_urls")
         )
         val body = cleanRenderedBody(renderedBody, validRefUrls)
         val resp = support.postJson(url, body, buildHeaders(config))
@@ -218,6 +221,9 @@ class CustomRestVideoAdapter(
             )
         }
     }
+
+    private fun isRemoteHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
 
     override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
         val url = joinUrl(config.baseUrl, config.customTemplate.pollPathTemplate.replace("{{task_id}}", "probe_test"))

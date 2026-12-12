@@ -1045,7 +1045,9 @@ class LlmScriptGenerator(
         existingScenes: List<SceneAsset> = emptyList(),
         previousChapterSummary: String = "",
         targetShotCount: Int = 8,
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        arcContextBlock: String = "",
+        continuityDirectiveBlock: String = ""
     ): GeneratedScriptBundle {
         val trimmedChapter = chapterText.trim()
         if (trimmedChapter.isEmpty()) {
@@ -1072,11 +1074,19 @@ class LlmScriptGenerator(
                     existingCharacters = existingCharacters,
                     existingScenes = existingScenes,
                     previousChapterSummary = previousChapterSummary,
+                    arcContextBlock = arcContextBlock,
+                    continuityDirectiveBlock = continuityDirectiveBlock,
                     targetShotCount = safeShotCount,
                     budgetGate = budgetGate
                 )
             }
         }
+
+        val combinedSingleChunkContext = buildPinnedAndRollingContext(
+            pinnedDirectives = combinePinnedDirectives(arcContextBlock, continuityDirectiveBlock),
+            rollingMemory = previousChapterSummary,
+            tailSummary = ""
+        )
 
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
             return buildFaithfulOfflineChapterBundle(
@@ -1086,7 +1096,7 @@ class LlmScriptGenerator(
                 chapterText = trimmedChapter,
                 existingCharacters = existingCharacters,
                 existingScenes = existingScenes,
-                previousChapterSummary = previousChapterSummary,
+                previousChapterSummary = combinedSingleChunkContext,
                 targetShotCount = safeShotCount,
                 note = "未配置编剧大模型 Key，已使用原著忠实本地拆解引擎生成第${safeChapterNumber}章分镜"
             )
@@ -1101,8 +1111,8 @@ class LlmScriptGenerator(
                 chapterText = trimmedChapter,
                 existingCharacters = existingCharacters,
                 existingScenes = existingScenes,
-                previousChapterSummary = previousChapterSummary,
-                targetShotCount = safeShotCount,
+                previousChapterSummary = combinedSingleChunkContext,
+                targetShotCount = safeShotCount.coerceAtMost(MAX_SHOTS_PER_CHUNK),
                 budgetGate = budgetGate
             )
         } catch (ce: CancellationException) {
@@ -1117,7 +1127,7 @@ class LlmScriptGenerator(
                 chapterText = trimmedChapter,
                 existingCharacters = existingCharacters,
                 existingScenes = existingScenes,
-                previousChapterSummary = previousChapterSummary,
+                previousChapterSummary = combinedSingleChunkContext,
                 targetShotCount = safeShotCount,
                 note = "远程LLM原著改编回退(${err.message?.take(60)})，已切换原著忠实本地拆解引擎"
             )
@@ -1217,6 +1227,8 @@ class LlmScriptGenerator(
         existingCharacters: List<CharacterAsset>,
         existingScenes: List<SceneAsset>,
         previousChapterSummary: String,
+        arcContextBlock: String = "",
+        continuityDirectiveBlock: String = "",
         targetShotCount: Int,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): GeneratedScriptBundle {
@@ -1232,7 +1244,13 @@ class LlmScriptGenerator(
         var anyRemoteUsed = false
         var fallbackCount = 0
         var lastTailSummary = ""
-        var runningChunkMemory = previousChapterSummary.trim()
+        val (extractedPinned, pureRollingSummary) = splitPinnedDirectivesFromSummary(previousChapterSummary)
+        val pinnedDirectives = combinePinnedDirectives(
+            arcContextBlock,
+            continuityDirectiveBlock,
+            extractedPinned
+        )
+        var runningChunkMemory = pureRollingSummary.takeLast(MAX_STORY_MEMORY_CHARS)
         val llmChunkMemories = mutableListOf<String>()
         val resolvedTitle = chapterTitle
         var resolvedHookEnding = ""
@@ -1241,18 +1259,18 @@ class LlmScriptGenerator(
         chunks.forEachIndexed { idx, chunkText ->
             val perChunkShotCount = round(
                 targetShotCount.toDouble() * (chunkText.length.toDouble() / totalChunkChars.toDouble())
-            ).toInt().coerceIn(4, 24)
+            ).toInt().coerceIn(4, MAX_SHOTS_PER_CHUNK)
 
-            val chunkContext = buildString {
-                if (runningChunkMemory.isNotBlank()) {
-                    append(runningChunkMemory.takeLast(MAX_STORY_MEMORY_CHARS))
-                }
-                if (lastTailSummary.isNotBlank()) {
-                    if (isNotEmpty()) append("\n")
-                    append("【上段末句承接摘要（第${idx}/${chunks.size}段）】")
-                    append(lastTailSummary)
-                }
+            val tailSummaryWithHeader = if (lastTailSummary.isNotBlank()) {
+                "【上段末句承接摘要（第${idx}/${chunks.size}段）】$lastTailSummary"
+            } else {
+                ""
             }
+            val chunkContext = buildPinnedAndRollingContext(
+                pinnedDirectives = pinnedDirectives,
+                rollingMemory = runningChunkMemory.takeLast(MAX_STORY_MEMORY_CHARS),
+                tailSummary = tailSummaryWithHeader
+            )
 
             val chunkBundle = if (!hasRemoteConfig) {
                 buildFaithfulOfflineChapterBundle(
@@ -1425,7 +1443,7 @@ class LlmScriptGenerator(
         previousChapterSummary: String,
         targetShotCount: Int,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
-        allowTruncationRetry: Boolean = true
+        maxTailContinuationRounds: Int = MAX_TAIL_CONTINUATION_ROUNDS
     ): GeneratedScriptBundle {
         val base = support.normalizeBaseUrl(config.baseUrl)
         val endpoint = if (base.endsWith("/chat/completions", ignoreCase = true)) {
@@ -1636,70 +1654,78 @@ class LlmScriptGenerator(
         var finalNote = mapped.note
 
         if (wasTruncated) {
-            val remainingTail = if (allowTruncationRetry) {
-                extractUncoveredChapterTail(chapterText, finalShots)
-            } else {
-                ""
-            }
-            if (allowTruncationRetry && remainingTail.length >= 120) {
-                val remainingShots = (targetShotCount - finalShots.size).coerceIn(2, 24)
-                val retryContext = buildString {
-                    if (finalMemory.isNotBlank()) append(finalMemory.takeLast(MAX_STORY_MEMORY_CHARS))
-                    val tailHint = buildChunkTailSummary(chapterText.take(chapterText.length - remainingTail.length), finalShots)
-                    if (tailHint.isNotBlank()) {
-                        if (isNotEmpty()) append("\n")
-                        append("【截断续补承接】$tailHint")
-                    }
+            val (pinnedForRetry, _) = splitPinnedDirectivesFromSummary(previousChapterSummary)
+            var completedRetryRounds = 0
+            var previousTailLen = Int.MAX_VALUE
+            var round = 0
+            while (round < maxTailContinuationRounds) {
+                val remainingTail = extractUncoveredChapterTail(chapterText, finalShots)
+                if (remainingTail.length < 120 || remainingTail.length >= previousTailLen - 40) {
+                    break
                 }
+                previousTailLen = remainingTail.length
+                round++
+
+                val remainingShots = (targetShotCount - finalShots.size).coerceIn(2, MAX_SHOTS_PER_CHUNK)
+                val coveredPrefixLen = (chapterText.length - remainingTail.length).coerceAtLeast(0)
+                val tailHint = buildChunkTailSummary(chapterText.take(coveredPrefixLen), finalShots)
+                val retryContext = buildPinnedAndRollingContext(
+                    pinnedDirectives = pinnedForRetry,
+                    rollingMemory = finalMemory.takeLast(MAX_STORY_MEMORY_CHARS),
+                    tailSummary = if (tailHint.isNotBlank()) "【截断续补承接（第${round}轮）】$tailHint" else ""
+                )
                 val retryBundle = try {
                     adaptSingleChapterChunkRemote(
                         config = config,
                         project = project,
                         chapterNumber = chapterNumber,
-                        chapterTitle = "${resolvedEpTitle}（尾段续补）",
+                        chapterTitle = "${resolvedEpTitle}（尾段续补${round}）",
                         chapterText = remainingTail,
                         existingCharacters = (existingCharacters + finalChars).distinctBy { it.id },
                         existingScenes = (existingScenes + finalScenes).distinctBy { it.id },
                         previousChapterSummary = retryContext,
                         targetShotCount = remainingShots,
                         budgetGate = budgetGate,
-                        allowTruncationRetry = false
+                        maxTailContinuationRounds = 0
                     )
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (be: BudgetExceededException) {
                     throw be
                 } catch (retryErr: Exception) {
-                    logger.warning("adaptSingleChapterChunkRemote: tail retry failed: ${retryErr.message}")
+                    logger.warning("adaptSingleChapterChunkRemote: tail retry round $round failed: ${retryErr.message}")
                     null
                 }
 
-                if (retryBundle != null && retryBundle.shots.isNotEmpty()) {
-                    val combinedShots = (finalShots + retryBundle.shots).mapIndexed { index, shot ->
-                        shot.copy(episodeId = mappedEpisode.id, shotIndex = index + 1)
-                    }
-                    finalShots = combinedShots
-                    val existingCharKeys = finalChars.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
-                    val extraChars = retryBundle.characters.filter { ch ->
-                        val k = normalizeAssetKeyForMatch(ch.name)
-                        k.isNotEmpty() && existingCharKeys.add(k)
-                    }
-                    finalChars = finalChars + extraChars
-                    val existingSceneKeys = finalScenes.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
-                    val extraScenes = retryBundle.scenes.filter { sc ->
-                        val k = normalizeAssetKeyForMatch(sc.name)
-                        k.isNotEmpty() && existingSceneKeys.add(k)
-                    }
-                    finalScenes = finalScenes + extraScenes
-                    if (retryBundle.storyMemorySummary.isNotBlank()) {
-                        finalMemory = mergeMemoryWindow(finalMemory, retryBundle.storyMemorySummary, MAX_STORY_MEMORY_CHARS)
-                    }
-                    finalNote = "已通过 ${config.modelName} 原著忠实改编第${chapterNumber}章（共${finalShots.size}镜；检测到截断并已自动续补尾段）"
-                } else {
-                    finalNote = "${mapped.note}（注意：LLM输出曾触发截断并已自动修复，请检查尾段分镜完整性）"
+                if (retryBundle == null || retryBundle.shots.isEmpty()) {
+                    break
                 }
+                val combinedShots = (finalShots + retryBundle.shots).mapIndexed { index, shot ->
+                    shot.copy(episodeId = mappedEpisode.id, shotIndex = index + 1)
+                }
+                finalShots = combinedShots
+                val existingCharKeys = finalChars.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
+                val extraChars = retryBundle.characters.filter { ch ->
+                    val k = normalizeAssetKeyForMatch(ch.name)
+                    k.isNotEmpty() && existingCharKeys.add(k)
+                }
+                finalChars = finalChars + extraChars
+                val existingSceneKeys = finalScenes.map { normalizeAssetKeyForMatch(it.name) }.toMutableSet()
+                val extraScenes = retryBundle.scenes.filter { sc ->
+                    val k = normalizeAssetKeyForMatch(sc.name)
+                    k.isNotEmpty() && existingSceneKeys.add(k)
+                }
+                finalScenes = finalScenes + extraScenes
+                if (retryBundle.storyMemorySummary.isNotBlank()) {
+                    finalMemory = mergeMemoryWindow(finalMemory, retryBundle.storyMemorySummary, MAX_STORY_MEMORY_CHARS)
+                }
+                completedRetryRounds++
+            }
+
+            finalNote = if (completedRetryRounds > 0) {
+                "已通过 ${config.modelName} 原著忠实改编第${chapterNumber}章（共${finalShots.size}镜；检测到截断并已自动续补尾段 ${completedRetryRounds} 轮）"
             } else {
-                finalNote = "${mapped.note}（注意：LLM输出曾触发截断并已自动修复，请检查尾段分镜完整性）"
+                "${mapped.note}（注意：LLM输出曾触发截断并已自动修复，请检查尾段分镜完整性）"
             }
         }
 
@@ -1714,27 +1740,151 @@ class LlmScriptGenerator(
         )
     }
 
+    private fun splitPinnedDirectivesFromSummary(summary: String): Pair<String, String> {
+        val trimmed = summary.trim()
+        if (trimmed.isEmpty()) return "" to ""
+        val pinnedLines = mutableListOf<String>()
+        val rollingLines = mutableListOf<String>()
+        var inContinuityBlock = false
+
+        for (line in trimmed.lineSequence()) {
+            val t = line.trim()
+            when {
+                t.startsWith("[CONTINUITY LOCK") -> {
+                    inContinuityBlock = true
+                    pinnedLines.add(line)
+                }
+                inContinuityBlock -> {
+                    pinnedLines.add(line)
+                    if (t.startsWith("Strictly preserve the above")) {
+                        inContinuityBlock = false
+                    }
+                }
+                t.startsWith("【所属卷/篇章") -> {
+                    pinnedLines.add(line)
+                }
+                else -> {
+                    rollingLines.add(line)
+                }
+            }
+        }
+        return pinnedLines.joinToString("\n").trim() to rollingLines.joinToString("\n").trim()
+    }
+
+    private fun combinePinnedDirectives(vararg blocks: String): String {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        for (block in blocks) {
+            val clean = block.trim()
+            if (clean.isNotEmpty() && seen.add(clean)) {
+                result.add(clean)
+            }
+        }
+        return result.joinToString("\n")
+    }
+
+    private fun buildPinnedAndRollingContext(
+        pinnedDirectives: String,
+        rollingMemory: String,
+        tailSummary: String
+    ): String = buildString {
+        if (pinnedDirectives.isNotBlank()) {
+            append(pinnedDirectives.trim())
+        }
+        if (rollingMemory.isNotBlank()) {
+            if (isNotEmpty()) append("\n")
+            append(rollingMemory.trim())
+        }
+        if (tailSummary.isNotBlank()) {
+            if (isNotEmpty()) append("\n")
+            append(tailSummary.trim())
+        }
+    }
+
     private fun extractUncoveredChapterTail(
         chapterText: String,
         coveredShots: List<StoryboardShot>
     ): String {
         if (chapterText.length < 240 || coveredShots.isEmpty()) return ""
-        val anchorCandidates = coveredShots.takeLast(2).flatMap { shot ->
+
+        val normBuilder = StringBuilder(chapterText.length)
+        val origIndexMap = IntArray(chapterText.length)
+        var normLen = 0
+        for (i in chapterText.indices) {
+            val ch = chapterText[i]
+            if (Character.isLetterOrDigit(ch)) {
+                normBuilder.append(ch.lowercaseChar())
+                origIndexMap[normLen++] = i
+            }
+        }
+        if (normLen < 20) return ""
+        val normChapter = normBuilder.toString()
+
+        val anchorCandidates = coveredShots.takeLast(3).flatMap { shot ->
             listOf(shot.dialogue, shot.narration)
-                .map { it.trim().trim('「', '」', '“', '”', '『', '』', '"') }
+                .map { raw ->
+                    buildString {
+                        for (c in raw) {
+                            if (Character.isLetterOrDigit(c)) append(c.lowercaseChar())
+                        }
+                    }
+                }
                 .filter { it.length >= 6 }
         }
+
         var lastCoveredEnd = -1
-        for (anchor in anchorCandidates) {
-            val probe = anchor.takeLast(minOf(anchor.length, 16))
-            val pos = chapterText.lastIndexOf(probe)
-            if (pos >= 0) {
-                val endPos = pos + probe.length
-                if (endPos > lastCoveredEnd) {
-                    lastCoveredEnd = endPos
+        for (normAnchor in anchorCandidates) {
+            val suffixLen = minOf(normAnchor.length, 16)
+            val probe = normAnchor.takeLast(suffixLen)
+            val exactPos = normChapter.lastIndexOf(probe)
+            if (exactPos >= 0) {
+                val endNormIdx = (exactPos + probe.length - 1).coerceIn(0, normLen - 1)
+                val endOrigPos = origIndexMap[endNormIdx] + 1
+                if (endOrigPos > lastCoveredEnd) {
+                    lastCoveredEnd = endOrigPos
+                }
+                continue
+            }
+
+            val tailWindow = normAnchor.takeLast(minOf(normAnchor.length, 28))
+            if (tailWindow.length < 6) continue
+            val anchorBigrams = HashSet<String>(tailWindow.length)
+            for (i in 0 until tailWindow.length - 1) {
+                anchorBigrams.add(tailWindow.substring(i, i + 2))
+            }
+            if (anchorBigrams.isEmpty()) continue
+
+            val winSize = (tailWindow.length + 10).coerceAtMost(normLen)
+            val step = (winSize / 3).coerceAtLeast(4)
+            var bestScore = 0.0
+            var bestEndNorm = -1
+            var start = 0
+            while (start < normLen) {
+                val end = (start + winSize).coerceAtMost(normLen)
+                var hits = 0
+                val matched = HashSet<String>(anchorBigrams.size)
+                for (j in start until end - 1) {
+                    val bg = normChapter.substring(j, j + 2)
+                    if (bg in anchorBigrams && matched.add(bg)) {
+                        hits++
+                    }
+                }
+                val recall = hits.toDouble() / anchorBigrams.size.toDouble()
+                if (hits >= 3 && recall >= 0.45 && (recall > bestScore || (recall == bestScore && end > bestEndNorm))) {
+                    bestScore = recall
+                    bestEndNorm = end
+                }
+                if (end == normLen) break
+                start += step
+            }
+            if (bestEndNorm > 0) {
+                val endOrigPos = origIndexMap[(bestEndNorm - 1).coerceIn(0, normLen - 1)] + 1
+                if (endOrigPos > lastCoveredEnd) {
+                    lastCoveredEnd = endOrigPos
                 }
             }
         }
+
         if (lastCoveredEnd < 0 || lastCoveredEnd >= chapterText.length - 80) {
             return ""
         }
@@ -1897,8 +2047,16 @@ class LlmScriptGenerator(
         }
 
         val dialogue = matches
-            .map { it.value.trim() }
-            .filter { it.isNotBlank() }
+            .mapNotNull { match ->
+                val rawQuote = match.value.trim()
+                if (rawQuote.isBlank()) return@mapNotNull null
+                val speaker = inferLeadingSpeakerPrefix(segment, match.range.first)
+                if (speaker != null && !rawQuote.startsWith("$speaker：") && !rawQuote.startsWith("$speaker:")) {
+                    "$speaker：$rawQuote"
+                } else {
+                    rawQuote
+                }
+            }
             .joinToString(" ")
 
         val rawNarration = quoteRegex.replace(segment, " ")
@@ -1910,6 +2068,27 @@ class LlmScriptGenerator(
             .trim()
 
         return dialogue to rawNarration
+    }
+
+    private fun inferLeadingSpeakerPrefix(segment: String, quoteStartIdx: Int): String? {
+        if (quoteStartIdx <= 0) return null
+        val lookbackStart = (quoteStartIdx - 20).coerceAtLeast(0)
+        val beforeQuote = segment.substring(lookbackStart, quoteStartIdx)
+            .substringAfterLast('\n')
+            .substringAfterLast('。')
+            .substringAfterLast('！')
+            .substringAfterLast('？')
+            .substringAfterLast('”')
+            .substringAfterLast('」')
+            .substringAfterLast('』')
+            .trim()
+        if (beforeQuote.isEmpty()) return null
+
+        val matched = SPEAKER_ATTRIBUTION_BEFORE_QUOTE_REGEX.find(beforeQuote) ?: return null
+        val candidate = matched.groupValues[1].trim()
+        if (candidate.length !in 2..6) return null
+        if (candidate in LOCAL_BIBLE_STOPWORDS || candidate in SPEAKER_PREFIX_STOPWORDS) return null
+        return candidate
     }
 
     private fun buildObjectiveChapterSynopsis(chapterText: String): String {
@@ -3409,13 +3588,11 @@ class LlmScriptGenerator(
             val charCatalog = characters.joinToString("；") { "${it.id}:${it.name}(${it.roleTag})" }
                 .ifBlank { "（无预置角色）" }
             val missingBlock = cleanMissing.mapIndexed { idx, line -> "${idx + 1}. $line" }.joinToString("\n")
-            val sourceNovelBlock = episode.sourceNovelText.trim().let { raw ->
-                when {
-                    raw.isBlank() -> "（未提供本章原文）"
-                    raw.length > MAX_REMOTE_NOVEL_CHARS -> raw.take(MAX_REMOTE_NOVEL_CHARS)
-                    else -> raw
-                }
-            }
+            val sourceNovelBlock = buildLocalDialogueContextWindows(
+                sourceText = episode.sourceNovelText.trim(),
+                missingDialogues = cleanMissing,
+                radius = 400
+            )
 
             val systemPrompt = """
                 你是长篇小说影视化分镜忠实度修复编剧。
@@ -3621,6 +3798,7 @@ class LlmScriptGenerator(
         val shotOffsets = orderedShots.map { shot ->
             shot to locateShotOffsetInSource(shot, sourceText)
         }
+        val shotOffsetById = shotOffsets.associate { it.first.id to it.second }
 
         // Order missing dialogues chronologically according to their appearance in sourceText
         val chronologicallyOrderedMissing = missingDialogues
@@ -3652,7 +3830,23 @@ class LlmScriptGenerator(
                 characters = characters
             )
 
-            val reusableShot = emptyDialogueUnlocked.removeFirstOrNull()
+            val chronologicalAnchor = if (lineOffset >= 0) {
+                shotOffsets
+                    .filter { it.second in 0..lineOffset }
+                    .maxByOrNull { it.second }
+                    ?.first
+            } else {
+                null
+            } ?: defaultAnchorShot
+
+            val reusableShot = pickChronologicallyAlignedEmptyShot(
+                emptyDialogueUnlocked = emptyDialogueUnlocked,
+                lineOffset = lineOffset,
+                inferredCharIds = inferredCharIds,
+                chronologicalAnchor = chronologicalAnchor,
+                shotOffsets = shotOffsets,
+                shotOffsetById = shotOffsetById
+            )
             if (reusableShot != null) {
                 val mergedChars = (reusableShot.characterIds + inferredCharIds).distinct()
                 patches.add(
@@ -3666,15 +3860,6 @@ class LlmScriptGenerator(
                     )
                 )
             } else {
-                // Find the chronologically nearest preceding shot in sourceText rather than blindly appending to the end
-                val chronologicalAnchor = if (lineOffset >= 0) {
-                    shotOffsets
-                        .filter { it.second in 0..lineOffset }
-                        .maxByOrNull { it.second }
-                        ?.first
-                } else {
-                    null
-                } ?: defaultAnchorShot
 
                 val anchorId = chronologicalAnchor?.id.orEmpty()
                 val anchorSceneName = chronologicalAnchor?.sceneId
@@ -3707,6 +3892,102 @@ class LlmScriptGenerator(
             }
         }
         return patches
+    }
+
+    private fun buildLocalDialogueContextWindows(
+        sourceText: String,
+        missingDialogues: List<String>,
+        radius: Int = 400
+    ): String {
+        if (sourceText.isBlank()) return "（未提供本章原文）"
+        if (sourceText.length <= 2_400) return sourceText
+
+        val ranges = mutableListOf<IntRange>()
+        for (line in missingDialogues) {
+            val offset = locateDialogueOffsetInSource(line, sourceText)
+            if (offset >= 0) {
+                val start = (offset - radius).coerceAtLeast(0)
+                val end = (offset + line.length + radius).coerceAtMost(sourceText.length)
+                ranges.add(start..end)
+            }
+        }
+        if (ranges.isEmpty()) {
+            val head = sourceText.take(1_200)
+            val tail = sourceText.takeLast(1_200)
+            return "$head\n……（中间略）……\n$tail"
+        }
+
+        val sortedRanges = ranges.sortedBy { it.first }
+        val merged = mutableListOf<IntRange>()
+        for (r in sortedRanges) {
+            val last = merged.lastOrNull()
+            if (last != null && r.first <= last.last + 80) {
+                merged[merged.lastIndex] = last.first..maxOf(last.last, r.last)
+            } else {
+                merged.add(r)
+            }
+        }
+
+        val result = StringBuilder()
+        for ((idx, range) in merged.withIndex()) {
+            if (result.length >= MAX_REMOTE_NOVEL_CHARS) break
+            if (idx > 0) result.append("\n……\n")
+            val prefix = if (range.first > 0) "……" else ""
+            val suffix = if (range.last < sourceText.length) "……" else ""
+            result.append("【原文片段${idx + 1}（字位 ${range.first}-${range.last}）】\n")
+            result.append(prefix)
+            result.append(sourceText.substring(range.first, range.last))
+            result.append(suffix)
+        }
+        return result.toString().take(MAX_REMOTE_NOVEL_CHARS)
+    }
+
+    private fun pickChronologicallyAlignedEmptyShot(
+        emptyDialogueUnlocked: MutableList<StoryboardShot>,
+        lineOffset: Int,
+        inferredCharIds: List<String>,
+        chronologicalAnchor: StoryboardShot?,
+        shotOffsets: List<Pair<StoryboardShot, Int>>,
+        shotOffsetById: Map<String, Int>
+    ): StoryboardShot? {
+        if (emptyDialogueUnlocked.isEmpty()) return null
+        if (lineOffset < 0) return emptyDialogueUnlocked.removeFirstOrNull()
+
+        var bestAnchoredIdx = -1
+        var bestAnchoredDist = Int.MAX_VALUE
+        for (i in emptyDialogueUnlocked.indices) {
+            val candidate = emptyDialogueUnlocked[i]
+            val candidateOffset = shotOffsetById[candidate.id] ?: -1
+            if (candidateOffset < 0) continue
+            val dist = kotlin.math.abs(candidateOffset - lineOffset)
+            if (dist > 350) continue
+            val lo = minOf(candidateOffset, lineOffset)
+            val hi = maxOf(candidateOffset, lineOffset)
+            val separatedByAnotherShot = shotOffsets.any { (other, otherOffset) ->
+                other.id != candidate.id && otherOffset in (lo + 1) until hi
+            }
+            if (!separatedByAnotherShot && dist < bestAnchoredDist) {
+                bestAnchoredDist = dist
+                bestAnchoredIdx = i
+            }
+        }
+        if (bestAnchoredIdx >= 0) {
+            return emptyDialogueUnlocked.removeAt(bestAnchoredIdx)
+        }
+
+        val unanchoredIdx = emptyDialogueUnlocked.indexOfFirst { candidate ->
+            val candidateOffset = shotOffsetById[candidate.id] ?: -1
+            if (candidateOffset >= 0) {
+                false
+            } else {
+                val sharesSpeaker = inferredCharIds.isNotEmpty() &&
+                    candidate.characterIds.any { it in inferredCharIds }
+                val indexAligned = chronologicalAnchor == null ||
+                    candidate.shotIndex >= chronologicalAnchor.shotIndex
+                sharesSpeaker || indexAligned
+            }
+        }
+        return if (unanchoredIdx >= 0) emptyDialogueUnlocked.removeAt(unanchoredIdx) else null
     }
 
     private fun locateDialogueOffsetInSource(dialogue: String, sourceText: String): Int {
@@ -3783,8 +4064,18 @@ class LlmScriptGenerator(
             "忽然", "突然", "顿时", "此时", "此刻", "片刻", "众人", "所有人", "人们", "大家",
             "声音", "目光", "脸色", "嘴角", "眉头", "眼神", "脚步", "身影", "话音", "空气"
         )
-        internal const val LONG_CHAPTER_CHUNK_THRESHOLD = 3200
-        internal const val DEFAULT_LONG_CHAPTER_CHUNK_CHARS = 2800
+        private val SPEAKER_PREFIX_STOPWORDS = setOf(
+            "只见", "随即", "接着", "然后", "一边", "连忙", "急忙", "立刻", "马上", "不禁",
+            "不由", "缓缓", "轻轻", "冷冷", "淡淡", "低声", "沉声", "轻声", "怒声", "笑着",
+            "说着", "问道", "答道", "回道", "开口", "闻言", "见状", "于是", "可是", "但是"
+        )
+        private val SPEAKER_ATTRIBUTION_BEFORE_QUOTE_REGEX = Regex(
+            """([\u4e00-\u9fa5]{2,4})(?:[\u4e00-\u9fa5]{0,4}(?:道|说|问|喊|喝|叹|答|回|笑|怒|惊|叫|唤|嘱咐|开口|冷笑|轻叹|喃喃|自语))?[:：]?$"""
+        )
+        private const val MAX_SHOTS_PER_CHUNK = 15
+        private const val MAX_TAIL_CONTINUATION_ROUNDS = 3
+        internal const val LONG_CHAPTER_CHUNK_THRESHOLD = 2000
+        internal const val DEFAULT_LONG_CHAPTER_CHUNK_CHARS = 1900
         private val DEFAULT_CHARACTER_COLORS = listOf(
             0xFFFFB800L,
             0xFFEC4899L,

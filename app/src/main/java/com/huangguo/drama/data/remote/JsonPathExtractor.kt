@@ -12,6 +12,7 @@ object JsonPathExtractor {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val placeholderRegex = Regex("\\{\\{([a-zA-Z0-9_]+)\\}\\}")
+    private val quotedOrPlainPlaceholderRegex = Regex("\"\\{\\{([a-zA-Z0-9_]+)\\}\\}\"|\\{\\{([a-zA-Z0-9_]+)\\}\\}")
 
     fun parseOrNull(raw: String): JsonElement? =
         if (raw.isBlank()) null else runCatching { json.parseToJsonElement(raw) }.getOrNull()
@@ -75,11 +76,36 @@ object JsonPathExtractor {
      * Safely interpolates {{key}} placeholders into JSON templates in a single pass.
      * Escapes quotes, backslashes, newlines, and control characters inside values.
      */
-    fun renderTemplate(template: String, variables: Map<String, String>): String {
-        return placeholderRegex.replace(template) { match ->
-            val key = match.groupValues[1]
-            val value = variables[key]
-            if (value != null) escapeJsonStringContent(value) else match.value
+    fun renderTemplate(
+        template: String,
+        variables: Map<String, String>,
+        rawJsonKeys: Set<String> = emptySet()
+    ): String {
+        if (rawJsonKeys.isEmpty()) {
+            return placeholderRegex.replace(template) { match ->
+                val key = match.groupValues[1]
+                val value = variables[key]
+                if (value != null) escapeJsonStringContent(value) else match.value
+            }
+        }
+        return quotedOrPlainPlaceholderRegex.replace(template) { match ->
+            val quotedKey = match.groupValues[1]
+            if (quotedKey.isNotEmpty()) {
+                val value = variables[quotedKey]
+                when {
+                    value == null -> match.value
+                    quotedKey in rawJsonKeys -> value
+                    else -> "\"${escapeJsonStringContent(value)}\""
+                }
+            } else {
+                val plainKey = match.groupValues[2]
+                val value = variables[plainKey]
+                when {
+                    value == null -> match.value
+                    plainKey in rawJsonKeys -> value
+                    else -> escapeJsonStringContent(value)
+                }
+            }
         }
     }
 

@@ -174,6 +174,7 @@ data class AgentSessionState(
     val approvalPolicy: AgentApprovalPolicy = AgentApprovalPolicy(),
     val spentCny: Double = 0.0,
     val latestPreviewVideoPath: String? = null,
+    val attachedNovelFilePath: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 

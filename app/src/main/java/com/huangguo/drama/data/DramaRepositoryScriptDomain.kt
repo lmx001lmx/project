@@ -54,14 +54,33 @@ internal fun normalizeAssetDedupKey(raw: String): String {
     return stripped.ifBlank { raw.trim().lowercase() }
 }
 
+private val QUOTED_SPOKEN_BODY_REGEX = Regex("""[“「『"]([^”」』"\r\n]+)[”」』"]""")
+
+private fun extractDialogueSpeakerContext(dialogue: String): String {
+    val trimmed = dialogue.trim()
+    if (trimmed.isEmpty()) return ""
+    // If dialogue contains quoted speech, strip quoted spoken bodies so characters merely mentioned
+    // inside another character's line are not falsely bound as on-screen participants.
+    if (QUOTED_SPOKEN_BODY_REGEX.containsMatchIn(trimmed)) {
+        return QUOTED_SPOKEN_BODY_REGEX.replace(trimmed, " ").trim()
+    }
+    // For unquoted "Speaker：line" format, only inspect the speaker prefix before the colon.
+    val colonIdx = trimmed.indexOfFirst { it == '：' || it == ':' }
+    if (colonIdx in 1..16) {
+        return trimmed.substring(0, colonIdx).trim()
+    }
+    return ""
+}
+
 internal fun enrichShotCharacterIds(
     shot: StoryboardShot,
     allCharacters: List<CharacterAsset>
 ): List<String> {
     if (allCharacters.isEmpty()) return shot.characterIds.distinct()
     val merged = LinkedHashSet<String>(shot.characterIds)
+    val speakerContext = extractDialogueSpeakerContext(shot.dialogue)
     val combinedText = buildString {
-        if (shot.dialogue.isNotBlank()) append(shot.dialogue).append('\n')
+        if (speakerContext.isNotBlank()) append(speakerContext).append('\n')
         if (shot.narration.isNotBlank()) append(shot.narration).append('\n')
         if (shot.visualPrompt.isNotBlank()) append(shot.visualPrompt)
     }
@@ -188,54 +207,57 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
         .filter { it.isNotBlank() }
         .joinToString("\n")
 
-    val currentShots = dao.getEpisodeShots(current.id)
-        .map { it.toDomain() }
-        .sortedBy { it.shotIndex }
-    val nextShots = dao.getEpisodeShots(next.id)
-        .map { it.toDomain() }
-        .sortedBy { it.shotIndex }
-    val now = System.currentTimeMillis()
-    val combinedShots = (currentShots + nextShots).mapIndexed { index, shot ->
-        shot.copy(
-            episodeId = current.id,
-            shotIndex = index + 1,
-            updatedAt = now
+    var updatedMergedCurrent = current
+    runInRoomTransaction {
+        val currentShots = dao.getEpisodeShots(current.id)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        val nextShots = dao.getEpisodeShots(next.id)
+            .map { it.toDomain() }
+            .sortedBy { it.shotIndex }
+        val now = System.currentTimeMillis()
+        val combinedShots = (currentShots + nextShots).mapIndexed { index, shot ->
+            shot.copy(
+                episodeId = current.id,
+                shotIndex = index + 1,
+                updatedAt = now
+            )
+        }
+        if (combinedShots.isNotEmpty()) {
+            dao.upsertShots(combinedShots.map { it.toEntity() })
+        }
+
+        val mergedCurrent = current.copy(
+            synopsis = mergedSynopsis,
+            hookEnding = mergedHook,
+            sourceNovelText = mergedSource,
+            storyMemorySummary = mergedMemory,
+            exportedVideoPath = "",
+            exportedAt = 0L
         )
-    }
-    if (combinedShots.isNotEmpty()) {
-        dao.upsertShots(combinedShots.map { it.toEntity() })
-    }
 
-    val mergedCurrent = current.copy(
-        synopsis = mergedSynopsis,
-        hookEnding = mergedHook,
-        sourceNovelText = mergedSource,
-        storyMemorySummary = mergedMemory,
-        exportedVideoPath = "",
-        exportedAt = 0L
-    )
+        dao.deleteEpisode(next.id)
+        dao.deleteTheaterEpisode("te_user_${next.id}")
 
-    dao.deleteEpisode(next.id)
-    dao.deleteTheaterEpisode("te_user_${next.id}")
-
-    val remainingSummaries = episodeSummaries
-        .filter { it.id != next.id }
-        .sortedBy { it.episodeNumber }
-    val toUpdate = mutableListOf<Episode>()
-    var updatedMergedCurrent = mergedCurrent
-    remainingSummaries.forEachIndexed { idx, summary ->
-        val expectedNum = idx + 1
-        if (summary.id == current.id) {
-            updatedMergedCurrent = mergedCurrent.copy(episodeNumber = expectedNum)
-            toUpdate.add(updatedMergedCurrent)
-        } else if (summary.episodeNumber != expectedNum) {
-            dao.getEpisode(summary.id)?.toDomain()?.let { ep ->
-                toUpdate.add(ep.copy(episodeNumber = expectedNum))
+        val remainingSummaries = episodeSummaries
+            .filter { it.id != next.id }
+            .sortedBy { it.episodeNumber }
+        val toUpdate = mutableListOf<Episode>()
+        updatedMergedCurrent = mergedCurrent
+        remainingSummaries.forEachIndexed { idx, summary ->
+            val expectedNum = idx + 1
+            if (summary.id == current.id) {
+                updatedMergedCurrent = mergedCurrent.copy(episodeNumber = expectedNum)
+                toUpdate.add(updatedMergedCurrent)
+            } else if (summary.episodeNumber != expectedNum) {
+                dao.getEpisode(summary.id)?.toDomain()?.let { ep ->
+                    toUpdate.add(ep.copy(episodeNumber = expectedNum))
+                }
             }
         }
-    }
 
-    dao.upsertEpisodes(toUpdate.map { it.toEntity() })
+        dao.upsertEpisodes(toUpdate.map { it.toEntity() })
+    }
     updatedMergedCurrent
 }
 
@@ -706,18 +728,6 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
         continuityStateStore.formatPromptDirectives(activeEntries)
     }.getOrDefault("")
 
-    val enrichedPreviousSummary = buildString {
-        if (previousSummary.isNotBlank()) append(previousSummary)
-        if (arcContextBlock.isNotBlank()) {
-            if (isNotEmpty()) append("\n")
-            append(arcContextBlock)
-        }
-        if (continuityDirectiveBlock.isNotBlank()) {
-            if (isNotEmpty()) append("\n")
-            append(continuityDirectiveBlock)
-        }
-    }
-
     val chapterText = episode.sourceNovelText.trim().ifBlank { episode.synopsis.trim() }
     require(chapterText.isNotBlank()) { "当前章节缺少原著正文与剧情梗概，无法忠实拆解" }
 
@@ -731,9 +741,11 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
         chapterText = chapterText,
         existingCharacters = existingChars,
         existingScenes = existingScenes,
-        previousChapterSummary = enrichedPreviousSummary,
+        previousChapterSummary = previousSummary,
         targetShotCount = resolvedTargetShotCount,
-        budgetGate = { est, label -> assertWithinBudget(project.id, est, label) }
+        budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
+        arcContextBlock = arcContextBlock,
+        continuityDirectiveBlock = continuityDirectiveBlock
     )
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
@@ -859,13 +871,15 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
         } catch (_: Exception) {
         }
     }
-    dao.deleteTakesByEpisode(episode.id)
-    dao.deleteShotsByEpisode(episode.id)
-    dao.saveGeneratedScriptAtomic(
-        episodes = listOf(updatedEpisode.toEntity()),
-        shots = normalizedShots.map { it.toEntity() },
-        project = project.copy(updatedAt = now).toEntity()
-    )
+    runInRoomTransaction {
+        dao.deleteTakesByEpisode(episode.id)
+        dao.deleteShotsByEpisode(episode.id)
+        dao.saveGeneratedScriptAtomic(
+            episodes = listOf(updatedEpisode.toEntity()),
+            shots = normalizedShots.map { it.toEntity() },
+            project = project.copy(updatedAt = now).toEntity()
+        )
+    }
 
     // Auto-run NovelFidelityChecker after chapter adaptation and record result
     try {
@@ -911,15 +925,16 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
             val existingKeys = continuityStateStore.listEntries(project.id)
                 .map { Triple(it.category, it.subjectName.trim().lowercase(), it.description.trim().lowercase()) }
                 .toMutableSet()
-            candidates.forEach { candidate ->
+            val newCandidates = candidates.filter { candidate ->
                 val dedupKey = Triple(
                     candidate.category,
                     candidate.subjectName.trim().lowercase(),
                     candidate.description.trim().lowercase()
                 )
-                if (existingKeys.add(dedupKey)) {
-                    continuityStateStore.upsertEntry(candidate)
-                }
+                existingKeys.add(dedupKey)
+            }
+            if (newCandidates.isNotEmpty()) {
+                continuityStateStore.upsertEntriesBatch(newCandidates)
             }
         }
     } catch (ce: CancellationException) {

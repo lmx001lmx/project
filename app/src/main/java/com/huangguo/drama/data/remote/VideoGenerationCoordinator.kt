@@ -1077,7 +1077,7 @@ class VideoGenerationCoordinator(
                         guard.invoke(
                             project.id,
                             config.providerType,
-                            shot.durationSeconds.coerceAtLeast(1)
+                            billableDurationSeconds(config.providerType, shot.durationSeconds)
                         )
                     }
                 } else {
@@ -1254,7 +1254,7 @@ class VideoGenerationCoordinator(
                 "${config.providerType.shortBadge} · ${shot.scale.label}",
                 "qaScore=${qualityReport.qaScore}",
                 "costCny=${formatShotCostCny(config.providerType, shot.durationSeconds)}",
-                "durationSec=${shot.durationSeconds.coerceAtLeast(1)}"
+                "durationSec=${billableDurationSeconds(config.providerType, shot.durationSeconds)}"
             )
             promptContext?.globalSeed?.let { seedValue ->
                 takeNoteParts += "seed=$seedValue"
@@ -1399,6 +1399,15 @@ class VideoGenerationCoordinator(
         )
     }
 
+    private fun billableDurationSeconds(provider: VideoProviderType, durationSeconds: Int): Int {
+        val safe = durationSeconds.coerceAtLeast(1)
+        return if (provider == VideoProviderType.LOCAL_DEMO) {
+            safe
+        } else {
+            safe.coerceAtMost(MAX_PROVIDER_BILLABLE_DURATION_SECONDS)
+        }
+    }
+
     private fun shotCostCny(provider: VideoProviderType, durationSeconds: Int): Double {
         val pricePerSecond = when (provider) {
             VideoProviderType.LOCAL_DEMO -> 0.0
@@ -1409,7 +1418,7 @@ class VideoGenerationCoordinator(
             VideoProviderType.KLING -> 0.48
             VideoProviderType.RUNWAY -> 0.56
         }
-        return pricePerSecond * durationSeconds.coerceAtLeast(1)
+        return pricePerSecond * billableDurationSeconds(provider, durationSeconds)
     }
 
     private suspend fun recordActualCost(
@@ -1432,7 +1441,7 @@ class VideoGenerationCoordinator(
             providerName = config.providerType.displayName,
             modelName = config.modelName,
             action = action,
-            durationSeconds = shot.durationSeconds.coerceAtLeast(1),
+            durationSeconds = billableDurationSeconds(config.providerType, shot.durationSeconds),
             amountCny = if (succeeded) shotCostCny(config.providerType, shot.durationSeconds) else 0.0,
             attempt = attempt,
             outcome = outcome,
@@ -1525,6 +1534,7 @@ class VideoGenerationCoordinator(
 
     companion object {
         private const val MAX_REFERENCE_IMAGES = 4
+        private const val MAX_PROVIDER_BILLABLE_DURATION_SECONDS = 10
         private const val MIN_MAX_CONCURRENCY = 1
         private const val MAX_MAX_CONCURRENCY = 3
         private const val DEFAULT_MAX_CONCURRENCY = 2

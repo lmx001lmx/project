@@ -120,7 +120,12 @@ class ImageGenerationService(
                         it.startsWith("https://", ignoreCase = true)
                 }
             )
-            val effectiveSize = resolveEffectiveSize(config, VideoAspectRatio.LANDSCAPE_16_9.ratio)
+            val resolvedSize = resolveEffectiveSize(config, VideoAspectRatio.LANDSCAPE_16_9.ratio)
+            val effectiveSize = if (isSquareOrPortraitSize(resolvedSize)) {
+                VideoAspectRatio.LANDSCAPE_16_9.imageSize
+            } else {
+                resolvedSize
+            }
             val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
@@ -307,18 +312,28 @@ class ImageGenerationService(
             .distinct()
             .toList()
 
+    private fun isSquareOrPortraitSize(size: String): Boolean {
+        val parts = size.trim().lowercase().split('x', '*')
+        if (parts.size != 2) return false
+        val w = parts[0].trim().toIntOrNull() ?: return false
+        val h = parts[1].trim().toIntOrNull() ?: return false
+        return w > 0 && h > 0 && w <= h
+    }
+
     internal fun resolveEffectiveSize(
         config: ImageModelConfig,
         aspectRatio: String? = null
     ): String {
         val rawSize = config.size.trim()
         val ratioTrimmed = aspectRatio?.trim().orEmpty()
-        if (ratioTrimmed.isEmpty()) {
-            return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
-        }
         val isDefaultOrBlank = rawSize.isBlank() ||
             rawSize.equals(DEFAULT_IMAGE_SIZE, ignoreCase = true) ||
-            rawSize.equals("720*1280", ignoreCase = true)
+            rawSize.equals(LEGACY_PORTRAIT_IMAGE_SIZE, ignoreCase = true) ||
+            rawSize.equals("720*1280", ignoreCase = true) ||
+            rawSize.equals("1280*720", ignoreCase = true)
+        if (ratioTrimmed.isEmpty()) {
+            return if (isDefaultOrBlank) DEFAULT_IMAGE_SIZE else rawSize
+        }
         return if (isDefaultOrBlank) {
             VideoAspectRatio.fromRatio(ratioTrimmed).imageSize
         } else {
@@ -351,7 +366,7 @@ class ImageGenerationService(
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
             ?.let { VideoAspectRatio.fromRatio(it).isLandscape }
-            ?: false
+            ?: true
 
         if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || effectiveConfig.apiKey.isBlank()) {
             renderLocalKeyframe(
@@ -416,7 +431,7 @@ class ImageGenerationService(
         }
 
         val model = config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel }
-        val size = config.size.ifBlank { "720x1280" }
+        val size = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
         fun buildOpenAiImgBody(includeRefs: Boolean, includeMultiRefArray: Boolean = true): String = buildJsonObject {
             put("model", model)
@@ -528,7 +543,7 @@ class ImageGenerationService(
         val submitEndpoint = "$root/api/v1/services/aigc/text2image/image-synthesis"
 
         val model = config.modelName.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultModel }
-        val normalizedSize = config.size.ifBlank { "720*1280" }.replace('x', '*', ignoreCase = true)
+        val normalizedSize = config.size.ifBlank { "1280*720" }.replace('x', '*', ignoreCase = true)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
         val cleanNegative = negativePrompt.trim()
 
@@ -1180,7 +1195,8 @@ class ImageGenerationService(
     }
 
     companion object {
-        private const val DEFAULT_IMAGE_SIZE = "720x1280"
+        private const val DEFAULT_IMAGE_SIZE = "1280x720"
+        private const val LEGACY_PORTRAIT_IMAGE_SIZE = "720x1280"
         private const val LOCAL_WIDTH = 544
         private const val LOCAL_HEIGHT = 960
         private const val LOCAL_LANDSCAPE_WIDTH = 960

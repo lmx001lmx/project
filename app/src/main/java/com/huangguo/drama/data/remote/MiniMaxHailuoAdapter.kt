@@ -25,6 +25,9 @@ class MiniMaxHailuoAdapter(
         "Authorization" to "Bearer ${config.apiKey.trim()}"
     )
 
+    private fun isRemoteHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
     private fun encodeQueryParam(value: String): String =
         URLEncoder.encode(value, Charsets.UTF_8.name())
 
@@ -35,23 +38,21 @@ class MiniMaxHailuoAdapter(
         val root = rootUrl(config.baseUrl)
         val endpoint = "$root/v1/video_generation"
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
-        val resolution = if (resolvedResolution.contains("1080", true)) "1080P" else "768P"
+        val duration = if (request.durationSeconds > 6) 10 else 6
+        val resolution = if (resolvedResolution.contains("1080", true) && duration < 10) "1080P" else "768P"
 
         val validRefUrls = request.referenceImageUrls
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { isRemoteHttpUrl(it) }
             .distinct()
-        val effectiveFirstFrame = request.firstFrameUrl.trim().ifBlank {
-            validRefUrls.firstOrNull().orEmpty()
-        }
+        val explicitFirstFrame = request.firstFrameUrl.trim().takeIf { isRemoteHttpUrl(it) }.orEmpty()
         val resolvedAspectRatio = request.aspectRatio.ifBlank { "16:9" }
         val body = buildJsonObject {
             put("model", config.modelName.ifBlank { providerType.defaultModel })
             put("prompt", request.prompt)
-            if (effectiveFirstFrame.isNotBlank()) {
-                put("first_frame_image", effectiveFirstFrame)
-            }
-            if (validRefUrls.isNotEmpty()) {
+            if (explicitFirstFrame.isNotBlank()) {
+                put("first_frame_image", explicitFirstFrame)
+            } else if (validRefUrls.isNotEmpty()) {
                 put("subject_reference", buildJsonArray {
                     validRefUrls.forEach { refUrl ->
                         add(buildJsonObject {
@@ -61,7 +62,7 @@ class MiniMaxHailuoAdapter(
                     }
                 })
             }
-            put("duration", if (request.durationSeconds > 6) 10 else 6)
+            put("duration", duration)
             put("resolution", resolution)
             put("aspect_ratio", resolvedAspectRatio)
         }.toString()

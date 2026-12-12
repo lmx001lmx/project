@@ -393,7 +393,8 @@ class ProviderCircuitBreaker(
             "额度不足",
             "配额",
             "未授权",
-            "鉴权失败"
+            "鉴权失败",
+            "超时"
         )
 
         val shared: ProviderCircuitBreaker = ProviderCircuitBreaker()

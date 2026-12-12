@@ -776,7 +776,7 @@ internal suspend fun DramaRepository.resolveContinuityDirectivesForShotImpl(
 
     val mergedEntries = LinkedHashMap<String, ContinuityEntry>()
     for (dir in baseDirs) {
-        val store = ContinuityStateStore(dir)
+        val store = ContinuityStateStore.shared(dir)
         val resolved = runCatching {
             store.resolveActiveForEpisode(
                 projectId = projectId,
@@ -789,7 +789,7 @@ internal suspend fun DramaRepository.resolveContinuityDirectivesForShotImpl(
         }
     }
     if (mergedEntries.isEmpty()) return ""
-    return ContinuityStateStore(baseDirs.first()).formatPromptDirectives(mergedEntries.values.toList())
+    return ContinuityStateStore.shared(baseDirs.first()).formatPromptDirectives(mergedEntries.values.toList())
 }
 
 internal fun DramaRepository.continuityCandidateDirs(): List<File> = buildList {

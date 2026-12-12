@@ -3,8 +3,6 @@ package com.huangguo.drama.data
 import com.huangguo.drama.data.local.ProjectArcStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
-import com.huangguo.drama.data.remote.HttpAdapterSupport
-import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.domain.MarkdownImportPreview
 import com.huangguo.drama.domain.StoryboardMarkdownCodec
 import com.huangguo.drama.domain.model.CameraMovement
@@ -12,24 +10,22 @@ import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
-import okhttp3.OkHttpClient
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 private val projectArcStoreCache = ConcurrentHashMap<String, ProjectArcStore>()
+private val wave10EpisodeMutationLocks = ConcurrentHashMap<String, Mutex>()
+private val WAVE10_DIALOGUE_DEDUP_REGEX = Regex(
+    """[\s\p{P}\p{S}，。！？；：、“”‘’「」『』（）()【】\[\]《》—…·~～\-]+"""
+)
 
-private val fallbackWave10LlmScriptGenerator: LlmScriptGenerator by lazy {
-    LlmScriptGenerator(
-        HttpAdapterSupport(
-            OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .build()
-        )
-    )
-}
+private fun wave10EpisodeShotMutationLock(episodeId: String): Mutex =
+    wave10EpisodeMutationLocks.computeIfAbsent(episodeId.trim()) { Mutex() }
+
+private fun normalizeWave10DialogueForDedup(raw: String): String =
+    WAVE10_DIALOGUE_DEDUP_REGEX.replace(raw, "").lowercase()
 
 /**
  * 获取当前仓库对应的项目分卷/故事弧侧车存储（`sidecarRootDir/project_arcs/`）。
@@ -138,8 +134,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     }
 
     val llmConfig = resolveLlmConfigForProject(episode.projectId)
-    val generator = resolveScriptGeneratorForWave10()
-    val patches = generator.repairMissingFidelityDialogues(
+    val patches = scriptGenerator.repairMissingFidelityDialogues(
         config = llmConfig,
         project = project,
         episode = episode,
@@ -152,94 +147,134 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     )
     if (patches.isEmpty()) return@runWave10Catching 0
 
-    val working = existingShots.toMutableList()
-    val lastInsertedAfterAnchor = mutableMapOf<String, String>()
-    val now = System.currentTimeMillis()
     var appliedCount = 0
+    wave10EpisodeShotMutationLock(cleanEpisodeId).withLock {
+        runInRoomTransaction {
+            // Re-read latest shots & lock state inside lock + transaction to eliminate TOCTOU races
+            val latestShots = dao.getEpisodeShots(cleanEpisodeId)
+                .map { it.toDomain() }
+                .sortedBy { it.shotIndex }
+            val latestLockedShotIds = latestShots
+                .filter { isShotLocked(it.id) }
+                .map { it.id }
+                .toSet()
 
-    for (patch in patches) {
-        val cleanDialogue = patch.dialogue.trim()
-        if (cleanDialogue.isEmpty()) continue
+            val working = latestShots.toMutableList()
+            val existingNormalizedDialogues = working
+                .map { normalizeWave10DialogueForDedup(it.dialogue) }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            val lastInsertedAfterAnchor = mutableMapOf<String, String>()
+            val now = System.currentTimeMillis()
 
-        when (patch.action.trim().uppercase()) {
-            "UPDATE_SHOT" -> {
-                val idx = working.indexOfFirst { it.id == patch.targetShotId }
-                if (idx >= 0) {
-                    val target = working[idx]
-                    if (target.id in lockedShotIds) continue
-                    val mergedDialogue = when {
-                        target.dialogue.isBlank() -> cleanDialogue
-                        target.dialogue.contains(cleanDialogue) -> target.dialogue
-                        else -> "${target.dialogue.trim()}\n$cleanDialogue"
+            for (patch in patches) {
+                val cleanDialogue = patch.dialogue.trim()
+                if (cleanDialogue.isEmpty()) continue
+                val normalizedPatchDialogue = normalizeWave10DialogueForDedup(cleanDialogue)
+
+                when (patch.action.trim().uppercase()) {
+                    "UPDATE_SHOT" -> {
+                        val idx = working.indexOfFirst { it.id == patch.targetShotId }
+                        if (idx >= 0) {
+                            val target = working[idx]
+                            if (target.id in latestLockedShotIds) continue
+                            val targetNorm = normalizeWave10DialogueForDedup(target.dialogue)
+                            val alreadyPresent = normalizedPatchDialogue.isNotEmpty() &&
+                                (target.dialogue.contains(cleanDialogue) || targetNorm.contains(normalizedPatchDialogue))
+                            val mergedDialogue = when {
+                                target.dialogue.isBlank() -> cleanDialogue
+                                alreadyPresent -> target.dialogue
+                                else -> "${target.dialogue.trim()}\n$cleanDialogue"
+                            }
+                            val dialogueChanged = mergedDialogue != target.dialogue
+                            val mergedVisual = if (target.visualPrompt.isBlank() && patch.visualPrompt.isNotBlank()) {
+                                patch.visualPrompt.trim()
+                            } else {
+                                target.visualPrompt
+                            }
+                            val mergedNarration = if (target.narration.isBlank() && patch.narration.isNotBlank()) {
+                                patch.narration.trim()
+                            } else {
+                                target.narration
+                            }
+                            val mergedCharacters = (target.characterIds + patch.characterIds).distinct()
+                            working[idx] = target.copy(
+                                dialogue = mergedDialogue,
+                                visualPrompt = mergedVisual,
+                                narration = mergedNarration,
+                                characterIds = mergedCharacters,
+                                localAudioPath = if (dialogueChanged) "" else target.localAudioPath,
+                                audioDurationMs = if (dialogueChanged) 0L else target.audioDurationMs,
+                                lipSyncedVideoPath = if (dialogueChanged) "" else target.lipSyncedVideoPath,
+                                updatedAt = now
+                            )
+                            if (normalizedPatchDialogue.isNotEmpty()) {
+                                existingNormalizedDialogues.add(normalizedPatchDialogue)
+                            }
+                            appliedCount++
+                        }
                     }
-                    val mergedVisual = if (target.visualPrompt.isBlank() && patch.visualPrompt.isNotBlank()) {
-                        patch.visualPrompt.trim()
-                    } else {
-                        target.visualPrompt
+
+                    else -> {
+                        // Deduplicate INSERT_AFTER against existing normalized dialogue text
+                        if (normalizedPatchDialogue.isNotEmpty() &&
+                            existingNormalizedDialogues.any { existingNorm ->
+                                existingNorm.contains(normalizedPatchDialogue) ||
+                                    (existingNorm.length >= 6 && normalizedPatchDialogue.contains(existingNorm))
+                            }
+                        ) {
+                            continue
+                        }
+                        // INSERT_AFTER: preserve chronological order when multiple patches target the same anchor shot
+                        val rawAnchorId = patch.targetShotId.trim()
+                        val anchorIdx = if (rawAnchorId.isNotEmpty()) {
+                            val effectiveAnchorId = lastInsertedAfterAnchor[rawAnchorId] ?: rawAnchorId
+                            val idxByEffective = working.indexOfFirst { it.id == effectiveAnchorId }
+                            if (idxByEffective >= 0) idxByEffective else working.indexOfFirst { it.id == rawAnchorId }
+                        } else {
+                            -1
+                        }
+                        val anchorShot = if (anchorIdx >= 0) working[anchorIdx] else working.lastOrNull()
+                        val newShotId = "shot_${UUID.randomUUID().toString().take(8)}"
+                        val newShot = StoryboardShot(
+                            id = newShotId,
+                            episodeId = cleanEpisodeId,
+                            projectId = episode.projectId,
+                            shotIndex = working.size + 1,
+                            scale = ShotScale.CU,
+                            cameraMovement = CameraMovement.PUSH_IN,
+                            characterIds = patch.characterIds.ifEmpty { anchorShot?.characterIds.orEmpty() }.distinct(),
+                            visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪氛围" },
+                            dialogue = cleanDialogue,
+                            emotionMood = anchorShot?.emotionMood?.ifBlank { "人物对白" } ?: "人物对白",
+                            durationSeconds = 5,
+                            providerId = project.defaultProviderId,
+                            status = ShotStatus.DRAFT,
+                            updatedAt = now,
+                            sceneId = anchorShot?.sceneId.orEmpty(),
+                            narration = patch.narration.trim()
+                        )
+                        val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else working.size
+                        working.add(insertPos, newShot)
+                        if (rawAnchorId.isNotEmpty()) {
+                            lastInsertedAfterAnchor[rawAnchorId] = newShotId
+                        }
+                        if (normalizedPatchDialogue.isNotEmpty()) {
+                            existingNormalizedDialogues.add(normalizedPatchDialogue)
+                        }
+                        appliedCount++
                     }
-                    val mergedNarration = if (target.narration.isBlank() && patch.narration.isNotBlank()) {
-                        patch.narration.trim()
-                    } else {
-                        target.narration
-                    }
-                    val mergedCharacters = (target.characterIds + patch.characterIds).distinct()
-                    working[idx] = target.copy(
-                        dialogue = mergedDialogue,
-                        visualPrompt = mergedVisual,
-                        narration = mergedNarration,
-                        characterIds = mergedCharacters,
-                        updatedAt = now
-                    )
-                    appliedCount++
                 }
             }
 
-            else -> {
-                // INSERT_AFTER: preserve chronological order when multiple patches target the same anchor shot
-                val rawAnchorId = patch.targetShotId.trim()
-                val anchorIdx = if (rawAnchorId.isNotEmpty()) {
-                    val effectiveAnchorId = lastInsertedAfterAnchor[rawAnchorId] ?: rawAnchorId
-                    val idxByEffective = working.indexOfFirst { it.id == effectiveAnchorId }
-                    if (idxByEffective >= 0) idxByEffective else working.indexOfFirst { it.id == rawAnchorId }
-                } else {
-                    -1
+            if (appliedCount > 0) {
+                val renumbered = working.mapIndexed { idx, shot ->
+                    val targetIdx = idx + 1
+                    if (shot.shotIndex == targetIdx) shot else shot.copy(shotIndex = targetIdx)
                 }
-                val anchorShot = if (anchorIdx >= 0) working[anchorIdx] else working.lastOrNull()
-                val newShotId = "shot_${UUID.randomUUID().toString().take(8)}"
-                val newShot = StoryboardShot(
-                    id = newShotId,
-                    episodeId = cleanEpisodeId,
-                    projectId = episode.projectId,
-                    shotIndex = working.size + 1,
-                    scale = ShotScale.CU,
-                    cameraMovement = CameraMovement.PUSH_IN,
-                    characterIds = patch.characterIds.ifEmpty { anchorShot?.characterIds.orEmpty() }.distinct(),
-                    visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪氛围" },
-                    dialogue = cleanDialogue,
-                    emotionMood = anchorShot?.emotionMood?.ifBlank { "人物对白" } ?: "人物对白",
-                    durationSeconds = 5,
-                    providerId = project.defaultProviderId,
-                    status = ShotStatus.DRAFT,
-                    updatedAt = now,
-                    sceneId = anchorShot?.sceneId.orEmpty(),
-                    narration = patch.narration.trim()
-                )
-                val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else working.size
-                working.add(insertPos, newShot)
-                if (rawAnchorId.isNotEmpty()) {
-                    lastInsertedAfterAnchor[rawAnchorId] = newShotId
-                }
-                appliedCount++
+                dao.upsertShots(renumbered.map { it.toEntity() })
             }
         }
-    }
-
-    if (appliedCount > 0) {
-        val renumbered = working.mapIndexed { idx, shot ->
-            val targetIdx = idx + 1
-            if (shot.shotIndex == targetIdx) shot else shot.copy(shotIndex = targetIdx)
-        }
-        replaceEpisodeShotsAtomically(cleanEpisodeId, renumbered)
     }
 
     appliedCount
@@ -380,18 +415,6 @@ suspend fun DramaRepository.moveEpisode(
     val movedId = mutableIds.removeAt(fromIndex)
     mutableIds.add(toIndex, movedId)
     reorderEpisodes(cleanProjectId, mutableIds).getOrThrow()
-}
-
-private fun DramaRepository.resolveScriptGeneratorForWave10(): LlmScriptGenerator {
-    for (fieldName in listOf("llmScriptGenerator", "scriptGenerator")) {
-        val resolved = runCatching {
-            val field = DramaRepository::class.java.getDeclaredField(fieldName)
-            field.isAccessible = true
-            field.get(this) as? LlmScriptGenerator
-        }.getOrNull()
-        if (resolved != null) return resolved
-    }
-    return fallbackWave10LlmScriptGenerator
 }
 
 private inline fun <T> runWave10Catching(block: () -> T): Result<T> {

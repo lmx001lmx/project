@@ -1082,6 +1082,38 @@ internal suspend fun DramaRepository.exportJianyingDraftZipImpl(episodeId: Strin
         }
     }
 
+private fun DramaRepository.resolveProbedEffectiveShotDurationMs(shot: StoryboardShot): Long {
+    val videoFile = resolveShotVideoFile(shot)
+    val probedVideoMs = if (videoFile != null) {
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(videoFile.absolutePath)
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?: 0L
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrDefault(0L)
+    } else {
+        0L
+    }
+    val effectiveVideoMs = if (probedVideoMs > 0L) {
+        val safeStart = shot.trimStartMs.coerceIn(0L, probedVideoMs)
+        val rawEnd = if (shot.trimEndMs > 0L) shot.trimEndMs.coerceAtMost(probedVideoMs) else probedVideoMs
+        if (rawEnd > safeStart) (rawEnd - safeStart) else probedVideoMs
+    } else {
+        0L
+    }
+    return SrtSubtitleExporter.resolveEffectiveShotDurationMs(
+        shot = shot,
+        probedVideoDurationMs = effectiveVideoMs
+    )
+}
+
 internal suspend fun DramaRepository.exportEpisodeSrtImpl(episodeId: String): Result<File> = runSuspendCatching {
     withContext(Dispatchers.IO) {
         val episode = dao.getEpisode(episodeId)?.toDomain()
@@ -1095,28 +1127,7 @@ internal suspend fun DramaRepository.exportEpisodeSrtImpl(episodeId: String): Re
         SrtSubtitleExporter.exportEpisodeToSrt(
             shots = shots,
             durationResolverMs = { shot ->
-                val videoFile = resolveShotVideoFile(shot)
-                val probedVideoMs = if (videoFile != null) {
-                    runCatching {
-                        val retriever = MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(videoFile.absolutePath)
-                            retriever
-                                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                ?.toLongOrNull()
-                                ?.takeIf { it > 0L }
-                                ?: 0L
-                        } finally {
-                            runCatching { retriever.release() }
-                        }
-                    }.getOrDefault(0L)
-                } else {
-                    0L
-                }
-                SrtSubtitleExporter.resolveEffectiveShotDurationMs(
-                    shot = shot,
-                    probedVideoDurationMs = probedVideoMs
-                )
+                resolveProbedEffectiveShotDurationMs(shot)
             },
             speakerResolver = { shot ->
                 shot.characterIds
@@ -1231,18 +1242,27 @@ internal suspend fun DramaRepository.mergeChaptersToLongFilmImpl(
         }
 
         withContext(Dispatchers.IO) {
+            val probedShotDurationsById = chapterItems
+                .asSequence()
+                .flatMap { it.second.asSequence() }
+                .associate { shot -> shot.id to resolveProbedEffectiveShotDurationMs(shot) }
+            val shotDurationResolver: (StoryboardShot) -> Long = { shot ->
+                probedShotDurationsById[shot.id] ?: SrtSubtitleExporter.resolveEffectiveShotDurationMs(shot)
+            }
             SrtSubtitleExporter.mergeChapterSrtFiles(
                 chapterItems = chapterItems,
                 outputFile = outSrtFile,
                 characterNameById = characterNameById,
                 introDurationMs = introDurationMs,
-                outroDurationMs = outroDurationMs
+                outroDurationMs = outroDurationMs,
+                shotDurationResolverMs = shotDurationResolver
             )
             SrtSubtitleExporter.exportChapterTimestamps(
                 chapterItems = chapterItems,
                 outputFile = outChaptersFile,
                 introDurationMs = introDurationMs,
-                outroDurationMs = outroDurationMs
+                outroDurationMs = outroDurationMs,
+                shotDurationResolverMs = shotDurationResolver
             )
         }
     } catch (t: Throwable) {

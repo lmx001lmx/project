@@ -350,14 +350,14 @@ class MultiCharacterReferenceTest {
             apiKey = "volc_key"
         )
 
-        // P0-B1: When lastFrameUrl is absent, reference_image items are appended deduplicated up to 4
+        // When firstFrameUrl is blank, deduplicated reference_image items are appended up to 4 (filtering local paths)
         val req = VideoGenerationRequest(
             shotId = "s_seed_mc",
             prompt = "多角色对峙",
-            firstFrameUrl = "https://cdn.example.com/chars/lu.jpg",
+            firstFrameUrl = "",
             lastFrameUrl = "",
             referenceImageUrls = listOf(
-                "https://cdn.example.com/chars/lu.jpg",   // already first_frame -> skip
+                "/data/user/0/local_skip.jpg",            // local path -> skip
                 "https://cdn.example.com/chars/su.jpg",   // ref 1
                 "https://cdn.example.com/chars/shen.jpg", // ref 2
                 "https://cdn.example.com/chars/su.jpg",   // duplicate -> skip
@@ -373,12 +373,11 @@ class MultiCharacterReferenceTest {
         val contentArr = json.parseToJsonElement(recorded.body.readUtf8())
             .jsonObject["content"]!!.jsonArray
 
-        // 1 text + 1 first_frame + 4 reference_image = 6
-        assertEquals(6, contentArr.size)
+        // 1 text + 4 reference_image = 5
+        assertEquals(5, contentArr.size)
         assertEquals("text", contentArr[0].jsonObject["type"]!!.jsonPrimitive.content)
-        assertEquals("first_frame", contentArr[1].jsonObject["role"]!!.jsonPrimitive.content)
 
-        val refItems = contentArr.drop(2).map { item ->
+        val refItems = contentArr.drop(1).map { item ->
             val obj = item.jsonObject
             assertEquals("image_url", obj["type"]!!.jsonPrimitive.content)
             assertEquals("reference_image", obj["role"]!!.jsonPrimitive.content)
@@ -394,19 +393,21 @@ class MultiCharacterReferenceTest {
             refItems
         )
 
-        // Empty referenceImageUrls -> exact original structure
+        // When firstFrameUrl is set alongside referenceImageUrls, Seedance emits first_frame only (never mixes mutually exclusive roles)
         adapter.submitTask(
             cfg,
             VideoGenerationRequest(
-                shotId = "s_seed_empty",
+                shotId = "s_seed_first_only",
                 prompt = "单帧",
-                firstFrameUrl = "https://cdn.example.com/chars/lu.jpg"
+                firstFrameUrl = "https://cdn.example.com/chars/lu.jpg",
+                referenceImageUrls = listOf("https://cdn.example.com/chars/su.jpg")
             )
         )
         val emptyReq = server.takeRequest()
         val emptyContent = json.parseToJsonElement(emptyReq.body.readUtf8())
             .jsonObject["content"]!!.jsonArray
         assertEquals(2, emptyContent.size)
+        assertEquals("first_frame", emptyContent[1].jsonObject["role"]!!.jsonPrimitive.content)
         assertTrue(emptyContent.none { it.jsonObject["role"]?.jsonPrimitive?.content == "reference_image" })
     }
 

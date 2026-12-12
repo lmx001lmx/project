@@ -344,7 +344,8 @@ object SrtSubtitleExporter {
         outputFile: File,
         characterNameById: Map<String, String> = emptyMap(),
         introDurationMs: Long = 0L,
-        outroDurationMs: Long = 0L
+        outroDurationMs: Long = 0L,
+        shotDurationResolverMs: ((StoryboardShot) -> Long)? = null
     ): File {
         val builder = StringBuilder()
         var chapterOffsetMs = 0L
@@ -354,7 +355,7 @@ object SrtSubtitleExporter {
 
         for ((_, shots, chapterDurationMs) in chapterItems) {
             val sortedShots = shots.sortedBy { it.shotIndex }
-            val durationResolver: (StoryboardShot) -> Long = { shot ->
+            val durationResolver: (StoryboardShot) -> Long = shotDurationResolverMs ?: { shot ->
                 resolveEffectiveShotDurationMs(shot)
             }
             val estimatedShotsDurationMs = sortedShots.fold(0L) { acc, shot ->
@@ -422,12 +423,16 @@ object SrtSubtitleExporter {
         chapterItems: List<Triple<Episode, List<StoryboardShot>, Long>>,
         outputFile: File,
         introDurationMs: Long = 0L,
-        outroDurationMs: Long = 0L
+        outroDurationMs: Long = 0L,
+        shotDurationResolverMs: ((StoryboardShot) -> Long)? = null
     ): String {
         val lines = mutableListOf<String>()
         var chapterOffsetMs = 0L
         val safeIntroMs = introDurationMs.coerceAtLeast(0L)
         val safeOutroMs = outroDurationMs.coerceAtLeast(0L)
+        val durationResolver: (StoryboardShot) -> Long = shotDurationResolverMs ?: { shot ->
+            resolveEffectiveShotDurationMs(shot)
+        }
 
         for ((episode, shots, chapterDurationMs) in chapterItems) {
             val timestamp = formatChapterTimestamp(chapterOffsetMs)
@@ -435,7 +440,7 @@ object SrtSubtitleExporter {
             lines += "$timestamp $chapterLabel"
 
             val estimatedShotsDurationMs = shots.sortedBy { it.shotIndex }.fold(0L) { acc, shot ->
-                safeAddDuration(acc, resolveEffectiveShotDurationMs(shot))
+                safeAddDuration(acc, durationResolver(shot))
             }
             val estimatedChapterDurationMs = safeAddDuration(
                 safeAddDuration(safeIntroMs, estimatedShotsDurationMs),

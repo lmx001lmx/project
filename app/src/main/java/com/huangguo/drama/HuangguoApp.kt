@@ -165,9 +165,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         ttsHelper = DramaTtsHelper(this)
 
         agentModelSlotStore = AgentModelSlotStore(filesDir)
-        appScope.launch {
-            runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }
-        }
+        agentModelSlotStore.markBootstrapPending()
         agentSessionStore = AgentSessionStore(filesDir)
         val agentClient = NovelAgentClient(httpClient = okHttpClient)
         val agentToolExecutor = RepositoryNovelToolExecutor(
@@ -179,8 +177,21 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             modelSlotStore = agentModelSlotStore,
             sessionStore = agentSessionStore,
             llmBackend = agentClient,
-            toolExecutor = agentToolExecutor
+            toolExecutor = agentToolExecutor,
+            secureConfigStore = configStore
         )
+        appScope.launch {
+            try {
+                runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }
+            } finally {
+                agentModelSlotStore.completeBootstrap()
+            }
+            runCatching { novelAgentCore.restoreLatestSessionIfAvailable() }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    Log.e(TAG, "Failed to restore latest agent session", e)
+                }
+        }
 
         if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
             appScope.launch {

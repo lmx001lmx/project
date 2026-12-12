@@ -684,8 +684,13 @@ class BatchGenerationWorker(
                             enableAutoLipSync = enableLipSync
                         ).estimatedCostCny
                     }.getOrElse {
-                        summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY
+                        summary?.let { it.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY } ?: 0.0
                     }
+                },
+                readProjectActualCostCny = { projId ->
+                    runCatching {
+                        repository.getProjectActualCostCny(projId)
+                    }.getOrNull()
                 }
             )
         }
@@ -1397,8 +1402,9 @@ class BatchGenerationWorker(
             ) -> kotlin.Result<AutoProductionSummary>,
             estimateEpisodeCostCny: (suspend (
                 episodeId: String,
-                summary: AutoProductionSummary
-            ) -> Double)? = null
+                summary: AutoProductionSummary?
+            ) -> Double)? = null,
+            readProjectActualCostCny: (suspend (projectId: String) -> Double?)? = null
         ): Result {
             val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
             val rawProjectId = cleanProjectId.orEmpty()
@@ -1495,7 +1501,15 @@ class BatchGenerationWorker(
                                 }
                                 return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
                             }
-                            if (maxBudgetCny > 0.0 && accumulatedEstimatedCostCny >= maxBudgetCny) {
+                            val preEstimateCny = estimateEpisodeCostCny?.invoke(epId, null)
+                                ?.takeIf { it.isFinite() && it >= 0.0 }
+                                ?: 0.0
+                            val exceedsBudgetAlready = maxBudgetCny > 0.0 && accumulatedEstimatedCostCny >= maxBudgetCny
+                            val exceedsBudgetWithNext = maxBudgetCny > 0.0 &&
+                                preEstimateCny > 0.0 &&
+                                accumulatedEstimatedCostCny + preEstimateCny > maxBudgetCny &&
+                                (accumulatedEstimatedCostCny > 0.0 || preEstimateCny > maxBudgetCny)
+                            if (exceedsBudgetAlready || exceedsBudgetWithNext) {
                                 val budgetNote = "已触达预算熔断上限（¥${String.format(Locale.US, "%.2f", maxBudgetCny)}），已安全暂停并保留已完成章节"
                                 notes.add(budgetNote)
                                 val budgetPausedPercent = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
@@ -1533,6 +1547,11 @@ class BatchGenerationWorker(
                                 )
                                 break
                             }
+                            val ledgerBeforeCny = if (projId.isNotBlank()) {
+                                readProjectActualCostCny?.invoke(projId)?.takeIf { it.isFinite() && it >= 0.0 }
+                            } else {
+                                null
+                            }
                             val res = produceEpisode(epId, burn, lipSync) { epStage, currentStep, totalSteps ->
                                 val epFraction = if (totalSteps > 0) {
                                     (currentStep.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
@@ -1553,13 +1572,29 @@ class BatchGenerationWorker(
                             if (err is CancellationException || err is Error) {
                                 throw err
                             }
+                            val ledgerAfterCny = if (ledgerBeforeCny != null && projId.isNotBlank()) {
+                                readProjectActualCostCny?.invoke(projId)?.takeIf { it.isFinite() && it >= 0.0 }
+                            } else {
+                                null
+                            }
+                            val ledgerDeltaCny = if (ledgerBeforeCny != null && ledgerAfterCny != null) {
+                                (ledgerAfterCny - ledgerBeforeCny).takeIf { it.isFinite() && it > 0.0 }
+                            } else {
+                                null
+                            }
                             if (res.isSuccess) {
                                 val summary = res.getOrThrow()
                                 totalShotsSucceeded += summary.videosSucceeded
                                 totalVideosFailed += summary.videosFailed
-                                val episodeCostCny = estimateEpisodeCostCny?.invoke(epId, summary)
-                                    ?.takeIf { it.isFinite() && it >= 0.0 }
-                                    ?: (summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY)
+                                val fallbackShotEstimateCny = summary.totalShots.coerceAtLeast(1) * DEFAULT_ESTIMATED_SHOT_COST_CNY
+                                val postEstimateCny = if (preEstimateCny > 0.0) {
+                                    preEstimateCny
+                                } else {
+                                    estimateEpisodeCostCny?.invoke(epId, summary)
+                                        ?.takeIf { it.isFinite() && it > 0.0 }
+                                        ?: fallbackShotEstimateCny
+                                }
+                                val episodeCostCny = ledgerDeltaCny ?: postEstimateCny
                                 accumulatedEstimatedCostCny += episodeCostCny
                                 val epSuccess = !summary.exportedVideoPath.isNullOrBlank()
                                 if (epSuccess) {
@@ -1578,6 +1613,10 @@ class BatchGenerationWorker(
                                 )
                             } else {
                                 failedEpisodes++
+                                val failedEpisodeCostCny = ledgerDeltaCny ?: preEstimateCny
+                                if (failedEpisodeCostCny > 0.0) {
+                                    accumulatedEstimatedCostCny += failedEpisodeCostCny
+                                }
                                 itemResults.add(
                                     EpisodeBatchItemResult(
                                         episodeId = epId,
