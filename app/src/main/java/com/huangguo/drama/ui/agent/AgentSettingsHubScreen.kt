@@ -68,24 +68,27 @@ fun AgentSettingsHubScreen(
         fun slotLabel(slot: AgentModelSlot): String {
             val profile = registryState.profileFor(slot) ?: return "未配置"
             val ready = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases
-            val name = profile.displayName.ifBlank { profile.modelId }.ifBlank { "未命名" }
+            val name = profile.name.ifBlank { profile.modelName }.ifBlank { "未命名" }
             return if (ready) name else "$name（缺密钥）"
         }
         buildString {
             append("总导演：${slotLabel(AgentModelSlot.DIRECTOR)}\n")
             append("视频：${slotLabel(AgentModelSlot.VIDEO)} · 绘图：${slotLabel(AgentModelSlot.IMAGE)}\n")
-            append("配音：${slotLabel(AgentModelSlot.TTS)}")
+            append("配音：${slotLabel(AgentModelSlot.VOICE)}")
         }
     }
 
     val approvalSummary = remember(approvalPolicy, spentCny) {
         val modeLabel = when {
-            approvalPolicy.autoApproveAll -> "全自动放行"
-            !approvalPolicy.requireCharacterApproval && !approvalPolicy.requireEpisodeStartApproval -> "半自动（仅超预算拦截）"
+            !approvalPolicy.pauseAfterCharacterPortraits &&
+                !approvalPolicy.pauseOnBudgetLimit &&
+                !approvalPolicy.pauseAfterChapterStoryboard -> "全自动放行"
+            !approvalPolicy.pauseAfterCharacterPortraits &&
+                !approvalPolicy.pauseAfterChapterStoryboard -> "仅超预算拦截"
             else -> "关键节点手动审批"
         }
-        val capLabel = if (approvalPolicy.dailyBudgetCapCny > 0.0) {
-            "单日上限 ¥${String.format(Locale.US, "%.0f", approvalPolicy.dailyBudgetCapCny)}"
+        val capLabel = if (approvalPolicy.budgetCapCny > 0.0) {
+            "单次上限 ¥${String.format(Locale.US, "%.0f", approvalPolicy.budgetCapCny)}"
         } else {
             "预算不限"
         }
@@ -283,29 +286,29 @@ private fun ApprovalQuickSelectDialog(
     val options = listOf(
         Triple(
             "关键节点手动审批（推荐）",
-            "角色定妆照、新剧集开拍与预算超限时弹窗确认",
+            "角色定妆照确认与预算超限时弹窗审批",
             currentPolicy.copy(
-                autoApproveAll = false,
-                requireCharacterApproval = true,
-                requireEpisodeStartApproval = true
+                pauseAfterCharacterPortraits = true,
+                pauseOnBudgetLimit = true,
+                pauseAfterChapterStoryboard = false
             )
         ),
         Triple(
-            "半自动放行",
+            "半自动（仅超预算拦截）",
             "自动推进角色与分集，仅在预算超限时暂停确认",
             currentPolicy.copy(
-                autoApproveAll = false,
-                requireCharacterApproval = false,
-                requireEpisodeStartApproval = false
+                pauseAfterCharacterPortraits = false,
+                pauseOnBudgetLimit = true,
+                pauseAfterChapterStoryboard = false
             )
         ),
         Triple(
             "全自动放行",
             "全流程自动推进直至成片，不中断等待人工审批",
             currentPolicy.copy(
-                autoApproveAll = true,
-                requireCharacterApproval = false,
-                requireEpisodeStartApproval = false
+                pauseAfterCharacterPortraits = false,
+                pauseOnBudgetLimit = false,
+                pauseAfterChapterStoryboard = false
             )
         )
     )
@@ -324,9 +327,9 @@ private fun ApprovalQuickSelectDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 options.forEach { (label, desc, candidate) ->
-                    val isSelected = candidate.autoApproveAll == currentPolicy.autoApproveAll &&
-                        candidate.requireCharacterApproval == currentPolicy.requireCharacterApproval &&
-                        candidate.requireEpisodeStartApproval == currentPolicy.requireEpisodeStartApproval
+                    val isSelected = candidate.pauseAfterCharacterPortraits == currentPolicy.pauseAfterCharacterPortraits &&
+                        candidate.pauseOnBudgetLimit == currentPolicy.pauseOnBudgetLimit &&
+                        candidate.pauseAfterChapterStoryboard == currentPolicy.pauseAfterChapterStoryboard
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

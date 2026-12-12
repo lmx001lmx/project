@@ -192,7 +192,7 @@ fun AgentDirectorScreen(
         fun slotShort(slot: AgentModelSlot): String {
             val profile = registryState.profileFor(slot) ?: return "未配置"
             val ready = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases
-            val label = profile.displayName.ifBlank { profile.modelId }.ifBlank { "未配置" }
+            val label = profile.name.ifBlank { profile.modelName }.ifBlank { "未配置" }
             return if (ready) label else "$label(缺密钥)"
         }
         "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 视频 ${slotShort(AgentModelSlot.VIDEO)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
@@ -210,10 +210,10 @@ fun AgentDirectorScreen(
     }
 
     val approvalShortLabel = remember(sessionState.approvalPolicy) {
+        val p = sessionState.approvalPolicy
         when {
-            sessionState.approvalPolicy.autoApproveAll -> "审批:关"
-            !sessionState.approvalPolicy.requireCharacterApproval &&
-                !sessionState.approvalPolicy.requireEpisodeStartApproval -> "审批:半自动"
+            !p.pauseAfterCharacterPortraits && !p.pauseOnBudgetLimit && !p.pauseAfterChapterStoryboard -> "审批:关"
+            !p.pauseAfterCharacterPortraits && !p.pauseAfterChapterStoryboard -> "审批:仅预算"
             else -> "审批:开"
         }
     }
@@ -300,26 +300,29 @@ fun AgentDirectorScreen(
                                 onCreateNewNovelChat()
                                 Toast.makeText(context, "已新建对话", Toast.LENGTH_SHORT).show()
                             }
+                            val anyApprovalGate = sessionState.approvalPolicy.pauseAfterCharacterPortraits ||
+                                sessionState.approvalPolicy.pauseOnBudgetLimit ||
+                                sessionState.approvalPolicy.pauseAfterChapterStoryboard
                             WarmPaperSandChip(
                                 label = approvalShortLabel,
-                                accentText = !sessionState.approvalPolicy.autoApproveAll
+                                accentText = anyApprovalGate
                             ) {
                                 val cur = sessionState.approvalPolicy
                                 val next = when {
-                                    cur.autoApproveAll -> cur.copy(
-                                        autoApproveAll = false,
-                                        requireCharacterApproval = true,
-                                        requireEpisodeStartApproval = true
+                                    !cur.pauseAfterCharacterPortraits && !cur.pauseOnBudgetLimit && !cur.pauseAfterChapterStoryboard -> cur.copy(
+                                        pauseAfterCharacterPortraits = true,
+                                        pauseOnBudgetLimit = true,
+                                        pauseAfterChapterStoryboard = false
                                     )
-                                    cur.requireCharacterApproval || cur.requireEpisodeStartApproval -> cur.copy(
-                                        autoApproveAll = false,
-                                        requireCharacterApproval = false,
-                                        requireEpisodeStartApproval = false
+                                    cur.pauseAfterCharacterPortraits || cur.pauseAfterChapterStoryboard -> cur.copy(
+                                        pauseAfterCharacterPortraits = false,
+                                        pauseOnBudgetLimit = true,
+                                        pauseAfterChapterStoryboard = false
                                     )
                                     else -> cur.copy(
-                                        autoApproveAll = true,
-                                        requireCharacterApproval = false,
-                                        requireEpisodeStartApproval = false
+                                        pauseAfterCharacterPortraits = false,
+                                        pauseOnBudgetLimit = false,
+                                        pauseAfterChapterStoryboard = false
                                     )
                                 }
                                 onUpdateApprovalPolicy(next)
