@@ -2,6 +2,7 @@ package com.huangguo.drama.ui
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performScrollToNode
@@ -347,14 +349,10 @@ class StudioMegaClosureUiTest {
 
         // Glossary card
         scrollLazyListToText("读音词典 & 全局负向词")
-        composeRule.onNodeWithText("展开配置").performScrollTo().performClick()
+        composeRule.onNodeWithText("展开配置").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
-        val verticalList = composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst()
-        repeat(3) {
-            verticalList.performTouchInput { swipeUp() }
-            composeRule.waitForIdle()
-        }
-        composeRule.onNodeWithText("保存词典与负向词").performClick()
+        scrollLazyListToText("保存词典与负向词")
+        composeRule.onNodeWithText("保存词典与负向词").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertEquals("崇楼", savedGlossary?.pronunciationMap?.get("重楼"))
         assertEquals("anime, cartoon", savedGlossary?.customNegativePrompt)
