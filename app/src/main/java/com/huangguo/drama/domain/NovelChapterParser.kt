@@ -3,8 +3,9 @@ package com.huangguo.drama.domain
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.InputSource
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
+import javax.xml.parsers.SAXParserFactory
+import org.xml.sax.Attributes
+import org.xml.sax.helpers.DefaultHandler
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -662,10 +663,10 @@ object NovelChapterParser {
         }
 
         // No-BOM UTF-16LE / UTF-16BE null-byte parity heuristic
+        var evenNulls = 0
+        var oddNulls = 0
+        val pairEnd = len and 1.inv()
         if (len >= 4) {
-            val pairEnd = len and 1.inv()
-            var evenNulls = 0
-            var oddNulls = 0
             var i = 0
             while (i < pairEnd) {
                 if (sample[i] == 0x00.toByte()) evenNulls++
@@ -693,6 +694,21 @@ object NovelChapterParser {
         }
         if (isStrictUtf8) {
             return DetectedEncoding(Charsets.UTF_8, 0)
+        }
+
+        // Pure-CJK UTF-16LE / UTF-16BE without BOM may have occasional 0x00 in low byte (e.g. U+4E00 '一');
+        // compare decoded CJK/printable score against GB18030 when null bytes are present.
+        if (pairEnd >= 4 && (evenNulls + oddNulls) >= 2) {
+            val evalLen = minOf(pairEnd, 8 * 1024)
+            val leScore = scoreDecodedCjkText(String(sample, 0, evalLen, Charsets.UTF_16LE))
+            val beScore = scoreDecodedCjkText(String(sample, 0, evalLen, Charsets.UTF_16BE))
+            val gbScore = scoreDecodedCjkText(String(sample, 0, evalLen, GB18030_CHARSET))
+            if (leScore > gbScore + 10 && leScore > beScore + 10) {
+                return DetectedEncoding(Charsets.UTF_16LE, 0)
+            }
+            if (beScore > gbScore + 10 && beScore > leScore + 10) {
+                return DetectedEncoding(Charsets.UTF_16BE, 0)
+            }
         }
 
         return if (shouldUseLenientUtf8(sample, safeUtf8Len)) {
@@ -1288,7 +1304,7 @@ object NovelChapterParser {
     private fun parseOpfPathFromContainer(containerBytes: ByteArray): String? {
         val containerPreview = decodeTextBytes(containerBytes)
         if (EPUB_FORBIDDEN_ENTITY_DECL_REGEX.containsMatchIn(containerPreview)) {
-            throw IllegalArgumentException("不安全的 EPUB container.xml：禁止外部实体声明")
+            throw IllegalArgumentException("不安全的 EPUB container.xml：禁止 DOCTYPE 外部实体声明")
         }
         val doc = createSafeEpubDocumentBuilder().parse(ByteArrayInputStream(containerBytes))
         val rootfiles = doc.getElementsByTagName("rootfile")
@@ -1305,7 +1321,7 @@ object NovelChapterParser {
     private fun parseOpfDocument(opfBytes: ByteArray): OpfPackageInfo {
         val opfPreview = decodeTextBytes(opfBytes)
         if (EPUB_FORBIDDEN_ENTITY_DECL_REGEX.containsMatchIn(opfPreview)) {
-            throw IllegalArgumentException("不安全的 EPUB OPF XML：禁止外部实体声明")
+            throw IllegalArgumentException("不安全的 EPUB OPF XML：禁止 DOCTYPE 外部实体声明")
         }
         val doc = createSafeEpubDocumentBuilder().parse(ByteArrayInputStream(opfBytes))
         val title = findFirstElementText(doc.documentElement, "title")
@@ -1668,12 +1684,15 @@ object NovelChapterParser {
             throw IllegalArgumentException("不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明")
         }
 
-        val factory = XmlPullParserFactory.newInstance().apply {
+        val factory = SAXParserFactory.newInstance().apply {
             isNamespaceAware = true
-            runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+            isValidating = false
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
         }
-        val parser = factory.newPullParser()
-        parser.setInput(ByteArrayInputStream(xmlBytes), null)
+        val saxParser = factory.newSAXParser()
 
         val paragraphs = mutableListOf<String>()
         val currentParagraph = StringBuilder()
@@ -1681,81 +1700,85 @@ object NovelChapterParser {
         var textDepth = 0
         var skipDepth = 0
 
-        var eventType = parser.eventType
-        while (eventType != XmlPullParser.END_DOCUMENT) {
-            when (eventType) {
-                XmlPullParser.DOCDECL -> {
-                    throw IllegalArgumentException("不安全的 DOCX XML：禁止 DOCTYPE 或外部实体声明")
-                }
-                XmlPullParser.START_TAG -> {
+        saxParser.parse(
+            ByteArrayInputStream(xmlBytes),
+            object : DefaultHandler() {
+                override fun startElement(
+                    uri: String?,
+                    localName: String?,
+                    qName: String?,
+                    attributes: Attributes?
+                ) {
                     if (skipDepth > 0) {
                         skipDepth++
-                    } else {
-                        val rawName = parser.name.orEmpty()
-                        val localName = rawName.substringAfter(':')
-                        val shouldSkipSubtree = localName.equals("Fallback", ignoreCase = true) ||
-                            rawName.equals("mc:Fallback", ignoreCase = true) ||
-                            localName.equals("rt", ignoreCase = true) ||
-                            localName.equals("rp", ignoreCase = true)
-                        if (shouldSkipSubtree) {
-                            skipDepth = 1
-                        } else {
-                            when (localName) {
-                                "p" -> {
-                                    if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
-                                        currentParagraph.append('\n')
-                                    }
-                                    paragraphDepth++
-                                }
-                                "t" -> {
-                                    if (paragraphDepth > 0) {
-                                        textDepth++
-                                    }
-                                }
-                                "br", "cr" -> {
-                                    if (paragraphDepth > 0) {
-                                        currentParagraph.append('\n')
-                                    }
-                                }
-                                "tab" -> {
-                                    if (paragraphDepth > 0) {
-                                        currentParagraph.append('\t')
-                                    }
-                                }
+                        return
+                    }
+                    val rawName = qName.orEmpty().ifBlank { localName.orEmpty() }
+                    val resolvedLocal = localName?.takeIf { it.isNotBlank() } ?: rawName.substringAfter(':')
+                    val shouldSkipSubtree = resolvedLocal.equals("Fallback", ignoreCase = true) ||
+                        rawName.equals("mc:Fallback", ignoreCase = true) ||
+                        resolvedLocal.equals("rt", ignoreCase = true) ||
+                        resolvedLocal.equals("rp", ignoreCase = true)
+                    if (shouldSkipSubtree) {
+                        skipDepth = 1
+                        return
+                    }
+                    when (resolvedLocal) {
+                        "p" -> {
+                            if (paragraphDepth > 0 && currentParagraph.isNotEmpty()) {
+                                currentParagraph.append('\n')
+                            }
+                            paragraphDepth++
+                        }
+                        "t" -> {
+                            if (paragraphDepth > 0) {
+                                textDepth++
+                            }
+                        }
+                        "br", "cr" -> {
+                            if (paragraphDepth > 0) {
+                                currentParagraph.append('\n')
+                            }
+                        }
+                        "tab" -> {
+                            if (paragraphDepth > 0) {
+                                currentParagraph.append('\t')
                             }
                         }
                     }
                 }
-                XmlPullParser.TEXT -> {
-                    if (skipDepth == 0 && paragraphDepth > 0 && textDepth > 0) {
-                        currentParagraph.append(parser.text.orEmpty())
+
+                override fun characters(ch: CharArray, start: Int, length: Int) {
+                    if (skipDepth == 0 && paragraphDepth > 0 && textDepth > 0 && length > 0) {
+                        currentParagraph.append(ch, start, length)
                     }
                 }
-                XmlPullParser.END_TAG -> {
+
+                override fun endElement(uri: String?, localName: String?, qName: String?) {
                     if (skipDepth > 0) {
                         skipDepth--
-                    } else {
-                        val localName = parser.name.orEmpty().substringAfter(':')
-                        when (localName) {
-                            "t" -> {
-                                textDepth = (textDepth - 1).coerceAtLeast(0)
-                            }
-                            "p" -> {
-                                paragraphDepth = (paragraphDepth - 1).coerceAtLeast(0)
-                                if (paragraphDepth == 0) {
-                                    val line = currentParagraph.toString().trim()
-                                    if (line.isNotEmpty()) {
-                                        paragraphs.add(line)
-                                    }
-                                    currentParagraph.setLength(0)
+                        return
+                    }
+                    val rawName = qName.orEmpty().ifBlank { localName.orEmpty() }
+                    val resolvedLocal = localName?.takeIf { it.isNotBlank() } ?: rawName.substringAfter(':')
+                    when (resolvedLocal) {
+                        "t" -> {
+                            textDepth = (textDepth - 1).coerceAtLeast(0)
+                        }
+                        "p" -> {
+                            paragraphDepth = (paragraphDepth - 1).coerceAtLeast(0)
+                            if (paragraphDepth == 0) {
+                                val line = currentParagraph.toString().trim()
+                                if (line.isNotEmpty()) {
+                                    paragraphs.add(line)
                                 }
+                                currentParagraph.setLength(0)
                             }
                         }
                     }
                 }
             }
-            eventType = parser.next()
-        }
+        )
 
         if (currentParagraph.isNotBlank()) {
             paragraphs.add(currentParagraph.toString().trim())

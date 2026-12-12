@@ -332,7 +332,7 @@ class ImageGenerationService(
             rawSize.equals("720*1280", ignoreCase = true) ||
             rawSize.equals("1280*720", ignoreCase = true)
         if (ratioTrimmed.isEmpty()) {
-            return if (isDefaultOrBlank) DEFAULT_IMAGE_SIZE else rawSize
+            return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
         }
         return if (isDefaultOrBlank) {
             VideoAspectRatio.fromRatio(ratioTrimmed).imageSize

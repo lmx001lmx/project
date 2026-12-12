@@ -262,13 +262,13 @@ class Wave7VideoAdapterMatrixTest {
         assertEquals(listOf("first_frame", "last_frame"), roles1)
         assertFalse(roles1.contains("reference_image"))
 
-        // Case B: no lastFrameUrl, with referenceImageUrls, seed = null -> reference_image included, seed omitted
+        // Case B: no firstFrameUrl/lastFrameUrl, with referenceImageUrls, seed = null -> reference_image included, seed omitted
         adapter.submitTask(
             cfg,
             VideoGenerationRequest(
                 shotId = "s_seed_ref",
                 prompt = "多角色参考",
-                firstFrameUrl = "https://cdn.example.com/f1.jpg",
+                firstFrameUrl = "",
                 lastFrameUrl = "",
                 referenceImageUrls = listOf(
                     "https://cdn.example.com/char1.jpg",
@@ -281,9 +281,9 @@ class Wave7VideoAdapterMatrixTest {
         val body2 = json.parseToJsonElement(req2.body.readUtf8()).jsonObject
         assertNull(body2["seed"])
         val content2 = body2["content"]!!.jsonArray
-        assertEquals(4, content2.size) // text + first_frame + 2 reference_image
+        assertEquals(3, content2.size) // text + 2 reference_image
         val roles2 = content2.mapNotNull { it.jsonObject["role"]?.jsonPrimitive?.content }
-        assertEquals(listOf("first_frame", "reference_image", "reference_image"), roles2)
+        assertEquals(listOf("reference_image", "reference_image"), roles2)
     }
 
     // -------------------------------------------------------------------------
@@ -402,7 +402,7 @@ class Wave7VideoAdapterMatrixTest {
             )
         )
         val rBody1 = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-        assertEquals("1920:1080", rBody1["ratio"]!!.jsonPrimitive.content)
+        assertEquals("1280:720", rBody1["ratio"]!!.jsonPrimitive.content)
         assertEquals(12345L, rBody1["seed"]!!.jsonPrimitive.long)
 
         runway.submitTask(

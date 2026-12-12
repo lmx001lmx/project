@@ -2,8 +2,19 @@ package com.huangguo.drama.data
 
 import android.content.Context
 import com.huangguo.drama.data.local.EpisodeEntity
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -775,65 +786,76 @@ class ContinuityStateStore(private val baseDir: File) {
             }
         }
 
+        private val prettyJson = Json { prettyPrint = true; ignoreUnknownKeys = true }
+
         fun encodePayloadJson(projectId: String, entries: List<ContinuityEntry>): String {
-            val array = JSONArray()
-            for (entry in entries) {
-                val obj = JSONObject()
-                obj.put("id", entry.id)
-                obj.put("projectId", entry.projectId)
-                obj.put("category", entry.category.name)
-                obj.put("subjectName", entry.subjectName)
-                obj.put("description", entry.description)
-                obj.put("startEpisodeIndex", entry.startEpisodeIndex)
-                if (entry.endEpisodeIndex != null) {
-                    obj.put("endEpisodeIndex", entry.endEpisodeIndex)
-                } else {
-                    obj.put("endEpisodeIndex", JSONObject.NULL)
-                }
-                obj.put("isActive", entry.isActive)
-                obj.put("updatedAtMs", entry.updatedAtMs)
-                array.put(obj)
+            val root = buildJsonObject {
+                put("version", SCHEMA_VERSION)
+                put("projectId", projectId)
+                put(
+                    "entries",
+                    buildJsonArray {
+                        for (entry in entries) {
+                            add(
+                                buildJsonObject {
+                                    put("id", entry.id)
+                                    put("projectId", entry.projectId)
+                                    put("category", entry.category.name)
+                                    put("subjectName", entry.subjectName)
+                                    put("description", entry.description)
+                                    put("startEpisodeIndex", entry.startEpisodeIndex)
+                                    if (entry.endEpisodeIndex != null) {
+                                        put("endEpisodeIndex", entry.endEpisodeIndex)
+                                    } else {
+                                        put("endEpisodeIndex", JsonNull)
+                                    }
+                                    put("isActive", entry.isActive)
+                                    put("updatedAtMs", entry.updatedAtMs)
+                                }
+                            )
+                        }
+                    }
+                )
             }
-            val root = JSONObject()
-            root.put("version", SCHEMA_VERSION)
-            root.put("projectId", projectId)
-            root.put("entries", array)
-            return root.toString(2)
+            return prettyJson.encodeToString(JsonObject.serializer(), root)
         }
 
         fun parseEntriesJsonOrNull(json: String, fallbackProjectId: String): List<ContinuityEntry>? {
             val trimmed = json.trim()
             if (trimmed.isEmpty()) return null
             return try {
-                val array = when {
-                    trimmed.startsWith("[") -> JSONArray(trimmed)
-                    trimmed.startsWith("{") -> {
-                        val root = JSONObject(trimmed)
-                        root.optJSONArray("entries") ?: return null
-                    }
+                val element = prettyJson.parseToJsonElement(trimmed)
+                val array: JsonArray = when (element) {
+                    is JsonArray -> element
+                    is JsonObject -> element["entries"]?.jsonArray ?: return null
                     else -> return null
                 }
                 val result = mutableListOf<ContinuityEntry>()
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val description = obj.optString("description", "").trim()
+                for (item in array) {
+                    val obj = item as? JsonObject ?: continue
+                    val description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     if (description.isEmpty()) continue
-                    val category = ContinuityCategory.fromName(obj.optString("category", ""))
-                    val endEpisodeIndex = if (obj.has("endEpisodeIndex") && !obj.isNull("endEpisodeIndex")) {
-                        obj.optInt("endEpisodeIndex")
+                    val category = ContinuityCategory.fromName(
+                        obj["category"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                    val endElem = obj["endEpisodeIndex"]
+                    val endEpisodeIndex = if (endElem != null && endElem !is JsonNull) {
+                        endElem.jsonPrimitive.intOrNull
                     } else {
                         null
                     }
                     result += ContinuityEntry(
-                        id = obj.optString("id", "").trim().ifEmpty { UUID.randomUUID().toString() },
-                        projectId = obj.optString("projectId", "").trim().ifEmpty { fallbackProjectId },
+                        id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            .ifEmpty { UUID.randomUUID().toString() },
+                        projectId = obj["projectId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            .ifEmpty { fallbackProjectId },
                         category = category,
-                        subjectName = obj.optString("subjectName", "").trim(),
+                        subjectName = obj["subjectName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
                         description = description,
-                        startEpisodeIndex = obj.optInt("startEpisodeIndex", 1),
+                        startEpisodeIndex = obj["startEpisodeIndex"]?.jsonPrimitive?.intOrNull ?: 1,
                         endEpisodeIndex = endEpisodeIndex,
-                        isActive = obj.optBoolean("isActive", true),
-                        updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
+                        isActive = obj["isActive"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
                     )
                 }
                 result
