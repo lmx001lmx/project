@@ -143,6 +143,19 @@ class NovelAgentCore(
         if (queueOwner === owner) queueOwner = null
     }
 
+    private fun shouldContinueMessageQueue(owner: Any): Boolean = synchronized(controlLock) {
+        when {
+            queueOwner !== owner -> false
+            pendingMessageQueue.isNotEmpty() -> true
+            else -> {
+                // Release ownership atomically with the empty check so a concurrent sender
+                // cannot enqueue work after the check and leave it stranded.
+                queueOwner = null
+                false
+            }
+        }
+    }
+
     fun clearQueuedMessages() {
         synchronized(controlLock) {
             pendingMessageQueue.clear()
@@ -236,25 +249,14 @@ class NovelAgentCore(
             if (!isGenerationActive(runGen)) return
 
             if (!ensureDirectorConfiguredOrGuideUser()) {
+                if (shouldContinueMessageQueue(owner)) continue
                 return
             }
 
             if (!isGenerationActive(runGen)) return
 
             if (!executeAgentLoopLocked(runGen)) {
-                val shouldContinue = synchronized(controlLock) {
-                    when {
-                        queueOwner !== owner -> false
-                        pendingMessageQueue.isNotEmpty() -> true
-                        else -> {
-                            // Release ownership atomically with the empty check so a concurrent
-                            // sender cannot enqueue work after the check and leave it stranded.
-                            queueOwner = null
-                            false
-                        }
-                    }
-                }
-                if (shouldContinue) continue
+                if (shouldContinueMessageQueue(owner)) continue
                 return
             }
         }

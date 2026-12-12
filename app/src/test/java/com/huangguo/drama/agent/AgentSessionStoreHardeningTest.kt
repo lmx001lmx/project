@@ -14,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class AgentSessionStoreHardeningTest {
 
@@ -339,6 +340,28 @@ class AgentSessionStoreHardeningTest {
         assertFalse(sharedAttachmentB.exists())
         assertTrue(externalFile.exists())
         assertTrue(store.listSessionSummaries().isEmpty())
+    }
+
+    @Test
+    fun deleteSession_doesNotDeleteAttachmentThroughSymlinkedPrivateDirectory() = runTest {
+        val filesDir = tempFolder.newFolder("attachment_symlink_guard")
+        val store = AgentSessionStore(filesDir)
+        val sessionsDir = File(filesDir, AgentSessionStore.SESSIONS_DIR_NAME).apply { mkdirs() }
+        val attachmentsDir = File(sessionsDir, AgentSessionStore.ATTACHMENTS_DIR_NAME)
+        val externalDir = tempFolder.newFolder("external_attachment_target")
+        val externalFile = File(externalDir, "novel.txt").apply { writeText("外部附件内容", Charsets.UTF_8) }
+        Files.createSymbolicLink(attachmentsDir.toPath(), externalDir.toPath())
+
+        store.saveSession(
+            AgentSessionState(
+                sessionId = "sess_symlink_attachment",
+                attachedNovelFilePath = File(attachmentsDir, externalFile.name).absolutePath
+            )
+        )
+
+        assertTrue(store.deleteSession("sess_symlink_attachment"))
+        assertTrue("符号链接目录之外的附件必须保留", externalFile.isFile)
+        assertEquals("外部附件内容", externalFile.readText(Charsets.UTF_8))
     }
 
     @Test
