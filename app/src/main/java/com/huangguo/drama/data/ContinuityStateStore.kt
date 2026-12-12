@@ -514,7 +514,7 @@ class ContinuityStateStore(private val baseDir: File) {
             candidates += File(File(parent, LEGACY_STATE_SUBDIR), fileName)
         }
         candidates += File(parent, fileName)
-        return candidates.distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
+        return candidates.distinctBy { file -> runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
     }
 
     private fun deleteLegacyFilesQuietly(projectId: String) {
