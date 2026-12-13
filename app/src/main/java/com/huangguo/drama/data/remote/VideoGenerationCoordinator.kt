@@ -3,6 +3,7 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.data.ActualCostLedgerWriter
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.OperationCosts
+import com.huangguo.drama.data.ProjectLifecycleStore
 import com.huangguo.drama.data.outstandingAfter
 import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.data.ProjectModelRoutingConfig
@@ -49,6 +50,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.ByteString.Companion.encodeUtf8
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -77,6 +79,12 @@ class BudgetExceededException(message: String) : IllegalStateException(message)
 internal class UnconfirmedVideoSubmission(cause: Exception? = null) :
     IllegalStateException("视频提交结果待核实，请先确认供应商是否接单，再决定是否重新生成", cause)
 
+/** A receipt for an old prompt must not attach its output to an edited shot. */
+internal fun StoryboardShot.videoInputDigest(): String = Json.encodeToString(copy(
+    shotIndex = 0, status = ShotStatus.DRAFT, progressPercent = 0, updatedAt = 0L, errorMessage = "",
+    providerId = "", modelName = "", remoteTaskId = "", remoteVideoUrl = "", remotePollEndpoint = ""
+)).encodeUtf8().sha256().hex()
+
 @Serializable
 data class BudgetReservation(
     val id: String,
@@ -92,7 +100,11 @@ data class BudgetReservation(
     val videoShotId: String = "",
     val requestFingerprint: String = "",
     val attemptFingerprint: String = "",
-    val awaitingReconciliation: Boolean = false
+    val awaitingReconciliation: Boolean = false,
+    val videoProviderId: String = "",
+    val videoModel: String = "",
+    val videoInputDigest: String = "",
+    val acceptedTaskId: String = ""
 )
 
 /**
@@ -161,6 +173,9 @@ object BudgetLedgerCoordinator {
         estimatedCostCny: Double,
         label: String,
         videoShotId: String = "",
+        videoProviderId: String = "",
+        videoModel: String = "",
+        videoInputDigest: String = "",
         checkBudget: suspend () -> Unit
     ): BudgetReservation = withLedgerLock {
         require(estimatedCostCny.isFinite() && estimatedCostCny >= 0.0) { "预算预留金额无效" }
@@ -178,6 +193,9 @@ object BudgetLedgerCoordinator {
             processId = processId,
             operationId = coroutineContext[OperationCosts]?.id.orEmpty(),
             videoShotId = videoShotId,
+            videoProviderId = videoProviderId,
+            videoModel = videoModel,
+            videoInputDigest = videoInputDigest,
             dispatchStarted = false
         )
         if (safeAmount > 0.0) {
@@ -242,10 +260,15 @@ object BudgetLedgerCoordinator {
         }
     }
 
-    /** Called only after all network and settlement work for this non-video request has ended. */
+    internal suspend fun rememberAcceptedTask(reservation: BudgetReservation, taskId: String) = withLedgerLock {
+        check(reservation.videoShotId.isNotBlank() && taskId.isNotBlank())
+        persist(reservation.copy(dispatchStarted = true, acceptedTaskId = taskId))
+    }
+
+    /** Called only after dispatch and automatic settlement have ended. */
     suspend fun markAwaitingReconciliation(reservation: BudgetReservation) = withLedgerLock {
         val saved = pendingReservations(File(reservation.ledgerKey)).single { it.id == reservation.id }
-        check(saved.videoShotId.isBlank() && saved.processId == processId)
+        check(saved.processId == processId)
         persist(saved.copy(dispatchStarted = true, awaitingReconciliation = true))
         changes.update { it + 1L }
     }
@@ -253,6 +276,11 @@ object BudgetLedgerCoordinator {
     internal fun canReconcileModel(item: BudgetReservation): Boolean = item.dispatchStarted &&
         item.videoShotId.isBlank() && !item.label.startsWith("视频生成") &&
         (item.processId != processId || item.awaitingReconciliation)
+
+    internal fun canReconcileVideo(item: BudgetReservation): Boolean = item.dispatchStarted &&
+        item.videoShotId.isNotBlank() && (item.processId != processId || item.awaitingReconciliation)
+
+    internal fun notifyVideoFinished() { changes.update { it + 1L } }
 
     internal suspend fun markRejected(reservation: BudgetReservation) {
         // Keep the amount reserved during backoff, but a process restart can safely discard it.
@@ -466,16 +494,14 @@ class VideoGenerationCoordinator(
         expected: StoryboardShot? = null
     ): Result<StoryboardShot> {
         val claimToken = UUID.randomUUID().toString()
-        if (inFlightShotClaims.putIfAbsent(shotId, claimToken) != null) {
-            // 同一分镜的并发调用会在云端产生第二个付费任务，并覆盖唯一的任务引用。
-            return Result.failure(
-                IllegalStateException("分镜 $shotId 已有生成任务在执行，已阻止重复提交")
-            )
-        }
         return try {
+            // Serialize claims with manual reconciliation, including the Room task binding.
+            if (BudgetLedgerCoordinator.withLedgerLock { inFlightShotClaims.putIfAbsent(shotId, claimToken) } != null) {
+                return Result.failure(IllegalStateException("分镜 $shotId 已有生成任务在执行，已阻止重复提交"))
+            }
             generateShotClaimed(shotId, forceNewSubmit, enableFailover, expected)
         } finally {
-            inFlightShotClaims.remove(shotId, claimToken)
+            if (inFlightShotClaims.remove(shotId, claimToken)) BudgetLedgerCoordinator.notifyVideoFinished()
         }
     }
 
@@ -1264,7 +1290,10 @@ class VideoGenerationCoordinator(
                         projectId = project.id,
                         estimatedCostCny = estimatedCost,
                         label = "视频生成(${config.providerType.shortBadge})",
-                        videoShotId = shot.id
+                        videoShotId = shot.id,
+                        videoProviderId = config.providerType.id,
+                        videoModel = config.modelName,
+                        videoInputDigest = shot.videoInputDigest()
                     ) {
                         guard.invoke(
                             project.id,
@@ -1279,6 +1308,9 @@ class VideoGenerationCoordinator(
                 // 硬预算会继续放行。保留预留作为待结算负债，直到成功落账。
                 var keepReservationAsLiability = false
                 suspend fun beginSubmission() {
+                    if (withContext(Dispatchers.IO) { ProjectLifecycleStore.inDirectory(sidecarRootDir).isTrashed(project.id) }) {
+                        throw BudgetExceededException("项目已移入回收站，请恢复后手动继续生产")
+                    }
                     if (!started) {
                         if (submissionAction == "SUBMIT" || submissionAction == "CIRCUIT_FAILOVER_SUBMIT") {
                             archiveBeforeSubmit?.invoke(shot)
@@ -1319,6 +1351,13 @@ class VideoGenerationCoordinator(
                                     updatedAt = System.currentTimeMillis()
                                 )
                                 val saved = try {
+                                    if (budgetReservation != null && budgetReservation.amountCny > 0.0) {
+                                        try {
+                                            BudgetLedgerCoordinator.rememberAcceptedTask(budgetReservation, acceptedSubmission.taskId)
+                                        } catch (_: IOException) {
+                                            // Still save the original task in Room and attempt normal settlement.
+                                        }
+                                    }
                                     dao.updateShotGeneration(current.toEntity(), expected = persisted)
                                 } finally {
                                     keepReservationAsLiability = !recordActualCost(
@@ -1371,7 +1410,10 @@ class VideoGenerationCoordinator(
                         withContext(NonCancellable) {
                             BudgetLedgerCoordinator.releaseReservation(toRelease)
                         }
-                    } else if (toRelease != null) {
+                    } else if (toRelease != null && toRelease.amountCny > 0.0) {
+                        withContext(NonCancellable) {
+                            BudgetLedgerCoordinator.markAwaitingReconciliation(toRelease)
+                        }
                         logEvent(
                             providerName = config.providerType.displayName,
                             shotId = shotId,

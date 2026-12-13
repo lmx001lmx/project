@@ -722,6 +722,10 @@ class DatabaseMigrationAndIntegrityTest {
             )
         )
 
+        val partial = repo.assembleEpisodeVideo(ep.id, exportToGallery = false)
+        assertTrue(partial.exceptionOrNull()?.message.orEmpty().contains("仍有 1 个分镜"))
+        repo.saveShot(draftShot.copy(status = ShotStatus.COMPLETED, localVideoPath = clipFile.absolutePath))
+
         // 1) Backward-compatible call (omitting includeCliffhangerEndCard & filmColorGrade)
         val legacyRes = repo.assembleEpisodeVideo(
             episodeId = ep.id,

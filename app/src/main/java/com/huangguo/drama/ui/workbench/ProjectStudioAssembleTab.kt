@@ -637,7 +637,7 @@ internal fun ProjectStudioAssembleTabHost(
                     try {
                         val res = onPublishToTheater(epId)
                         session.statusBanner = res.fold(
-                            onSuccess = { "已发布到「影视剧场」，现在即可全屏影院预览！" },
+                            onSuccess = { "已发布到本机影视剧场，可在本项目中查看" },
                             onFailure = { "发布失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {
@@ -2289,6 +2289,14 @@ private fun AssembleAndPublishTab(
                         )
                     }
 
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChipButton(
+                            label = if (isPublishing) "发布中…" else "发布到本机剧场",
+                            selected = false,
+                            enabled = !isPublishing && !isMerging && exportArtifacts.hasExportedMp4
+                        ) { onPublish(currentEp.id) }
+                        ChipButton(label = "打开影视剧场", selected = false) { onOpenTheater() }
+                    }
                     if (qaReport != null) {
                         AssembleQaReportCard(qaReport = qaReport)
                     }

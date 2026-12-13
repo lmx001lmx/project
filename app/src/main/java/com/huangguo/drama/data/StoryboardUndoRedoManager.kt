@@ -127,6 +127,38 @@ class StoryboardUndoRedoManager(
         buildStateLocked(episodeId)
     }
 
+    /** Replay the two stacks from the new live state, so undoing one side never discards the other. */
+    internal fun rebaseMergedHistory(
+        firstId: String, secondId: String, first: List<StoryboardShot>, second: List<StoryboardShot>,
+        merged: List<StoryboardShot>
+    ) = synchronized(lock) {
+        val left = histories.remove(firstId) ?: EpisodeHistory()
+        val right = histories.remove(secondId) ?: EpisodeHistory()
+        fun rebuild(undo: Boolean): ArrayDeque<StoryboardEditStep> {
+            fun steps(history: EpisodeHistory) = if (undo) history.undoStack else history.redoStack
+            val pending = (steps(left).reversed().map { true to it } + steps(right).reversed().map { false to it })
+                .sortedBy { if (undo) -it.second.timestampMs else it.second.timestampMs }
+            val result = ArrayDeque<StoryboardEditStep>()
+            var a = first
+            var b = second
+            var live = merged
+            for ((isLeft, step) in pending) {
+                val expected = if (undo) step.afterShots else step.beforeShots
+                if (expected != (if (isLeft) a else b)) continue
+                val target = if (undo) step.beforeShots else step.afterShots
+                if (isLeft) a = target else b = target
+                val next = (a + b).mapIndexed { index, shot -> shot.copy(episodeId = firstId, shotIndex = index + 1) }
+                if (next.distinctBy { it.id }.size != next.size) break
+                result.addFirst(if (undo) step.copy(beforeShots = next, afterShots = live)
+                    else step.copy(beforeShots = live, afterShots = next))
+                live = next
+                if (result.size >= maxStepsPerEpisode) break
+            }
+            return result
+        }
+        histories[firstId] = EpisodeHistory(rebuild(true), rebuild(false))
+    }
+
     /** Snapshot the immutable lists under the lock; traversing files must not block UI edits. */
     internal fun referencedShots(): Sequence<StoryboardShot> {
         val steps = synchronized(lock) { histories.values.flatMap { it.undoStack + it.redoStack } }

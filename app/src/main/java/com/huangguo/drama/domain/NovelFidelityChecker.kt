@@ -5,6 +5,17 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlin.math.roundToInt
 
+enum class DialogueStatus { MATCHED, MISSING, NARRATED, OUT_OF_ORDER, WRONG_SPEAKER }
+
+/** UTF-16 offsets refer to the original, untrimmed chapter, excluding the quote marks. */
+data class DialogueCheck(
+    val text: String,
+    val start: Int,
+    val endExclusive: Int,
+    val status: DialogueStatus,
+    val speakerId: String? = null
+)
+
 data class NovelFidelityReport(
     val dialogueCoveragePercent: Int,
     val missingCharacterNames: List<String>,
@@ -16,7 +27,8 @@ data class NovelFidelityReport(
     val missingCharacterIds: List<String> = emptyList(),
     val narrationCoveragePercent: Int = 100,
     val missingNarrationSentences: List<String> = emptyList(),
-    val overallFidelityPercent: Int = dialogueCoveragePercent
+    val overallFidelityPercent: Int = dialogueCoveragePercent,
+    val dialogueChecks: List<DialogueCheck> = emptyList()
 )
 
 object NovelFidelityChecker {
@@ -45,11 +57,11 @@ object NovelFidelityChecker {
         shots: List<StoryboardShot>,
         projectCharacters: List<CharacterAsset>
     ): NovelFidelityReport {
-        val sourceText = episode.sourceNovelText.ifBlank { episode.synopsis }.trim()
+        val sourceText = episode.sourceNovelText.ifBlank { episode.synopsis }
         val shotCount = shots.size
         val estimatedTotalDurationSec = shots.sumOf { it.durationSeconds }
 
-        val extractedQuotes = extractQuotedDialogues(sourceText)
+        val extractedQuotes = checkDialogues(sourceText, shots.sortedBy { it.shotIndex }, projectCharacters)
         val extractedNarrations = extractKeyNarrationSentences(sourceText)
         val shotCoreTexts = shots.map { shot ->
             normalizeCoreText("${shot.narration} ${shot.dialogue}")
@@ -64,12 +76,9 @@ object NovelFidelityChecker {
         )
 
         val (dialogueCoveragePercent, missingDialogues) = if (extractedQuotes.isNotEmpty()) {
-            evaluateSegmentCoverage(
-                segments = extractedQuotes,
-                shotCoreTexts = shotCoreTexts,
-                storyboardCorpus = storyboardCorpus,
-                shotCount = shotCount
-            )
+            val missing = extractedQuotes.filter { it.status != DialogueStatus.MATCHED }
+            val percent = 100 - (100.0 * missing.size / extractedQuotes.size).roundToInt()
+            percent.coerceAtMost(if (missing.isEmpty()) 100 else 99) to missing.map { it.text }
         } else if (extractedNarrations.isNotEmpty()) {
             // Quote-less chapters are scored on narration/plot coverage instead of returning a fake 100%
             narrationCoveragePercent to emptyList()
@@ -120,6 +129,15 @@ object NovelFidelityChecker {
             shotCount = shotCount
         )
 
+        val differences = extractedQuotes.filter { it.status != DialogueStatus.MATCHED }.map {
+            val label = when (it.status) {
+                DialogueStatus.NARRATED -> "旁白承接"
+                DialogueStatus.OUT_OF_ORDER -> "台词倒序"
+                DialogueStatus.WRONG_SPEAKER -> "说话人错配"
+                else -> "缺失对白"
+            }
+            "$label [${it.start},${it.endExclusive})：${it.text}"
+        }
         val characterSummary = if (missingCharacterNames.isEmpty()) {
             "原著出场角色均已绑定"
         } else {
@@ -137,32 +155,81 @@ object NovelFidelityChecker {
             missingCharacterNames = missingCharacterNames,
             estimatedTotalDurationSec = estimatedTotalDurationSec,
             shotCount = shotCount,
-            suggestions = suggestions,
+            suggestions = if (differences.isEmpty()) suggestions else differences + suggestions.filterNot { "可直接进入" in it },
             summary = summary,
             missingDialogues = missingDialogues,
             missingCharacterIds = missingCharacterIds,
             narrationCoveragePercent = narrationCoveragePercent,
             missingNarrationSentences = missingNarrationSentences,
-            overallFidelityPercent = overallFidelityPercent
+            overallFidelityPercent = overallFidelityPercent.coerceAtMost(if (differences.isEmpty()) 100 else 99),
+            dialogueChecks = extractedQuotes
         )
     }
 
-    private fun extractQuotedDialogues(sourceText: String): List<ExtractedSegment> {
-        if (sourceText.isBlank()) return emptyList()
-        val quotes = mutableListOf<ExtractedSegment>()
-        for (match in QUOTED_DIALOGUE_REGEX.findAll(sourceText)) {
-            val rawQuote = (1..4)
-                .asSequence()
-                .map { idx -> match.groupValues[idx] }
-                .firstOrNull { it.isNotBlank() }
-                ?.trim()
-                .orEmpty()
-            val core = normalizeCoreText(rawQuote)
-            if (core.length >= 2) {
-                quotes.add(ExtractedSegment(raw = rawQuote, core = core))
+    private data class SpokenRange(val start: Int, val end: Int, val speaker: String?, val ids: List<String>)
+    private val speakerLabel = Regex("""^([^：:“「『"]{1,16})[：:]""")
+    private val speechVerb = Regex("""(?:说道|说|问道|问|答道|答|喊道|喊|道)?[：:,，]?$""")
+    private val clauseBoundary = Regex("""[。！？!?；;，,\r\n”」』"]""")
+    private val bareName = Regex("""[\p{L}·]{1,4}""")
+
+    internal fun checkDialogues(
+        source: String, shots: List<StoryboardShot>, characters: List<CharacterAsset>
+    ): List<DialogueCheck> {
+        val ranges = mutableListOf<SpokenRange>()
+        val speech = buildString {
+            for (shot in shots) for (raw in shot.dialogue.lineSequence()) {
+                val line = raw.trim()
+                val label = speakerLabel.find(line)
+                val start = length
+                append(normalizeCoreText(line.removePrefix(label?.value.orEmpty())))
+                if (length > start) ranges += SpokenRange(start, length, label?.groupValues?.get(1)?.trim(), shot.characterIds)
             }
         }
-        return quotes
+        val narration = shots.joinToString("") { normalizeCoreText(it.narration) }
+        val used = BooleanArray(speech.length)
+        var cursor = 0
+        var narrationCursor = 0
+        return QUOTED_DIALOGUE_REGEX.findAll(source).mapNotNull { quote ->
+            val body = quote.value.drop(1).dropLast(1)
+            val text = body.trim()
+            val core = normalizeCoreText(text)
+            if (core.isEmpty()) return@mapNotNull null
+            val start = quote.range.first + 1 + body.indexOf(text)
+            val prefix = source.substring(maxOf(0, quote.range.first - 40), quote.range.first).trimEnd()
+            val speakerContext = clauseBoundary.split(speechVerb.replace(prefix, "")).last().trim()
+            val expected = characters.singleOrNull { it.name.isNotBlank() && speakerContext == it.name.trim() }
+            val expectedName = expected?.name?.trim() ?: speakerContext.takeIf {
+                bareName.matches(it) && (prefix.endsWith('：') || prefix.endsWith(':'))
+            }
+            val found = speech.indexOf(core, cursor)
+            val status = if (found >= 0) {
+                cursor = found + core.length
+                used.fill(true, found, cursor)
+                val wrong = expectedName != null && ranges.any { range ->
+                    range.start < cursor && range.end > found && if (range.speaker != null) {
+                        range.speaker != expectedName
+                    } else expected != null && range.ids.isNotEmpty() && expected.id !in range.ids
+                }
+                if (wrong) DialogueStatus.WRONG_SPEAKER else DialogueStatus.MATCHED
+            } else {
+                var earlier = speech.indexOf(core)
+                while (earlier >= 0 && (earlier until earlier + core.length).any { used[it] }) {
+                    earlier = speech.indexOf(core, earlier + 1)
+                }
+                when {
+                    earlier >= 0 -> {
+                        used.fill(true, earlier, earlier + core.length)
+                        DialogueStatus.OUT_OF_ORDER
+                    }
+                    narration.indexOf(core, narrationCursor) >= 0 -> {
+                        narrationCursor = narration.indexOf(core, narrationCursor) + core.length
+                        DialogueStatus.NARRATED
+                    }
+                    else -> DialogueStatus.MISSING
+                }
+            }
+            DialogueCheck(text, start, start + text.length, status, expected?.id)
+        }.toList()
     }
 
     private fun extractKeyNarrationSentences(sourceText: String): List<ExtractedSegment> {

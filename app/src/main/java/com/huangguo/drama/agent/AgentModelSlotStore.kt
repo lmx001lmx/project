@@ -10,6 +10,7 @@ import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +32,22 @@ import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+
+@Serializable
+internal class AgentConfigBackup(
+    val registry: AgentModelRegistryState,
+    val approvalPolicy: AgentApprovalPolicy,
+    val clearedKeyAliases: Set<String>,
+    val secrets: Map<String, String>
+) {
+    fun validate() {
+        registry.requireValidBindings()
+        require(secrets.none { (alias, value) -> alias.isBlank() || value.isBlank() || alias in clearedKeyAliases }) {
+            "Agent 密钥备份与清除记录冲突"
+        }
+        require(approvalPolicy == approvalPolicy.sanitized()) { "Agent 审批预算无效" }
+    }
+}
 
 @Serializable
 private data class PersistedAgentModelStore(
@@ -121,6 +138,51 @@ class AgentModelSlotStore(
         bootstrapDeferredRef.get()?.await()
     }
 
+    internal suspend fun encryptedBackupSnapshot(): AgentConfigBackup {
+        awaitBootstrap()
+        return ioMutex.withLock {
+            ensureSecretsNotCorrupted()
+            check(!registryCorrupted) { "Agent 配置损坏，无法导出完整备份" }
+            AgentConfigBackup(
+                registryState.value, approvalPolicyState.value, explicitlyClearedAliases.toSet(),
+                cachedSecrets.orEmpty().toMap()
+            ).also { it.validate() }
+        }
+    }
+
+    /** Stage agent files before the single DataStore edit; publish state only after both succeed. */
+    internal suspend fun restoreEncryptedBackup(backup: AgentConfigBackup, commitWorkbench: suspend () -> Unit) {
+        backup.validate()
+        awaitBootstrap()
+        ioMutex.withLock {
+            withContext(Dispatchers.IO + NonCancellable) {
+                val previousRegistry = registryFile.takeIf { it.isFile }?.readText()
+                val previousSecrets = encryptedSecretsFile.takeIf { it.isFile }?.readText()
+                val restored = PersistedAgentModelStore(2, backup.registry, backup.approvalPolicy, backup.clearedKeyAliases)
+                fun rollback(file: File, text: String?) {
+                    if (text == null) check(!file.exists() || file.delete()) else writeFileAtomically(file, text)
+                }
+                try {
+                    writeSecretsFileOnlyLocked(backup.secrets)
+                    writePersistedStoreAtomically(restored)
+                    commitWorkbench()
+                } catch (error: Throwable) {
+                    runCatching { rollback(encryptedSecretsFile, previousSecrets) }.onFailure { error.addSuppressed(it) }
+                    runCatching { rollback(registryFile, previousRegistry) }.onFailure { error.addSuppressed(it) }
+                    throw error
+                }
+                cachedSecrets = backup.secrets.toMap()
+                syncClearedAliasesInMemory(backup.clearedKeyAliases)
+                registryCorrupted = false
+                secretsCorrupted = false
+                _secretsCorruptedState.value = false
+                _configuredKeyAliasesState.value = extractConfiguredAliases(backup.secrets)
+                _approvalPolicyState.value = restored.approvalPolicy
+                _registryState.value = restored.registry
+            }
+        }
+    }
+
     fun loadRegistry(): AgentModelRegistryState {
         val loadedStore = readPersistedStoreBlocking()
         syncClearedAliasesInMemory(loadedStore.clearedKeyAliases)
@@ -138,6 +200,7 @@ class AgentModelSlotStore(
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
                 val current = readPersistedStoreBlocking()
+                state.requireValidBindings()
                 val updated = current.copy(registry = state)
                 writePersistedStoreAtomically(updated)
                 _registryState.value = state
@@ -172,6 +235,7 @@ class AgentModelSlotStore(
                     mutableProfiles.add(profile)
                 }
                 val updatedRegistry = current.registry.copy(profiles = mutableProfiles)
+                updatedRegistry.requireValidBindings()
                 val cleanAlias = profile.apiKeyAlias.trim()
                 val shouldTouchSecret = apiKey != null && cleanAlias.isNotEmpty()
                 val updatedCleared = current.clearedKeyAliases.toMutableSet().apply {
@@ -303,6 +367,7 @@ class AgentModelSlotStore(
                     updatedAssignments[slot] = profileId
                 }
                 val updatedRegistry = current.registry.copy(assignments = updatedAssignments)
+                updatedRegistry.requireValidBindings()
                 writePersistedStoreAtomically(current.copy(registry = updatedRegistry))
                 _registryState.value = updatedRegistry
                 updatedRegistry
@@ -400,15 +465,31 @@ class AgentModelSlotStore(
                 val current = withContext(Dispatchers.IO) { readPersistedStoreBlocking() }
                 syncClearedAliasesInMemory(current.clearedKeyAliases)
 
+                if (!forceOverwrite && current.schemaVersion >= 2) return@withLock current.registry
                 if (!forceOverwrite && current.registry.profiles.isNotEmpty() && current.registry.assignments.isNotEmpty()) {
+                    val tts = secureConfigStore.getTtsConfig()
+                    val registry = current.registry.withCompatibleAssignments().let { state ->
+                        state.copy(profiles = state.profiles.map { profile ->
+                            val migratedFish = profile.id == "profile_voice_default" &&
+                                profile.name == TtsProviderType.FISH_SPEECH.displayName
+                            val matchesFish = tts.providerType == TtsProviderType.FISH_SPEECH &&
+                                normalizeBaseUrl(profile.baseUrl) == normalizeBaseUrl(tts.baseUrl)
+                            if (profile.providerKind == AgentProviderKind.CLOUD_TTS && profile.voiceProvider == null &&
+                                (migratedFish || matchesFish)
+                            ) profile.copy(voiceProvider = TtsProviderType.FISH_SPEECH) else profile
+                        })
+                    }
                     migrateVisionKeyIfEligibleLocked(
-                        registry = current.registry,
+                        registry = registry,
                         clearedAliases = current.clearedKeyAliases,
                         secureConfigStore = secureConfigStore
                     )
-                    _registryState.value = current.registry
+                    withContext(Dispatchers.IO) {
+                        writePersistedStoreAtomically(current.copy(schemaVersion = 2, registry = registry))
+                    }
+                    _registryState.value = registry
                     _approvalPolicyState.value = current.approvalPolicy.sanitized()
-                    return@withLock current.registry
+                    return@withLock registry
                 }
 
                 val llmCfg = secureConfigStore.getLlmConfig()
@@ -474,6 +555,7 @@ class AgentModelSlotStore(
                     id = "profile_voice_default",
                     name = ttsCfg.providerType.displayName,
                     providerKind = mapTtsProviderKind(ttsCfg.providerType),
+                    voiceProvider = ttsCfg.providerType,
                     baseUrl = ttsCfg.baseUrl.ifBlank { ttsCfg.providerType.defaultBaseUrl },
                     modelName = ttsCfg.modelName.ifBlank { ttsCfg.providerType.defaultModel },
                     apiKeyAlias = ALIAS_VOICE_KEY,
@@ -494,7 +576,7 @@ class AgentModelSlotStore(
                 )
 
                 val preservingCustomProfiles = !forceOverwrite && current.registry.profiles.isNotEmpty()
-                val bootstrappedState = if (preservingCustomProfiles) {
+                val merged = if (preservingCustomProfiles) {
                     val existingIds = current.registry.profiles.map { it.id }.toSet()
                     val mergedProfiles = current.registry.profiles.toMutableList()
                     val mergedAssignments = current.registry.assignments.toMutableMap()
@@ -520,6 +602,7 @@ class AgentModelSlotStore(
                     )
                 }
 
+                val bootstrappedState = merged.withCompatibleAssignments()
                 withContext(Dispatchers.IO) {
                     val updatedPolicy = if (costCfg.projectBudgetCapCny > 0.0 && current.registry.profiles.isEmpty()) {
                         current.approvalPolicy.copy(budgetCapCny = costCfg.projectBudgetCapCny).sanitized()
@@ -576,6 +659,7 @@ class AgentModelSlotStore(
                     try {
                         writePersistedStoreAtomically(
                             current.copy(
+                                schemaVersion = 2,
                                 registry = bootstrappedState,
                                 approvalPolicy = updatedPolicy,
                                 clearedKeyAliases = updatedCleared
@@ -629,34 +713,37 @@ class AgentModelSlotStore(
         return withContext(BudgetHardStopBypass()) { block() }
     }
 
-    /**
-     * 将当前 6 槽位模型配置同步回 [SecureConfigStore]，确保底层
-     * `DramaRepository` / `LlmScriptGenerator` / `ImageGenerationService` / `VideoGenerationCoordinator` / `CloudTtsService`
-     * 自动使用槽位指定的模型与密钥。
-     */
+    /** Explicit export only. Normal tool execution must never persist its overrides. */
     suspend fun syncBackToLegacyConfig(secureConfigStore: SecureConfigStore) {
-        syncBackToLegacyConfig(secureConfigStore = secureConfigStore, bypassBudgetHardStop = false)
+        syncBackToLegacyConfig(secureConfigStore, bypassBudgetHardStop = false)
     }
 
-    /**
-     * 将当前 6 槽位模型配置同步回 [SecureConfigStore]。
-     *
-     * 密钥隔离策略：
-     * - 严禁盲目使用旧配置密钥回填新供应商或新 `baseUrl`。
-     * - 仅当新旧配置的 `provider` 与归一化后的 `baseUrl` 完全一致，且用户未显式清空该 alias 时才保留旧密钥；
-     *   否则当槽位密钥为空时必须明确写回 `""`。
-     *
-     * @param bypassBudgetHardStop 仅兼容旧调用。任何值都不影响全局预算。
-     */
-    suspend fun syncBackToLegacyConfig(
-        secureConfigStore: SecureConfigStore,
-        bypassBudgetHardStop: Boolean
-    ) {
-        val registry = _registryState.value
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun syncBackToLegacyConfig(secureConfigStore: SecureConfigStore, bypassBudgetHardStop: Boolean) {
+        val config = executionConfig(secureConfigStore, inheritMatchingKeys = true)
+        config.script?.let { secureConfigStore.saveLlmConfig(it) }
+        config.image?.let { secureConfigStore.saveImageConfig(it) }
+        config.video?.let {
+            secureConfigStore.saveProviderConfig(it)
+            secureConfigStore.setActiveDefaultProvider(it.providerType.id)
+        }
+        config.concurrency?.let { secureConfigStore.saveMaxVideoConcurrency(it) }
+        config.voice?.let { secureConfigStore.saveTtsConfig(it) }
+    }
 
+    suspend fun <T> withExecutionConfig(secureConfigStore: SecureConfigStore, block: suspend () -> T): T {
+        awaitBootstrap()
+        val config = executionConfig(secureConfigStore, inheritMatchingKeys = false)
+        return withContext(config) { block() }
+    }
+
+    private suspend fun executionConfig(
+        secureConfigStore: SecureConfigStore,
+        inheritMatchingKeys: Boolean
+    ): AgentExecutionConfig = ioMutex.withLock {
+        val registry = _registryState.value.withCompatibleAssignments()
         val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
-            ?: registry.profileFor(AgentModelSlot.DIRECTOR)
-        if (scriptProfile != null) {
+        val script = scriptProfile?.let {
             val existingLlm = secureConfigStore.getLlmConfig()
             val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
             val existingProviderKind = inferLlmProviderKind(existingLlm.baseUrl)
@@ -665,21 +752,19 @@ class AgentModelSlotStore(
                 targetBaseUrl = targetBaseUrl,
                 existingBaseUrl = existingLlm.baseUrl,
                 providerMatches = scriptProfile.providerKind == existingProviderKind,
-                existingApiKey = existingLlm.apiKey
+                existingApiKey = if (inheritMatchingKeys) existingLlm.apiKey else ""
             )
-            secureConfigStore.saveLlmConfig(
-                LlmModelConfig(
-                    providerLabel = scriptProfile.name.ifBlank { existingLlm.providerLabel },
-                    baseUrl = targetBaseUrl,
-                    modelName = scriptProfile.modelName.ifBlank { existingLlm.modelName },
-                    apiKey = resolvedKey,
-                    temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f)
-                )
+            LlmModelConfig(
+                providerLabel = scriptProfile.name.ifBlank { existingLlm.providerLabel },
+                baseUrl = targetBaseUrl,
+                modelName = scriptProfile.modelName.ifBlank { existingLlm.modelName },
+                apiKey = resolvedKey,
+                temperature = scriptProfile.temperature.toFloat().coerceIn(0f, 1.5f)
             )
         }
 
         val imageProfile = registry.profileFor(AgentModelSlot.IMAGE)
-        if (imageProfile != null) {
+        val image = imageProfile?.let {
             val existingImg = secureConfigStore.getImageConfig()
             val targetType = toLegacyImageProviderType(imageProfile.providerKind)
             val targetBaseUrl = imageProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
@@ -692,21 +777,19 @@ class AgentModelSlotStore(
                     targetBaseUrl = targetBaseUrl,
                     existingBaseUrl = existingBaseUrl,
                     providerMatches = existingImg.providerType == targetType,
-                    existingApiKey = existingImg.apiKey
+                    existingApiKey = if (inheritMatchingKeys) existingImg.apiKey else ""
                 )
             }
-            secureConfigStore.saveImageConfig(
-                existingImg.copy(
-                    providerType = targetType,
-                    baseUrl = targetBaseUrl,
-                    modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
-                    apiKey = resolvedKey
-                )
+            existingImg.copy(
+                providerType = targetType,
+                baseUrl = targetBaseUrl,
+                modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
+                apiKey = resolvedKey
             )
         }
 
         val videoProfile = registry.profileFor(AgentModelSlot.VIDEO)
-        if (videoProfile != null) {
+        val video = videoProfile?.let {
             val targetType = toLegacyVideoProviderType(videoProfile.providerKind)
             val existingVideo = secureConfigStore.getProviderConfig(targetType.id)
             val targetBaseUrl = videoProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
@@ -719,26 +802,33 @@ class AgentModelSlotStore(
                     targetBaseUrl = targetBaseUrl,
                     existingBaseUrl = existingBaseUrl,
                     providerMatches = existingVideo.providerType == targetType,
-                    existingApiKey = existingVideo.apiKey
+                    existingApiKey = if (inheritMatchingKeys) existingVideo.apiKey else ""
                 )
             }
-            secureConfigStore.saveProviderConfig(
-                existingVideo.copy(
-                    providerType = targetType,
-                    enabled = true,
-                    baseUrl = targetBaseUrl,
-                    modelName = videoProfile.modelName.ifBlank { targetType.defaultModel },
-                    apiKey = resolvedKey
-                )
+            existingVideo.copy(
+                providerType = targetType,
+                enabled = true,
+                baseUrl = targetBaseUrl,
+                modelName = videoProfile.modelName.ifBlank { targetType.defaultModel },
+                secondaryKey = existingVideo.secondaryKey.takeIf {
+                    resolvedKey.isNotBlank() && resolvedKey == existingVideo.apiKey &&
+                        normalizeBaseUrl(existingBaseUrl) == normalizeBaseUrl(targetBaseUrl)
+                }.orEmpty(),
+                apiKey = resolvedKey
             )
-            secureConfigStore.setActiveDefaultProvider(targetType.id)
-            secureConfigStore.saveMaxVideoConcurrency(videoProfile.maxConcurrency.coerceIn(1, 3))
         }
 
         val voiceProfile = registry.profileFor(AgentModelSlot.VOICE)
-        if (voiceProfile != null) {
+        val voice = voiceProfile?.let {
             val existingTts = secureConfigStore.getTtsConfig()
-            val targetType = toLegacyTtsProviderType(voiceProfile.providerKind, voiceProfile.baseUrl)
+            val targetType = when {
+                voiceProfile.providerKind != AgentProviderKind.CLOUD_TTS ->
+                    toLegacyTtsProviderType(voiceProfile.providerKind, voiceProfile.baseUrl)
+                voiceProfile.voiceProvider != null -> voiceProfile.voiceProvider
+                existingTts.providerType == TtsProviderType.FISH_SPEECH &&
+                    normalizeBaseUrl(existingTts.baseUrl) == normalizeBaseUrl(voiceProfile.baseUrl) -> TtsProviderType.FISH_SPEECH
+                else -> toLegacyTtsProviderType(voiceProfile.providerKind, voiceProfile.baseUrl)
+            }
             val targetBaseUrl = voiceProfile.baseUrl.trim().ifBlank { targetType.defaultBaseUrl }
             val existingBaseUrl = existingTts.baseUrl.trim().ifBlank { existingTts.providerType.defaultBaseUrl }
             val resolvedKey = if (targetType == TtsProviderType.LOCAL_SYNTH_TTS) {
@@ -749,21 +839,18 @@ class AgentModelSlotStore(
                     targetBaseUrl = targetBaseUrl,
                     existingBaseUrl = existingBaseUrl,
                     providerMatches = existingTts.providerType == targetType,
-                    existingApiKey = existingTts.apiKey
+                    existingApiKey = if (inheritMatchingKeys) existingTts.apiKey else ""
                 )
             }
-            secureConfigStore.saveTtsConfig(
-                existingTts.copy(
-                    providerType = targetType,
-                    baseUrl = targetBaseUrl,
-                    modelName = voiceProfile.modelName.ifBlank { targetType.defaultModel },
-                    apiKey = resolvedKey
-                )
+            existingTts.copy(
+                providerType = targetType,
+                baseUrl = targetBaseUrl,
+                modelName = voiceProfile.modelName.ifBlank { targetType.defaultModel },
+                apiKey = resolvedKey
             )
         }
 
-        // Agent approval policy is scoped to agent calls. It must not rewrite the
-        // application's shared project/month budget or its hard-stop setting.
+        AgentExecutionConfig(script, image, video, videoProfile?.maxConcurrency?.coerceIn(1, 3), voice)
     }
 
     private fun resolveLegacySyncApiKey(
@@ -1092,19 +1179,6 @@ class AgentModelSlotStore(
         } catch (err: Throwable) {
             runCatching { if (tmp.exists()) tmp.delete() }
             throw err
-        }
-    }
-
-    private fun inferLlmProviderKind(baseUrl: String): AgentProviderKind {
-        // Compatible gateways can serve both Claude and Gemini through chat/completions.
-        val uri = runCatching { URI(baseUrl.trim()) }.getOrNull()
-        val host = uri?.host?.lowercase(Locale.ROOT)
-        val path = uri?.path.orEmpty().trimEnd('/').lowercase(Locale.ROOT)
-        return when {
-            path.endsWith("/openai") || path.endsWith("/chat/completions") -> AgentProviderKind.OPENAI_COMPATIBLE
-            host == "generativelanguage.googleapis.com" -> AgentProviderKind.GEMINI
-            host == "api.anthropic.com" || path.endsWith("/v1/messages") -> AgentProviderKind.ANTHROPIC
-            else -> AgentProviderKind.OPENAI_COMPATIBLE
         }
     }
 

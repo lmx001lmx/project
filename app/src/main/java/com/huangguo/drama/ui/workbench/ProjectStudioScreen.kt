@@ -578,7 +578,10 @@ fun ProjectStudioScreen(
     onConsumedStudioTarget: () -> Unit = {},
     onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
     onEstimateEpisodeWithOptions: (suspend (String, Boolean) -> ProductionCostEstimate)? = null,
-    onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null
+    onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null,
+    autoLipSync: Boolean = false,
+    onAutoLipSyncChange: ((Boolean) -> Unit)? = null,
+    onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
@@ -820,11 +823,14 @@ fun ProjectStudioScreen(
                 session = session
             )
             2 -> ProjectStudioStoryboardTabHost(
+                autoLipSync = autoLipSync,
+                onAutoLipSyncChange = onAutoLipSyncChange,
+                onSaveEditedShot = onSaveEditedShot,
                 project = project,
                 onCreateShot = onCreateShot,
                 projectVideoOverride = projectRoutingConfig.videoProviderId.trim(),
                 projectModelOverride = projectRoutingConfig.videoModelName.trim(),
-                estimateConfigKey = remember(projectRoutingConfig, bookRemainingCost) { Any() },
+                estimateConfigKey = remember(projectRoutingConfig, bookRemainingCost, lockedShotIds) { Any() },
                 characters = characters,
                 episodes = episodes,
                 allShots = allShots,
@@ -987,11 +993,11 @@ fun ProjectStudioScreen(
                     scope.launch {
                         wave8Actions.onBatchArchiveEpisodes(project.id, episodeIds, "mp4_dir")
                             .onSuccess {
-                                if (it.exists() && it.isFile) {
+                                if (it.isFile && it.length() > 0L && it.extension == "zip") {
                                     session.lastWave8ExportFile = it
                                     session.lastWave8ExportLabel = "多集批量归档包"
-                                }
-                                session.statusBanner = "多集批量归档完成：${it.absolutePath}"
+                                    session.statusBanner = "所选 ${episodeIds.size} 集归档完成：${it.absolutePath}"
+                                } else session.statusBanner = "归档失败：未生成完整 ZIP"
                             }
                             .onFailure { session.statusBanner = "多集批量归档失败：${it.message ?: "未知错误"}" }
                     }

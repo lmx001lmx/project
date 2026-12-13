@@ -141,9 +141,28 @@ internal fun ProjectStudioStoryboardTabHost(
     onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null,
     estimateConfigKey: Any = Unit,
     projectVideoOverride: String = "",
-    projectModelOverride: String = ""
+    projectModelOverride: String = "",
+    autoLipSync: Boolean = false,
+    onAutoLipSyncChange: ((Boolean) -> Unit)? = null,
+    onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null
 ) {
-    var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
+    var localLipSync by remember(project.id) { mutableStateOf(autoLipSync) }
+    var lipSyncDetails by remember(project.id) { mutableStateOf(emptyList<String>()) }
+    if (lipSyncDetails.isNotEmpty()) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { lipSyncDetails = emptyList() },
+            title = { Text("自动对口型结果") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(lipSyncDetails.size) { Text(lipSyncDetails[it]) }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { lipSyncDetails = emptyList() }) { Text("知道了") }
+            }
+        )
+    }
+    val enableAutoLipSync = if (onAutoLipSyncChange == null) localLipSync else autoLipSync
     val episodeShots = remember(allShots, selectedEpisodeId) {
         allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex }
     }
@@ -170,7 +189,10 @@ internal fun ProjectStudioStoryboardTabHost(
     }
     StoryboardPipelineTab(
         enableAutoLipSync = enableAutoLipSync,
-        onToggleAutoLipSync = { enableAutoLipSync = !enableAutoLipSync },
+        onToggleAutoLipSync = {
+            if (onAutoLipSyncChange == null) localLipSync = !localLipSync else onAutoLipSyncChange(!enableAutoLipSync)
+        },
+        onSaveEditedShot = onSaveEditedShot,
         onCreateShot = onCreateShot,
         projectVideoOverride = projectVideoOverride,
         projectModelOverride = projectModelOverride,
@@ -333,10 +355,13 @@ internal fun ProjectStudioStoryboardTabHost(
                         }
                         session.statusBanner = res.fold(
                             onSuccess = { s ->
+                                lipSyncDetails = s.lipSyncDetails()
                                 val progress = "视频 ${s.videosSucceeded}/${s.totalShots} 镜，配音 ${s.audioGenerated} 镜"
-                                if (s.totalShots > 0 && s.videosSucceeded == s.totalShots && s.videosFailed == 0 &&
+                                if (s.budgetPauseReason != null) {
+                                    "制片因预算暂停：${s.budgetPauseReason}。已保留素材，恢复后可继续制作。"
+                                } else if (s.totalShots > 0 && s.videosSucceeded == s.totalShots && s.videosFailed == 0 &&
                                     !s.exportedVideoPath.isNullOrBlank()) {
-                                    "一键全自动制片完成：$progress，已导出单集 MP4"
+                                    "一键全自动制片完成：$progress，已导出单集 MP4" + s.lipSyncSummary()
                                 } else {
                                     "制片尚未完成：$progress，失败 ${s.videosFailed} 镜，未交付完整 MP4" +
                                         s.notes.lastOrNull()?.let { "。$it" }.orEmpty()
@@ -484,9 +509,15 @@ internal fun ProjectStudioStoryboardTabHost(
                         val res = onAutoProduceAllEpisodes(project.id, true, enableAutoLipSync, progressCb)
                         session.statusBanner = res.fold(
                             onSuccess = { report ->
+                                lipSyncDetails = report.episodeResults.flatMap { result ->
+                                    val title = episodes.firstOrNull { it.id == result.episodeId }?.title ?: result.episodeId
+                                    result.summary?.lipSyncDetails().orEmpty().map { "$title · $it" }
+                                }
                                 if (report.totalEpisodes > 0 && report.succeededEpisodes == report.totalEpisodes &&
                                     report.failedEpisodes == 0 && report.totalVideosFailed == 0) {
-                                    "全剧多集连产完成：成功 ${report.succeededEpisodes}/${report.totalEpisodes} 集，成片 ${report.totalShotsSucceeded} 镜"
+                                    "全剧多集连产完成：成功 ${report.succeededEpisodes}/${report.totalEpisodes} 集，成片 ${report.totalShotsSucceeded} 镜" +
+                                        report.episodeResults.mapNotNull { it.summary }.sumOf { it.lipSyncFailures.size }
+                                            .takeIf { it > 0 }?.let { "，$it 镜口型失败，已使用原片" }.orEmpty()
                                 } else {
                                     "全剧连产尚未完成：已交付 ${report.succeededEpisodes}/${report.totalEpisodes} 集" +
                                         report.notes.lastOrNull()?.let { "。$it" }.orEmpty()
@@ -1350,12 +1381,14 @@ private fun StoryboardPipelineTab(
     highlightShotId: String? = null,
     onConsumedHighlightShot: () -> Unit = {},
     onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
+    onSaveEditedShot: (suspend (StoryboardShot, StoryboardShot) -> Result<StoryboardShot>)? = null,
     projectVideoOverride: String = "",
     projectModelOverride: String = ""
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     var showSourceNovelText by remember(selectedEpisodeId) { mutableStateOf(false) }
     var editingShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
+    var dialogError by remember(editingShot) { mutableStateOf<String?>(null) }
     var newShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var creatingShot by remember(selectedEpisodeId) { mutableStateOf(false) }
     var editingLastFrameShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
@@ -2117,12 +2150,26 @@ private fun StoryboardPipelineTab(
         editingShot?.let { target ->
             EditShotDialog(
                 shot = target,
+                errorMessage = dialogError,
+                saving = creatingShot,
                 characters = characters,
                 scenes = scenes,
                 onUploadLocalImage = onUploadLocalImage,
                 onDismiss = { if (!creatingShot) editingShot = null },
                 onSave = { updated ->
-                    if (newShotId != target.id || onCreateShot == null) {
+                    if (newShotId != target.id && onSaveEditedShot != null) {
+                        if (!creatingShot) scope.launch {
+                            creatingShot = true
+                            try {
+                                onSaveEditedShot(target, updated).fold(
+                                    onSuccess = { editingShot = null },
+                                    onFailure = { dialogError = "保存失败：${it.message}" }
+                                )
+                            } finally {
+                                creatingShot = false
+                            }
+                        }
+                    } else if (newShotId != target.id || onCreateShot == null) {
                         onSaveShot(updated)
                         editingShot = null
                     } else if (!creatingShot) {

@@ -4,6 +4,7 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.applyRegenerationPrompt
 import com.huangguo.drama.data.generateShotKeyframeImpl
+import com.huangguo.drama.data.generateShotAudioImpl
 import com.huangguo.drama.data.hasActiveVideoWork
 import com.huangguo.drama.data.withCommittedShot
 import com.huangguo.drama.domain.hasPendingRemoteTask
@@ -167,7 +168,11 @@ class RepositoryShotMediaRegenerator(
             }
 
             val video = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO
-            require(video || mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) { "不支持的 media_type：$mediaType" }
+            val voice = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER
+            require(!voice || (normalizedPrompt.isEmpty() && (targetShot.dialogue.isNotBlank() || targetShot.narration.isNotBlank()))) {
+                "配音需有台词或旁白且不接受画面提示词"
+            }
+            require(video || voice || mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) { "不支持的 media_type：$mediaType" }
             val resumeOnly = video && !forceNewSubmit && normalizedPrompt.isEmpty() && targetShot.hasPendingRemoteTask()
             if (repository.isShotLocked(targetShot.id) || (!resumeOnly && targetShot.hasActiveVideoWork())) {
                 return ShotRegenerationOutcome(
@@ -184,6 +189,11 @@ class RepositoryShotMediaRegenerator(
             val expected = if (promptApplied) repository.applyRegenerationPrompt(targetShot, normalizedPrompt) else targetShot
 
             when (mediaType) {
+                NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER -> {
+                    val updated = repository.generateShotAudioImpl(shotId, expected).getOrThrow()
+                    check(AgentQualityInspector.validMedia(updated.localAudioPath)) { "配音文件无效" }
+                    ShotRegenerationOutcome(true, shotId, mediaType, updated.localAudioPath, "分镜 $shotId 配音完成")
+                }
                 NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE -> {
                     val result = withCommittedShot(targetShot, expected) { repository.generateShotKeyframeImpl(shotId, expected) }
                     val updated = result.getOrElse { err ->
@@ -614,8 +624,8 @@ class NovelAgentSkillAndCheckTools(
         }
 
         val mediaType = arguments.str("media_type").trim().lowercase(Locale.ROOT)
-        if (mediaType != MEDIA_TYPE_IMAGE && mediaType != MEDIA_TYPE_VIDEO) {
-            return errorResult("参数校验失败：media_type 仅支持 \"image\" 或 \"video\"，当前传入：'$mediaType'")
+        if (mediaType != MEDIA_TYPE_IMAGE && mediaType != MEDIA_TYPE_VIDEO && mediaType != MEDIA_TYPE_VOICEOVER) {
+            return errorResult("参数校验失败：media_type 仅支持 image、video 或 voiceover，当前传入：'$mediaType'")
         }
 
         val promptOverride = arguments.str("prompt_override").trim().ifBlank { null }
@@ -653,7 +663,7 @@ class NovelAgentSkillAndCheckTools(
             )
         }
 
-        val mediaLabel = if (mediaType == MEDIA_TYPE_IMAGE) "首帧图" else "视频"
+        val mediaLabel = when (mediaType) { MEDIA_TYPE_IMAGE -> "首帧图"; MEDIA_TYPE_VOICEOVER -> "配音"; else -> "视频" }
         val summaryText = outcome.summary.trim().ifBlank {
             "分镜 $shotId ${mediaLabel}定点重绘完成"
         }
@@ -700,6 +710,7 @@ class NovelAgentSkillAndCheckTools(
 
         const val MEDIA_TYPE_IMAGE = "image"
         const val MEDIA_TYPE_VIDEO = "video"
+        const val MEDIA_TYPE_VOICEOVER = "voiceover"
 
         val SUPPORTED_TOOL_NAMES: Set<String> = setOf(
             TOOL_LIST_SKILLS,
@@ -902,7 +913,7 @@ class NovelAgentSkillAndCheckTools(
             AgentToolSpec(
                 name = TOOL_REGENERATE_SHOT_MEDIA,
                 displayTitle = "单镜定点重绘",
-                description = "对指定 shot_id 定点重新生成首帧图（media_type=\"image\"）或视频（media_type=\"video\"），支持传入 prompt_override 局部微调以实现质检不通过后的单镜自愈。",
+                description = "对指定 shot_id 定点重新生成配音（voiceover）、首帧图（media_type=\"image\"）或视频（media_type=\"video\"），支持传入 prompt_override 局部微调以实现质检不通过后的单镜自愈。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
@@ -917,8 +928,8 @@ class NovelAgentSkillAndCheckTools(
                         },
                         "media_type": {
                           "type": "string",
-                          "enum": ["image", "video"],
-                          "description": "重绘媒体类型：image（首帧图）或 video（视频镜头）"
+                          "enum": ["image", "video", "voiceover"],
+                          "description": "重绘媒体类型：image（首帧图）、video（视频镜头）或 voiceover（配音，不接受 prompt_override）"
                         },
                         "prompt_override": {
                           "type": "string",

@@ -284,12 +284,59 @@ class CostEstimatorAndBackupTest {
         assertEquals(2, projectEstimate.episodeCount)
         assertEquals(3, projectEstimate.shotCount)
         assertEquals(3, projectEstimate.pendingVideoShots)
-        assertEquals(15, projectEstimate.totalVideoSeconds)
+        // Hailuo bills each 5s, 4s and 6s submission at its 6-second tier.
+        assertEquals(18, projectEstimate.totalVideoSeconds)
         assertEquals(3, projectEstimate.estimatedImageCalls)
         assertEquals("台词一".length + "台词二".length, projectEstimate.estimatedTtsChars)
         assertEquals(2, projectEstimate.estimatedLipSyncShots)
         assertTrue(projectEstimate.estimatedCostCny > 0.0)
         assertTrue(projectEstimate.breakdown.any { it.contains("2集") })
+    }
+
+    @Test
+    fun `voice alignment bills a new Hailuo tier except for locked and already submitted shots`() {
+        val audio = File(testRootDir, "voice.wav").apply { writeText("audio") }
+        val video = File(testRootDir, "ready.mp4").apply { writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture()) }
+        val ready = StoryboardShot("s", "e", "p", 1, visualPrompt = "长镜头", dialogue = "回答我",
+            providerId = VideoProviderType.HAILUO.id, durationSeconds = 5, status = ShotStatus.COMPLETED,
+            localVideoPath = video.absolutePath, localAudioPath = audio.absolutePath, audioDurationMs = 8100L)
+        fun price(shot: StoryboardShot, locked: Boolean = false) = ProductionCostEstimator.estimateEpisode(
+            listOf(shot), VideoProviderType.HAILUO, ImageProviderType.LOCAL_KEYFRAME,
+            TtsProviderType.LOCAL_SYNTH_TTS, LipSyncProviderType.DISABLED,
+            lockedShotIds = if (locked) setOf(shot.id) else emptySet())
+        assertEquals(10, price(ready).totalVideoSeconds)
+        assertEquals(4.0, price(ready).estimatedCostCny, 0.001)
+        assertEquals(0, price(ready, locked = true).pendingVideoShots)
+        assertEquals(0, price(ready.copy(audioDurationMs = 5000L)).pendingVideoShots)
+        val polling = price(ready.copy(status = ShotStatus.POLLING, remoteTaskId = "accepted"))
+        assertEquals(6, polling.totalVideoSeconds)
+        assertEquals(0, polling.estimatedImageCalls)
+        assertEquals(0.0, polling.estimatedCostCny, 0.001)
+    }
+
+    @Test
+    fun `book and episode estimates agree when lip sync is enabled or exported voice goes missing`() {
+        val project = com.huangguo.drama.domain.model.DramaProject("p", "剧名", DramaGenre.GOD_OF_WAR, "故事")
+        val audio = File(testRootDir, "dub.wav").apply { writeText("audio") }
+        val video = File(testRootDir, "movie.mp4").apply { writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture()) }
+        val ep = Episode("e", project.id, 1, "章名", "情节", exportedVideoPath = video.absolutePath, exportedAt = 20L)
+        val shot = StoryboardShot("s", ep.id, project.id, 1, visualPrompt = "近景", dialogue = "等我", scale = ShotScale.CU,
+            localAudioPath = audio.absolutePath, localVideoPath = video.absolutePath, status = ShotStatus.COMPLETED, updatedAt = 10L)
+        fun book(enabled: Boolean) = ProductionCostEstimator.estimateBookRemainingCost(
+            project, listOf(ep), listOf(shot), videoConfig = VideoModelConfig(providerType = VideoProviderType.HAILUO),
+            imageConfig = ImageModelConfig(), ttsConfig = TtsModelConfig(providerType = TtsProviderType.MINIMAX_TTS),
+            lipSyncConfig = LipSyncModelConfig(providerType = LipSyncProviderType.FAL_LATENTSYNC), includeLipSync = enabled)
+        fun single(enabled: Boolean) = ProductionCostEstimator.estimateEpisode(listOf(shot), VideoProviderType.HAILUO,
+            ImageProviderType.LOCAL_KEYFRAME, TtsProviderType.MINIMAX_TTS, LipSyncProviderType.FAL_LATENTSYNC, enabled)
+        assertEquals(0, book(false).episodeCount)
+        assertEquals(1, book(true).estimatedLipSyncShots)
+        assertEquals(single(true).estimatedCostCny, book(true).estimatedCostCny, 0.001)
+        assertTrue(audio.delete())
+        assertEquals(1, book(false).episodeCount)
+        assertEquals(shot.dialogue.length, book(false).estimatedTtsChars)
+        assertEquals(0, book(false).estimatedLipSyncShots)
+        assertEquals(single(true).estimatedTtsChars, book(true).estimatedTtsChars)
+        assertEquals(0, book(true).pendingVideoShots)
     }
 
     @Test

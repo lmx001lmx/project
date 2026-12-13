@@ -69,6 +69,61 @@ class ScriptWriteGuardRegressionTest {
     }
 
     @Test
+    fun bibleProgressCoversTenChaptersAndReopensEditedSource() = runTest {
+        repo.dao.upsertProject(project.toEntity())
+        val chapters = (1..10).map { number ->
+            chapter.copy(id = "chapter$number", episodeNumber = number,
+                sourceNovelText = (if (number == 2) "林青说道：“跟我来。”\n" else "") + "雨".repeat(1800))
+        }
+        repo.dao.upsertEpisodes(chapters.map { it.toEntity() })
+        repo.extractStoryBibleFromNovel(project.id).getOrThrow()
+        assertTrue(repo.dao.getCharacters(project.id).any { it.name == "林青" })
+        assertTrue(repo.storyBibleCoverage(project.id).contains("待补齐：第7章"))
+        repo.extractStoryBibleFromNovel(project.id).getOrThrow()
+        assertTrue(repo.storyBibleCoverage(project.id).contains("待补齐：无"))
+        assertEquals(0 to 0, repo.extractStoryBibleFromNovel(project.id).getOrThrow())
+        repo.dao.upsertEpisode(chapters[1].copy(sourceNovelText = "新正文").toEntity())
+        assertTrue(repo.storyBibleCoverage(project.id).contains("待补齐：第2章"))
+    }
+
+    @Test
+    fun unevenSplitPreservesSourceAndHistoryWithoutLeakingTheEnding() = runTest {
+        repo.dao.upsertProject(project.toEntity())
+        val text = "  雨中相遇，伞下告白。\r\n\r\n  幕后真凶终于露面。  "
+        val original = chapter.copy(sourceNovelText = text, hookEnding = "真凶", storyMemorySummary = "真凶")
+        repo.dao.upsertEpisode(original.toEntity())
+        val shots = (1..10).map { n -> shot.copy(id = "s$n", shotIndex = n,
+            narration = if (n == 10) "幕后真凶" else "雨中相遇") }
+        repo.dao.upsertShots(shots.map { it.toEntity() })
+        repo.projectArcStore().upsertArc(project.id,
+            com.huangguo.drama.data.local.StoryArcGroup("v", "卷", episodeIds = listOf(original.id)))
+        val snapshot = repo.saveEpisodeSnapshot(project.id, chapter.id, "拆分前").getOrThrow()
+        val (a, b) = repo.splitEpisodeInHalf(chapter.id).getOrThrow()
+        assertEquals(text, a.sourceNovelText + b.sourceNovelText)
+        assertFalse((a.hookEnding + a.storyMemorySummary).contains("真凶"))
+        assertEquals(9, repo.dao.getEpisodeShots(a.id).size)
+        assertEquals(listOf(a.id, b.id), repo.projectArcStore().getArcConfig(project.id).arcs.single().episodeIds)
+        val first = File(root, "first.wav").apply { writeText("A") }
+        val second = File(root, "second.wav").apply { writeText("B") }
+        repo.updateEpisodeBgmPath(a.id, first.path)
+        repo.updateEpisodeBgmPath(b.id, second.path)
+        val lowerShots = repo.dao.getEpisodeShots(b.id).map { it.toDomain() }
+        repo.undoRedoManager.recordEdit(b.id, "下章台词", listOf(lowerShots.single().copy(dialogue = "旧台词")), lowerShots)
+        val conflict = repo.mergeEpisodeWithNext(a.id).exceptionOrNull() as ChapterMusicRequired
+        assertEquals(first.path, repo.getEpisodeBgmPath(a.id))
+        assertEquals(second.path, repo.getEpisodeBgmPath(b.id))
+        conflict.confirm(true).getOrThrow()
+        val undo = checkNotNull(repo.undoRedoManager.peekUndo(a.id))
+        assertEquals(10, undo.beforeShots.size)
+        assertEquals("旧台词", undo.beforeShots.last().dialogue)
+        assertEquals(repo.dao.getEpisodeShots(a.id).map { it.toDomain() }, undo.afterShots)
+        assertEquals(second.path, repo.getEpisodeBgmPath(a.id))
+        assertEquals(listOf(a.id), repo.projectArcStore().getArcConfig(project.id).arcs.single().episodeIds)
+        assertEquals(snapshot.shots, repo.listEpisodeSnapshots(a.id).single { it.id == snapshot.id }.shots)
+        assertTrue(repo.listEpisodeSnapshots(b.id).isEmpty())
+    }
+
+    @Test
     fun batchNeverRewritesPopulatedChaptersEvenWhenShotsAppearAfterPlanning() = runTest {
         val dao = repo.dao
         dao.upsertProject(project.toEntity())

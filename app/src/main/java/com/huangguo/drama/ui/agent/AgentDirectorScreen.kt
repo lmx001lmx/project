@@ -111,6 +111,7 @@ import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.runCatchingCancellable
 import kotlinx.coroutines.launch
+import com.huangguo.drama.agent.AgentSessionSummary
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -151,7 +152,13 @@ fun AgentDirectorScreen(
     configuredKeyAliases: Set<String> = emptySet(),
     isImportingNovel: Boolean = false,
     onClearApiKey: (String) -> Unit = {},
-    onDeleteProject: ((String) -> Unit)? = null,
+    validExports: List<Episode>,
+    verifyExport: suspend (Episode) -> Boolean,
+    historyRevision: Long,
+    searchSessions: suspend (String) -> List<AgentSessionSummary>,
+    onLoadSession: (String) -> Unit,
+    onDeleteSessions: (List<String>) -> Unit,
+    onNewProjectSession: () -> Unit,
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelHub: (() -> Unit)? = null,
     skills: List<AgentSkillUiItem> = emptyList(),
@@ -234,15 +241,14 @@ fun AgentDirectorScreen(
         "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 视频 ${slotShort(AgentModelSlot.VIDEO)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
     }
 
-    val completedEpisodes = remember(episodes) {
-        episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
-    }
-    val latestExportedVideoPath = remember(completedEpisodes, sessionState.messages) {
-        completedEpisodes.lastOrNull()?.exportedVideoPath
-            ?: sessionState.messages.asReversed().firstNotNullOfOrNull { msg ->
-                msg.previewVideoPath?.takeIf { it.isNotBlank() }
-                    ?: msg.toolInvocations.lastOrNull { !it.previewVideoPath.isNullOrBlank() }?.previewVideoPath
-            }
+    val completedEpisodes = validExports.filter { it.projectId == activeProject?.id }
+    val latestExport = completedEpisodes.maxByOrNull { it.exportedAt }
+    fun deliver(episode: Episode, action: (String) -> Unit) {
+        scope.launch {
+            if (runCatchingCancellable { verifyExport(episode) }.getOrDefault(false)) {
+                action(episode.exportedVideoPath)
+            } else Toast.makeText(context, "成片已失效，请重新合成", Toast.LENGTH_SHORT).show()
+        }
     }
 
     val approvalShortLabel = remember(sessionState.approvalPolicy) {
@@ -278,13 +284,20 @@ fun AgentDirectorScreen(
                     projects = projects,
                     activeProjectId = activeProject?.id ?: sessionState.projectId.ifBlank { null },
                     episodes = episodes,
+                    validExports = completedEpisodes,
                     onSelectProject = onSelectProject,
                     onCreateNewNovelChat = onCreateNewNovelChat,
                     onPlayVideo = onPlayVideo,
                     onMergeLongFilm = onMergeLongFilm,
                     onOpenLegacyStudio = onOpenLegacyStudio,
                     onCloseDrawer = { scope.launch { drawerState.close() } },
-                    onDeleteProject = onDeleteProject,
+                    visible = drawerState.isOpen,
+                    activeSessionId = sessionState.sessionId,
+                    historyRevision = historyRevision + sessionState.updatedAtMs,
+                    searchSessions = searchSessions,
+                    onLoadSession = onLoadSession,
+                    onDeleteSessions = onDeleteSessions,
+                    onNewProjectSession = onNewProjectSession,
                     onOpenModelSettings = openModelSettings,
                     onOpenQueue = onOpenQueue
                 )
@@ -414,7 +427,7 @@ fun AgentDirectorScreen(
                         }
 
                         // 5. 成品快捷播放 / 导出栏（有成片时自动浮现，对齐 NativeChatActivity 导出栏）
-                        if (!latestExportedVideoPath.isNullOrBlank()) {
+                        if (latestExport != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -424,7 +437,7 @@ fun AgentDirectorScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(HuangguoColors.MangoGold)
-                                        .clickable { onPlayVideo(latestExportedVideoPath) }
+                                        .clickable { deliver(latestExport, onPlayVideo) }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -442,7 +455,7 @@ fun AgentDirectorScreen(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(HuangguoColors.SurfaceCard)
                                         .border(1.dp, HuangguoColors.MangoGold, RoundedCornerShape(999.dp))
-                                        .clickable { onExportVideo(latestExportedVideoPath) }
+                                        .clickable { deliver(latestExport, onExportVideo) }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1912,13 +1925,36 @@ private fun AgentApprovalCard(
                 }
 
                 ApprovalKind.STORYBOARD_REVIEW -> {
+                    val review = approval.storyboard
+                    var expanded by remember(approval.id) { mutableStateOf(false) }
+                    if (review != null) {
+                        TextButton(onClick = { expanded = true }) { Text("逐镜审阅 · 对照章节原文") }
+                        if (expanded) AlertDialog(
+                            onDismissRequest = { expanded = false },
+                            title = { Text("${review.title} · ${review.ratio}") },
+                            text = {
+                                Column {
+                                    Text("原文")
+                                    Text(review.source, Modifier.heightIn(max = 156.dp).verticalScroll(rememberScrollState()))
+                                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                                        itemsIndexed(review.shots) { _, shot ->
+                                            Text("\n#${shot.shotIndex} · ${shot.id} · ${shot.durationSeconds} 秒 · ${shot.scale} / ${shot.cameraMovement}\n" +
+                                                "${shot.visualPrompt}\n角色：${shot.characterIds.joinToString()} · 场景：${shot.sceneId}\n" +
+                                                "对白：${shot.dialogue}\n旁白：${shot.narration}\n情绪：${shot.emotionMood} · 音效：${shot.sfxCue}")
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { expanded = false }) { Text("返回审批") } }
+                        )
+                    } else Text("旧审批未绑定分镜版本，请重新核验。")
                     Button(
                         onClick = {
                             if (!isSubmittingApproval) {
                                 onRespondApproval(approval.id, true, "")
                             }
                         },
-                        enabled = !isSubmittingApproval,
+                        enabled = review != null && !isSubmittingApproval,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HuangguoColors.MangoGold,
@@ -2112,7 +2148,7 @@ private fun AgentComposerBar(
                     onQuickPrompt("请检查当前小说主要角色并生成真人定妆照供我确认")
                 }
                 WarmPaperSandChip(label = "生成第1集") {
-                    onQuickPrompt("请按 16:9 影视标准改编并生成第 1 集完整成片")
+                    onQuickPrompt("请按项目实际画幅和影视标准改编并生成第 1 集完整成片")
                 }
                 WarmPaperSandChip(label = "继续出片") {
                     onQuickPrompt("请继续推进当前小说尚未完成的下一集制作并汇报进度")
@@ -2124,7 +2160,7 @@ private fun AgentComposerBar(
                 }
             } else {
                 WarmPaperSandChip(label = "试做样片") {
-                    onQuickPrompt("帮我创作一段 60 秒赛博修仙雨夜对决短剧，按 16:9 影视标准出片")
+                    onQuickPrompt("帮我创作一段 60 秒赛博修仙雨夜对决短剧，按项目实际画幅和影视标准出片")
                 }
                 WarmPaperSandChip(label = "古风悬疑") {
                     onQuickPrompt("帮我创作一段 60 秒唐代长安雨夜探案短片，先建角色定妆照给我确认")

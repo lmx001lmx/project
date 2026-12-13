@@ -15,6 +15,7 @@ import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.ui.queue.withResumeBudget
 import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.work.WorkerCheckpoint
 import com.huangguo.drama.work.WorkerCheckpointStore
@@ -104,6 +105,8 @@ class Wave8MainActivityBridgeTest {
             completedEpisodeIds = listOf("ep_1"),
             progressPercent = 33,
             lastStage = "已完成第1集",
+            accumulatedCostCny = 80.0,
+            failedEpisodeMessages = mapOf("ep_2" to "缺少配音", "ep_3" to "视频未就绪"),
             paused = true
         )
         val savedFile = store.save(checkpoint)
@@ -119,6 +122,10 @@ class Wave8MainActivityBridgeTest {
         assertEquals(3, item.totalCount)
         assertEquals(33, item.progressPercent)
         assertEquals("已完成第1集", item.lastStage)
+        assertEquals(80.0, item.accumulatedCostCny, 0.0)
+        assertEquals(checkpoint.failedEpisodeMessages, item.failedEpisodeMessages)
+        for (invalid in listOf("79.99", "80", "NaN", "Infinity")) assertNull(item.withResumeBudget(invalid))
+        assertEquals(item.copy(budgetOverride = 80.01), item.withResumeBudget("80.01"))
         assertTrue(item.paused)
     }
 

@@ -77,6 +77,9 @@ import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.supportsSlot
+import com.huangguo.drama.domain.model.TtsProviderType
+import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.ui.components.CompactAdvancedToggleRow
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.StudioTierHeader
@@ -253,6 +256,7 @@ fun AgentModelSettingsScreen(
             currentEditing.apiKeyAlias in configuredKeyAliases
         AgentModelProfileEditorDialog(
             initialProfile = currentEditing,
+            boundSlots = registryState.assignments.filterValues { it == currentEditing?.id }.keys,
             hasStoredKey = hasStoredKey,
             onClearApiKey = currentEditing?.apiKeyAlias?.takeIf { it.isNotBlank() }?.let { alias ->
                 { onClearApiKey(alias) }
@@ -328,7 +332,7 @@ private fun SlotAssignmentTabContent(
     val readySlotCount = remember(registryState, profileById, configuredKeyAliases) {
         AgentModelSlot.entries.count { slot ->
             val profile = registryState.assignments[slot]?.let { profileById[it] }
-            profile != null && (!profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases)
+            profile != null && profile.readyFor(slot, configuredKeyAliases)
         }
     }
     LazyColumn(
@@ -438,7 +442,7 @@ private fun SlotAssignmentTabContent(
             Spacer(modifier = Modifier.height(4.dp))
             StudioTierHeader(
                 title = "6 个专业模型槽位",
-                subtitle = "按影视工序独立分配模型，可随时从模型库切换",
+                subtitle = "仅用于 Agent 工具，不覆盖工作台。编剧仅支持 OpenAI 兼容 /chat/completions，原生 Claude、Gemini 可用于导演或视觉。",
                 badge = "$readySlotCount/${AgentModelSlot.entries.size} 已就绪"
             )
         }
@@ -450,7 +454,7 @@ private fun SlotAssignmentTabContent(
                 slot = slot,
                 assignedProfile = assignedProfile,
                 configuredKeyAliases = configuredKeyAliases,
-                allProfiles = registryState.profiles,
+                allProfiles = registryState.profiles.filter { it.supportsSlot(slot) },
                 onSelectProfile = { profileId -> onAssignSlot(slot, profileId) },
                 onJumpToLibrary = onJumpToLibrary
             )
@@ -504,6 +508,11 @@ private fun ApprovalSwitchRow(
     }
 }
 
+private fun AgentModelProfile.readyFor(slot: AgentModelSlot, aliases: Set<String>): Boolean =
+    supportsSlot(slot) && (!requiresApiKey || apiKeyAlias in aliases ||
+        (slot == AgentModelSlot.VOICE && voiceProvider == TtsProviderType.FISH_SPEECH &&
+            LanOnlyCleartextInterceptor.isLanOrLocalUrl(baseUrl)))
+
 @Composable
 private fun SlotAssignmentCard(
     slot: AgentModelSlot,
@@ -547,10 +556,14 @@ private fun SlotAssignmentCard(
                 }
             }
             if (assignedProfile != null) {
-                val isSlotReady = !assignedProfile.requiresApiKey ||
-                    assignedProfile.apiKeyAlias in configuredKeyAliases
+                val isSlotReady = assignedProfile.readyFor(slot, configuredKeyAliases)
                 Text(
-                    text = if (isSlotReady) assignedProfile.providerKind.label else "未配置密钥",
+                    text = when {
+                        !assignedProfile.supportsSlot(slot) -> "协议不兼容"
+                        !isSlotReady -> "未配置密钥"
+                        assignedProfile.voiceProvider == TtsProviderType.FISH_SPEECH -> "Fish Speech"
+                        else -> assignedProfile.providerKind.label
+                    },
                     color = if (isSlotReady) HuangguoColors.MangoGold else HuangguoColors.WarningInk,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -891,6 +904,7 @@ private fun LibraryStatPill(text: String) {
 @Composable
 private fun AgentModelProfileEditorDialog(
     initialProfile: AgentModelProfile?,
+    boundSlots: Set<AgentModelSlot>,
     hasStoredKey: Boolean,
     onClearApiKey: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -903,6 +917,10 @@ private fun AgentModelProfileEditorDialog(
         mutableStateOf(initialProfile?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE)
     }
     var baseUrl by remember(initialProfile) { mutableStateOf(initialProfile?.baseUrl.orEmpty()) }
+    var fishSpeech by remember(initialProfile) {
+        mutableStateOf(initialProfile?.voiceProvider == TtsProviderType.FISH_SPEECH ||
+            (initialProfile?.voiceProvider == null && baseUrl.contains("fish.audio", ignoreCase = true)))
+    }
     var modelName by remember(initialProfile) { mutableStateOf(initialProfile?.modelName.orEmpty()) }
     var apiKey by remember(initialProfile) { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
@@ -945,7 +963,9 @@ private fun AgentModelProfileEditorDialog(
         (maxTokensParsed == null || maxTokensParsed !in 256..262144)
 
     val effectiveHasStoredKey = hasStoredKey && !keyClearedInDialog
-    val canSave = name.isNotBlank() && modelName.isNotBlank() && !isBaseUrlInvalid
+    val incompatibleSlots = initialProfile?.copy(providerKind = providerKind, baseUrl = baseUrl.trim())
+        ?.let { profile -> boundSlots.filterNot { profile.supportsSlot(it) } }.orEmpty()
+    val canSave = name.isNotBlank() && modelName.isNotBlank() && !isBaseUrlInvalid && incompatibleSlots.isEmpty()
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = HuangguoColors.MangoGold,
         unfocusedBorderColor = HuangguoColors.BorderSubtle,
@@ -1075,6 +1095,18 @@ private fun AgentModelProfileEditorDialog(
                         }
                     }
 
+                    if (providerKind == AgentProviderKind.CLOUD_TTS) {
+                        ApprovalSwitchRow(
+                            title = "Fish Speech 协议",
+                            subtitle = "含自建 Fish 服务；关闭时使用 OpenAI 兼容 TTS",
+                            checked = fishSpeech,
+                            onCheckedChange = { fishSpeech = it }
+                        )
+                    }
+                    if (incompatibleSlots.isNotEmpty()) {
+                        Text("协议不兼容，请先更换以下槽位的绑定：${incompatibleSlots.joinToString { it.label }}",
+                            color = HuangguoColors.ErrorInk, fontSize = 12.sp)
+                    }
                     OutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
@@ -1351,6 +1383,11 @@ private fun AgentModelProfileEditorDialog(
                                 id = profileId,
                                 name = name.trim(),
                                 providerKind = providerKind,
+                                voiceProvider = when {
+                                    providerKind != AgentProviderKind.CLOUD_TTS -> null
+                                    fishSpeech -> TtsProviderType.FISH_SPEECH
+                                    else -> TtsProviderType.OPENAI_COMPAT_TTS
+                                },
                                 baseUrl = baseUrl.trim(),
                                 modelName = modelName.trim(),
                                 apiKeyAlias = alias,

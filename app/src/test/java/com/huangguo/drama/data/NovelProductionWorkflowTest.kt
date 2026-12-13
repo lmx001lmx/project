@@ -329,18 +329,29 @@ class NovelProductionWorkflowTest {
         )
         db.dramaDao().upsertEpisodes(listOf(ep1.toEntity(), ep2.toEntity()))
 
-        val explicitRes = repo.mergeChaptersToLongFilm(project.id, listOf(ep1.id, ep2.id))
-        assertTrue(explicitRes.isFailure)
-        assertTrue(
-            "Error message should clearly state missing exported chapters: ${explicitRes.exceptionOrNull()?.message}",
-            explicitRes.exceptionOrNull()?.message.orEmpty().contains("已成片章节")
-        )
+        for (ids in listOf(listOf(ep1.id, ep2.id), emptyList())) {
+            val result = repo.mergeChaptersToLongFilm(project.id, ids)
+            assertTrue(result.isFailure)
+            val message = result.exceptionOrNull()?.message.orEmpty()
+            assertTrue(message, message.contains("第1章 ${ep1.title}（没有已导出的成片）"))
+            assertTrue(message, message.contains("第2章 ${ep2.title}（成片文件不存在）"))
+            assertFalse(repo.exportsDir.walkTopDown().any { it.name.startsWith("longfilm_") })
+        }
+    }
 
-        val allChaptersRes = repo.mergeChaptersToLongFilm(project.id, emptyList())
-        assertTrue(allChaptersRes.isFailure)
-        assertTrue(
-            allChaptersRes.exceptionOrNull()?.message.orEmpty().contains("已成片章节")
-        )
+    @Test
+    fun sourceChangesInvalidateFilmAndPreserveOtherEpisodeFields() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("校对", DramaGenre.CYBER_SCI_FI, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("proof", project.id, 1, "原名", "梗概", exportedVideoPath = "film.mp4", exportedAt = 123L,
+            sourceNovelText = "原文", storyMemorySummary = "角色关系")
+        db.dramaDao().upsertEpisode(ep.toEntity())
+        assertEquals(ep, repo.updateEpisodeNovelSource(ep.id, ep.title, ep.sourceNovelText))
+        for ((title, source) in listOf("新标题" to ep.sourceNovelText, ep.title to "新正文")) {
+            db.dramaDao().upsertEpisode(ep.toEntity())
+            assertEquals(ep.copy(title = title, sourceNovelText = source, exportedAt = 0L, exportedVideoPath = ""),
+                repo.updateEpisodeNovelSource(ep.id, title, source))
+        }
     }
 
     @Test

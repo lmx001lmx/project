@@ -54,6 +54,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import com.huangguo.drama.agent.AgentSessionSummary
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -148,7 +150,14 @@ fun AgentBookshelfDrawerContent(
     onOpenLegacyStudio: (() -> Unit)? = null,
     onCloseDrawer: () -> Unit,
     modifier: Modifier = Modifier,
-    onDeleteProject: ((String) -> Unit)? = null,
+    validExports: List<Episode>,
+    visible: Boolean,
+    activeSessionId: String,
+    historyRevision: Long,
+    searchSessions: suspend (String) -> List<AgentSessionSummary>,
+    onLoadSession: (String) -> Unit,
+    onDeleteSessions: (List<String>) -> Unit,
+    onNewProjectSession: () -> Unit,
     onOpenModelSettings: (() -> Unit)? = null,
     onOpenQueue: (() -> Unit)? = null
 ) {
@@ -159,28 +168,20 @@ fun AgentBookshelfDrawerContent(
     var pendingDeleteLabel by remember { mutableStateOf("") }
     var showQuickCleanDialog by remember { mutableStateOf(false) }
 
-    val sortedProjects = remember(projects) {
-        projects.sortedByDescending { it.updatedAt }
-    }
-    val filteredProjects = remember(sortedProjects, searchQuery) {
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) {
-            sortedProjects
-        } else {
-            sortedProjects.filter { p ->
-                p.title.lowercase(Locale.ROOT).contains(q) ||
-                    p.genre.label.lowercase(Locale.ROOT).contains(q)
-            }
+    var history by remember { mutableStateOf<List<AgentSessionSummary>>(emptyList()) }
+    var showBooks by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(searchQuery, activeSessionId, historyRevision, projects, showBooks, visible) {
+        if (visible && !showBooks) {
+            if (searchQuery.isNotEmpty()) kotlinx.coroutines.delay(180)
+            history = searchSessions(searchQuery)
         }
     }
-    val groupedProjects = remember(filteredProjects) {
+    val groupedSessions = remember(history) {
         val order = listOf("今天", "昨天", "7 天内", "更早")
-        val map = filteredProjects.groupBy { drawerGroupLabel(it.updatedAt) }
-        order.mapNotNull { label -> map[label]?.takeIf { it.isNotEmpty() }?.let { label to it } }
+        val map = history.groupBy { drawerGroupLabel(it.updatedAtMs) }
+        order.mapNotNull { label -> map[label]?.let { label to it } }
     }
-    val completedEpisodes = remember(episodes) {
-        episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
-    }
+    val completedEpisodes = validExports.sortedBy { it.episodeNumber }
 
     ModalDrawerSheet(
         drawerContainerColor = HuangguoColors.ObsidianBg,
@@ -202,18 +203,14 @@ fun AgentBookshelfDrawerContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "会话历史",
+                        text = if (showBooks) "小说书架" else "会话历史",
                         color = HuangguoColors.TextPrimary,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
                     Text(
-                        text = if (searchQuery.isBlank()) {
-                            "${projects.size} 部小说作品"
-                        } else {
-                            "匹配 ${filteredProjects.size}/${projects.size}"
-                        },
+                        text = if (showBooks) "${projects.size} 部小说" else "${history.size} 段对话",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp
                     )
@@ -230,6 +227,14 @@ fun AgentBookshelfDrawerContent(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            if (!selectionMode) Row {
+                TextButton(onClick = { showBooks = !showBooks; searchQuery = "" }) {
+                    Text(if (showBooks) "返回会话" else "小说书架")
+                }
+                if (!activeProjectId.isNullOrBlank()) TextButton(onClick = { onNewProjectSession(); onCloseDrawer() }) {
+                    Text("本书新对话")
+                }
+            }
             // 2. 暖纸搜索框
             Row(
                 modifier = Modifier
@@ -250,7 +255,7 @@ fun AgentBookshelfDrawerContent(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "搜索小说或会话标题…",
+                            text = if (showBooks) "搜索小说…" else "搜索会话正文或标题…",
                             color = HuangguoColors.TextMuted,
                             fontSize = 13.sp,
                             maxLines = 1
@@ -258,7 +263,7 @@ fun AgentBookshelfDrawerContent(
                     }
                     BasicTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        onValueChange = { searchQuery = it; selectedIds = emptySet() },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = HuangguoColors.TextPrimary,
@@ -316,7 +321,7 @@ fun AgentBookshelfDrawerContent(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    if (onDeleteProject != null && projects.isNotEmpty()) {
+                    if (!showBooks && history.isNotEmpty()) {
                         Text(
                             text = "多选",
                             color = HuangguoColors.TextPrimary,
@@ -345,7 +350,7 @@ fun AgentBookshelfDrawerContent(
                     }
                 }
             } else {
-                val allVisibleIds = filteredProjects.map { it.id }.toSet()
+                val allVisibleIds = history.map { it.sessionId }.toSet()
                 val allSelected = allVisibleIds.isNotEmpty() && allVisibleIds.all { it in selectedIds }
                 Row(
                     modifier = Modifier
@@ -379,7 +384,7 @@ fun AgentBookshelfDrawerContent(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) {
                             pendingDeleteIds = selectedIds.toList()
-                            pendingDeleteLabel = "确定删除已选中的 ${selectedIds.size} 部小说作品吗？"
+                            pendingDeleteLabel = "确定删除已选中的 ${selectedIds.size} 段会话吗？"
                         }
                     )
                     Text(
@@ -397,7 +402,7 @@ fun AgentBookshelfDrawerContent(
             Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(color = HuangguoColors.BorderSubtle)
 
-            // 4. 分组会话/作品列表（今天 / 昨天 / 7 天内 / 更早）
+            // 4. 分组会话列表（今天 / 昨天 / 7 天内 / 更早）
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -405,7 +410,14 @@ fun AgentBookshelfDrawerContent(
                 contentPadding = PaddingValues(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                if (filteredProjects.isEmpty()) {
+                if (showBooks) {
+                    items(projects.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) ||
+                        it.genre.label.contains(searchQuery.trim(), ignoreCase = true) }, key = { "book_${it.id}" }) { book ->
+                        TextButton(onClick = { onSelectProject(book.id); onCloseDrawer() }) {
+                            Text("${book.title} · ${book.aspectRatio}")
+                        }
+                    }
+                } else if (history.isEmpty()) {
                     item(key = "empty_projects") {
                         Column(
                             modifier = Modifier
@@ -417,7 +429,7 @@ fun AgentBookshelfDrawerContent(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = if (searchQuery.isBlank()) "暂无小说作品" else "没有匹配的作品",
+                                text = if (searchQuery.isBlank()) "暂无会话" else "没有匹配的会话",
                                 color = HuangguoColors.TextPrimary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -431,7 +443,7 @@ fun AgentBookshelfDrawerContent(
                         }
                     }
                 } else {
-                    groupedProjects.forEach { (groupLabel, groupItems) ->
+                    groupedSessions.forEach { (groupLabel, groupItems) ->
                         item(key = "group_$groupLabel") {
                             Text(
                                 text = groupLabel,
@@ -441,9 +453,9 @@ fun AgentBookshelfDrawerContent(
                                 modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
                             )
                         }
-                        items(groupItems, key = { it.id }) { project ->
-                            val isActive = project.id == activeProjectId
-                            val isChecked = project.id in selectedIds
+                        items(groupItems, key = { it.sessionId }) { session ->
+                            val isActive = session.sessionId == activeSessionId
+                            val isChecked = session.sessionId in selectedIds
                             val cardBg = when {
                                 selectionMode && isChecked -> HuangguoColors.AccentSoftBg
                                 isActive -> HuangguoColors.AccentSoftBg
@@ -465,20 +477,18 @@ fun AgentBookshelfDrawerContent(
                                         onClick = {
                                             if (selectionMode) {
                                                 selectedIds = if (isChecked) {
-                                                    selectedIds - project.id
+                                                    selectedIds - session.sessionId
                                                 } else {
-                                                    selectedIds + project.id
+                                                    selectedIds + session.sessionId
                                                 }
                                             } else {
-                                                onSelectProject(project.id)
+                                                onLoadSession(session.sessionId)
                                                 onCloseDrawer()
                                             }
                                         },
                                         onLongClick = {
-                                            if (onDeleteProject != null) {
-                                                selectionMode = true
-                                                selectedIds = selectedIds + project.id
-                                            }
+                                            selectionMode = true
+                                            selectedIds = selectedIds + session.sessionId
                                         }
                                     )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -498,7 +508,7 @@ fun AgentBookshelfDrawerContent(
                                         )
                                     }
                                     Text(
-                                        text = project.title.ifBlank { "未命名小说" },
+                                        text = session.projectTitle.ifBlank { "未命名会话" },
                                         color = if (isActive) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -518,17 +528,17 @@ fun AgentBookshelfDrawerContent(
                                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                                         )
                                     }
-                                    if (!selectionMode && onDeleteProject != null) {
+                                    if (!selectionMode) {
                                         IconButton(
                                             onClick = {
-                                                pendingDeleteIds = listOf(project.id)
-                                                pendingDeleteLabel = "确定要删除「${project.title.ifBlank { "未命名小说" }}」吗？该项目下的章节、角色和分镜数据将一并删除。"
+                                                pendingDeleteIds = listOf(session.sessionId)
+                                                pendingDeleteLabel = "确定要删除「${session.projectTitle.ifBlank { "未命名会话" }}」吗？仅删除此会话，保留作品及其素材。"
                                             },
                                             modifier = Modifier.size(26.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Delete,
-                                                contentDescription = "删除项目",
+                                                contentDescription = "删除会话",
                                                 tint = HuangguoColors.TextMuted,
                                                 modifier = Modifier.size(15.dp)
                                             )
@@ -540,11 +550,11 @@ fun AgentBookshelfDrawerContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    DrawerMetaPill(text = project.aspectRatio)
-                                    DrawerMetaPill(text = project.genre.label)
+                                    DrawerMetaPill(text = "${session.messageCount} 条消息")
+                                    Text(session.lastMessagePreview, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(2f), fontSize = 11.sp)
                                     Spacer(modifier = Modifier.weight(1f))
                                     Text(
-                                        text = formatDrawerTimestamp(project.updatedAt),
+                                        text = formatDrawerTimestamp(session.updatedAtMs),
                                         color = HuangguoColors.TextMuted,
                                         fontSize = 11.sp
                                     )
@@ -689,17 +699,17 @@ fun AgentBookshelfDrawerContent(
         }
     }
 
-    if (showQuickCleanDialog && onDeleteProject != null) {
-        val otherIds = projects.filter { it.id != activeProjectId }.map { it.id }
-        val oldIds = projects.filter {
-            it.id != activeProjectId && it.updatedAt > 0L && drawerCalendarDayDiff(it.updatedAt) > 7
-        }.map { it.id }
+    if (showQuickCleanDialog) {
+        val otherIds = history.filter { it.sessionId != activeSessionId }.map { it.sessionId }
+        val oldIds = history.filter {
+            it.sessionId != activeSessionId && it.updatedAtMs > 0L && drawerCalendarDayDiff(it.updatedAtMs) > 7
+        }.map { it.sessionId }
         AlertDialog(
             onDismissRequest = { showQuickCleanDialog = false },
             containerColor = HuangguoColors.SurfaceCard,
             title = {
                 Text(
-                    text = "一键清理作品",
+                    text = "一键清理会话",
                     color = HuangguoColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
@@ -708,28 +718,28 @@ fun AgentBookshelfDrawerContent(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "保留当前正在编辑的作品，按条件快速清理其它历史项目：",
+                        text = "保留当前正在编辑的会话，按条件快速清理其它历史会话：",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.5.sp
                     )
                     QuickCleanOptionCard(
-                        title = "清理全部其它作品（${otherIds.size} 部）",
-                        subtitle = "仅保留当前正在使用的作品",
+                        title = "清理全部其它会话（${otherIds.size} 段）",
+                        subtitle = "仅保留当前正在使用的会话",
                         enabled = otherIds.isNotEmpty(),
                         onClick = {
                             showQuickCleanDialog = false
                             pendingDeleteIds = otherIds
-                            pendingDeleteLabel = "确定删除除当前作品外的全部 ${otherIds.size} 部小说作品吗？"
+                            pendingDeleteLabel = "确定删除除当前会话外的全部 ${otherIds.size} 段会话吗？"
                         }
                     )
                     QuickCleanOptionCard(
-                        title = "清理 7 天前旧作品（${oldIds.size} 部）",
-                        subtitle = "最后更新时间超过 7 天的非当前作品",
+                        title = "清理 7 天前旧会话（${oldIds.size} 段）",
+                        subtitle = "最后更新时间超过 7 天的非当前会话",
                         enabled = oldIds.isNotEmpty(),
                         onClick = {
                             showQuickCleanDialog = false
                             pendingDeleteIds = oldIds
-                            pendingDeleteLabel = "确定删除这 ${oldIds.size} 部 7 天前的旧作品吗？"
+                            pendingDeleteLabel = "确定删除这 ${oldIds.size} 段 7 天前的旧会话吗？"
                         }
                     )
                 }
@@ -742,13 +752,13 @@ fun AgentBookshelfDrawerContent(
         )
     }
 
-    if (pendingDeleteIds.isNotEmpty() && onDeleteProject != null) {
+    if (pendingDeleteIds.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { pendingDeleteIds = emptyList() },
             containerColor = HuangguoColors.SurfaceCard,
             title = {
                 Text(
-                    text = if (pendingDeleteIds.size > 1) "批量删除作品" else "删除小说作品",
+                    text = if (pendingDeleteIds.size > 1) "批量删除会话" else "删除会话",
                     color = HuangguoColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
@@ -756,7 +766,7 @@ fun AgentBookshelfDrawerContent(
             },
             text = {
                 Text(
-                    text = pendingDeleteLabel,
+                    text = pendingDeleteLabel + "\n项目原文、角色和成片不受影响。",
                     color = HuangguoColors.TextSecondary,
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp
@@ -769,7 +779,7 @@ fun AgentBookshelfDrawerContent(
                         pendingDeleteIds = emptyList()
                         selectedIds = selectedIds - targets.toSet()
                         if (selectedIds.isEmpty()) selectionMode = false
-                        targets.forEach { id -> onDeleteProject(id) }
+                        onDeleteSessions(targets)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HuangguoColors.CrimsonHot,

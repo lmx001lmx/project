@@ -3,6 +3,8 @@ package com.huangguo.drama
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.ui.workbench.Wave8StudioModalHost
 import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.storyBibleCoverage
 import com.huangguo.drama.data.EpisodeFinishingOptions
 import com.huangguo.drama.data.updateEpisodeTransitions
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
@@ -126,7 +129,7 @@ internal fun StudioRouteContent(
     onBack: () -> Unit,
     onSpeakDialogue: (String) -> Unit,
     onGoToModelHub: () -> Unit,
-    onOpenTheater: () -> Unit,
+    onOpenTheater: (String) -> Unit,
     onRenderingActiveChanged: (Boolean) -> Unit,
     onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
 ) {
@@ -144,6 +147,17 @@ internal fun StudioRouteContent(
     val eps by repository.observeEpisodes(projectId).collectAsState(initial = emptyList())
     val shots by repository.observeProjectShots(projectId).collectAsState(initial = emptyList())
     var bookRemainingCost by remember(projectId) { mutableStateOf<ProductionCostEstimate?>(null) }
+    var autoLipSync by rememberSaveable(projectId) { mutableStateOf(false) }
+    var bibleCoverage by remember(projectId) { mutableStateOf<String?>(null) }
+    bibleCoverage?.let { coverage ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { bibleCoverage = null },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = { Text("原著设定提取范围", color = HuangguoColors.TextPrimary) },
+            text = { Text(coverage, Modifier.verticalScroll(rememberScrollState()), color = HuangguoColors.TextSecondary) },
+            confirmButton = { TextButton(onClick = { bibleCoverage = null }) { Text("知道了") } }
+        )
+    }
     var projectActualCostCny by remember(projectId) { mutableStateOf<Double?>(null) }
     var longFormReadinessItems by remember(projectId) { mutableStateOf<List<PreflightCheckItem>>(emptyList()) }
     var lockedShotIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -233,11 +247,11 @@ internal fun StudioRouteContent(
         }
     }
     LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting, videoConfigs,
-        studioImageConfig, studioTtsConfig, studioLipSyncConfig, studioLlmConfig) {
+        studioImageConfig, studioTtsConfig, studioLipSyncConfig, studioLlmConfig, autoLipSync, lockedShotIds) {
         if (projectId.isNotBlank()) {
             kotlinx.coroutines.delay(150) // Coalesce the progress updates of a running batch.
             bookRemainingCost = runCatchingCancellable {
-                withContext(Dispatchers.IO) { repository.estimateBookRemainingCost(projectId) }
+                withContext(Dispatchers.IO) { repository.estimateBookRemainingCost(projectId, enableAutoLipSync = autoLipSync) }
             }.getOrNull()
             longFormReadinessItems = runCatchingCancellable {
                 withContext(Dispatchers.IO) { repository.checkProjectLongFormReadiness(projectId) }
@@ -337,6 +351,8 @@ internal fun StudioRouteContent(
             .collectAsState(initial = emptyMap())
         val assetPreview = unusedProjectAssets
         ProjectStudioScreen(
+            autoLipSync = autoLipSync,
+            onAutoLipSyncChange = { autoLipSync = it },
             project = activeProj,
             characters = chars,
             episodes = eps,
@@ -358,8 +374,19 @@ internal fun StudioRouteContent(
                     created
                 }
             },
+            onSaveEditedShot = { base, edited ->
+                runCatchingCancellable {
+                    val (before, saved, after) = repository.captureShotEdit(base.episodeId) {
+                        repository.saveDialogEdit(base, edited)
+                    }
+                    if (before != after) {
+                        undoRedoManager.recordEdit(base.episodeId, "编辑分镜 #${saved.shotIndex}", before, after)
+                        undoStateVersion++
+                    }
+                    saved
+                }
+            },
             onSaveShot = { shot ->
-                // 编辑弹窗提交的是打开时的旧快照：按字段合并，避免回退后台刚写入的媒体与任务状态
                 launchEdit {
                     val epId = shot.episodeId
                     require(epId.isNotBlank()) { "章节不存在" }
@@ -415,7 +442,7 @@ internal fun StudioRouteContent(
             },
             onSpeakDialogue = onSpeakDialogue,
             onGoToModelHub = onGoToModelHub,
-            onOpenTheater = onOpenTheater,
+            onOpenTheater = { onOpenTheater(activeStudioEpisodeId) },
             scenes = scenes,
             takes = takes,
             onSaveScene = { sc -> launchEdit { repository.saveScene(sc) } },
@@ -567,7 +594,10 @@ internal fun StudioRouteContent(
                 repository.adaptImportedChapterFaithfully(epId, targetShotCount)
             },
             onExtractStoryBible = { projId ->
-                repository.extractStoryBibleFromNovel(projId)
+                repository.extractStoryBibleFromNovel(projId).onSuccess {
+                    bibleCoverage = runCatchingCancellable { withContext(Dispatchers.IO) { repository.storyBibleCoverage(projId) } }
+                        .getOrDefault("设定覆盖范围暂不可用，请检查已提取章节")
+                }
             },
             onMergeChaptersToLongFilm = { projId, episodeIds ->
                 repository.mergeChaptersToLongFilm(projId, episodeIds)
@@ -643,6 +673,7 @@ internal fun StudioRouteContent(
                 repository.enqueueAutoProduceProjectWork(
                     projectId = projId,
                     episodeIds = episodeIds,
+                    enableLipSync = autoLipSync,
                     policy = backgroundPolicy
                 )
             },
@@ -672,14 +703,10 @@ internal fun StudioRouteContent(
                 locked
             },
             onSplitEpisodeInHalf = { epId ->
-                repository.splitEpisodeInHalf(epId).also { result ->
-                    if (result.isSuccess) undoRedoManager.clearEpisode(epId)
-                }
+                repository.splitEpisodeInHalf(epId).onSuccess { undoStateVersion++ }
             },
             onMergeEpisodeWithNext = { epId ->
-                repository.mergeEpisodeWithNext(epId).also { result ->
-                    if (result.isSuccess) undoRedoManager.clearEpisode(epId)
-                }
+                repository.mergeEpisodeWithNext(epId).onSuccess { undoStateVersion++ }
             },
             onMergeCharacters = { projId, sourceCharacterId, targetCharacterId ->
                 repository.mergeCharacters(
@@ -695,6 +722,7 @@ internal fun StudioRouteContent(
                 repository.enqueueAutoProduceProjectWork(
                     projectId = projId,
                     episodeIds = episodeIds,
+                    enableLipSync = autoLipSync,
                     maxBudgetCny = maxBudgetCny,
                     policy = backgroundPolicy
                 )
@@ -856,6 +884,7 @@ internal fun StudioRouteContent(
                 wave3CharAnalyticsSummary = wave3CharAnalyticsSummary,
                 availableStyleTemplates = availableStyleTemplates,
                 selectedPublishPlatform = selectedPublishPlatform,
+                preferredCoverAspect = finishingCoverAspect,
                 onSelectPublishPlatform = onSelectPublishPlatform,
                 onWave3Refresh = { wave3RefreshTick++ },
                 onTemplateRefresh = onTemplateRefresh,
@@ -908,8 +937,7 @@ internal fun StudioRouteContent(
                         val backdrop = repository.resolveBestCoverBackdrop(epShots, chars, scenes)
                         val exportsDir = repository.exportsDir
                         if (!exportsDir.exists()) exportsDir.mkdirs()
-                        val ratioSlug = preset.ratio.replace(":", "x")
-                        val outFile = File(exportsDir, "cover_${activeProj.id}_ep${targetEp.episodeNumber}_${ratioSlug}.png")
+                        val outFile = com.huangguo.drama.data.episodeCoverFile(exportsDir, activeProj.id, targetEp.id, preset.ratio)
                         DramaCoverPosterGenerator.generateCoverPoster(
                             project = activeProj,
                             episode = targetEp,
@@ -1158,7 +1186,8 @@ internal fun buildStudioWave3Actions(
     wave5PacingSummary: String,
     onUpdatePromptLint: (String, Int, Int) -> Unit,
     onUpdatePacing: (Int?, String) -> Unit,
-    finishingSubtitleConfig: SubtitleBurnInConfig = SubtitleBurnInConfig()
+    finishingSubtitleConfig: SubtitleBurnInConfig = SubtitleBurnInConfig(),
+    preferredCoverAspect: CoverAspectPreset? = null
 ): ProjectStudioWave3Actions {
     return ProjectStudioWave3Actions(
         continuityStates = wave3ContinuityItems,
@@ -1389,8 +1418,13 @@ internal fun buildStudioWave3Actions(
                 val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
                 val ep = eps.firstOrNull { it.id == epId }
                 val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                val coverFile = repository.findLatestProjectCoverFile(projId, ep?.episodeNumber)
-                    ?: File(context.filesDir, "covers/${projId}_cover.png").takeIf { it.exists() }
+                val ratios = selectedPublishPlatform.coverAspectRatio.split('/').map { it.trim() }
+                val candidates = CoverAspectPreset.entries.map { it.ratio }
+                val supported = if ("ORIGINAL" in ratios) candidates else ratios.filter { it in candidates }
+                val coverFile = supported.sortedByDescending { it == preferredCoverAspect?.ratio }.firstNotNullOfOrNull { ratio ->
+                    com.huangguo.drama.data.episodeCoverFile(repository.exportsDir, projId, epId, ratio)
+                        .takeIf { it.isFile && it.canRead() && it.length() > 0L }
+                } ?: error("请先生成本集 ${supported.joinToString(" 或 ")} 封面")
                 val subtitleFiles = repository.findEpisodeSubtitleFiles(projId, epId)
                 val res = repository.buildProjectPublishPackage(
                     projectId = projId,

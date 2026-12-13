@@ -85,7 +85,8 @@ data class SidecarExportBundle(
     val lifecycleRecordJson: String? = null,
     val characterVariantsJson: String? = null,
     val projectArcJson: String? = null,
-    val shotSfxMixJson: String? = null
+    val shotSfxMixJson: String? = null,
+    val filmPlansJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -106,7 +107,7 @@ data class SidecarExportBundle(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank()
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank()
 }
 
 /**
@@ -137,7 +138,8 @@ data class SidecarRestorePayload(
     val lifecycleRecordJson: String? = null,
     val characterVariantsJson: String? = null,
     val projectArcJson: String? = null,
-    val shotSfxMixJson: String? = null
+    val shotSfxMixJson: String? = null,
+    val filmPlansJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -161,7 +163,7 @@ data class SidecarRestorePayload(
             lifecycleRecordJson.isNullOrBlank() &&
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
-            shotSfxMixJson.isNullOrBlank()
+            shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank()
 }
 
 @Serializable
@@ -248,6 +250,7 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY = "sidecar/project_lifecycle.json"
     private const val ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY = "sidecar/character_variants.json"
     private const val ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY = "sidecar/project_arcs.json"
+    private const val FILM_PLANS_ENTRY = "sidecar/film_timelines.json"
     private const val ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY = "sidecar/shot_sfx_mix.json"
     const val MAX_ZIP_TEXT_ENTRY_BYTES = 64L * 1024L * 1024L
     private const val MAX_ZIP_BINARY_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
@@ -471,8 +474,24 @@ object ProjectBackupManager {
             return fullPath
         }
 
+        val missingMedia = linkedSetOf<String>()
+        val episodeNumbers = episodes.associate { it.id to it.episodeNumber }
+        val shotLabels = shots.associate { it.id to "第${episodeNumbers[it.episodeId]}章第${it.shotIndex}镜" }
+        var owner = ""
+        fun localMedia(rawPath: String, prefix: String): File? {
+            val path = rawPath.trim()
+            if (path.isEmpty() || path.startsWith("https://", true) || path.startsWith("http://", true)) return null
+            if ((prefix.startsWith("shot_sfx_") || prefix.endsWith("_sfx")) &&
+                !path.contains('/') && !path.contains('.') && !path.contains(':')) return null
+            val file = resolveExistingLocalFile(path)
+            if (file == null || !file.canRead() || file.length() <= 0L) {
+                missingMedia += "$owner $prefix：$path"
+                return null
+            }
+            return file
+        }
         fun packLocalAsset(rawPath: String, prefix: String): String {
-            val localFile = resolveExistingLocalFile(rawPath) ?: return rawPath
+            val localFile = localMedia(rawPath, prefix) ?: return rawPath
             val canonical = runCatching { localFile.canonicalPath }.getOrElse { localFile.absolutePath }
             canonicalToRelative[canonical]?.let { return it }
 
@@ -487,7 +506,7 @@ object ProjectBackupManager {
         val sidecarTextEntriesToPack = LinkedHashMap<String, String>()
 
         fun packSidecarMediaFile(rawPath: String, prefix: String): String? {
-            val localFile = resolveExistingLocalFile(rawPath) ?: return null
+            val localFile = localMedia(rawPath, prefix) ?: return null
             val canonical = runCatching { localFile.canonicalPath }.getOrElse { localFile.absolutePath }
             sidecarMediaCanonicalToRelative[canonical]?.let { return it }
 
@@ -501,6 +520,7 @@ object ProjectBackupManager {
             val charTag = sanitizeFileSegment(character.id).ifBlank { "char" }
             character.copy(
                 referenceImageUrl = packLocalAsset(character.referenceImageUrl, "char_img_$charTag"),
+                voiceReferenceUrl = packLocalAsset(character.voiceReferenceUrl, "char_voice_url_$charTag"),
                 voiceReferencePath = packLocalAsset(character.voiceReferencePath, "char_voice_$charTag")
             )
         }
@@ -521,6 +541,7 @@ object ProjectBackupManager {
         val rewrittenShots = shots
             .sortedWith(compareBy<StoryboardShot> { it.episodeId }.thenBy { it.shotIndex })
             .map { shot ->
+                owner = shotLabels.getValue(shot.id)
                 val shotTag = sanitizeFileSegment(shot.id).ifBlank { "shot" }
                 shot.copy(
                     localAudioPath = packLocalAsset(shot.localAudioPath, "shot_audio_$shotTag"),
@@ -537,6 +558,7 @@ object ProjectBackupManager {
         val rewrittenTakes = takes
             .filter { projectShotIds.isEmpty() || it.shotId in projectShotIds }
             .map { take ->
+                owner = shotLabels[take.shotId].orEmpty()
                 val takeTag = sanitizeFileSegment(take.id).ifBlank { "take" }
                 take.copy(
                     localVideoPath = packLocalAsset(take.localVideoPath, "take_video_$takeTag")
@@ -546,6 +568,7 @@ object ProjectBackupManager {
         var glossaryEntryPath: String? = null
         var introVideoEntryPath: String? = null
         var outroVideoEntryPath: String? = null
+        owner = ""
         val packedLockedShotIds = mutableListOf<String>()
         val packedEpisodeBgmEntries = LinkedHashMap<String, String>()
         val packedShotTakeEntries = LinkedHashMap<String, List<String>>()
@@ -600,7 +623,7 @@ object ProjectBackupManager {
                 val cleanEpisodeId = episodeId.trim()
                 if (cleanEpisodeId.isEmpty()) continue
                 if (projectEpisodeIds.isNotEmpty() && cleanEpisodeId !in projectEpisodeIds) continue
-                if (!bgmFile.exists() || !bgmFile.isFile) continue
+                if (localMedia(bgmFile.absolutePath, "第${episodeNumbers[cleanEpisodeId]}章配乐") == null) continue
                 val epTag = sanitizeFileSegment(cleanEpisodeId).ifBlank { "ep" }
                 val entryPath = allocateUniqueEntryPath(ARCHIVE_SIDECAR_BGM_PREFIX, "bgm_$epTag", bgmFile)
                 sidecarFilesToPack[entryPath] = bgmFile
@@ -616,7 +639,7 @@ object ProjectBackupManager {
                 val shotDirPrefix = "$ARCHIVE_SIDECAR_TAKES_PREFIX$shotTag/"
                 val entryPaths = mutableListOf<String>()
                 for ((index, takeFile) in takeFiles.withIndex()) {
-                    if (!takeFile.exists() || !takeFile.isFile) continue
+                    if (localMedia(takeFile.absolutePath, "${shotLabels[cleanShotId]}历史版本") == null) continue
                     val entryPath = allocateUniqueEntryPath(shotDirPrefix, "take_${index + 1}", takeFile)
                     sidecarFilesToPack[entryPath] = takeFile
                     entryPaths.add(entryPath)
@@ -655,7 +678,7 @@ object ProjectBackupManager {
                 val cleanCharacterId = characterId.trim()
                 if (cleanCharacterId.isEmpty()) continue
                 if (cleanCharacterId !in projectCharacterIds) continue
-                if (!turnaroundFile.exists() || !turnaroundFile.isFile || turnaroundFile.length() <= 0L) continue
+                if (localMedia(turnaroundFile.absolutePath, "角色${cleanCharacterId}三视图") == null) continue
                 val entryPath = allocateUniqueEntryPath(
                     ARCHIVE_SIDECAR_CHARACTER_TURNAROUNDS_PREFIX,
                     "char_$turnaroundIdx",
@@ -746,6 +769,7 @@ object ProjectBackupManager {
             }
 
             // 20. Shot SFX mix JSON (shot_sfx_mix.json)
+            sidecar.filmPlansJson?.let { sidecarTextEntriesToPack[FILM_PLANS_ENTRY] = it }
             val rawShotSfxMix = sidecar.shotSfxMixJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawShotSfxMix != null) {
                 shotSfxMixEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
@@ -793,6 +817,7 @@ object ProjectBackupManager {
             characters = rewrittenCharacters,
             scenes = rewrittenScenes,
             episodes = episodes.sortedBy { it.episodeNumber }.map { episode ->
+                owner = "第${episode.episodeNumber}章成片"
                 episode.copy(
                     exportedVideoPath = packLocalAsset(episode.exportedVideoPath, "episode_video_${sanitizeFileSegment(episode.id)}"),
                     sourceNovelText = episode.sourceNovelText
@@ -802,6 +827,7 @@ object ProjectBackupManager {
             takes = rewrittenTakes
         )
 
+        require(missingMedia.isEmpty()) { "无法完整迁移，以下本地素材缺失或为空：${missingMedia.joinToString("；")}" }
         val tempZipFile = File(
             outputZipFile.parentFile ?: File("."),
             ".${outputZipFile.name}.${UUID.randomUUID().toString().take(8)}.tmp"
@@ -820,7 +846,11 @@ object ProjectBackupManager {
                 for ((entryPath, sourceFile) in relativeToFile) {
                     zos.putNextEntry(ZipEntry(entryPath))
                     val digestHex = FileInputStream(sourceFile).use { fis ->
-                        copyStreamWithSha256(fis, zos)
+                        val size = fis.channel.size()
+                        check(size > 0L) { "素材已变为空文件：$entryPath" }
+                        val digest = copyStreamWithSha256(fis, zos)
+                        check(fis.channel.position() == size && sourceFile.length() == size) { "打包过程中素材发生变化：$entryPath" }
+                        digest
                     }
                     zos.closeEntry()
                     entrySha256[entryPath] = digestHex
@@ -837,7 +867,11 @@ object ProjectBackupManager {
                 for ((entryPath, sourceFile) in sidecarFilesToPack) {
                     zos.putNextEntry(ZipEntry(entryPath))
                     val digestHex = FileInputStream(sourceFile).use { fis ->
-                        copyStreamWithSha256(fis, zos)
+                        val size = fis.channel.size()
+                        check(size > 0L) { "素材已变为空文件：$entryPath" }
+                        val digest = copyStreamWithSha256(fis, zos)
+                        check(fis.channel.position() == size && sourceFile.length() == size) { "打包过程中素材发生变化：$entryPath" }
+                        digest
                     }
                     zos.closeEntry()
                     entrySha256[entryPath] = digestHex
@@ -1037,6 +1071,7 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY ||
+                            normalizedName == FILM_PLANS_ENTRY ||
                             (normalizedName.startsWith(ARCHIVE_SIDECAR_CONTINUITY_PREFIX) &&
                                 normalizedName.endsWith(".json")) -> {
                             val (text, digestHex) = readZipEntryUtf8BoundedWithSha256(
@@ -1129,6 +1164,8 @@ object ProjectBackupManager {
         fun restoreAssetPath(rawPath: String): String {
             val normalized = rawPath.trim().replace('\\', '/')
             if (!normalized.startsWith(ARCHIVE_ASSETS_PREFIX)) {
+                require(!normalized.startsWith('/') && !normalized.startsWith("file:", true) &&
+                    !normalized.startsWith("content:", true)) { "工程包仍引用源设备本地文件：$normalized" }
                 return rawPath
             }
             return extractedAssets[normalized]?.takeIf { File(it).length() > 0L }
@@ -1154,6 +1191,7 @@ object ProjectBackupManager {
             characters = parsedPayload.characters.map { character ->
                 character.copy(
                     referenceImageUrl = restoreAssetPath(character.referenceImageUrl),
+                    voiceReferenceUrl = restoreAssetPath(character.voiceReferenceUrl),
                     voiceReferencePath = restoreAssetPath(character.voiceReferencePath)
                 )
             },
@@ -1528,6 +1566,14 @@ object ProjectBackupManager {
                 lifecycleRecordJson = restoredLifecycleRecordJson,
                 characterVariantsJson = restoredCharacterVariantsJson,
                 projectArcJson = restoredProjectArcJson,
+                filmPlansJson = extractedSidecarTexts[FILM_PLANS_ENTRY]?.let { raw ->
+                    val plans = backupJson.decodeFromString<Map<String, FilmPlan>>(raw)
+                    backupJson.encodeToString(plans.map { (id, plan) ->
+                        remapResult.episodeIdMap.getValue(id) to plan.copy(shots = plan.shots.map {
+                            it.copy(id = remapResult.shotIdMap.getValue(it.id))
+                        })
+                    }.toMap())
+                },
                 shotSfxMixJson = restoredShotSfxMixJson
             )
         }
@@ -1774,10 +1820,14 @@ object ProjectBackupManager {
                 val updated = when (key) {
                     "introVideoPath" -> {
                         val restored = strVal?.let { resolveSidecarFile(it) } ?: fallbackIntroFile
+                        require(restored != null || strVal.isNullOrBlank() || strVal.startsWith("https://", true) ||
+                            strVal.startsWith("http://", true)) { "工程包缺少片头或片尾：$strVal" }
                         if (restored != null) JsonPrimitive(restored.absolutePath) else value
                     }
                     "outroVideoPath" -> {
                         val restored = strVal?.let { resolveSidecarFile(it) } ?: fallbackOutroFile
+                        require(restored != null || strVal.isNullOrBlank() || strVal.startsWith("https://", true) ||
+                            strVal.startsWith("http://", true)) { "工程包缺少片头或片尾：$strVal" }
                         if (restored != null) JsonPrimitive(restored.absolutePath) else value
                     }
                     else -> value
@@ -2791,8 +2841,8 @@ object ProjectBackupManager {
         ) {
             return null
         }
-        val cleanedPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
-            trimmed.removePrefix("file://")
+        val cleanedPath = if (trimmed.startsWith("file:", ignoreCase = true)) {
+            runCatching { File(java.net.URI(trimmed)).path }.getOrElse { trimmed.removePrefix("file://") }
         } else {
             trimmed
         }

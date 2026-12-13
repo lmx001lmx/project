@@ -156,14 +156,13 @@ class ShotSfxMixStore(sidecarRootDir: File) {
         private val mapSerializer = MapSerializer(String.serializer(), ShotSfxMixSpec.serializer())
 
         fun normalizeSpec(spec: ShotSfxMixSpec): ShotSfxMixSpec {
-            val safeOffsetMs = spec.sfxOffsetMs.coerceAtLeast(0L)
             val safeGain = if (spec.sfxGain.isFinite()) {
                 spec.sfxGain.coerceIn(MIN_SFX_GAIN, MAX_SFX_GAIN)
             } else {
                 DEFAULT_SFX_GAIN
             }
             return ShotSfxMixSpec(
-                sfxOffsetMs = safeOffsetMs,
+                sfxOffsetMs = spec.sfxOffsetMs,
                 sfxGain = safeGain
             )
         }

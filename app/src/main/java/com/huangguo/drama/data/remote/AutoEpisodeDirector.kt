@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.hasPendingRemoteTask
+import com.huangguo.drama.domain.alignedForVoiceover
 import com.huangguo.drama.domain.hasReadableVoiceover
 import com.huangguo.drama.domain.needsDialogueLipSync
 import com.huangguo.drama.domain.needsVoiceover
@@ -29,8 +30,28 @@ data class AutoProductionSummary(
     val videosFailed: Int,
     val exportedVideoPath: String?,
     val lipSyncedShots: Int = 0,
-    val notes: List<String> = emptyList()
-)
+    val notes: List<String> = emptyList(),
+    val lipSyncFailures: Map<Int, String> = emptyMap(),
+    val lipSyncCompleted: List<Int> = emptyList(),
+    val lipSyncSkipped: Map<Int, String> = emptyMap(),
+    val budgetPauseReason: String? = null
+) {
+    fun lipSyncSummary(): String = when {
+        lipSyncFailures.isNotEmpty() -> "，口型成功 $lipSyncedShots 镜，失败 ${lipSyncFailures.size} 镜已回退原片"
+        lipSyncCompleted.isNotEmpty() || lipSyncSkipped.isNotEmpty() -> "，口型成功 $lipSyncedShots 镜，跳过 ${lipSyncSkipped.size} 镜"
+        else -> ""
+    }
+
+    fun lipSyncDetails(): List<String> = buildList {
+        if (lipSyncFailures.isEmpty() && lipSyncCompleted.isEmpty() && lipSyncSkipped.isEmpty()) return@buildList
+        add("口型尝试 ${lipSyncCompleted.size + lipSyncFailures.size} 镜，成功 ${lipSyncCompleted.size} 镜，失败 ${lipSyncFailures.size} 镜，跳过 ${lipSyncSkipped.size} 镜")
+        lipSyncFailures.forEach { (number, reason) -> add("第 $number 镜 · 保留原片 · $reason") }
+        if (lipSyncCompleted.isNotEmpty()) add("成功镜号 ${lipSyncCompleted.joinToString()}")
+        lipSyncSkipped.entries.groupBy({ it.value }, { it.key }).forEach { (reason, numbers) ->
+            add("跳过镜号 ${numbers.joinToString()} · $reason")
+        }
+    }
+}
 
 data class EpisodeBatchItemResult(
     val episodeId: String,
@@ -102,6 +123,7 @@ class AutoEpisodeDirector(
                 break
             }
 
+            var stopForBudget = false
             val itemResult = try {
                 val summary = produceEpisodeEndToEnd(
                     episodeId = episodeId,
@@ -129,6 +151,9 @@ class AutoEpisodeDirector(
                 }
 
                 when {
+                    summary.budgetPauseReason != null -> EpisodeBatchItemResult(
+                        episodeId, success = false, summary = summary, errorMessage = summary.budgetPauseReason
+                    )
                     summary.totalShots == 0 -> EpisodeBatchItemResult(
                         episodeId = episodeId,
                         success = false,
@@ -157,7 +182,8 @@ class AutoEpisodeDirector(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                if (isBudgetExceededError(e)) notes.add(e.message ?: "已触达预算上限")
+                stopForBudget = isBudgetExceededError(e)
+                if (stopForBudget) notes.add(e.message ?: "已触达预算上限")
                 EpisodeBatchItemResult(
                     episodeId = episodeId,
                     success = false,
@@ -166,7 +192,8 @@ class AutoEpisodeDirector(
                 )
             }
             episodeResults.add(itemResult)
-            if (itemResult.summary?.notes?.any { isBudgetExceededMessage(it) } == true ||
+            if (stopForBudget || itemResult.summary?.budgetPauseReason != null ||
+                itemResult.summary?.notes?.any { isBudgetExceededMessage(it) } == true ||
                 isBudgetExceededMessage(itemResult.errorMessage)
             ) {
                 break
@@ -304,6 +331,15 @@ class AutoEpisodeDirector(
         var videosSucceeded = 0
         var videosFailed = 0
         var lipSyncedShots = 0
+        val lipSyncFailures = linkedMapOf<Int, String>()
+        val lipSyncCompleted = mutableListOf<Int>()
+        val lipSyncSkipped = linkedMapOf<Int, String>()
+        var budgetPauseReason: String? = null
+        fun pauseForBudget(error: Throwable?): Boolean {
+            if (!isBudgetExceededError(error)) return false
+            budgetPauseReason = error?.message?.takeIf { it.isNotBlank() } ?: "已触达预算上限"
+            return true
+        }
         var prevShotHasValidVideo = false
         val notes = mutableListOf<String>()
 
@@ -313,6 +349,7 @@ class AutoEpisodeDirector(
             val shotLabel = "第 ${index + 1}/${orderedShots.size} 镜"
 
             if (currentShot.id in lockedShotIds) {
+                if (enableAutoLipSync) lipSyncSkipped[currentShot.shotIndex] = "已锁定"
                 currentStep += 3
                 onProgress(AutoProductionProgress("$shotLabel：已定稿锁定，保留现有素材", currentStep, totalSteps))
                 if (hasValidKeyframe(currentShot)) {
@@ -346,7 +383,8 @@ class AutoEpisodeDirector(
                         currentStep += 2
                         prevShotHasValidVideo = false
                         notes += "$shotLabel：视频续接失败（${resumed.exceptionOrNull()?.message ?: "视频未通过质检"}）"
-                        if (isBudgetExceededError(resumed.exceptionOrNull())) break
+                        if (enableAutoLipSync) lipSyncSkipped[currentShot.shotIndex] = "视频续接失败"
+                        if (pauseForBudget(resumed.exceptionOrNull())) break
                         continue
                     }
                     currentShot = ready
@@ -366,18 +404,18 @@ class AutoEpisodeDirector(
                     currentStep += 2
                     onProgress(AutoProductionProgress("$shotLabel：必需配音失败，跳过视频生成", currentStep, totalSteps))
                     prevShotHasValidVideo = false
-                    if (isBudgetExceededError(audioResult.exceptionOrNull())) break
+                    if (enableAutoLipSync) lipSyncSkipped[currentShot.shotIndex] = "缺少配音"
+                    if (pauseForBudget(audioResult.exceptionOrNull())) break
                     continue
                 }
             }
 
             // 1.5) Align video duration to audio duration so dialogue is never truncated
             if (currentShot.audioDurationMs > 0L && updateShotDuration != null && !resumingVideo && !currentShot.hasPendingRemoteTask()) {
-                val recommendedSec = ceil(currentShot.audioDurationMs / 1000.0).toInt().coerceIn(5, 15)
-                if (recommendedSec > currentShot.durationSeconds) {
-                    updateShotDuration(currentShot.id, recommendedSec)
-                    currentShot = currentShot.copy(durationSeconds = recommendedSec, status = ShotStatus.DRAFT,
-                        localVideoPath = "", lipSyncedVideoPath = "")
+                val aligned = currentShot.alignedForVoiceover()
+                if (aligned.durationSeconds > currentShot.durationSeconds) {
+                    updateShotDuration(currentShot.id, aligned.durationSeconds)
+                    currentShot = aligned
                 }
             }
 
@@ -401,7 +439,7 @@ class AutoEpisodeDirector(
                 }
                 if (!keyframePrepared) {
                     val kfResult = safeCall { generateKeyframe(currentShot.id) }
-                    if (isBudgetExceededError(kfResult.exceptionOrNull())) {
+                    if (pauseForBudget(kfResult.exceptionOrNull())) {
                         notes += "$shotLabel：首帧生成因预算暂停（${kfResult.exceptionOrNull()?.message.orEmpty()}）"
                         videosFailed++
                         break
@@ -429,7 +467,7 @@ class AutoEpisodeDirector(
             } else {
                 val firstAttempt = safeCall { generateVideo(currentShot.id, false) }
                 val firstError = firstAttempt.exceptionOrNull()
-                if (firstAttempt.isFailure && isBudgetExceededError(firstError)) {
+                if (firstAttempt.isFailure && pauseForBudget(firstError)) {
                     val stopReason = firstError?.message?.takeIf { it.isNotBlank() }
                         ?: "已超出项目预算上限，立即停止本集后续分镜制作"
                     videosFailed++
@@ -473,7 +511,7 @@ class AutoEpisodeDirector(
                         regenerateReusedVideo?.invoke(firstShot) ?: generateVideo(currentShot.id, true)
                     }
                     val retryError = retryAttempt.exceptionOrNull()
-                    if (retryAttempt.isFailure && isBudgetExceededError(retryError)) {
+                    if (retryAttempt.isFailure && pauseForBudget(retryError)) {
                         val stopReason = retryError?.message?.takeIf { it.isNotBlank() }
                             ?: "已超出项目预算上限，立即停止本集后续分镜制作"
                         videosFailed++
@@ -508,19 +546,31 @@ class AutoEpisodeDirector(
                 currentCoroutineContext().ensureActive()
                 onProgress(AutoProductionProgress("$shotLabel：人物口型同步", currentStep, totalSteps))
                 val lipResult = safeCall { applyLipSync(currentShot.id) }
-                if (isBudgetExceededError(lipResult.exceptionOrNull())) {
+                if (pauseForBudget(lipResult.exceptionOrNull())) {
                     notes += "$shotLabel：口型同步因预算暂停（${lipResult.exceptionOrNull()?.message.orEmpty()}）"
+                    lipSyncSkipped[currentShot.shotIndex] = "预算暂停，待恢复"
                     videosSucceeded--
                     videosFailed++
                     break
                 }
                 val syncedShot = lipResult.getOrNull()
-                if (syncedShot != null &&
-                    syncedShot.lipSyncedVideoPath.isNotBlank() &&
-                    evaluateVideo(syncedShot.lipSyncedVideoPath).first
-                ) {
-                    currentShot = syncedShot
+                val validation = evaluateVideo(syncedShot?.lipSyncedVideoPath.orEmpty())
+                if (syncedShot != null && validation.first) {
+                    lipSyncCompleted += currentShot.shotIndex
                     lipSyncedShots++
+                } else {
+                    val reason = lipResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: validation.second.ifBlank { "口型视频未通过质检" }
+                    lipSyncFailures[currentShot.shotIndex] = reason
+                    notes += "$shotLabel：口型同步失败，保留原片（$reason）"
+                }
+            } else if (enableAutoLipSync) {
+                lipSyncSkipped[currentShot.shotIndex] = when {
+                    !shotVideoReady -> "视频尚未就绪"
+                    currentShot.lipSyncedVideoPath.isNotBlank() -> "已有口型视频"
+                    !currentShot.needsDialogueLipSync() -> "非对白近景或中景"
+                    !currentShot.hasReadableVoiceover() -> "缺少配音"
+                    else -> "未配置口型服务"
                 }
             }
         }
@@ -528,7 +578,7 @@ class AutoEpisodeDirector(
         // A partial render must never be reported as a completed episode. Keep the
         // generated shots available for resume, but require every planned shot.
         currentCoroutineContext().ensureActive()
-        val allShotsReady = videosSucceeded == orderedShots.size && videosFailed == 0
+        val allShotsReady = budgetPauseReason == null && videosSucceeded == orderedShots.size && videosFailed == 0
         val exportedVideoPath = if (allShotsReady && orderedShots.isNotEmpty()) {
             currentStep++
             onProgress(AutoProductionProgress("合成多轨带字幕单集 MP4", currentStep, totalSteps))
@@ -557,14 +607,18 @@ class AutoEpisodeDirector(
             videosFailed = videosFailed,
             exportedVideoPath = exportedVideoPath,
             lipSyncedShots = lipSyncedShots,
+            lipSyncFailures = lipSyncFailures,
+            lipSyncCompleted = lipSyncCompleted,
+            lipSyncSkipped = lipSyncSkipped,
+            budgetPauseReason = budgetPauseReason,
             notes = notes
         )
     }
 
     private fun isBudgetExceededError(error: Throwable?): Boolean {
-        if (error == null) return false
-        if (error is BudgetExceededException || error.cause is BudgetExceededException) return true
-        return isBudgetExceededMessage(error.message)
+        return generateSequence(error) { it.cause }.take(6).any {
+            it is BudgetExceededException || isBudgetExceededMessage(it.message)
+        }
     }
 
     private fun isBudgetExceededMessage(message: String?): Boolean {

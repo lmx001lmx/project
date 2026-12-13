@@ -322,14 +322,15 @@ suspend fun DramaRepository.exportEpisodeFcpXmlZip(
     val aspect = VideoAspectRatio.fromRatio(project.aspectRatio)
     val options = FcpXmlExportOptions(
         width = aspect.width,
-        height = aspect.height
+        height = aspect.height,
+        sfxMixSpecs = loadShotSfxMixSpecs(shots.mapTo(hashSetOf()) { it.id })
     )
     val exportsRoot = readPrivateFileFieldWave8("exportsDir")
         ?: File(readPrivateFileFieldWave8("sidecarRootDir") ?: File("."), "exports")
     val safeProjectName = sanitizeArchiveFilenameSegment(project.title, fallback = "project")
     val epCode = formatEpisodeCode(episode.episodeNumber)
     val outputZipFile = File(exportsRoot, "${safeProjectName}_${epCode}_fcpxml.zip")
-    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots)
+    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots, editing = true)
 
     withContext(Dispatchers.IO) {
         FcpXmlTimelineExporter().exportFcpXmlPackageZip(
@@ -347,7 +348,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlZip(
 }
 
 /**
- * 批量收集指定项目下选中剧集的已合成成片，按消毒后的 `项目名_EP01.mp4` 命名归档复制至 [outputDir]，
+ * 自动合成未就绪的剧集，完整收集所有选中成片后才打包。按消毒后的 `项目名_EP01.mp4` 命名归档复制至 [outputDir]，
  * 并返回包含成功、缺失、失败统计的 [BatchArchiveEpisodeReport]。
  */
 suspend fun DramaRepository.batchArchiveAssembledEpisodes(
@@ -367,17 +368,7 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
         .distinct()
         .toList()
 
-    if (requestedIds.isEmpty()) {
-        return@runWave8Catching aggregateBatchArchiveReport(
-            projectId = project.id,
-            projectTitle = project.title,
-            outputDir = outputDir,
-            requestedCount = 0,
-            succeeded = emptyList(),
-            missing = emptyList(),
-            failed = emptyMap()
-        )
-    }
+    require(requestedIds.isNotEmpty()) { "请选择待归档剧集" }
 
     val episodesById = observeEpisodes(cleanProjectId).first()
         .associateBy { it.id }
@@ -394,13 +385,30 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
         val missing = mutableListOf<String>()
         val failed = LinkedHashMap<String, String>()
         val usedFileNames = HashSet<String>()
+        val archivedVersions = mutableMapOf<String, com.huangguo.drama.domain.model.Episode>()
 
         for (epId in requestedIds) {
             currentCoroutineContext().ensureActive()
-            val episode = episodesById[epId]
+            var episode = episodesById[epId]
             if (episode == null) {
                 missing += epId
                 continue
+            }
+            val originalFile = File(episode.exportedVideoPath)
+            val originalTime = episode.exportedAt
+            if (!originalFile.isFile || originalFile.length() == 0L ||
+                (originalTime > 0L && dao.getEpisodeShots(epId).any { it.updatedAt > originalTime })) {
+                val rendered = assembleEpisodeVideo(epId, exportToGallery = false,
+                    burnSubtitles = episode.burnSubtitles, requireVoiceover = true)
+                if (rendered.isFailure) {
+                    failed[epId] = "第${episode.episodeNumber}集：${rendered.exceptionOrNull()?.message ?: "自动成片失败"}"
+                    continue
+                }
+                episode = dao.getEpisode(epId)?.toDomain()?.takeIf { it.projectId == project.id }
+                if (episode == null) {
+                    missing += epId
+                    continue
+                }
             }
             val rawVideoPath = episode.exportedVideoPath.trim()
             if (rawVideoPath.isEmpty()) {
@@ -444,6 +452,10 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
                         }
                     }
                 }
+                check(sourceFile.length() == destFile.length() && dao.getEpisode(epId)?.toDomain() == episode) {
+                    "归档期间成片版本已变更"
+                }
+                archivedVersions[epId] = episode
                 succeeded += ArchivedEpisodeEntry(
                     episodeId = episode.id,
                     episodeNumber = episode.episodeNumber,
@@ -459,15 +471,33 @@ suspend fun DramaRepository.batchArchiveAssembledEpisodes(
             }
         }
 
+        check(succeeded.isNotEmpty()) {
+            (failed.map { (id, reason) -> "$id：$reason" } + missing.map { "$it：剧集或成片缺失" })
+                .joinToString("；", prefix = "没有可归档成片：")
+        }
         val archivedFiles = succeeded.map { File(it.archivedFilePath) }
             .filter { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
-        val archiveZipPath = if (archivedFiles.isNotEmpty()) {
+        val archiveZipPath = if (succeeded.size == requestedIds.size) {
+            check(archivedFiles.size == requestedIds.size) { "部分归档文件已丢失" }
             val safeProject = sanitizeArchiveFilenameSegment(project.title, fallback = "project")
             val outputZip = File(outputDir, "${safeProject}_archive_${archivedFiles.size}ep.zip")
             ExportDeliveryHelper.streamPackFilesToStoredZip(
                 files = archivedFiles,
                 outputZip = outputZip
-            ).getOrNull()?.absolutePath.orEmpty()
+            ).getOrThrow()
+            try {
+                java.util.zip.ZipFile(outputZip).use { zip ->
+                    val expected = succeeded.associate { File(it.archivedFilePath).name to it.bytesCopied }
+                    check(zip.size() == requestedIds.size && expected.size == requestedIds.size &&
+                        expected.all { (name, bytes) -> bytes > 0L && zip.getEntry(name)?.size == bytes }) { "ZIP 清单与所选剧集不一致" }
+                }
+                val current = dao.getProjectEpisodes(project.id).associateBy { it.id }
+                check(archivedVersions.all { (id, version) -> current[id]?.toDomain() == version }) { "打包期间成片已变更" }
+                outputZip.absolutePath
+            } catch (e: Exception) {
+                outputZip.delete()
+                throw e
+            }
         } else {
             ""
         }

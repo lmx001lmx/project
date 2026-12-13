@@ -38,6 +38,8 @@ import com.huangguo.drama.data.remote.UnconfirmedVideoSubmission
 import com.huangguo.drama.data.BatchCostLimit
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.batchCostCny
+import com.huangguo.drama.data.isProjectTrashed
+import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.remote.EpisodeBatchItemResult
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import kotlinx.coroutines.CancellationException
@@ -702,6 +704,14 @@ class BatchGenerationWorker(
                 )
             )
 
+        // An episode-only payload has no project tag. Check the actual owner before
+        // consuming a resume token, yielding for power constraints or starting work.
+        val rawEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty()
+        val rawProjectId = inputData.getString(KEY_PROJECT_ID)?.trim().orEmpty()
+        trashedWorkOwner(repository, rawProjectId, rawEpisodeId)?.let { owner ->
+            return Result.failure(workDataOf(KEY_PROJECT_ID to owner, KEY_EPISODE_ID to rawEpisodeId,
+                KEY_ERROR_MESSAGE to "项目已移入回收站，请恢复后手动继续生产"))
+        }
         val policy = loadWorkPolicySafely { repository.getBackgroundWorkPolicy() }
         if (!ignorePowerLimits && !hasSafeBatteryForGeneration(applicationContext, policy)) {
             return Result.retry()
@@ -712,8 +722,6 @@ class BatchGenerationWorker(
             (applicationContext.applicationContext ?: applicationContext).filesDir,
             WorkerPayloadManifestStore.MANIFEST_DIR_NAME
         )
-        val rawEpisodeId = inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty()
-        val rawProjectId = inputData.getString(KEY_PROJECT_ID)?.trim().orEmpty()
         val targetEpisodeIds = resolveEpisodeIds(inputData, manifestDir)
         val burnSubtitles = inputData.getBoolean(KEY_BURN_SUBTITLES, true)
         val enableLipSync = inputData.getBoolean(KEY_ENABLE_LIP_SYNC, false)
@@ -821,6 +829,7 @@ class BatchGenerationWorker(
                     tryPromoteForeground(stage, percent, mode)
                 },
                 produceEpisode = { epId, burn, lipSync, reportEpProgress ->
+                    repository.requireProductionAllowed(rawProjectId)
                     require(repository.dao.getEpisode(epId)?.projectId == rawProjectId) { "章节已删除或归属已变化" }
                     repository.produceEpisodeAuto(
                         episodeId = epId,
@@ -891,6 +900,7 @@ class BatchGenerationWorker(
                     tryPromoteForeground(stage, percent, mode)
                 },
                 adapter = { projId, epIds, reportStep ->
+                    repository.requireProductionAllowed(projId)
                     val epId = epIds.single()
                     reportStep(1, 1, "正在忠实拆解章节")
                     repository.adaptImportedChapterFaithfullyImpl(epId, targetShotCount,
@@ -1040,6 +1050,15 @@ class BatchGenerationWorker(
         const val ERROR_CATEGORY_UNKNOWN = "unknown_error"
         const val KEY_STAGE = "stage"
         const val KEY_STATUS_MESSAGE = "status_message"
+        const val KEY_LIP_SYNC_WARNING = "lip_sync_warning"
+
+        internal suspend fun trashedWorkOwner(repository: DramaRepository, projectId: String, episodeId: String): String? {
+            if (repository.isProjectTrashed(projectId)) return projectId
+            if (episodeId.isBlank()) return null
+            val owner = repository.dao.getEpisode(episodeId)?.projectId ?: return null
+            return owner.takeIf { repository.isProjectTrashed(it) }
+        }
+
         const val STAGE_RUNNING = "running"
         const val STAGE_COMPLETED = "completed"
         const val STAGE_PAUSED = "paused"
@@ -1479,6 +1498,11 @@ class BatchGenerationWorker(
                     val exportedPath = summary.exportedVideoPath?.trim().orEmpty()
                     val okCount = summary.videosSucceeded.coerceAtLeast(0)
                     val failCount = summary.videosFailed.coerceAtLeast(0)
+                    summary.budgetPauseReason?.let { reason ->
+                        return@coroutineScope Result.failure(workDataOf(KEY_EPISODE_ID to cleanEpisodeId,
+                            KEY_ERROR_CATEGORY to ERROR_CATEGORY_BUDGET, KEY_ERROR_MESSAGE to reason.take(1000),
+                            KEY_FAIL_COUNT to failCount))
+                    }
                     if (!summary.isCompleteDelivery()) {
                         terminalFailure(summary.notes)?.let { (category, message) ->
                             return@coroutineScope Result.failure(workDataOf(KEY_EPISODE_ID to cleanEpisodeId,
@@ -1505,6 +1529,8 @@ class BatchGenerationWorker(
                             KEY_PROGRESS_PERCENT to 100,
                             KEY_OK_COUNT to okCount,
                             KEY_FAIL_COUNT to failCount,
+                            KEY_LIP_SYNC_WARNING to lipSyncWarning(summary.lipSyncFailures.size,
+                                summary.lipSyncFailures.keys.take(5).map { "第${it}镜" }),
                             KEY_EXPORTED_PATH to exportedPath
                         )
                     )
@@ -1534,7 +1560,15 @@ class BatchGenerationWorker(
         }
 
         private fun AutoProductionSummary.isCompleteDelivery(): Boolean =
-            totalShots > 0 && videosSucceeded == totalShots && videosFailed == 0 && !exportedVideoPath.isNullOrBlank()
+            budgetPauseReason == null && totalShots > 0 && videosSucceeded == totalShots &&
+                videosFailed == 0 && !exportedVideoPath.isNullOrBlank()
+
+        // Never send raw provider errors or per-shot maps through WorkManager Data.
+        private fun lipSyncWarning(failedShots: Int, locations: List<String>): String {
+            if (failedShots == 0) return ""
+            val examples = locations.joinToString("、") + if (failedShots > locations.size) "等" else ""
+            return "$failedShots 个分镜对口型失败（$examples），已用原视频完成交付"
+        }
 
         private fun recordTransientFailureAndShouldRetry(
             checkpointStore: WorkerCheckpointStore?,
@@ -1769,7 +1803,10 @@ class BatchGenerationWorker(
                                 require(total.isFinite() && total >= 0.0) { "批次费用记录无效" }
                                 (carried + total - accumulatedEstimatedCostCny).coerceAtLeast(0.0)
                             }
-                            if (batchLimit.paused) {
+                            val budgetReason = res.getOrNull()?.budgetPauseReason ?: err?.let {
+                                if (classifyWorkerError(it).first == ERROR_CATEGORY_BUDGET) it.message ?: "已触达预算上限" else null
+                            }
+                            if (batchLimit.paused || budgetReason != null) {
                                 accumulatedEstimatedCostCny = ledgerDeltaCny?.let { accumulatedEstimatedCostCny + it }
                                     ?: maxOf(accumulatedEstimatedCostCny, carried + costs.amountCny())
                                 pausedMidBatch = true
@@ -1777,7 +1814,11 @@ class BatchGenerationWorker(
                                 pausedPercent = doneIds.size * 100 / epIds.size
                                 pausedOkCount = succeededEpisodes
                                 pausedFailCount = failedEpisodes
-                                pausedStatusMessage = "已触达批次预算熔断上限，已保存第${index + 1}章进度"
+                                pausedStatusMessage = if (batchLimit.paused) {
+                                    "已触达批次预算熔断上限，已保存第${index + 1}章进度"
+                                } else {
+                                    "第${index + 1}章已暂停，请检查项目或月度预算及费用记录后恢复"
+                                }
                                 checkpointStore.update(workName) { current ->
                                     WorkerCheckpoint(workName, MODE_AUTO_PRODUCE_PROJECT, projectId = projId,
                                         episodeIds = epIds, completedEpisodeIds = doneIds.toList(), currentIndex = index,
@@ -1785,7 +1826,8 @@ class BatchGenerationWorker(
                                         burnSubtitles = burn, enableAutoLipSync = lipSync, maxBudgetCny = maxBudgetCny,
                                         accumulatedCostCny = accumulatedEstimatedCostCny,
                                         carriedCostCny = current?.carriedCostCny,
-                                        failedEpisodeMessages = current?.failedEpisodeMessages.orEmpty(),
+                                        failedEpisodeMessages = current?.failedEpisodeMessages.orEmpty() +
+                                            (epId to (budgetReason ?: pausedStatusMessage).take(1000)),
                                         transientFailureCount = current?.transientFailureCount ?: 0)
                                 }
                                 break
@@ -2067,6 +2109,15 @@ class BatchGenerationWorker(
                         workDataOf(
                             KEY_PROJECT_ID to cleanProjectId,
                             KEY_STAGE to STAGE_COMPLETED,
+                            KEY_LIP_SYNC_WARNING to lipSyncWarning(
+                                report.episodeResults.sumOf { it.summary?.lipSyncFailures?.size ?: 0 },
+                                report.episodeResults.asSequence().flatMap { item ->
+                                    item.summary?.lipSyncFailures.orEmpty().keys.asSequence().map { shot ->
+                                        val position = episodeIds.indexOf(item.episodeId)
+                                        if (position < 0) "第${shot}镜" else "批次第${position + 1}集第${shot}镜"
+                                    }
+                                }.take(5).toList()
+                            ),
                             KEY_PROGRESS_PERCENT to 100,
                             KEY_OK_COUNT to okCount,
                             KEY_FAIL_COUNT to failCount
@@ -3179,6 +3230,18 @@ object BatchGenerationScheduler {
             enqueueAndAwait(context, spec, policy, ignorePowerLimits, existingWorkPolicy)
         }
     }
+
+    internal suspend fun pauseTrashedProject(context: Context, repository: DramaRepository, projectId: String) =
+        withContext(Dispatchers.IO) {
+            val jobs = WorkManager.getInstance(context).getWorkInfosByTag(BatchGenerationWorker::class.java.name).get()
+            for (job in jobs.filterNot { it.state.isFinished }) {
+                val spec = BackgroundJobSpec.fromTags(job.tags) ?: continue
+                if (spec.projectId == projectId || (spec.episodeId.isNotBlank() &&
+                        repository.dao.getEpisode(spec.episodeId)?.projectId == projectId)) {
+                    pauseWork(context, spec.workName, spec)
+                }
+            }
+        }
 
     /**
      * 暂停指定后台任务并持久化侧车断点；随后取消当前 WorkManager 调度。

@@ -1466,6 +1466,8 @@ internal fun ActualCostLedgerCard(
         }
 
         if (repository != null) PendingModelCharges(repository, ledgerVersion, refreshTick, onNotice)
+        Text("清空仅移除展示和导出明细，月度、项目和批次预算仍累计已花费用。",
+            color = HuangguoColors.TextMuted, fontSize = 11.sp)
         if (data == null || data.entryCount == 0) {
             Text(
                 text = "暂无入账记录。最终扣费以服务商账单为准。",
@@ -1479,7 +1481,7 @@ internal fun ActualCostLedgerCard(
             ) {
                 LedgerKpiCell(
                     value = String.format(Locale.US, "¥%.2f", data.totalAmountCny),
-                    label = "累计花费",
+                    label = "明细合计",
                     accent = HuangguoColors.MangoGold,
                     modifier = Modifier.weight(1f)
                 )
@@ -1575,7 +1577,7 @@ internal fun ActualCostLedgerCard(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
             Text(
-                text = if (isClearing) "清空中..." else "清空账本",
+                text = if (isClearing) "清空中..." else "清空明细",
                 color = if (isClearing || data == null || data.entryCount == 0) HuangguoColors.TextMuted else HuangguoColors.CrimsonHot,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -1590,7 +1592,7 @@ internal fun ActualCostLedgerCard(
                             try {
                                 val removed = clearer()
                                 localSummary = ActualCostLedgerSummary.EMPTY
-                                onNotice("已清空账本，共移除 $removed 条记录")
+                                onNotice("已移除 $removed 条明细，预算累计已保留")
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -1628,9 +1630,19 @@ private fun PendingModelCharges(
         charges.take(visibleCount).forEach { item ->
             Text("${item.label} · 预留 ¥${item.amountCny}\n${date.format(Date(item.createdAtMs))} · 项目 ${item.projectId}\n请求 ${item.id}",
                 color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            if (item.videoShotId.isNotBlank()) {
+                Text("分镜 ${item.videoShotId} · " + if (item.acceptedTaskId.isBlank()) "无任务 ID，待查接单状态"
+                    else "已接单 ${item.acceptedTaskId}，请从分镜续接原任务", fontSize = 12.sp)
+            }
             Row {
-                TextButton(enabled = !saving, onClick = { selected = item to true }) { Text("已扣费") }
-                TextButton(enabled = !saving, onClick = { selected = item to false }) { Text("未扣费") }
+                TextButton(enabled = !saving, onClick = { selected = item to true }) {
+                    Text(if (item.videoShotId.isNotBlank()) "已扣费 / 绑定任务" else "已扣费")
+                }
+                if (item.acceptedTaskId.isBlank()) {
+                    TextButton(enabled = !saving, onClick = { selected = item to false }) {
+                        Text(if (item.videoShotId.isNotBlank()) "未接单且未扣费" else "未扣费")
+                    }
+                }
             }
         }
         if (visibleCount < charges.size) {
@@ -1638,12 +1650,22 @@ private fun PendingModelCharges(
         }
     }
     selected?.let { (item, charged) ->
+        val video = item.videoShotId.isNotBlank()
+        var taskId by remember(item.id, charged) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { if (!saving) selected = null },
-            title = { Text(if (charged) "按预留金额补记费用？" else "确认服务商未扣费？") },
+            title = { Text(if (charged) "按预留金额补记费用？" else if (video) "确认服务商未接单且未扣费？" else "确认服务商未扣费？") },
             text = {
                 val action = if (charged) "将按保留金额补账，不会再次调用模型。" else "将释放预留并允许重新提交该请求。"
-                Text("${item.label} · ¥${item.amountCny}\n请求 ${item.id}\n$action")
+                Column {
+                    Text("${item.label} · ¥${item.amountCny}\n请求 ${item.id}\n$action")
+                    if (video && charged && item.videoProviderId.isNotBlank()) {
+                        Text("如需续接，填写供应商确认的原任务 ID，核销后到分镜继续。仅在确认任务已结束或已绑定时留空。")
+                        OutlinedTextField(value = taskId, onValueChange = { taskId = it }, enabled = !saving,
+                            singleLine = true, label = { Text("原任务 ID（可选）") },
+                            placeholder = { Text(item.acceptedTaskId) })
+                    }
+                }
             },
             dismissButton = { TextButton(enabled = !saving, onClick = { selected = null }) { Text("取消") } },
             confirmButton = {
@@ -1651,7 +1673,7 @@ private fun PendingModelCharges(
                     saving = true
                     scope.launch {
                         try {
-                            runCatchingCancellable { repository.reconcileModelCharge(item.id, charged).getOrThrow() }
+                            runCatchingCancellable { repository.reconcileModelCharge(item.id, charged, taskId).getOrThrow() }
                                 .onSuccess { onNotice("已核销该笔预留") }
                                 .onFailure { onNotice("核销失败：${it.message}") }
                         } finally {

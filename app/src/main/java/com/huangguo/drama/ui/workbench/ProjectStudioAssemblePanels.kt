@@ -1143,7 +1143,7 @@ internal fun AssembleWave8AdvancedExportSection(
         // FCPXML + 素材自包含 ZIP 包
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "剪映 / 达芬奇 / FCPX 一键导入包（FCPXML + 相对路径 media/ 素材自包含 ZIP）",
+                text = "字幕与剪辑工程包含全部分镜。未成片时导出草稿，缺少视频的镜头按估算时长占位。",
                 color = HuangguoColors.TextSecondary,
                 fontSize = 11.sp
             )
@@ -1312,12 +1312,6 @@ internal fun AssembleBatchArchiveDialog(
             availableEpisodeIds = availableEpisodeIds
         )
     }
-    val archivePreviewName = remember(projectTitle, validation.validEpisodeIds.size) {
-        buildBatchArchiveFileName(
-            projectTitle = projectTitle,
-            episodeCount = validation.validEpisodeIds.size
-        )
-    }
     val exportedIdSet = remember(sortedEpisodes) {
         sortedEpisodes.filter { it.exportedVideoPath.isNotBlank() }.map { it.id }.toSet()
     }
@@ -1344,12 +1338,12 @@ internal fun AssembleBatchArchiveDialog(
                     fontSize = 12.sp
                 )
                 Text(
-                    text = "缺少对白或旁白配音的镜头将使用视频原声；素材无原声时台词将无声。可取消并先补配音。",
+                    text = "待成片剧集使用默认参数自动合成，需要完整视频和配音。仅全部成功时生成 ZIP。",
                     color = HuangguoColors.WarningInk,
                     fontSize = 12.sp
                 )
                 Text(
-                    text = "归档文件名预览：$archivePreviewName",
+                    text = "项目：$projectTitle · 每集独立命名，合并打包",
                     color = HuangguoColors.MangoGold,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -1433,7 +1427,7 @@ internal fun AssembleBatchArchiveDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isExported) "已成片（可直接归档或重渲）" else "待成片（将自动合成后归档）",
+                                    text = if (isExported) "已成片（文件缺失时重新合成）" else "待成片（将自动合成后归档）",
                                     color = if (isExported) HuangguoColors.EmeraldDone else HuangguoColors.TextMuted,
                                     fontSize = 10.5.sp
                                 )

@@ -149,7 +149,8 @@ object AudioFirstChapterSplitter {
         silenceRmsThreshold: Double = DEFAULT_SILENCE_RMS_THRESHOLD,
         minSilenceMs: Long = DEFAULT_MIN_SILENCE_MS,
         defaultProviderId: String = "local_demo",
-        fallbackTotalDurationMs: Long = 0L
+        fallbackTotalDurationMs: Long = 0L,
+        requireCompleteAudio: Boolean = false
     ): AudioFirstSplitResult {
         if (!subtitleContent.isNullOrBlank()) {
             return splitBySubtitles(
@@ -162,7 +163,8 @@ object AudioFirstChapterSplitter {
                 minShotMs = minShotMs,
                 maxShotMs = maxShotMs,
                 defaultProviderId = defaultProviderId,
-                fallbackTotalDurationMs = fallbackTotalDurationMs
+                fallbackTotalDurationMs = fallbackTotalDurationMs,
+                requireCompleteAudio = requireCompleteAudio
             )
         }
         if (sourceAudioFile == null) {
@@ -201,7 +203,8 @@ object AudioFirstChapterSplitter {
         minShotMs: Long = DEFAULT_MIN_SHOT_MS,
         maxShotMs: Long = DEFAULT_MAX_SHOT_MS,
         defaultProviderId: String = "local_demo",
-        fallbackTotalDurationMs: Long = 0L
+        fallbackTotalDurationMs: Long = 0L,
+        requireCompleteAudio: Boolean = false
     ): AudioFirstSplitResult {
         val wavDurationMs = sourceAudioFile?.let { safeReadWavDurationMs(it) } ?: 0L
         val effectiveFallbackTotalMs = maxOf(wavDurationMs, fallbackTotalDurationMs.coerceAtLeast(0L))
@@ -222,6 +225,12 @@ object AudioFirstChapterSplitter {
         }
 
         val safeMinMs = minShotMs.coerceAtLeast(500L)
+        if (requireCompleteAudio) {
+            val invalid = rawEntries.mapIndexedNotNull { index, entry ->
+                (index + 1).takeIf { entry.startMs < 0L || entry.endMs <= entry.startMs || entry.endMs > wavDurationMs }
+            }
+            require(invalid.isEmpty()) { "字幕片段 ${invalid.joinToString()} 超出音频范围或时长无效，请校正时间码" }
+        }
         val safeMaxMs = maxShotMs.coerceAtLeast(safeMinMs)
         val mergedEntries = mergeShortSubtitleEntries(
             entries = rawEntries,

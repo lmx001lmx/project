@@ -327,7 +327,8 @@ class MegaProductionClosureRepositoryTest {
         val first = store.addNote(project.id, episode.id, shots.first().id, ReviewIssueTag.OTHER, "上", 450L)
         val last = store.addNote(project.id, episode.id, shots.last().id, ReviewIssueTag.PACING, "下", 800L)
         val resolved = checkNotNull(store.toggleResolved(last.id, true))
-        val (upper, lower) = repo.splitEpisodeInHalf(episode.id).getOrThrow()
+        val request = repo.splitEpisodeInHalf(episode.id).exceptionOrNull() as ChapterCutRequired
+        val (upper, lower) = request.confirm(2).getOrThrow()
         assertEquals(first, store.getNotesForEpisode(upper.id).single())
         assertEquals(resolved.copy(episodeId = lower.id), store.getNotesForEpisode(lower.id).single())
         repo.mergeEpisodeWithNext(upper.id).getOrThrow()
@@ -373,6 +374,8 @@ class MegaProductionClosureRepositoryTest {
             localVideoPath = file.path, status = ShotStatus.COMPLETED, updatedAt = 50L)
         repo.dao.upsertEpisode(episode.toEntity())
         repo.dao.upsertShot(shot.toEntity())
+        val exportTime = repo.persistFilmTimeline(episode.id, file, listOf(shot), ProjectGlossaryConfig(), emptyMap())
+        repo.dao.upsertEpisode(episode.copy(exportedAt = exportTime).toEntity())
         val result = repo.mergeChaptersToLongFilm(project.id, listOf(episode.id)) { percent ->
             if (percent == 100) kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                 repo.dao.upsertShot(shot.copy(dialogue = "新文案").toEntity())
@@ -819,6 +822,88 @@ class MegaProductionClosureRepositoryTest {
         }
     }
 
+    @Test
+    fun batchArchiveRequiresExactSelectionAndNeverReturnsPartialZip() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("归档", DramaGenre.CYBER_SCI_FI, "故事", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val first = Episode("ready", project.id, 1, "已合成", "故事",
+            exportedVideoPath = localTimelineVideo("first", 2000L).absolutePath)
+        val second = Episode("pending", project.id, 2, "待合成", "故事")
+        repo.dao.upsertEpisodes(listOf(first.toEntity(), second.toEntity()))
+        val out = File(testRootDir, "batch")
+        val partial = repo.batchArchiveAssembledEpisodes(project.id, listOf(first.id, second.id, "deleted"), out).getOrThrow()
+        assertEquals(listOf(first.id), partial.succeededEpisodes.map { it.episodeId })
+        assertTrue(second.id in partial.failedEpisodes)
+        assertEquals(listOf("deleted"), partial.missingEpisodeIds)
+        assertTrue(partial.archiveZipPath.isBlank())
+        assertTrue(out.listFiles().orEmpty().none { it.extension == "zip" })
+        assertTrue(repo.batchArchiveAssembledEpisodes(project.id, emptyList(), out).isFailure)
+        assertTrue(repo.batchArchiveAssembledEpisodes(project.id, listOf("deleted"), out).isFailure)
+        repo.dao.upsertEpisode(second.copy(exportedVideoPath = localTimelineVideo("second", 2000L).absolutePath).toEntity())
+        val full = repo.batchArchiveAssembledEpisodes(project.id, listOf(first.id, second.id), out).getOrThrow()
+        ZipFile(full.archiveZipPath).use { zip ->
+            assertEquals(2, zip.size())
+            assertEquals(setOf("first", "second"), zip.entries().asSequence().map {
+                zip.getInputStream(it).bufferedReader().use { reader -> reader.readText() }
+            }.toSet())
+        }
+    }
+
+    @Test
+    fun coversAreScopedToStableEpisodeAndAspect() {
+        val root = File(testRootDir, "covers").apply { mkdirs() }
+        for (ep in listOf("ep1", "ep10", "ep2")) {
+            episodeCoverFile(root, "project", ep, "9:16").writeText(ep)
+        }
+        assertEquals("ep1", episodeCoverFile(root, "project", "ep1", "9:16").readText())
+        assertFalse(episodeCoverFile(root, "project", "ep1", "16:9").exists())
+        assertFalse(episodeCoverFile(root, "other", "ep1", "9:16").exists())
+    }
+
+    @Test
+    fun draftsKeepAllShotsAndFilmSubtitlesSurviveMissingMiddleSource() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("全镜", DramaGenre.CYBER_SCI_FI, "故事", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("all_shots", project.id, 1, "全镜", "故事")
+        val dao = db.dramaDao()
+        dao.upsertEpisode(ep.toEntity())
+        val shots = (1..3).map { index ->
+            StoryboardShot("scope_$index", ep.id, project.id, index, visualPrompt = "画面", dialogue = "对白$index",
+                status = ShotStatus.COMPLETED, localVideoPath = localTimelineVideo("scope_$index", 2000L).absolutePath)
+        }
+        for (count in listOf(0, 1, 3)) {
+            dao.upsertShots(shots.mapIndexed { i, shot -> (if (i < count) shot else shot.copy(localVideoPath = "")).toEntity() })
+            val file = repo.exportEpisodeSrt(ep.id).getOrThrow()
+            assertEquals("drafts", file.parentFile!!.name)
+            assertEquals(shots.map { it.dialogue }, SrtSubtitleExporter.parseSrtEntries(file.readText()).map { it.text })
+        }
+        val film = localTimelineVideo("scope_film", 6000L)
+        dao.upsertEpisode(ep.copy(exportedVideoPath = film.absolutePath, exportedAt = System.currentTimeMillis()).toEntity())
+        val silent = shots.map { it.copy(dialogue = "", narration = "", localVideoPath = "") }
+        val silentMerge = repo.buildEpisodeTimeline(ep.id, silent, merging = true)
+        assertFalse(silentMerge.isDraft)
+        assertTrue(silentMerge.entries.isEmpty())
+        val legacy = repo.exportEpisodeSrt(ep.id).getOrThrow().readText()
+        val time = repo.persistFilmTimeline(ep.id, film, shots, ProjectGlossaryConfig(), emptyMap())
+        dao.upsertEpisode(ep.copy(exportedVideoPath = film.absolutePath, exportedAt = time).toEntity())
+        val original = repo.exportEpisodeSrt(ep.id).getOrThrow().readText()
+        assertEquals(legacy, original)
+        val zip = repo.exportPortableProjectArchive(project.id, File(testRootDir, "scope.zip")).getOrThrow()
+        val imported = repo.importPortableProjectArchive(zip).getOrThrow()
+        val importedEp = dao.getProjectEpisodes(imported.id).single()
+        val importedShot = dao.getEpisodeShots(importedEp.id)[1]
+        assertTrue(File(importedShot.localVideoPath).delete())
+        assertEquals(original, repo.exportEpisodeSrt(importedEp.id).getOrThrow().readText())
+        assertTrue(File(shots[1].localVideoPath).delete())
+        assertEquals(original, repo.exportEpisodeSrt(ep.id).getOrThrow().readText())
+        assertTrue(repo.exportEpisodeFcpXmlZip(ep.id).exceptionOrNull()?.message.orEmpty().contains("2"))
+        dao.upsertEpisode(ep.copy(exportedVideoPath = film.absolutePath, exportedAt = time - 1L).toEntity())
+        assertTrue(repo.exportEpisodeSrt(ep.id).isFailure)
+        dao.upsertEpisode(ep.copy(exportedVideoPath = film.absolutePath, exportedAt = time).toEntity())
+        film.appendText("changed")
+        assertTrue(repo.exportEpisodeSrt(ep.id).isFailure)
+    }
+
     private suspend fun insertExportTimelineFixture(repo: DramaRepository): Episode {
         val project = repo.createProject("电台行动", DramaGenre.CYBER_SCI_FI, "夜间撤离", "写实", VideoProviderType.LOCAL_DEMO.id)
         val ep = Episode("ep_media_timeline", project.id, 1, "夜间撤离", "两人从西侧楼梯撤离")
@@ -827,7 +912,6 @@ class MegaProductionClosureRepositoryTest {
         val outro = localTimelineVideo("outro", 750L)
         val loop = localTimelineVideo("loop", 3_500L)
         val finalClip = localTimelineVideo("final", 2_250L)
-        val draft = localTimelineVideo("draft", 4_000L)
         val voice = writeValidWavFile(File(testRootDir, "voice.wav"), 5_000L)
         repo.saveProjectGlossary(project.id, ProjectGlossaryConfig(
             introVideoPath = intro.absolutePath,
@@ -840,10 +924,6 @@ class MegaProductionClosureRepositoryTest {
                 status = ShotStatus.COMPLETED, durationSeconds = 4, localVideoPath = loop.absolutePath,
                 trimStartMs = 500L, trimEndMs = 3_200L,
                 localAudioPath = voice.absolutePath, audioDurationMs = 5_000L, audioOffsetMs = 250L
-            ),
-            StoryboardShot(
-                "timeline_draft", ep.id, project.id, 2, visualPrompt = "备用镜头", dialogue = "尚未完成的分镜。",
-                status = ShotStatus.DRAFT, durationSeconds = 4, localVideoPath = draft.absolutePath
             ),
             StoryboardShot(
                 "timeline_final", ep.id, project.id, 3, visualPrompt = "队员抵达出口", dialogue = "安全抵达。",

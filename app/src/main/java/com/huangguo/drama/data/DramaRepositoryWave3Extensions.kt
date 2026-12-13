@@ -57,7 +57,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
         .sortedBy { it.shotIndex }
     val reviewNotes = getShotReviewNotesForEpisode(cleanEpisodeId)
     val bgmFile = resolveExistingFile(getEpisodeBgmPath(cleanEpisodeId))
-    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots)
+    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots, editing = true)
 
     return withContext(Dispatchers.IO) {
         FcpXmlTimelineExporter().exportEpisodeFcpXml(
@@ -66,7 +66,9 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
             shots = timeline.selectShots(shots).map { it.toEntity() },
             reviewNotes = reviewNotes,
             outputFile = outputFile,
-            options = options ?: projectFcpOptions(project.aspectRatio),
+            options = (options ?: projectFcpOptions(project.aspectRatio)).copy(
+                sfxMixSpecs = loadShotSfxMixSpecs(shots.mapTo(hashSetOf()) { it.id }) + options?.sfxMixSpecs.orEmpty()
+            ),
             bgmFile = bgmFile,
             shotPlans = timeline.shotPlans,
             boundaries = timeline.boundaries
@@ -94,7 +96,7 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
     val shotsByEpisode = observeProjectShots(cleanProjectId).first()
         .groupBy { it.episodeId }
     val timelines = episodes.associate { episode ->
-        episode.id to buildEpisodeTimeline(episode.id, shotsByEpisode[episode.id].orEmpty())
+        episode.id to buildEpisodeTimeline(episode.id, shotsByEpisode[episode.id].orEmpty(), editing = true)
     }
     val episodesWithShots = episodes.map { episode ->
         val epShots = timelines.getValue(episode.id).selectShots(shotsByEpisode[episode.id].orEmpty())
@@ -118,7 +120,9 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
             episodesWithShots = episodesWithShots,
             reviewNotes = reviewNotes,
             outputFile = outputFile,
-            options = options ?: projectFcpOptions(project.aspectRatio),
+            options = (options ?: projectFcpOptions(project.aspectRatio)).copy(
+                sfxMixSpecs = loadShotSfxMixSpecs(shotsByEpisode.values.flatten().mapTo(hashSetOf()) { it.id }) + options?.sfxMixSpecs.orEmpty()
+            ),
             bgmFilesByEpisodeId = bgmFilesByEpisodeId,
             shotPlans = timelines.values.flatMap { it.entries }.associateBy { it.shotId },
             boundariesByEpisode = timelines.mapValues { it.value.boundaries }
@@ -161,7 +165,9 @@ suspend fun DramaRepository.exportEpisodeAssSubtitles(
             episodeTitle = episodeTitle,
             shots = timelineShots.map { it.toEntity() },
             translations = translations,
-            outputFile = outputFile,
+            outputFile = if (timeline.isDraft && outputFile.parentFile == exportsDir) {
+                File(timeline.subtitleDir(exportsDir), outputFile.name)
+            } else outputFile,
             config = config,
             characterNameById = characterNameById,
             plannedShotDurationsMs = timeline.entries.associate { it.shotId to it.durationMs },
@@ -250,8 +256,24 @@ suspend fun DramaRepository.buildProjectPublishPackage(
             listOf(episode)
         }
         val shots = if (target == null) dao.getProjectShots(cleanProjectId) else dao.getEpisodeShots(target)
+        val nativeCover = if (target != null && coverFile != null) {
+            val supported = platform.coverAspectRatio.split('/').map { it.trim() }
+            val ratio = com.huangguo.drama.media.CoverAspectPreset.entries.map { it.ratio }.firstOrNull {
+                (it in supported || "ORIGINAL" in supported) && episodeCoverFile(exportsDir, cleanProjectId, target, it) == coverFile
+            }
+            require(ratio != null && coverFile.isFile && coverFile.canRead() && coverFile.length() > 0L) {
+                "请先生成本集对应画幅的封面"
+            }
+            mapOf(ratio to coverFile)
+        } else emptyMap()
+        if (target != null) {
+            require(subtitleFiles.none { it.parentFile == File(exportsDir, "drafts") || it.lastModified() < episodes.single().exportedAt }) {
+                "字幕早于当前成片或为草稿，请重新导出后再打包"
+            }
+        }
         PublishPackageRequest(
             project = project,
+            coverFilesByAspect = nativeCover,
             episodes = episodes,
             shotsByEpisode = shots.groupBy { it.episodeId }.mapValues { (_, list) -> list.sortedBy { it.shotIndex } },
             videoFile = videoFile,

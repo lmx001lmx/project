@@ -35,6 +35,7 @@ import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.queue.BatchCheckpointUiItem
+import com.huangguo.drama.ui.queue.toBatchCheckpointUiItem
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import com.huangguo.drama.work.BatchGenerationScheduler
 import com.huangguo.drama.work.WorkerCheckpointStore
@@ -149,8 +150,19 @@ internal fun buildStudioWave8Actions(
     onBatchArchiveEpisodes = { projectId, episodeIds, _ ->
         withContext(Dispatchers.IO) {
             val outDir = File(context.filesDir, "exports/batch_archive_${System.currentTimeMillis()}")
-            repo.batchArchiveAssembledEpisodes(projectId, episodeIds, outDir).map { report ->
-                File(report.archiveZipPath.ifBlank { report.outputDirPath })
+            repo.batchArchiveAssembledEpisodes(projectId, episodeIds, outDir).mapCatching { report ->
+                val zip = File(report.archiveZipPath)
+                check(report.succeededEpisodes.map { it.episodeId }.toSet() == episodeIds.toSet() &&
+                    report.requestedCount > 0 && report.failedCount == 0 && report.missingCount == 0 &&
+                    zip.isFile && zip.length() > 0L) {
+                    buildList {
+                        add("未生成完整 ZIP（${report.succeededCount}/${report.requestedCount} 集可用）")
+                        report.failedEpisodes.forEach { (id, reason) -> add("$id：$reason") }
+                        report.missingEpisodeIds.forEach { add("$it：剧集或成片缺失") }
+                        report.succeededEpisodes.forEach { add("第${it.episodeNumber}集：已复制") }
+                    }.joinToString("；")
+                }
+                zip
             }
         }
     }
@@ -163,20 +175,7 @@ internal fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpoint
     val store = WorkerCheckpointStore(context)
     return runCatching {
         store.listAll().map { cp ->
-            val total = cp.episodeIds.size.coerceAtLeast(if (cp.episodeId.isNotBlank()) 1 else 0)
-            BatchCheckpointUiItem(
-                workName = cp.workName,
-                mode = cp.mode,
-                title = cp.lastStage.ifBlank { cp.workName },
-                projectId = cp.projectId,
-                episodeId = cp.episodeId,
-                completedCount = cp.completedEpisodeIds.size,
-                totalCount = total,
-                progressPercent = cp.progressPercent,
-                lastStage = cp.lastStage,
-                paused = cp.paused,
-                updatedAtMs = cp.updatedAtMs
-            )
+            cp.toBatchCheckpointUiItem(cp.lastStage)
         }
     }.getOrElse { emptyList() }
 }
@@ -254,39 +253,41 @@ internal fun Wave8StudioModalHost(
             nextShot = epShots.getOrNull(idx + 1),
             characterNotes = characters.take(6).joinToString("；") { "${it.name}：${it.appearancePrompt.take(40)}" }
         )
-        val rewriter = remember { SingleShotAiRewriter() }
-        SingleShotRewriteDialog(
-            context = rewriteContext,
-            onGenerateProposal = { preset, instruction ->
-                repo.withScriptBilling(project.id) {
-                    rewriter.rewriteShot(llmConfig, rewriteContext, preset, instruction) { amount, label ->
-                        repo.assertWithinBudget(project.id, amount, label)
+        // Dispose the proposal and its generation scope when any source changes.
+        androidx.compose.runtime.key(rewriteContext, projectRoutingConfig, llmConfig) {
+            val rewriter = remember { SingleShotAiRewriter() }
+            SingleShotRewriteDialog(
+                context = rewriteContext,
+                onGenerateProposal = { preset, instruction ->
+                    repo.withScriptBilling(project.id) {
+                        val resolved = repo.resolveLlmConfigForProject(project.id)
+                        rewriter.rewriteShot(resolved, rewriteContext, preset, instruction) { amount, label ->
+                            repo.assertWithinBudget(project.id, amount, label)
+                        }
                     }
-                }
-            },
-            onApplyProposal = { proposal: ShotRewriteProposal ->
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        repo.applySingleShotRewrite(
-                            shotId = targetShot.id,
-                            visualPrompt = proposal.visualPrompt,
-                            cameraMovement = proposal.cameraMovement,
-                            dialogue = proposal.dialogue,
-                            expectedShot = targetShot
-                        )
-                    }
-                    result
-                        .onSuccess {
+                },
+                onApplyProposal = { proposal: ShotRewriteProposal ->
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            repo.applySingleShotRewrite(
+                                shotId = targetShot.id,
+                                visualPrompt = proposal.visualPrompt,
+                                cameraMovement = proposal.cameraMovement,
+                                dialogue = proposal.dialogue,
+                                expectedShot = targetShot
+                            )
+                        }
+                        result.onSuccess {
                             onDismissSingleShotRewrite()
                             onMessage("已应用第 ${targetShot.shotIndex} 镜 AI 改写")
-                        }
-                        .onFailure { error ->
+                        }.onFailure { error ->
                             onMessage(error.message?.takeIf { it.isNotBlank() } ?: "应用分镜改写失败")
                         }
-                }
-            },
-            onDismiss = onDismissSingleShotRewrite
-        )
+                    }
+                },
+                onDismiss = onDismissSingleShotRewrite
+            )
+        }
     }
 
     if (showModelRouting) {

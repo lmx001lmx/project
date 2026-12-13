@@ -241,6 +241,30 @@ class EpisodeSnapshotStore(
             }
         }
 
+    /** A structural edit migrates existing history; applying the normal save limit here would evict it. */
+    internal suspend fun replaceChapterHistory(
+        projectId: String, episodeId: String, expected: List<EpisodeSnapshot>, updated: List<EpisodeSnapshot>
+    ) = withContext(Dispatchers.IO) {
+        val file = snapshotFileFor(episodeId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            check(readCheckedLocked(file, projectId, episodeId).sortedByDescending { it.createdAt } == expected) {
+                "章节快照已变更，请重试"
+            }
+            require(updated.all { snapshot ->
+                snapshot.projectId == projectId && snapshot.episodeId == episodeId && snapshot.hasValidTakes() &&
+                    snapshot.shotCount == snapshot.shots.size && snapshot.shots.all {
+                        it.projectId == projectId && it.episodeId == episodeId
+                    } && snapshot.shots.distinctBy { it.id }.size == snapshot.shots.size
+            }) { "拆合章节快照归属异常" }
+            if (updated.isEmpty()) {
+                Files.deleteIfExists(file.toPath())
+            } else {
+                writeSnapshotsAtomicallyLocked(file, updated.sortedByDescending { it.createdAt })
+            }
+            Unit
+        }
+    }
+
     private fun readCheckedLocked(file: File, projectId: String, episodeId: String): List<EpisodeSnapshot> {
         if (Files.notExists(file.toPath())) return emptyList()
         val snapshots = snapshotJson.decodeFromString(snapshotListSerializer, file.readText())

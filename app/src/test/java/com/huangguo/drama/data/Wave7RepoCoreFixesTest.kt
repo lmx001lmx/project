@@ -266,7 +266,7 @@ class Wave7RepoCoreFixesTest {
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
-                    .setBody(Buffer().write(ByteArray(96) { 5 }))
+                    .setBody(Buffer().write(com.huangguo.drama.testutil.mp4HeaderFixture(96)))
             )
 
             fx.configStore.saveLipSyncConfig(
@@ -347,7 +347,10 @@ class Wave7RepoCoreFixesTest {
         }
         db.dramaDao().upsertShots(shots.map { it.toEntity() })
 
-        val (firstEp, secondEp) = fx.repository.splitEpisodeInHalf(ep.id).getOrThrow()
+        // Visual placeholders carry no source offsets: the user must confirm the boundary.
+        val request = fx.repository.splitEpisodeInHalf(ep.id).exceptionOrNull() as ChapterCutRequired
+        assertEquals(4, db.dramaDao().getEpisodeShots(ep.id).size)
+        val (firstEp, secondEp) = request.confirm(2).getOrThrow()
         val firstShots = db.dramaDao().getEpisodeShots(firstEp.id).map { it.toDomain() }.sortedBy { it.shotIndex }
         val secondShots = db.dramaDao().getEpisodeShots(secondEp.id).map { it.toDomain() }.sortedBy { it.shotIndex }
 

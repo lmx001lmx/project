@@ -29,6 +29,14 @@ internal fun StoryboardShot.hasReadableVoiceover(): Boolean = localAudioPath.isN
 internal fun StoryboardShot.needsVoiceover(): Boolean =
     (narration.isNotBlank() || dialogue.isNotBlank()) && !hasReadableVoiceover()
 
+/** Pending jobs retain their original duration. A longer voice track invalidates a finished clip. */
+internal fun StoryboardShot.alignedForVoiceover(): StoryboardShot {
+    if (audioDurationMs <= 0L || hasPendingRemoteTask()) return this
+    val seconds = kotlin.math.ceil(audioDurationMs / 1000.0).toInt().coerceIn(5, 15)
+    if (seconds <= durationSeconds) return this
+    return copy(durationSeconds = seconds, status = ShotStatus.DRAFT, localVideoPath = "", lipSyncedVideoPath = "")
+}
+
 internal fun StoryboardShot.needsDialogueLipSync(): Boolean =
     dialogue.isNotBlank() && narration.isBlank() && lipSyncedVideoPath.isBlank() &&
         (scale == ShotScale.ECU || scale == ShotScale.CU || scale == ShotScale.MS)
@@ -59,7 +67,8 @@ object ProductionCostEstimator {
         ttsProvider: TtsProviderType,
         lipSyncProvider: LipSyncProviderType,
         includeLipSync: Boolean = true,
-        providerByShotId: Map<String, VideoProviderType> = emptyMap()
+        providerByShotId: Map<String, VideoProviderType> = emptyMap(),
+        lockedShotIds: Set<String> = emptySet()
     ): ProductionCostEstimate {
         return estimateInternal(
             episodeCount = 1,
@@ -69,7 +78,8 @@ object ProductionCostEstimator {
             ttsProvider = ttsProvider,
             lipSyncProvider = lipSyncProvider,
             includeLipSync = includeLipSync,
-            providerByShotId = providerByShotId
+            providerByShotId = providerByShotId,
+            lockedShotIds = lockedShotIds
         )
     }
 
@@ -102,7 +112,9 @@ object ProductionCostEstimator {
         imageConfig: ImageModelConfig,
         ttsConfig: TtsModelConfig,
         lipSyncConfig: LipSyncModelConfig,
-        providerByShotId: Map<String, VideoProviderType> = emptyMap()
+        providerByShotId: Map<String, VideoProviderType> = emptyMap(),
+        includeLipSync: Boolean = false,
+        lockedShotIds: Set<String> = emptySet()
     ): ProductionCostEstimate {
         val projectEpisodes = episodes.filter { it.projectId == project.id }
         val shotsByEpisode = existingShots.filter { it.projectId == project.id }.groupBy { it.episodeId }
@@ -110,7 +122,12 @@ object ProductionCostEstimator {
             val shots = shotsByEpisode[episode.id].orEmpty()
             val output = java.io.File(episode.exportedVideoPath)
             !output.isFile || !output.canRead() || output.length() <= 0L ||
-                shots.any { it.updatedAt > episode.exportedAt || it.status != ShotStatus.COMPLETED }
+                shots.any { shot ->
+                    shot.updatedAt > episode.exportedAt || shot.needsVoiceover() ||
+                        itPendingVideo(shot.status, shot.lipSyncedVideoPath.ifBlank { shot.localVideoPath }) ||
+                        (shot.id !in lockedShotIds && (shot.alignedForVoiceover() !== shot ||
+                            (includeLipSync && lipSyncConfig.providerType != LipSyncProviderType.DISABLED && shot.needsDialogueLipSync())))
+                }
         }
         val providerLabel = videoConfig.providerType.shortBadge
 
@@ -153,7 +170,7 @@ object ProductionCostEstimator {
                 for (idx in 1..safeTargetShots) {
                     val shotChars = perShotChars + if (idx <= remainderChars) 1 else 0
                     val isDialogueShot = idx % 2 == 1
-                    val dialogueLen = if (isDialogueShot) (shotChars * 2) / 5 else 0
+                    val dialogueLen = if (isDialogueShot) shotChars else 0
                     val narrationLen = (shotChars - dialogueLen).coerceAtLeast(0)
                     combinedShots.add(
                         StoryboardShot(
@@ -181,12 +198,13 @@ object ProductionCostEstimator {
             imageProvider = imageConfig.providerType,
             ttsProvider = ttsConfig.providerType,
             lipSyncProvider = lipSyncConfig.providerType,
-            includeLipSync = lipSyncConfig.providerType != LipSyncProviderType.DISABLED,
-            providerByShotId = providerByShotId
+            includeLipSync = includeLipSync,
+            providerByShotId = providerByShotId,
+            lockedShotIds = lockedShotIds
         )
 
         val bookHeader = "全书剩余进度：未成片 ${remainingEpisodes.size}/${projectEpisodes.size} 章" +
-            "（其中待拆镜 $unadaptedChapterCount 章，按每章 $safeTargetShots 镜估算）"
+            "（其中待拆镜 $unadaptedChapterCount 章，按每章 $safeTargetShots 镜、约半数为对白近景估算）"
         return baseEstimate.copy(
             breakdown = listOf(bookHeader) + baseEstimate.breakdown
         )
@@ -200,7 +218,8 @@ object ProductionCostEstimator {
         ttsProvider: TtsProviderType,
         lipSyncProvider: LipSyncProviderType,
         includeLipSync: Boolean,
-        providerByShotId: Map<String, VideoProviderType> = emptyMap()
+        providerByShotId: Map<String, VideoProviderType> = emptyMap(),
+        lockedShotIds: Set<String> = emptySet()
     ): ProductionCostEstimate {
         fun route(shot: StoryboardShot) = providerByShotId[shot.id] ?: videoProvider
         val providerLabel = shots.map { route(it).shortBadge }.distinct().joinToString(" / ").ifBlank { videoProvider.shortBadge }
@@ -220,7 +239,8 @@ object ProductionCostEstimator {
             )
         }
 
-        val pendingShots = shots.filter { shot ->
+        val editable = shots.filterNot { it.id in lockedShotIds }.map { it.alignedForVoiceover() }
+        val pendingShots = editable.filter { shot ->
             val path = shot.lipSyncedVideoPath.ifBlank { shot.localVideoPath }.trim()
             itPendingVideo(shot.status, path)
         }
@@ -233,14 +253,14 @@ object ProductionCostEstimator {
             it.firstFrameUrl.isBlank() && it.keyframeLocalPath.isBlank()
         }
 
-        val pendingAudioShots = shots.filter { it.needsVoiceover() }
+        val pendingAudioShots = editable.filter { it.needsVoiceover() }
         val estimatedTtsChars = pendingAudioShots.sumOf { shot ->
             shot.narration.trim().length + shot.dialogue.trim().length
         }
 
         val lipSyncActive = includeLipSync && lipSyncProvider != LipSyncProviderType.DISABLED
         val estimatedLipSyncShots = if (lipSyncActive) {
-            shots.count { it.needsDialogueLipSync() }
+            editable.count { it.needsDialogueLipSync() || (it.needsVoiceover() && it.copy(lipSyncedVideoPath = "").needsDialogueLipSync()) }
         } else {
             0
         }
@@ -261,6 +281,7 @@ object ProductionCostEstimator {
         val estimatedDurationSeconds = videoDurationSec + imageDurationSec + ttsDurationSec + lipSyncDurationSec
 
         val breakdown = buildList {
+            if (editable.size < shots.size) add("已锁定 ${shots.size - editable.size} 镜，缺失素材须解锁后补做")
             add(
                 "视频生成（$providerLabel）：待生成 $pendingVideoShots/${shots.size} 镜" +
                     "（${totalVideoSeconds}秒），预计 ¥${formatCny(videoCost)}"

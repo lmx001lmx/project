@@ -620,8 +620,9 @@ internal suspend fun DramaRepository.applyLipSyncToShotImpl(shotId: String, audi
                 )
             )
         }
-        val syncedValid = withContext(Dispatchers.IO) { file.exists() && file.length() > 0L }
-        require(syncedValid) { "对口型生成的视频文件无效；远端费用已计入账本" }
+        // Do not select a failed Take: the director must be able to assemble the original clip.
+        val qa = withContext(Dispatchers.IO) { VideoQualityInspector.inspect(file) }
+        require(qa.verdict != QaVerdict.FAILED) { "对口型视频质检失败，保留原片。${qa.reason}" }
         file
     }
     saveProducedMedia(syncedFile, "分镜 $shotId 已被删除，已放弃写入对口型结果") {
@@ -718,13 +719,15 @@ internal suspend fun DramaRepository.estimateEpisodeProductionCostImpl(
         ttsProvider = ttsCfg.providerType,
         lipSyncProvider = lipSyncCfg.providerType,
         includeLipSync = enableAutoLipSync,
-        providerByShotId = videoRoutes(shots, routedVideoProviderId)
+        providerByShotId = videoRoutes(shots, routedVideoProviderId),
+        lockedShotIds = getLockedShotIds()
     )
 }
 
 internal suspend fun DramaRepository.estimateBookRemainingCostImpl(
     projectId: String,
-    targetShotsPerUnadaptedChapter: Int): ProductionCostEstimate {
+    targetShotsPerUnadaptedChapter: Int,
+    enableAutoLipSync: Boolean): ProductionCostEstimate {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
     val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val episodes = dao.getProjectEpisodes(projectId)
@@ -756,7 +759,9 @@ internal suspend fun DramaRepository.estimateBookRemainingCostImpl(
         imageConfig = imageConfig,
         ttsConfig = ttsConfig,
         lipSyncConfig = lipSyncConfig,
-        providerByShotId = videoRoutes(existingShots, routedVideoProviderId)
+        providerByShotId = videoRoutes(existingShots, routedVideoProviderId),
+        includeLipSync = enableAutoLipSync,
+        lockedShotIds = getLockedShotIds()
     )
 }
 
@@ -1178,6 +1183,8 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     val fingerprint = inputFingerprint()
     suspend fun commitIfCurrent(file: File): Boolean {
         if (withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } != sfxMixSpecs || inputFingerprint() != fingerprint) return false
+        val exportTime = persistFilmTimeline(episode.id, file, shots, glossary, sfxMixSpecs)
+        if (withContext(Dispatchers.IO) { loadShotSfxMixSpecs(shotIds) } != sfxMixSpecs || inputFingerprint() != fingerprint) return false
         return runInRoomTransaction {
             val currentGlossary = withContext(Dispatchers.IO) { getProjectGlossary(episode.projectId) }
             if (currentGlossary.introVideoPath != glossary.introVideoPath ||
@@ -1192,7 +1199,7 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
                 expectedProject = projectAtStart,
                 expectedShots = shotEntitiesAtStart,
                 path = file.absolutePath,
-                exportedAt = System.currentTimeMillis(),
+                exportedAt = exportTime,
                 burnSubtitles = burnSubtitles
             )
         }
@@ -1498,8 +1505,12 @@ private data class CachedLedgerSnapshot(
 )
 
 private val actualCostLedgerCache = ConcurrentHashMap<String, CachedLedgerSnapshot>()
+private const val BUDGET_CARRY = "BUDGET_CARRY"
 
 internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(strict: Boolean = false): List<ActualCostLedgerEntry> =
+    readBudgetEntries(strict).filterNot { it.action == BUDGET_CARRY }
+
+internal suspend fun DramaRepository.readBudgetEntries(strict: Boolean = true): List<ActualCostLedgerEntry> =
     BudgetLedgerCoordinator.withLedgerLock {
         withContext(Dispatchers.IO) {
             try {
@@ -1583,7 +1594,7 @@ internal suspend fun DramaRepository.summarizeActualCostLedgerImpl(recentLimit: 
 internal suspend fun DramaRepository.getProjectActualCostCnyImpl(projectId: String, strict: Boolean = false): Double {
     val cleanId = projectId.trim()
     if (cleanId.isEmpty()) return 0.0
-    val entries = readActualCostLedgerEntriesImpl(strict)
+    val entries = readBudgetEntries(strict)
     if (entries.isEmpty()) return 0.0
     val needsShotContext = entries.any { entry ->
         entry.projectId.isBlank() &&
@@ -1707,10 +1718,12 @@ internal suspend fun <T> DramaRepository.withMediaBudgetReservation(
     }) { retry ->
         if (deferred && !retry) reservation = reserve()
         if (retry || deferred) beforeDispatch()
+        requireProductionAllowed(projectId)
         reservation?.let { BudgetLedgerCoordinator.beginDispatch(it) }
     }
     try {
         beforeDispatch()
+        requireProductionAllowed(projectId)
         return withContext(submission) { block(charge) }
     } finally {
         val toRelease = reservation
@@ -1747,6 +1760,7 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
     estimatedNextCostCny: Double,
     stageLabel: String
 ) {
+    requireProductionAllowed(projectId)
     if (!estimatedNextCostCny.isFinite() || estimatedNextCostCny < 0.0) {
         throw BudgetExceededException("无法核实请求费用，已暂停远端调用（$stageLabel）")
     }
@@ -1774,7 +1788,7 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
     val nextCost = estimatedNextCostCny
     BudgetLedgerCoordinator.withLedgerLock {
         val (entries, reservations) = try {
-            readActualCostLedgerEntriesImpl(strict = true) to BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
+            readBudgetEntries() to BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -1853,10 +1867,28 @@ internal suspend fun DramaRepository.clearActualCostLedgerImpl(): Int =
         check(BudgetLedgerCoordinator.pendingReservations(costLedgerFile).isEmpty()) {
             "存在执行中或待核销的费用预留，请结算后再清空账本"
         }
-        val removed = readActualCostLedgerEntriesImpl(strict = true).size
+        val entries = readBudgetEntries()
+        val removed = entries.count { it.action != BUDGET_CARRY }
+        if (removed == 0) return@withLedgerLock 0
+        // One atomic replacement: an interrupted clear can neither lose nor double the spend.
+        // Keep original timestamps (local month boundaries), operation IDs and copy semantics.
+        val context = if (entries.any { it.projectId.isBlank() && it.shotId.isNotBlank() && it.amountCny > 0 })
+            buildLedgerShotContext(strict = true) else emptyMap()
         withContext(Dispatchers.IO) {
             val path = BudgetLedgerCoordinator.ledgerKey(costLedgerFile)
-            java.nio.file.Files.deleteIfExists(costLedgerFile.toPath())
+            val carry = buildString {
+                entries.filter { it.amountCny > 0 }.forEach { entry ->
+                    val project = entry.projectId.ifBlank { context[entry.shotId]?.projectId.orEmpty() }
+                    val row = ActualCostLedgerEntry(
+                        id = entry.id, timestamp = entry.timestamp, projectId = project,
+                        shotId = if (project.isBlank()) entry.shotId else "", providerId = "", providerName = "",
+                        modelName = "", action = BUDGET_CARRY, durationSeconds = 0, amountCny = entry.amountCny,
+                        operationId = entry.operationId, historicalCopy = entry.historicalCopy
+                    )
+                    appendLine(kotlinx.serialization.json.Json.encodeToString(ActualCostLedgerEntry.serializer(), row))
+                }
+            }
+            atomicWriteText(costLedgerFile, carry)
             actualCostLedgerCache.remove(path)
             BudgetLedgerCoordinator.bumpLedgerVersion(costLedgerFile)
             removed

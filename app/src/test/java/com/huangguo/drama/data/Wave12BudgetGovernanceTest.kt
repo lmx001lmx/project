@@ -57,6 +57,9 @@ import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.work.BatchGenerationWorker
+import com.huangguo.drama.work.WorkerCheckpoint
+import com.huangguo.drama.work.WorkerCheckpointStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -270,6 +273,207 @@ class Wave12BudgetGovernanceTest {
         assertEquals(1.0, repo.batchCostCny("first"), 0.0001)
         assertEquals(1.0, repo.batchCostCny("second"), 0.0001)
         assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+    }
+
+    @Test
+    fun clearingDetailsKeepsBatchProjectAndMonthlySpendAcrossReopen() = runTest {
+        val (repo) = buildFixture("clear_resume")
+        val batch = OperationCosts("resume") + BatchCostLimit("resume", 100.0)
+        var sent = 0
+        withContext(batch) {
+            repo.withModelCallBudget("p", 80.0, "SCRIPT", "private-model") { sent++ }
+            assertEquals(1, repo.clearActualCostLedger())
+            assertTrue(repo.readActualCostLedgerEntries().isEmpty())
+            assertFalse(repo.costLedgerFile.readText().contains("private-model"))
+            assertTrue(runCatching { repo.withModelCallBudget("p", 30.0, "SCRIPT", "m") { sent++ } }
+                .exceptionOrNull() is BudgetExceededException)
+        }
+        val (reopened) = buildFixture("clear_resume")
+        assertEquals(0, reopened.clearActualCostLedger())
+        assertEquals(80.0, reopened.batchCostCny("resume"), 0.0)
+        assertEquals(80.0, reopened.getProjectActualCostCny("p"), 0.0)
+        assertTrue(runCatching { BatchCostLimit("resume", 100.0).checkNext(reopened, 30.0, "resume") }
+            .exceptionOrNull() is BudgetExceededException)
+        for (monthly in listOf(false, true)) {
+            reopened.configStore.saveCostGovernanceConfig(CostGovernanceConfig(hardStopEnabled = true,
+                monthlyBudgetCapCny = if (monthly) 100.0 else 0.0, projectBudgetCapCny = if (monthly) 0.0 else 100.0))
+            val id = if (monthly) "other" else "p"
+            assertTrue(runCatching { reopened.withModelCallBudget(id, 30.0, "SCRIPT", "m") { sent++ } }
+                .exceptionOrNull() is BudgetExceededException)
+            reopened.assertWithinBudget(id, 20.0, "exact")
+        }
+        assertEquals(1, sent)
+    }
+
+    @Test
+    fun pausedWorkerCannotSpendClearedCostsAgainAfterRestart() = runTest {
+        val (repo) = buildFixture("paused_budget")
+        val work = "auto_produce_project_p"
+        val root = File(repo.sidecarRootDir, "workers")
+        val ids = listOf("done", "next")
+        withContext(OperationCosts("batch:$work")) {
+            repo.withModelCallBudget("p", 80.0, "SCRIPT", "m") { Unit }
+        }
+        WorkerCheckpointStore(root).save(WorkerCheckpoint(work, BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+            projectId = "p", episodeIds = ids, completedEpisodeIds = listOf("done"), paused = true,
+            lastStage = "已手动暂停", accumulatedCostCny = 80.0, carriedCostCny = 0.0, maxBudgetCny = 100.0))
+        assertEquals(1, repo.clearActualCostLedger())
+        var sent = 0
+        repeat(2) {
+            val store = WorkerCheckpointStore(root)
+            val saved = checkNotNull(store.load(work))
+            assertTrue(saved.paused)
+            store.save(saved.copy(paused = false))
+            val (reopened) = buildFixture("paused_budget")
+            BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
+                projectId = "p", episodeIds = ids, maxBudgetCny = 100.0, checkpointStore = store, workName = work,
+                perRequestBudgetGuard = true, readBatchCostCny = { reopened.batchCostCny(it) },
+                produceEpisode = { episode, _, _, _ ->
+                    assertEquals("next", episode)
+                    runCatching {
+                        reopened.withModelCallBudget("p", 30.0, "SCRIPT", "m") { sent++ }
+                        error("unexpected dispatch")
+                    }
+                })
+            val paused = checkNotNull(store.load(work))
+            assertTrue(paused.paused)
+            assertEquals(80.0, paused.accumulatedCostCny, 0.0)
+            assertEquals(0, reopened.clearActualCostLedger())
+        }
+        assertEquals(0, sent)
+    }
+
+    @Test
+    fun trashBetweenReservationAndDispatchStopsProductionUntilRestored() = runTest {
+        val (repo) = buildFixture("trash_gate")
+        val store = repo.projectLifecycleStore(context.filesDir)
+        val id = UUID.randomUUID().toString()
+        val episode = insertMediaShot(id).episodeId
+        var sent = 0
+        try {
+            val stopped = runCatching {
+                repo.withMediaBudgetReservation(id, 1.0, "IMAGE", beforeDispatch = { store.softDeleteProject(id) }) { sent++ }
+            }
+            assertTrue(stopped.exceptionOrNull() is BudgetExceededException)
+            assertTrue(repo.isProjectTrashed(id))
+            assertEquals(id, BatchGenerationWorker.trashedWorkOwner(repo, id, ""))
+            assertEquals(id, BatchGenerationWorker.trashedWorkOwner(repo, "", episode))
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+            assertTrue(runCatching { repo.withModelCallBudget(id, 1.0, "SCRIPT", "m") { sent++ } }.isFailure)
+            assertEquals(0, sent)
+            store.restoreProject(id)
+            assertNull(BatchGenerationWorker.trashedWorkOwner(repo, "", episode))
+            repo.withModelCallBudget(id, 1.0, "SCRIPT", "m") { sent++ }
+            assertEquals(1, sent)
+        } finally { store.purgeRecord(id) }
+    }
+
+    @Test
+    fun oldVideoJournalCannotReleaseAnAcceptedTaskOrChargeTwiceAfterInterruptedCleanup() = runTest {
+        val (repo) = buildFixture("accepted_legacy")
+        val shot = insertMediaShot("accepted_legacy").copy(providerId = VideoProviderType.SEEDANCE.id,
+            status = ShotStatus.POLLING, remoteTaskId = "known")
+        repo.dao.upsertShot(shot.toEntity())
+        val item = withContext(OperationCosts("batch:video")) {
+            BudgetLedgerCoordinator.reserveBudget(repo.costLedgerFile, shot.projectId, 1.8, "视频生成", shot.id) {}
+        }.copy(processId = "old-process", dispatchStarted = true)
+        val journal = File("${item.ledgerKey}.reservations", "${item.id}.json")
+        journal.writeText(Json.encodeToString(item))
+        assertEquals("known", repo.pendingModelCharges().single().acceptedTaskId)
+        assertTrue(repo.reconcileModelCharge(item.id, false).isFailure)
+        assertTrue(repo.reconcileModelCharge(item.id, true).isSuccess)
+        journal.writeText(Json.encodeToString(item))
+        val (reopened) = buildFixture("accepted_legacy")
+        assertTrue(reopened.reconcileModelCharge(item.id, true).isFailure)
+        assertEquals(1.8, reopened.batchCostCny("batch:video"), 0.00001)
+        assertEquals("known", reopened.dao.getShot(shot.id)?.remoteTaskId)
+        assertFalse(journal.exists())
+    }
+
+    @Test
+    fun lostVideoResponseCanOnlyBeResolvedAfterDispatchAndOriginalIdResumesWithoutNewPost() = runBlocking {
+        var posts = 0
+        var polls = 0
+        val adapter = object : VideoModelAdapter {
+            override val providerType = VideoProviderType.SEEDANCE
+            override suspend fun submitTask(config: VideoModelConfig, request: VideoGenerationRequest): VideoTaskSubmission {
+                posts++
+                throw java.io.IOException("response lost")
+            }
+            override suspend fun pollStatus(config: VideoModelConfig, submission: VideoTaskSubmission): VideoTaskStatusResult {
+                assertEquals("original", submission.taskId)
+                polls++
+                throw java.io.IOException("offline")
+            }
+            override suspend fun testConnection(config: VideoModelConfig) = error("not used")
+        }
+        val (repo, coordinator) = buildFixture("lost_video", adapter)
+        val shot = insertMediaShot("lost_video").copy(providerId = adapter.providerType.id)
+        db.dramaDao().upsertShot(shot.toEntity())
+        repo.configStore.saveProviderConfig(VideoModelConfig(providerType = adapter.providerType,
+            apiKey = "fake", modelName = "test", enabled = true, pollIntervalMs = 1L, maxPollAttempts = 1))
+        assertTrue(coordinator.generateShot(shot.id, enableFailover = false).isFailure)
+        val first = repo.pendingModelCharges().single()
+        assertTrue(coordinator.generateShot(shot.id).isFailure)
+        assertEquals(1, posts)
+        assertTrue(repo.reconcileModelCharge(first.id, false).isSuccess)
+        assertEquals(0.0, repo.projectBudgetUsageCny(shot.projectId), 0.0)
+        assertTrue(coordinator.generateShot(shot.id, enableFailover = false).isFailure)
+        val pending = repo.pendingModelCharges().single()
+        val (reopened, resumed) = buildFixture("lost_video", adapter)
+        assertTrue(reopened.reconcileModelCharge(pending.id, true, "original").isSuccess)
+        assertTrue(reopened.reconcileModelCharge(pending.id, true).isFailure)
+        assertEquals(pending.amountCny, reopened.projectBudgetUsageCny(shot.projectId), 0.00001)
+        assertTrue(resumed.generateShot(shot.id, enableFailover = false).isFailure)
+        assertEquals(2, posts)
+        assertTrue(polls > 0)
+    }
+
+    @Test
+    fun agedChapterCheckpointSurvivesCleanupAndReopenWithoutRepeatingPaidChunk() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "fake")
+            val project = DramaProject(id = "resume_fake", title = "旧雨", genre = DramaGenre.ANCIENT_MYSTERY, logline = "旧雨")
+            val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
+            for (name in listOf("甲", "乙", "丙")) {
+                val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
+                server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":${Json.encodeToString(payload)}}}]}"""))
+            }
+            var checks = 0
+            suspend fun adapt(repo: DramaRepository) = withContext(ScriptRequestBudget(context.cacheDir) { _, _, _, send ->
+                if (++checks == 2) throw BudgetExceededException("pause")
+                send()
+            }) {
+                repo.withScriptBilling(project.id) {
+                    repo.scriptGenerator.adaptNovelChapterFaithfully(config, project, 1, "旧雨", text, budgetGate = { _, _ -> })
+                }
+            }
+            val (repo) = buildFixture("aged_checkpoint")
+            assertTrue(runCatching { adapt(repo) }.exceptionOrNull() is BudgetExceededException)
+            assertEquals(1, server.requestCount)
+            val checkpoint = File(context.filesDir, "script_resume").listFiles()!!.single { it.extension == "json" }
+            assertTrue(checkpoint.setLastModified(1L))
+            val stale = File(repo.sidecarRootDir, "theater_cache/old.tmp").apply { writeText("stale"); setLastModified(1L) }
+            val legacy = File(context.cacheDir, "script_resume/${checkpoint.name}")
+            legacy.parentFile!!.mkdirs()
+            assertTrue(checkpoint.renameTo(legacy))
+            val oldCache = File(repo.sidecarRootDir, "theater_cache/script_resume/${checkpoint.name}")
+            legacy.copyTo(oldCache)
+            assertTrue(oldCache.setLastModified(1L))
+            repo.cleanupOrphanedStorage().getOrThrow()
+            assertFalse(stale.exists())
+            assertTrue(oldCache.exists())
+            val (reopened) = buildFixture("aged_checkpoint")
+            reopened.scriptCheckpointRoot()
+            assertFalse(legacy.exists())
+            assertTrue(checkpoint.exists())
+            reopened.cleanupOrphanedStorage().getOrThrow()
+            val result = adapt(buildFixture("aged_checkpoint").first)
+            assertEquals(listOf("画面甲", "画面乙"), result.shots.map { it.visualPrompt })
+            assertEquals(2, server.requestCount)
+            assertFalse(checkpoint.exists())
+        }
     }
 
     private suspend fun insertMediaShot(projectId: String, remoteVideoUrl: String = ""): StoryboardShot {

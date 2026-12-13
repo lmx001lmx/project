@@ -463,6 +463,33 @@ class AutoEpisodeDirectorTest {
     }
 
     @Test
+    fun lipSyncBudgetDenialStopsBeforeDeliveryAndResumeReusesOriginalVideo() = runTest {
+        val shot = createShot("ready", 7).copy(status = ShotStatus.COMPLETED,
+            localAudioPath = createReadableAudioFile("ready"), localVideoPath = "/ready.mp4")
+        val calls = mutableListOf<String>()
+        suspend fun produce(blocked: Boolean) = AutoEpisodeDirector().produceEpisodeEndToEnd(
+            shots = listOf(shot), enableAutoLipSync = true,
+            generateAudio = { error("unexpected audio") }, generateKeyframe = { error("unexpected image") },
+            extractPrevTailFrame = { error("unexpected frame") }, generateVideo = { _, _ -> error("unexpected video") },
+            isVideoValid = { it.endsWith(".mp4") },
+            applyLipSync = {
+                calls += it
+                if (blocked) Result.failure(IllegalStateException("本月可用额度不足",
+                    IllegalStateException("服务暂停", BudgetExceededException("本月可用额度不足"))))
+                else Result.success(shot.copy(lipSyncedVideoPath = "/synced.mp4"))
+            },
+            assembleEpisode = { calls += "assemble"; Result.success("/episode.mp4") }
+        )
+        val paused = produce(true)
+        assertEquals("本月可用额度不足", paused.budgetPauseReason)
+        assertTrue(paused.lipSyncFailures.isEmpty())
+        assertNull(paused.exportedVideoPath)
+        assertEquals(listOf("ready"), calls)
+        assertEquals(listOf(7), produce(false).lipSyncCompleted)
+        assertEquals(listOf("ready", "ready", "assemble"), calls)
+    }
+
+    @Test
     fun produceEpisodeEndToEnd_episodeOverload_appliesAutoLipSyncOnlyForEligibleShotsAndDegradesGracefully() = runTest {
         val tempDir = Files.createTempDirectory("huangguo_director_lipsync_test").toFile()
         try {
@@ -554,6 +581,10 @@ class AutoEpisodeDirectorTest {
             // Only CU/ECU with dialogue, valid audio, and not yet lip-synced should invoke applyLipSync
             assertEquals(listOf("shot_1", "shot_3"), lipSyncCalls)
             assertEquals(1, report.lipSyncedShots)
+            assertEquals(mapOf(3 to "lip sync provider timeout"), report.lipSyncFailures)
+            assertEquals(listOf(1), report.lipSyncCompleted)
+            assertTrue(report.lipSyncSummary().contains("失败 1 镜"))
+            assertEquals(setOf(2, 4, 5), report.lipSyncSkipped.keys)
             assertEquals(5, report.videosSucceeded)
             assertEquals(0, report.videosFailed)
             assertTrue(report.exportedVideoPath?.endsWith("final_ep.mp4") == true)

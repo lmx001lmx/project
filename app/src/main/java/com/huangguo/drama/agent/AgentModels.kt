@@ -17,7 +17,7 @@ enum class AgentModelSlot(
     ),
     SCRIPT(
         label = "编剧改编",
-        subtitle = "原著忠实拆解、故事圣经提取与 16:9 电影分镜脚本生成",
+        subtitle = "原著忠实拆解、故事圣经提取与项目画幅电影分镜脚本生成",
         isRequired = true
     ),
     IMAGE(
@@ -68,7 +68,8 @@ data class AgentModelProfile(
     val rpmLimit: Int = 30,
     val timeoutSec: Int = 120,
     val temperature: Double = 0.2,
-    val maxTokens: Int = 8192
+    val maxTokens: Int = 8192,
+    val voiceProvider: com.huangguo.drama.domain.model.TtsProviderType? = null
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN
@@ -149,7 +150,8 @@ data class AgentApprovalRequest(
     val currentSpentCny: Double = 0.0,
     val budgetCapCny: Double = 0.0,
     val metadataJson: String = "{}",
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val storyboard: StoryboardReview? = null
 ) {
     internal fun sanitized() = copy(
         estimatedCostCny = estimatedCostCny.safeCny(),
@@ -183,6 +185,8 @@ data class AgentSessionState(
     val spentCny: Double = 0.0,
     val latestPreviewVideoPath: String? = null,
     val attachedNovelFilePath: String? = null,
+    val projectAspectRatio: String = "16:9",
+    val approvedStoryboards: Map<String, String> = emptyMap(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     internal fun sanitizedCosts() = copy(

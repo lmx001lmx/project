@@ -118,6 +118,8 @@ internal fun StudioDeleteButton(
 @Composable
 internal fun EditShotDialog(
     shot: StoryboardShot,
+    errorMessage: String? = null,
+    saving: Boolean = false,
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>,
     onUploadLocalImage: suspend (File) -> Result<String>,
@@ -274,8 +276,9 @@ internal fun EditShotDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
-                TextButton(onClick = {
+                if (errorMessage != null) Text(errorMessage, color = HuangguoColors.MangoGold, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss, enabled = !saving) { Text("取消", color = HuangguoColors.TextSecondary) }
+                TextButton(enabled = !saving && !isUploadingImage, onClick = {
                 onSave(
                     shot.copy(
                         visualPrompt = visualPrompt,
@@ -295,6 +298,44 @@ internal fun EditShotDialog(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+internal fun ProjectTheaterDialog(
+    episodes: List<com.huangguo.drama.domain.model.TheaterEpisodeItem>,
+    initialId: String,
+    aspectRatio: String,
+    onDismiss: () -> Unit
+) {
+    var selected by androidx.compose.runtime.saveable.rememberSaveable(initialId) { mutableStateOf(initialId) }
+    val current = episodes.firstOrNull { it.id == selected } ?: episodes.firstOrNull()
+    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxSize().background(HuangguoColors.SurfaceCard).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("本机影视剧场", color = HuangguoColors.TextPrimary, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("返回工作台", color = HuangguoColors.MangoGold) }
+            }
+            if (current == null) {
+                Text("本项目还没有发布的剧集。请先合成并发布一集。", color = HuangguoColors.TextSecondary)
+            } else {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(episodes.size, key = { episodes[it].id }) { index ->
+                        val episode = episodes[index]
+                        ChipButton("第 ${episode.episodeNumber} 集", current.id == episode.id) { selected = episode.id }
+                    }
+                }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    androidx.compose.runtime.key(current.id, current.videoUri) {
+                        InlineCinemaPreviewPlayer(current.videoUri, aspectRatio, "第 ${current.episodeNumber} 集 · ${current.title}")
+                    }
+                    Text(current.synopsis, color = HuangguoColors.TextSecondary)
+                }
+            }
         }
     }
 }

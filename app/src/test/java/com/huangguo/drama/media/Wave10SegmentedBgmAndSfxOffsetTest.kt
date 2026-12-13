@@ -54,7 +54,7 @@ class Wave10SegmentedBgmAndSfxOffsetTest {
         val saved3 = store.setSpec("shot_3", ShotSfxMixSpec(sfxOffsetMs = 900L, sfxGain = Float.NaN))
 
         assertEquals(ShotSfxMixSpec(450L, 1.25f), saved1)
-        assertEquals(ShotSfxMixSpec(0L, 2.0f), saved2)
+        assertEquals(ShotSfxMixSpec(-200L, 2.0f), saved2)
         assertEquals(ShotSfxMixSpec(900L, 0.85f), saved3)
 
         val storageFile = File(sidecarDir, ShotSfxMixStore.DEFAULT_FILE_NAME)
@@ -66,7 +66,7 @@ class Wave10SegmentedBgmAndSfxOffsetTest {
         val reloadedStore = ShotSfxMixStore(sidecarDir)
         assertEquals(3, reloadedStore.getAllSpecs().size)
         assertEquals(ShotSfxMixSpec(450L, 1.25f), reloadedStore.getSpec("shot_1"))
-        assertEquals(ShotSfxMixSpec(0L, 2.0f), reloadedStore.getSpec("shot_2"))
+        assertEquals(ShotSfxMixSpec(-200L, 2.0f), reloadedStore.getSpec("shot_2"))
         assertEquals(ShotSfxMixSpec(900L, 0.85f), reloadedStore.getSpec("shot_3"))
 
         // Remove subset of shots
@@ -189,7 +189,11 @@ class Wave10SegmentedBgmAndSfxOffsetTest {
             sfxGain = 0.85f,
             sfxOffsetMs = 10_000L
         )
-        assertEquals(sampleRate * 2, readPcm16MonoSamples(mixedPastEnd).size)
+        assertTrue(readPcm16MonoSamples(mixedPastEnd).all { it.toInt() == 0 })
+        val trimmed = File(outDir, "trimmed.wav")
+        BuiltInSfxSynthesizer.mixSfxIntoWav(baseSilence, sfxWav, trimmed, sfxGain = 0.9f, sfxOffsetMs = -100L)
+        val skip = sampleRate / 10
+        assertTrue(readPcm16MonoSamples(trimmed).take(skip) == samples.drop(offsetFrame + skip).take(skip))
     }
 
     // --- 3. BuiltInBgmSynthesizer emotion mapping & segmented crossfade WAV ---

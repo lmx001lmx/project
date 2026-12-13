@@ -4,6 +4,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Build
 import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.data.local.ShotSfxMixSpec
 import com.huangguo.drama.data.local.DramaProjectEntity
 import com.huangguo.drama.data.local.EpisodeEntity
 import com.huangguo.drama.data.local.StoryboardShotEntity
@@ -27,7 +28,8 @@ data class FcpXmlExportOptions(
     val width: Int = 1920,
     val height: Int = 1080,
     val includeReviewMarkers: Boolean = true,
-    val includeBgmAndSfxTracks: Boolean = true
+    val includeBgmAndSfxTracks: Boolean = true,
+    val sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
 )
 
 /**
@@ -73,7 +75,8 @@ class FcpXmlTimelineExporter(
         val name: String,
         val offsetFramesInParent: Long,
         val startFrames: Long,
-        val durationFrames: Long
+        val durationFrames: Long,
+        val gain: Float = 1f
     )
 
     private data class ChapterMarkerEntry(
@@ -361,7 +364,8 @@ class FcpXmlTimelineExporter(
         name: String,
         shotTimelineStartFrames: Long,
         audioInPointFrames: Long,
-        durationFrames: Long
+        durationFrames: Long,
+        gain: Float = 1f
     ) {
         if (clips.isEmpty() || durationFrames <= 0L) return
         val audioStart = shotTimelineStartFrames
@@ -379,7 +383,8 @@ class FcpXmlTimelineExporter(
                 name = name,
                 offsetFramesInParent = clip.startFrames + (overlapStart - clipStart),
                 startFrames = audioInPointFrames + (overlapStart - audioStart),
-                durationFrames = overlapEnd - overlapStart
+                durationFrames = overlapEnd - overlapStart,
+                gain = gain
             )
         }
     }
@@ -682,7 +687,8 @@ class FcpXmlTimelineExporter(
                 }
 
                 // SFX 音效轨 (lane="3", audioRole="effects")
-                if (options.includeBgmAndSfxTracks) {
+                val mix = options.sfxMixSpecs[shot.id] ?: ShotSfxMixSpec()
+                if (options.includeBgmAndSfxTracks && mix.sfxGain > 0f) {
                     val sfxFileAndLabel = resolveOrSynthesizeSfx(shot, companionMediaDir)
                     if (sfxFileAndLabel != null) {
                         val (sfxFile, sfxName) = sfxFileAndLabel
@@ -691,6 +697,8 @@ class FcpXmlTimelineExporter(
                             fallbackMs = minOf(effectiveDurationMs, 1000L)
                         )
                         val sfxDurationFrames = msToFrames(sfxDurationMs, fps).coerceAtLeast(1L)
+                        val delay = msToFrames(mix.sfxOffsetMs.coerceIn(0L, effectiveDurationMs), fps)
+                        val skip = msToFrames(-mix.sfxOffsetMs.coerceIn(-sfxDurationMs, 0L), fps)
                         val sfxAsset = registerAsset(
                             dedupKey = "sfx:${resolveCanonicalKey(sfxFile)}",
                             name = sfxName,
@@ -707,9 +715,10 @@ class FcpXmlTimelineExporter(
                             lane = LANE_SFX,
                             role = ROLE_EFFECTS,
                             name = sfxName,
-                            shotTimelineStartFrames = clipOffsetFrames,
-                            audioInPointFrames = 0L,
-                            durationFrames = sfxDurationFrames.coerceAtMost(effectiveDurationFrames)
+                            shotTimelineStartFrames = clipOffsetFrames + delay,
+                            audioInPointFrames = skip,
+                            durationFrames = minOf(sfxDurationFrames - skip, effectiveDurationFrames - delay),
+                            gain = mix.sfxGain
                         )
                     }
                 }
@@ -957,7 +966,14 @@ class FcpXmlTimelineExporter(
                     .append(formatFrames(audioClip.durationFrames, fps))
                     .append("\" audioRole=\"")
                     .append(escapeXml(audioClip.role))
-                    .append("\"/>\n")
+                if (audioClip.gain == 1f) {
+                    sb.append("\"/>\n")
+                } else {
+                    val db = 20.0 * kotlin.math.log10(audioClip.gain.toDouble())
+                    sb.append("\"><adjust-volume amount=\"")
+                        .append(String.format(java.util.Locale.ROOT, "%.4fdB", db))
+                        .append("\"/></asset-clip>\n")
+                }
             }
 
             for (chMarker in clip.chapterMarkers) {

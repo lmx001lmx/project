@@ -124,8 +124,8 @@ object BuiltInSfxSynthesizer {
         if (base?.bitsPerSample != 16 || sfx?.bitsPerSample != 16 || gain == 0.0) {
             return copyMediaFileAtomically(baseWav, outputFile, checkCancelled)
         }
-        val offset = sfxOffsetMs.coerceIn(0L, Long.MAX_VALUE / base.sampleRate)
-        val start = (offset * base.sampleRate / 1000L).coerceAtMost(base.frameCount - 1L)
+        val maxOffset = Long.MAX_VALUE / base.sampleRate
+        val start = sfxOffsetMs.coerceIn(-maxOffset, maxOffset) * base.sampleRate / 1000L
         val end = minOf(base.frameCount, start + sfx.framesAt(base.sampleRate))
         var frame = 0L
         return RandomAccessFile(sfxWav, "r").use { input ->

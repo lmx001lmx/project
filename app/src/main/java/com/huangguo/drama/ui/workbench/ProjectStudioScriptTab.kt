@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ProjectGlossaryConfig
+import com.huangguo.drama.data.ChapterCutRequired
+import com.huangguo.drama.data.ChapterMusicRequired
 import com.huangguo.drama.data.ProjectStyleControls
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.remote.PreflightCheckItem
@@ -105,6 +111,68 @@ internal fun ProjectStudioScriptTabHost(
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
     onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null
 ) {
+    var cutRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterCutRequired?>(null) }
+    var musicRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterMusicRequired?>(null) }
+    musicRequest?.let { request ->
+        fun merge(useNext: Boolean) {
+            musicRequest = null
+            scope.launch {
+                session.isMergingEpisodeWithNext = true
+                try {
+                    session.statusBanner = request.confirm(useNext).fold({ merged ->
+                        selectEpisode(merged.id)
+                        "已合章为「${merged.title}」"
+                    }, { "合章失败：${it.message}" })
+                } finally {
+                    session.isMergingEpisodeWithNext = false
+                }
+            }
+        }
+        AlertDialog(onDismissRequest = { musicRequest = null }, title = { Text("选择合章后保留的配乐") },
+            text = { Column {
+                TextButton(onClick = { merge(false) }) { Text("本章：${request.first}") }
+                TextButton(onClick = { merge(true) }) { Text("下章：${request.second}") }
+            } }, confirmButton = { TextButton(onClick = { musicRequest = null }) { Text("取消") } })
+    }
+    var batchDetails by remember(project.id) { mutableStateOf<String?>(null) }
+    batchDetails?.let { details ->
+        AlertDialog(onDismissRequest = { batchDetails = null }, title = { Text("批量拆解未全部完成") },
+            text = { Text(details, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { batchDetails = null }) { Text("知道了") } })
+    }
+    cutRequest?.let { request ->
+        var count by remember(request) { mutableStateOf("") }
+        val cut = count.toIntOrNull()?.takeIf { it in 0..request.shots.size }
+        fun preview(index: Int): String = request.shots.getOrNull(index)?.let {
+            "#${it.shotIndex} " + it.dialogue.ifBlank { it.narration }.ifBlank { it.visualPrompt }.take(60)
+        } ?: "无"
+        AlertDialog(onDismissRequest = { cutRequest = null }, title = { Text("确认分镜切点") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(request.boundary)
+                OutlinedTextField(value = count, onValueChange = { count = it }, singleLine = true,
+                    label = { Text("上章保留的镜头数（0 至 ${request.shots.size}）") })
+                if (cut != null) Text("上章末镜：${preview(cut - 1)}\n下章首镜：${preview(cut)}")
+                Text("若单镜跨越正文切点，请取消并先拆分该镜头。")
+            }
+        }, confirmButton = {
+            TextButton(enabled = cut != null, onClick = {
+                if (cut != null) {
+                    cutRequest = null
+                    scope.launch {
+                        session.isSplittingEpisode = true
+                        try {
+                            session.statusBanner = request.confirm(cut).fold({ (first, second) ->
+                                selectEpisode(first.id)
+                                "已拆章：「${first.title}」与「${second.title}」"
+                            }, { "拆章失败：${it.message}" })
+                        } finally {
+                            session.isSplittingEpisode = false
+                        }
+                    }
+                }
+            }) { Text("确认拆章") }
+        }, dismissButton = { TextButton(onClick = { cutRequest = null }) { Text("取消") } })
+    }
     ScriptAndAiSplitTab(
         project = project,
         episodes = episodes,
@@ -155,12 +223,15 @@ internal fun ProjectStudioScriptTabHost(
                         session.statusBanner = res.fold(
                             onSuccess = { adaptedCount ->
                                 if (adaptedCount > 0) {
-                                    "已完成批量忠实拆解：成功拆解 $adaptedCount 个章节！"
+                                    "批量忠实拆解：成功 $adaptedCount 章，跳过 ${(episodes.size - adaptedCount).coerceAtLeast(0)} 章（已有分镜）"
                                 } else {
                                     "所有章节均已拆解，无需重复处理"
                                 }
                             },
-                            onFailure = { err -> "批量忠实拆解失败：${err.message ?: "未知错误"}" }
+                            onFailure = { err ->
+                                batchDetails = err.message ?: "未知错误"
+                                "批量忠实拆解未全部完成，续跑会跳过已有分镜的章节。"
+                            }
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -296,7 +367,7 @@ internal fun ProjectStudioScriptTabHost(
                     try {
                         val updated = updater(epId, title, sourceText)
                         session.statusBanner = if (updated != null) {
-                            "已保存「${updated.title}」原著正文（${updated.sourceNovelText.length}字）"
+                            "已保存「${updated.title}」原著正文（${updated.sourceNovelText.length}字），请复核已有剧本和分镜后重新合片"
                         } else {
                             "保存原著正文失败：未找到对应章节"
                         }
@@ -330,7 +401,10 @@ internal fun ProjectStudioScriptTabHost(
                                 selectEpisode(firstEp.id)
                                 "已对半拆章：「${firstEp.title}」与「${secondEp.title}」"
                             },
-                            onFailure = { err -> "对半拆章失败：${err.message ?: "未知错误"}" }
+                            onFailure = { err ->
+                                cutRequest = err as? ChapterCutRequired
+                                "对半拆章失败：${err.message ?: "未知错误"}"
+                            }
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -357,7 +431,10 @@ internal fun ProjectStudioScriptTabHost(
                                 selectEpisode(mergedEp.id)
                                 "已与下章合并为「${mergedEp.title}」"
                             },
-                            onFailure = { err -> "与下章合并失败：${err.message ?: "未知错误"}" }
+                            onFailure = { err ->
+                                musicRequest = err as? ChapterMusicRequired
+                                "与下章合并失败：${err.message ?: "未知错误"}"
+                            }
                         )
                     } catch (e: CancellationException) {
                         throw e

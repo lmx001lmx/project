@@ -336,6 +336,32 @@ class FcpXmlTimelineExporterTest {
         return result
     }
 
+    @Test
+    fun effectsRespectSignedOffsetsGainAndMute() {
+        val project = sampleProject("mix", "音效")
+        val episode = sampleEpisode("ep", project.id, 1, "混音")
+        val video = tempFolder.newFile("clip.mp4").apply { writeText("video") }
+        val effect = tempFolder.newFile("effect.wav").apply { writeText("effect") }
+        val shot = sampleShot("shot", episode.id, project.id, 1, localVideoPath = video.absolutePath, sfxCue = effect.absolutePath)
+        fun effects(offset: Long, gain: Float): List<Element> {
+            val file = tempFolder.newFile("mix_${offset}_$gain.fcpxml")
+            val spec = com.huangguo.drama.data.local.ShotSfxMixSpec(offset, gain)
+            FcpXmlTimelineExporter().exportEpisodeFcpXml(project, episode, listOf(shot), emptyList(), file,
+                FcpXmlExportOptions(sfxMixSpecs = mapOf(shot.id to spec)))
+            val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("asset-clip")
+            return (0 until nodes.length).map { nodes.item(it) as Element }.filter { it.getAttribute("audioRole") == "effects" }
+        }
+        val delayed = effects(500, 0.5f).single()
+        assertEquals("1/2s", delayed.getAttribute("offset"))
+        assertEquals("0s", delayed.getAttribute("start"))
+        assertEquals("-6.0206dB", (delayed.getElementsByTagName("adjust-volume").item(0) as Element).getAttribute("amount"))
+        val advanced = effects(-250, 1f).single()
+        assertEquals("0s", advanced.getAttribute("offset"))
+        assertEquals("1/4s", advanced.getAttribute("start"))
+        assertEquals("3/4s", advanced.getAttribute("duration"))
+        assertTrue(effects(0, 0f).isEmpty())
+    }
+
     private fun sampleProject(
         id: String,
         title: String

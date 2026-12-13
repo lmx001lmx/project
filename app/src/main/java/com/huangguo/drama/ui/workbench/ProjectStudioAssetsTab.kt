@@ -127,12 +127,12 @@ internal fun ProjectStudioAssetsTabHost(
             } else if (!session.isExtractingStoryBible) {
                 scope.launch {
                     session.isExtractingStoryBible = true
-                    session.statusBanner = "正在从小说全文自动提取人物与场景资产..."
+                    session.statusBanner = "正在分批提取原著中的人物与场景..."
                     try {
                         val res = extractor(project.id)
                         session.statusBanner = res.fold(
                             onSuccess = { (charCount, sceneCount) ->
-                                "已从小说自动提取 $charCount 个角色、$sceneCount 个场景并同步全书设定！"
+                                "本次提取 $charCount 个角色、$sceneCount 个场景。仍有未覆盖章节时可继续提取"
                             },
                             onFailure = { err -> "自动提取人物与场景失败：${err.message ?: "未知错误"}" }
                         )

@@ -19,11 +19,12 @@ import androidx.compose.ui.platform.LocalContext
 import com.huangguo.drama.ExternalDocument
 import com.huangguo.drama.describeExternalDocument
 import com.huangguo.drama.domain.NovelChapterParser
+import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.withExternalFile
 import kotlinx.coroutines.launch
 
-internal data class ReviewedNovel(val title: String, val text: String)
+internal data class ReviewedNovel(val title: String, val text: String, val book: ParsedNovelBook? = null)
 
 internal suspend fun readNovelPreview(context: android.content.Context, document: ExternalDocument): ReviewedNovel {
     require(!document.isArchive)
@@ -33,7 +34,7 @@ internal suspend fun readNovelPreview(context: android.content.Context, document
         require(characters <= NovelChapterParser.MAX_PLAIN_TEXT_FILE_BYTES) { "小说正文过长，请分卷导入" }
         val text = book.chapters.joinToString("\n\n") { "${it.title}\n${it.content}" }
         require(text.isNotBlank()) { "未读取到有效小说正文" }
-        ReviewedNovel(book.bookTitle.take(120).ifBlank { document.title }, text)
+        ReviewedNovel(book.bookTitle.take(120).ifBlank { document.title }, text, book)
     }
 }
 
@@ -70,7 +71,7 @@ internal fun ExternalImportReview(
                     failure != null -> Text(failure.orEmpty().take(250))
                     source == null -> Text("正在读取文件信息…")
                     novel != null -> {
-                        Text("《${novel.title}》约 ${novel.text.length} 字。发送后，当前对话的导演可能将正文交给远程模型处理，并生成角色定妆照，可能产生费用。")
+                        Text("《${novel.title}》共 ${novel.book?.chapters?.size ?: 1} 章，约 ${novel.text.length} 字。发送后，当前对话的导演可能将正文交给远程模型处理，并生成角色定妆照，可能产生费用。")
                         Text("\n正文节选\n${novel.text.take(1000)}")
                     }
                     else -> {

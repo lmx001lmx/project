@@ -78,6 +78,24 @@ class Wave12PortableBackupIntegrityTest {
     }
 
     @Test
+    fun missingLocalReferencesRejectPortableArchiveBeforeReplacingExistingFile() {
+        val project = DramaProject("missing", "迁移", DramaGenre.ANCIENT_MYSTERY, "故事")
+        val episode = Episode("ep", project.id, 3, "章节", "故事", exportedVideoPath = File(tempRoot, "film.mp4").path)
+        val shot = StoryboardShot("shot", episode.id, project.id, 2, visualPrompt = "画面", dialogue = "台词",
+            firstFrameUrl = "https://example.com/remote.png", localAudioPath = File(tempRoot, "voice.wav").path,
+            keyframeLocalPath = File(tempRoot, "key.png").path, sfxCue = "heartbeat")
+        val output = File(tempRoot, "existing.zip").apply { writeText("original") }
+        val failure = runCatching {
+            ProjectBackupManager.exportPortableProjectArchive(project, emptyList(), emptyList(), listOf(episode),
+                listOf(shot), output, SidecarExportBundle(episodeBgmFiles = mapOf(episode.id to File(tempRoot, "music.wav"))))
+        }.exceptionOrNull()
+        val message = failure?.message.orEmpty()
+        for (label in listOf("第3章第2镜", "voice.wav", "key.png", "film.mp4", "music.wav")) assertTrue(message, label in message)
+        assertFalse("remote.png" in message || "heartbeat" in message)
+        assertEquals("original", output.readText())
+    }
+
+    @Test
     fun `portable zip round trip preserves ShotTake rows and all 8 sidecar payloads with consistent id remapping`() {
         val srcDir = File(tempRoot, "src_device").apply { mkdirs() }
         val take1Bytes = "MP4_WAVE12_TAKE_1_BYTES".toByteArray(Charsets.UTF_8)

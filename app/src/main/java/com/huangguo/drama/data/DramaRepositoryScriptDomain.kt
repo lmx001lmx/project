@@ -1,7 +1,9 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.EpisodeSummaryRow
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.PromptCompiler
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
@@ -39,6 +41,10 @@ import kotlin.math.ceil
 
 private val scriptDomainLogger: Logger = Logger.getLogger("DramaRepositoryScriptDomain")
 private val chapterFidelityReportCache = ConcurrentHashMap<String, NovelFidelityReport>()
+private val adaptationFallbacks = ConcurrentHashMap<String, String>()
+
+fun DramaRepository.getLastChapterAdaptationFallback(episodeId: String): String? = adaptationFallbacks[episodeId]
+
 private val adaptingChapters = ConcurrentHashMap.newKeySet<Pair<DramaRepository, String>>()
 private val ASSET_PARENTHETICAL_SUFFIX_REGEX = Regex("""[（(][^）)]{1,12}[）)]$""")
 private val ASSET_SEPARATOR_REGEX = Regex("""[\s·•・\-—_]+""")
@@ -96,10 +102,181 @@ internal fun enrichShotCharacterIds(
     return merged.toList()
 }
 
-internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): Result<Pair<Episode, Episode>> = runSuspendCatching {
+internal class ChapterCutRequired(
+    val boundary: String,
+    val shots: List<StoryboardShot>,
+    val confirm: suspend (Int) -> Result<Pair<Episode, Episode>>
+) : IllegalStateException("无法唯一定位分镜，请确认上下章的分镜切点")
+
+internal fun inferChapterCut(first: String, second: String, shots: List<StoryboardShot>): Int? {
+    if (shots.isEmpty()) return 0
+    fun core(text: String) = text.filter { it.isLetterOrDigit() }
+    val upper = core(first)
+    val lower = core(second)
+    var min = 0
+    var max = shots.size
+    for ((i, shot) in shots.withIndex()) {
+        val lines = listOf(shot.dialogue, shot.narration).flatMap { it.lines() }
+            .map { core(it.replaceFirst(Regex("""^[^：:“「『"]{1,16}[：:]"""), "")) }
+            .filter { it.isNotEmpty() }.ifEmpty { listOf(core(shot.visualPrompt)) }
+        for (line in lines) {
+            if (line.isEmpty()) continue
+            val left = upper.contains(line)
+            val right = lower.contains(line)
+            if (left && !right) min = maxOf(min, i + 1)
+            if (right && !left) max = minOf(max, i)
+            if (!left && !right && line in upper + lower) return null // a single shot bridges the cut
+        }
+    }
+    return min.takeIf { min == max }
+}
+
+internal fun remapContinuity(
+    entry: ContinuityEntry, split: Int? = null, deleted: Set<Int> = emptySet(), mergeInto: Int? = null
+): ContinuityEntry {
+    val start = entry.startEpisodeIndex
+    val end = entry.endEpisodeIndex
+    if (split != null) return entry.copy(
+        startEpisodeIndex = if (start > split) start + 1 else start,
+        endEpisodeIndex = end?.let { if (it >= split) it + 1 else it }
+    )
+    val mappedStart = if (mergeInto != null && start == mergeInto + 1) mergeInto
+        else start - deleted.count { it < start }
+    val mappedEnd = end?.let { last -> last - deleted.count { it <= last } }
+    return entry.copy(startEpisodeIndex = mappedStart, endEpisodeIndex = mappedEnd?.coerceAtLeast(mappedStart),
+        isActive = entry.isActive && (mappedEnd == null || mappedEnd >= mappedStart))
+}
+
+// Files do not participate in Room rollback. Compensate only our own writes, not later edits.
+private class ChapterSidecars(private val repository: DramaRepository) {
+    private val undo = mutableListOf<suspend () -> Unit>()
+
+    fun onRollback(action: suspend () -> Unit) { undo += action }
+
+    suspend fun rollback(failure: Throwable) = withContext(NonCancellable + Dispatchers.IO) {
+        for (action in undo.asReversed()) runCatching { action() }.onFailure { failure.addSuppressed(it) }
+    }
+
+    suspend fun history(projectId: String, episodeId: String, before: List<EpisodeSnapshot>, after: List<EpisodeSnapshot>) {
+        val store = repository.episodeSnapshotStore
+        onRollback { store.replaceChapterHistory(projectId, episodeId, after.sortedByDescending { it.createdAt }, before) }
+        store.replaceChapterHistory(projectId, episodeId, before, after)
+    }
+
+    fun music(episodeId: String, path: String) {
+        val pointer = File(repository.episodeBgmDir, "${repository.sanitizeEpisodeBgmId(episodeId)}.path")
+        val previous = if (pointer.exists()) pointer.readText() else null
+        onRollback {
+            if (pointer.isFile && pointer.readText() == path) {
+                if (previous == null) pointer.delete() else repository.atomicWriteText(pointer, previous)
+            }
+        }
+        repository.atomicWriteText(pointer, path)
+    }
+
+    fun arcs(projectId: String, update: () -> Unit) {
+        val store = repository.projectArcStore()
+        val before = store.getArcConfig(projectId)
+        update()
+        val after = store.getArcConfig(projectId)
+        if (after.arcs != before.arcs) onRollback {
+            if (store.getArcConfig(projectId) == after) store.saveArcConfig(before)
+        }
+    }
+}
+
+private suspend fun <T> DramaRepository.withChapterEdit(block: suspend (ChapterSidecars) -> T): T {
+    val files = ChapterSidecars(this)
+    return try {
+        withScriptEditTransaction { block(files) }
+    } catch (failure: Throwable) {
+        files.rollback(failure)
+        throw failure
+    }
+}
+
+private fun DramaRepository.shiftContinuity(
+    projectId: String, files: ChapterSidecars? = null, remap: (ContinuityEntry) -> ContinuityEntry
+) {
+    val entries = continuityStateStore.entriesForArchive(projectId)
+    val changed = entries.map(remap).filterIndexed { index, entry -> entry != entries[index] }
+    if (changed.isEmpty()) return
+    files?.onRollback {
+        val current = continuityStateStore.entriesForArchive(projectId).associateBy { it.id }
+        val changes = changed.associateBy { it.id }
+        continuityStateStore.upsertEntriesBatch(entries.filter { it.id in changes && current[it.id] == changes[it.id] })
+    }
+    continuityStateStore.upsertEntriesBatch(changed)
+}
+
+/** Call after ownership checks and before deleting the rows, while their previous numbers are available. */
+internal suspend fun DramaRepository.syncArcsAfterDeletion(projectId: String, episodeIds: List<String>) {
+    val ids = episodeIds.toSet()
+    val deleted = dao.getEpisodeSummaries(projectId).filter { it.id in ids }.mapTo(hashSetOf()) { it.episodeNumber }
+    shiftContinuity(projectId) { remapContinuity(it, deleted = deleted) }
+    projectArcStore().syncAfterEpisodesDeleted(projectId, ids)
+}
+
+private fun EpisodeSnapshot.rebind(episodeId: String, records: List<SnapshotShotRecord>): EpisodeSnapshot {
+    val ids = records.mapTo(hashSetOf()) { it.id }
+    return copy(episodeId = episodeId, shotCount = records.size,
+        shots = records.mapIndexed { index, shot -> shot.copy(episodeId = episodeId, shotIndex = index + 1) },
+        totalDurationSeconds = records.sumOf { it.durationSeconds }, takes = takes?.filter { it.shotId in ids })
+}
+
+private fun lowerSnapshotId(original: String, lowerId: String) =
+    UUID.nameUUIDFromBytes("$original:$lowerId".toByteArray()).toString()
+
+private suspend fun DramaRepository.splitHistory(files: ChapterSidecars, episode: Episode, lowerId: String, lowerIds: Set<String>) {
+    val store = episodeSnapshotStore
+    val prior = store.snapshotsForReferences(episode.projectId, episode.id)
+    if (prior.isEmpty() || lowerIds.isEmpty()) return
+    val upper = prior.map { it.rebind(episode.id, it.shots.filterNot { shot -> shot.id in lowerIds }) }
+    val lower = prior.map { it.rebind(lowerId, it.shots.filter { shot -> shot.id in lowerIds }) }
+        .filter { it.shots.isNotEmpty() }.map { it.copy(id = lowerSnapshotId(it.id, lowerId)) }
+    files.history(episode.projectId, lowerId, emptyList(), lower)
+    files.history(episode.projectId, episode.id, prior, upper)
+}
+
+private suspend fun DramaRepository.mergeHistory(
+    files: ChapterSidecars, current: Episode, next: Episode, first: List<StoryboardShot>, second: List<StoryboardShot>
+) {
+    val store = episodeSnapshotStore
+    val firstHistory = store.snapshotsForReferences(current.projectId, current.id)
+    val secondHistory = store.snapshotsForReferences(current.projectId, next.id)
+    suspend fun checkpoint(episode: Episode, shots: List<StoryboardShot>) = EpisodeSnapshot(
+        UUID.randomUUID().toString(), current.projectId, episode.id, "合章前：${episode.title}",
+        shots.size, shots.sumOf { it.durationSeconds }, shots = shots.map { SnapshotShotRecord.fromShot(it) },
+        takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
+    )
+    val left = checkpoint(current, first)
+    val right = checkpoint(next, second)
+    fun combined(base: EpisodeSnapshot, a: EpisodeSnapshot, b: EpisodeSnapshot): EpisodeSnapshot {
+        val takes = if (a.takes == null || b.takes == null) null else a.takes + b.takes
+        return base.copy(takes = takes).rebind(current.id, a.shots + b.shots)
+    }
+    val remaining = secondHistory.associateBy { it.id }.toMutableMap()
+    val restored = firstHistory.map {
+        combined(it, it, remaining.remove(lowerSnapshotId(it.id, next.id)) ?: right)
+    } + remaining.values.map {
+        combined(it.copy(label = "${next.title} · ${it.label}"), left, it)
+    }
+    val live = combined(left.copy(label = "合章前：${current.title} + ${next.title}"), left, right)
+    val merged = if (live.shots.isEmpty() || restored.any { history ->
+        history.takes == live.takes && history.shots.size == live.shots.size &&
+            history.shots.zip(live.shots).all { (a, b) -> a.copy(updatedAt = b.updatedAt) == b }
+    }) restored else restored + live
+    if (merged.isEmpty()) return
+    files.history(current.projectId, current.id, firstHistory, merged)
+    if (secondHistory.isNotEmpty()) files.history(current.projectId, next.id, secondHistory, emptyList())
+}
+
+internal suspend fun DramaRepository.splitEpisodeInHalfImpl(
+    episodeId: String, confirmedCut: Int? = null, expected: Pair<Episode, List<StoryboardShot>>? = null
+): Result<Pair<Episode, Episode>> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
     val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
-    val rawText = episode.sourceNovelText.trim().ifBlank { episode.synopsis.trim() }
+    val rawText = episode.sourceNovelText.ifBlank { episode.synopsis }
     require(rawText.isNotBlank()) { "章节正文与梗概均为空，无法拆分" }
 
     val (firstHalf, secondHalf) = splitTextAtParagraphMidpoint(rawText)
@@ -108,7 +285,9 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): 
     val baseTitle = episode.title.trim().ifBlank { "第${episode.episodeNumber}章" }
     val firstEpisode = episode.copy(
         title = "${baseTitle}(上)",
-        synopsis = firstHalf.take(120),
+        synopsis = firstHalf.trim().take(120),
+        storyMemorySummary = firstHalf.trim().takeLast(240),
+        hookEnding = firstHalf.trim().takeLast(60),
         sourceNovelText = firstHalf,
         exportedVideoPath = "",
         exportedAt = 0L
@@ -118,8 +297,9 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): 
         projectId = episode.projectId,
         episodeNumber = episode.episodeNumber + 1,
         title = "${baseTitle}(下)",
-        synopsis = secondHalf.take(120),
-        hookEnding = episode.hookEnding,
+        synopsis = secondHalf.trim().take(120),
+        storyMemorySummary = secondHalf.trim().takeLast(240),
+        hookEnding = secondHalf.trim().takeLast(60),
         bgmStyle = episode.bgmStyle,
         burnSubtitles = episode.burnSubtitles,
         subtitleStyleId = episode.subtitleStyleId,
@@ -134,34 +314,20 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): 
         .map { it.toDomain() }
         .sortedBy { it.shotIndex }
     val now = System.currentTimeMillis()
-    val migratedShots = if (existingShots.size >= 2) {
-        val splitCount = (existingShots.size + 1) / 2
-        val firstHalfShots = existingShots.take(splitCount).mapIndexed { index, shot ->
-            shot.copy(
-                episodeId = firstEpisode.id,
-                shotIndex = index + 1,
-                updatedAt = now
-            )
+    check(expected == null || expected == (episode to existingShots)) { "确认期间正文或分镜发生变化，请重新拆章" }
+    val splitCount = confirmedCut ?: inferChapterCut(firstHalf, secondHalf, existingShots)
+        ?: throw ChapterCutRequired("${firstHalf.trim().takeLast(60)}\n—— 下章 ——\n${secondHalf.trim().take(60)}", existingShots) { count ->
+            splitEpisodeInHalfImpl(episodeId, count, episode to existingShots)
         }
-        val secondHalfShots = existingShots.drop(splitCount).mapIndexed { index, shot ->
-            shot.copy(
-                episodeId = secondEpisode.id,
-                shotIndex = index + 1,
-                updatedAt = now
-            )
-        }
-        firstHalfShots + secondHalfShots
-    } else {
-        existingShots.mapIndexed { index, shot ->
-            shot.copy(
-                episodeId = firstEpisode.id,
-                shotIndex = index + 1,
-                updatedAt = now
-            )
-        }
+    require(splitCount in 0..existingShots.size) { "无效的分镜切点" }
+    val migratedShots = existingShots.mapIndexed { index, shot ->
+        val lower = index >= splitCount
+        shot.copy(episodeId = if (lower) secondEpisode.id else episode.id,
+            shotIndex = if (lower) index - splitCount + 1 else index + 1, updatedAt = now)
     }
+    val lowerIds = migratedShots.drop(splitCount).mapTo(hashSetOf()) { it.id }
 
-    withScriptEditTransaction {
+    withChapterEdit { files ->
         val project = dao.getProject(episode.projectId) ?: error("项目已删除")
         check(dao.getEpisode(episode.id)?.toDomain() == episode &&
             dao.getEpisodeSummaries(episode.projectId) == episodeSummaries &&
@@ -176,13 +342,27 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): 
             shots = migratedShots.map { it.toEntity() },
             project = project.copy(updatedAt = now)
         )
+        val music = getEpisodeBgmPath(episode.id)
+        if (music.isNotBlank()) files.music(secondEpisode.id, music)
+        splitHistory(files, episode, secondEpisode.id, lowerIds)
+        shiftContinuity(project.id, files) { remapContinuity(it, split = episode.episodeNumber) }
+        files.arcs(project.id) { projectArcStore().syncAfterEpisodeSplit(project.id, episode.id, listOf(secondEpisode.id)) }
     }
-    shotReviewNoteStore.moveNotes(episode.id, secondEpisode.id,
-        migratedShots.filter { it.episodeId == secondEpisode.id }.mapTo(hashSetOf()) { it.id })
+    undoRedoManager.clearEpisode(episode.id)
+    chapterFidelityReportCache.remove(episode.id)
+    adaptationFallbacks.remove(episode.id)
+    shotReviewNoteStore.moveNotes(episode.id, secondEpisode.id, lowerIds)
     firstEpisode to secondEpisode
 }
 
-internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String): Result<Episode> = runSuspendCatching {
+internal class ChapterMusicRequired(
+    val first: String, val second: String, val confirm: suspend (Boolean) -> Result<Episode>
+) : IllegalStateException("两章使用不同配乐，请选择合章后保留的配乐")
+
+internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
+    episodeId: String, expectedMusic: Pair<String, String>? = null, useNextMusic: Boolean = false,
+    expectedEpisodes: Pair<Episode, Episode>? = null
+): Result<Episode> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
     val current = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
     val episodeSummaries = dao.getEpisodeSummaries(current.projectId)
@@ -192,9 +372,10 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
     val next = dao.getEpisode(nextSummary.id)?.toDomain()
         ?: error("未找到可合并的下一章")
 
-    val mergedSource = listOf(current.sourceNovelText.trim(), next.sourceNovelText.trim())
-        .filter { it.isNotBlank() }
-        .joinToString("\n\n")
+    val mergedSource = if (current.title.endsWith("(上)") && next.title == current.title.dropLast(3) + "(下)") {
+        current.sourceNovelText + next.sourceNovelText
+    } else listOf(current.sourceNovelText.ifBlank { current.synopsis }, next.sourceNovelText.ifBlank { next.synopsis })
+        .filter { it.isNotBlank() }.joinToString("\n\n")
     val mergedSynopsis = listOf(current.synopsis.trim(), next.synopsis.trim())
         .filter { it.isNotBlank() }
         .joinToString("\n")
@@ -204,7 +385,7 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
         .joinToString("\n")
 
     var updatedMergedCurrent = current
-    val movedIds = withScriptEditTransaction {
+    val (beforeLeft, beforeRight, combined) = withChapterEdit { files ->
         val project = dao.getProject(current.projectId) ?: error("项目已删除")
         check(next.projectId == current.projectId) { "下一章归属已变更" }
         check(dao.getEpisode(current.id)?.toDomain() == current && dao.getEpisode(next.id)?.toDomain() == next &&
@@ -218,6 +399,17 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
         val now = System.currentTimeMillis()
         check((currentShots + nextShots).none { it.projectId != current.projectId || isShotLocked(it.id) || scriptShotBusy(it) }) {
             "章节中有锁定、生成中或归属异常的分镜，无法合章"
+        }
+        val leftMusic = getEpisodeBgmPath(current.id)
+        val rightMusic = getEpisodeBgmPath(next.id)
+        if (expectedMusic != null) {
+            check(expectedMusic == (leftMusic to rightMusic) && expectedEpisodes == (current to next)) {
+                "配乐或章节已变更，请重新确认"
+            }
+        } else if (leftMusic.isNotEmpty() && rightMusic.isNotEmpty() && leftMusic != rightMusic) {
+            throw ChapterMusicRequired(File(leftMusic).name, File(rightMusic).name) { useNext ->
+                mergeEpisodeWithNextImpl(episodeId, leftMusic to rightMusic, useNext, current to next)
+            }
         }
         val combinedShots = (currentShots + nextShots).mapIndexed { index, shot ->
             shot.copy(
@@ -256,7 +448,22 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
         }
 
         dao.upsertProject(project.copy(updatedAt = now))
-        nextShots.mapTo(hashSetOf()) { it.id }
+        if ((leftMusic.isEmpty() || useNextMusic) && rightMusic.isNotEmpty()) {
+            files.music(current.id, rightMusic)
+        }
+        mergeHistory(files, current, next, currentShots, nextShots)
+        shiftContinuity(project.id, files) {
+            remapContinuity(it, deleted = setOf(next.episodeNumber), mergeInto = current.episodeNumber)
+        }
+        files.arcs(project.id) { projectArcStore().syncAfterEpisodeMerge(project.id, current.id, next.id) }
+        Triple(currentShots, nextShots, combinedShots)
+    }
+    val movedIds = beforeRight.mapTo(hashSetOf()) { it.id }
+    undoRedoManager.rebaseMergedHistory(current.id, next.id, beforeLeft, beforeRight, combined)
+    File(episodeBgmDir, "${sanitizeEpisodeBgmId(next.id)}.path").delete()
+    listOf(current.id, next.id).forEach {
+        chapterFidelityReportCache.remove(it)
+        adaptationFallbacks.remove(it)
     }
     shotReviewNoteStore.moveNotes(next.id, current.id, movedIds)
     updatedMergedCurrent
@@ -878,6 +1085,11 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         }
     }
     if (!committed) return emptyList()
+    if (!bundle.usedRemoteLlm || "本地兜底" in bundle.note) {
+        adaptationFallbacks[episode.id] = bundle.note.ifBlank { "本章使用本地拆解" }
+    } else {
+        adaptationFallbacks.remove(episode.id)
+    }
 
     voiceCastResult?.decisions?.filterNot { it.skipped }?.forEach { decision ->
         runSuspendCatching { updateCharacterVoiceSpeed(decision.characterId, decision.assignedSpeed) }
@@ -964,29 +1176,103 @@ internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
     }
     if (targetEpisodes.isEmpty()) return@runSuspendCatching 0
 
-    val total = targetEpisodes.size
-    var successCount = 0
-    var lastError: Throwable? = null
+    val skipped = allSummaries.filter { (selection.isEmpty() || it.id in selection) && it.id in populated }
+        .map { "第${it.episodeNumber}章（已有分镜）" }
+    runFaithfulBatch(targetEpisodes, skipped, onProgress) { id ->
+        adaptImportedChapterFaithfullyImpl(id, targetShotCount, onlyIfEmpty = true, expectedProjectId = projectId)
+    }
+}
 
+internal suspend fun runFaithfulBatch(
+    targetEpisodes: List<EpisodeSummaryRow>, alreadyPopulated: List<String>,
+    onProgress: (Int, Int, String) -> Unit, adapt: suspend (String) -> Result<List<StoryboardShot>>
+): Int {
+    val total = targetEpisodes.size
+    val skipped = alreadyPopulated.toMutableList()
+    val succeeded = mutableListOf<String>()
+    val failures = mutableListOf<String>()
+    val pending = mutableListOf<String>()
+    var paused: BudgetExceededException? = null
     targetEpisodes.forEachIndexed { index, ep ->
         currentCoroutineContext().ensureActive()
-        val label = ep.title.trim().ifBlank { "第${ep.episodeNumber}章" }
-        onProgress(index + 1, total, "正在忠实拆解（${index + 1}/$total）：$label")
-        val adaptResult = adaptImportedChapterFaithfullyImpl(ep.id, targetShotCount,
-            onlyIfEmpty = true, expectedProjectId = projectId)
-        val err = adaptResult.exceptionOrNull()
-        if (err is CancellationException) {
-            throw err
+        val label = "第${ep.episodeNumber}章 ${ep.title.trim()}".trimEnd()
+        if (paused != null) {
+            pending += label
+            return@forEachIndexed
         }
-        if (adaptResult.isSuccess) {
-            if (adaptResult.getOrThrow().isNotEmpty()) successCount++
-        } else {
-            lastError = err
+        onProgress(index + 1, total, "正在忠实拆解（${index + 1}/$total）：$label")
+        val result = adapt(ep.id)
+        when (val err = result.exceptionOrNull()) {
+            is CancellationException -> throw err
+            is BudgetExceededException -> {
+                paused = err
+                pending += "$label（预算暂停：${err.message}）"
+            }
+            null -> if (result.getOrThrow().isEmpty()) skipped += "$label（已有分镜）" else succeeded += label
+            else -> failures += "$label（${err.message ?: "未知错误"}）"
         }
     }
+    if (failures.isNotEmpty() || pending.isNotEmpty()) {
+        val summary = listOf("成功" to succeeded, "跳过" to skipped, "失败" to failures, "未开始或暂停" to pending)
+            .joinToString("\n") { (state, labels) -> "$state ${labels.size}：${labels.joinToString("、").ifEmpty { "无" }}" }
+        if (paused != null) throw BudgetExceededException("预算暂停，后续章节未请求。\n$summary")
+        throw IllegalStateException(summary)
+    }
+    return succeeded.size
+}
 
-    if (successCount == 0) lastError?.let { throw it }
-    successCount
+internal data class BiblePart(val label: String, val marker: String, val text: String)
+
+// Content-addressed checkpoints live with the notes, so backup/restore also preserves progress.
+internal fun bibleParts(number: Int, text: String, kind: String): Sequence<BiblePart> = sequence {
+    if (text.isBlank()) return@sequence
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + 11_900, text.length)
+        if (end < text.length && text[end - 1].isHighSurrogate()) end--
+        val chunk = text.substring(start, end)
+        val label = "第${number}章$kind[$start,$end)"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(chunk.toByteArray())
+            .take(12).joinToString("") { "%02x".format(it) }
+        if (chunk.isNotBlank()) yield(BiblePart(label, "【来源：$label · $digest】", chunk))
+        start = end
+    }
+}
+
+private fun Episode.bibleParts() = if (sourceNovelText.isNotBlank()) {
+    bibleParts(episodeNumber, sourceNovelText, "正文")
+} else bibleParts(episodeNumber, synopsis, "梗概")
+
+suspend fun DramaRepository.storyBibleCoverage(projectId: String): String {
+    val project = checkNotNull(dao.getProject(projectId))
+    val markers = project.storyBibleNotes.lineSequence().filter { it.startsWith("【来源：") }
+        .associateBy { it.substringBefore("（本地规则）") }
+    val rows = dao.getEpisodeSummaries(projectId).sortedBy { it.episodeNumber }
+    val covered = mutableListOf<String>()
+    val pending = mutableListOf<String>()
+    val empty = mutableListOf<Int>()
+    fun record(part: BiblePart) {
+        val stored = markers[part.marker]
+        when {
+            stored == null -> pending += part.label
+            stored.endsWith("（本地规则）") -> covered += "${part.label}（本地规则）"
+            else -> covered += part.label
+        }
+    }
+    for (row in rows) {
+        val episode = checkNotNull(dao.getEpisode(row.id)).toDomain()
+        if (episode.sourceNovelText.isBlank() && episode.synopsis.isBlank()) empty += row.episodeNumber
+        episode.bibleParts().forEach(::record)
+    }
+    if (covered.isEmpty() && pending.isEmpty()) {
+        bibleParts(0, project.logline, "项目简介").forEach(::record)
+    }
+    return buildString {
+        append("已覆盖：").append(covered.joinToString("、").ifEmpty { "无" })
+        append("；待补齐：").append(pending.joinToString("、").ifEmpty { "无" })
+        if (pending.isNotEmpty()) append("（再次提取将从未覆盖处继续）")
+        if (empty.isNotEmpty()) append("；缺少正文和梗概：第${empty.joinToString("、")}章")
+    }
 }
 
 internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: String): Result<Pair<Int, Int>> = runSuspendCatching {
@@ -994,28 +1280,41 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
     val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val episodeSummaries = dao.getEpisodeSummaries(projectId)
         .sortedBy { it.episodeNumber }
-    val sampledSummaryRows = if (episodeSummaries.size <= 3) {
-        episodeSummaries
-    } else {
-        listOf(
-            episodeSummaries.first(),
-            episodeSummaries[episodeSummaries.size / 2],
-            episodeSummaries.last()
-        ).distinctBy { it.id }
+    val episodes = mutableListOf<Episode>()
+    val parts = mutableListOf<BiblePart>()
+    val llmConfig = resolveLlmConfigForProject(projectId)
+    val markers = project.storyBibleNotes.lineSequence().filter { it.startsWith("【来源：") }
+        .map { it.removeSuffix("（本地规则）") }.toHashSet()
+    var hasText = false
+    var remaining = 12_000
+    fun accept(part: BiblePart): Boolean {
+        val length = part.label.length + part.text.length + 5
+        if (length > remaining) return false
+        parts += part
+        remaining -= length
+        return true
     }
-    val episodes = sampledSummaryRows.mapNotNull { dao.getEpisode(it.id)?.toDomain() }
-
-    val combinedText = buildStratifiedNovelSample(
-        episodes = episodes,
-        fallbackLogline = project.logline,
-        maxChars = 12_000
-    )
-    require(combinedText.isNotBlank()) { "当前项目暂无可供提取全书圣经的小说正文或剧情简介" }
+    chapters@ for (row in episodeSummaries) {
+        currentCoroutineContext().ensureActive()
+        val episode = checkNotNull(dao.getEpisode(row.id)).toDomain()
+        for (part in episode.bibleParts()) {
+            hasText = true
+            if (part.marker in markers) continue
+            if (!accept(part)) break@chapters
+            if (episodes.lastOrNull()?.id != episode.id) episodes += episode
+        }
+    }
+    if (!hasText) {
+        require(project.logline.isNotBlank()) { "项目暂无小说正文或剧情简介" }
+        for (part in bibleParts(0, project.logline, "项目简介")) {
+            if (part.marker !in markers && !accept(part)) break
+        }
+    }
+    if (parts.isEmpty()) return@runSuspendCatching 0 to 0
+    val combinedText = parts.joinToString("\n\n") { "【${it.label}】\n${it.text}" }
 
     val existingChars = dao.getCharacters(projectId).map { it.toDomain() }
     val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
-    val llmConfig = resolveLlmConfigForProject(projectId)
-
     val bibleResult = withScriptBilling(projectId) { scriptGenerator.extractStoryBible(
         config = llmConfig,
         title = project.title,
@@ -1025,8 +1324,8 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
     ) }
     val storyBibleText = bibleResult.getOrThrow().trim()
 
-    val candidateChars = extractOfflineCharactersFromNovel(projectId, combinedText)
-    val candidateScenes = extractOfflineScenesFromNovel(projectId, project.aspectRatio, combinedText)
+    val candidateChars = parts.flatMap { extractOfflineCharactersFromNovel(projectId, it.text) }
+    val candidateScenes = parts.flatMap { extractOfflineScenesFromNovel(projectId, project.aspectRatio, it.text) }
 
     val existingCharNames = existingChars
         .map { normalizeAssetDedupKey(it.name) }
@@ -1052,10 +1351,9 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         }
     }
 
+    check(storyBibleText.isNotBlank()) { "未返回有效的设定摘要，请重试" }
     val extractedDigest = buildString {
-        if (storyBibleText.isNotBlank()) {
-            append(storyBibleText)
-        }
+        append(storyBibleText)
         if (newCharacters.isNotEmpty()) {
             if (isNotEmpty()) append("\n")
             append("【提取人物】").append(newCharacters.joinToString("、") { it.name })
@@ -1063,6 +1361,10 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         if (newScenes.isNotEmpty()) {
             if (isNotEmpty()) append("\n")
             append("【提取场景】").append(newScenes.joinToString("、") { it.name })
+        }
+        parts.forEach {
+            append('\n').append(it.marker)
+            if (storyBibleText.startsWith("【本地规则提取】")) append("（本地规则）")
         }
     }.trim()
 
@@ -1153,19 +1455,14 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
     val resolvedTitle = title.trim().ifBlank { "第${nextEpisodeNumber}章 · 有声书切镜" }
     val trimmedSubtitle = subtitleText?.trim().orEmpty()
 
-    val chapterAudioDir = withContext(Dispatchers.IO) {
-        if (!audioDir.exists()) audioDir.mkdirs()
-        File(audioDir, "audio_first_${sanitizeToken(episodeId, "ep")}").apply {
-            if (!exists()) mkdirs()
-        }
-    }
-
-    val splitResult = withContext(Dispatchers.IO) {
+    val chapterAudioDir = File(audioDir, "audio_first_${sanitizeToken(episodeId, "ep")}")
+    var created = false
+    suspend fun prepareSegments() = withContext(Dispatchers.IO) {
+        check(chapterAudioDir.mkdirs()) { "无法创建本章音频目录" }
+        created = true
         val tempDecodedWav = File(chapterAudioDir, ".decoded_${sanitizeToken(episodeId, "ep")}.wav")
-        val preparedAudioFile = if (audioFile != null && audioFile.exists() && audioFile.isFile) {
-            GainAndFadeAudioProcessor.ensurePcm16MonoWav(audioFile, tempDecodedWav)
-        } else {
-            audioFile
+        val preparedAudioFile = audioFile?.let {
+            GainAndFadeAudioProcessor.ensurePcm16MonoWav(it, tempDecodedWav) { ensureActive() }
         }
         try {
             AudioFirstChapterSplitter.splitChapterAudio(
@@ -1176,8 +1473,25 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
                 subtitleContent = subtitleText,
                 subtitleFormat = subtitleFormat,
                 targetShotMs = targetShotMs,
+                requireCompleteAudio = preparedAudioFile != null,
                 defaultProviderId = project.defaultProviderId.ifBlank { VideoProviderType.LOCAL_DEMO.id }
-            )
+            ).also { result ->
+                if (preparedAudioFile != null) {
+                    val sourceMs = GainAndFadeAudioProcessor.readWavDurationMs(preparedAudioFile)
+                    val invalid = result.segments.filter { segment ->
+                        ensureActive()
+                        val clip = segment.clippedWavFile
+                        segment.startMs < 0L || segment.endMs > sourceMs || segment.durationMs <= 0L ||
+                            clip == null || !clip.isFile || !clip.canRead() ||
+                            GainAndFadeAudioProcessor.readWavDurationMs(clip).let { duration ->
+                                duration <= 0L || kotlin.math.abs(duration - segment.durationMs) > 1L
+                            }
+                    }
+                    require(invalid.isEmpty() && result.shots.size == result.segments.size) {
+                        "音频片段 ${invalid.joinToString { it.index.toString() }} 裁切失败或时长无效，未导入章节"
+                    }
+                }
+            }
         } finally {
             if (preparedAudioFile != audioFile && tempDecodedWav.exists()) {
                 runCatching { tempDecodedWav.delete() }
@@ -1185,41 +1499,45 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
         }
     }
 
-    if (splitResult.shots.isEmpty()) {
-        throw IllegalArgumentException(
+    try {
+        val splitResult = prepareSegments()
+        require(splitResult.shots.isNotEmpty()) {
             "未能从音频或字幕中切分出有效分镜，请确认音频为合法 16-bit PCM WAV 或提供有效 SRT/LRC 字幕"
-        )
-    }
+        }
 
-    val characters = if (enrichPromptsWithLlm) dao.getCharacters(projectId).map { it.toDomain() } else null
-    val scenes = if (enrichPromptsWithLlm) dao.getScenes(projectId).map { it.toDomain() } else null
-    val finalShots = if (enrichPromptsWithLlm) {
-        tryEnrichAudioFirstShotPrompts(
-            project = project,
+        val characters = if (enrichPromptsWithLlm) dao.getCharacters(projectId).map { it.toDomain() } else null
+        val scenes = if (enrichPromptsWithLlm) dao.getScenes(projectId).map { it.toDomain() } else null
+        val finalShots = if (enrichPromptsWithLlm) {
+            tryEnrichAudioFirstShotPrompts(
+                project = project,
+                episodeNumber = nextEpisodeNumber,
+                episodeTitle = resolvedTitle,
+                shots = splitResult.shots,
+                characters = characters.orEmpty(),
+                scenes = scenes.orEmpty()
+            )
+        } else {
+            splitResult.shots
+        }
+
+        val episode = Episode(
+            id = episodeId,
+            projectId = project.id,
             episodeNumber = nextEpisodeNumber,
-            episodeTitle = resolvedTitle,
-            shots = splitResult.shots,
-            characters = characters.orEmpty(),
-            scenes = scenes.orEmpty()
+            title = resolvedTitle,
+            synopsis = "Audio-First 自动切镜（${splitResult.mode}，共 ${finalShots.size} 镜）",
+            sourceNovelText = trimmedSubtitle
         )
-    } else {
-        splitResult.shots
+
+        appendScript(project, existingSummaries, listOf(episode), finalShots, characters, scenes)
+        episode
+    } catch (failure: Throwable) {
+        // Cancellation can arrive just after Room committed. Never remove that chapter's media.
+        if (created) withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { if (dao.getEpisode(episodeId) == null) chapterAudioDir.deleteRecursively() }
+        }
+        throw failure
     }
-
-    val episode = Episode(
-        id = episodeId,
-        projectId = project.id,
-        episodeNumber = nextEpisodeNumber,
-        title = resolvedTitle,
-        synopsis = "Audio-First 自动切镜（${splitResult.mode}，共 ${finalShots.size} 镜）",
-        hookEnding = "",
-        exportedVideoPath = "",
-        exportedAt = 0L,
-        sourceNovelText = trimmedSubtitle
-    )
-
-    appendScript(project, existingSummaries, listOf(episode), finalShots, characters, scenes)
-    episode
 }
 
 internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
@@ -1230,8 +1548,8 @@ internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
     characters: List<CharacterAsset>,
     scenes: List<SceneAsset>
 ): List<StoryboardShot> {
+    val llmConfig = resolveLlmConfigForProject(project.id)
     return try {
-        val llmConfig = configStore.llmConfigFlow.first()
         if (llmConfig.apiKey.isBlank() || llmConfig.baseUrl.isBlank()) {
             return shots
         }
@@ -1268,7 +1586,9 @@ internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Throwable) {
+    } catch (e: BudgetExceededException) {
+        throw e
+    } catch (_: Exception) {
         shots
     }
 }
@@ -1553,41 +1873,17 @@ internal fun DramaRepository.extractOfflineScenesFromNovel(
 }
 
 internal fun DramaRepository.splitTextAtParagraphMidpoint(rawText: String): Pair<String, String> {
-    val paragraphs = rawText
-        .split(Regex("\r?\n+"))
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-
-    if (paragraphs.size >= 2) {
-        val totalChars = paragraphs.sumOf { it.length }
-        val halfChars = totalChars / 2
-        var acc = 0
-        var splitIdx = 1
-        for (i in paragraphs.indices) {
-            acc += paragraphs[i].length
-            if (acc >= halfChars) {
-                splitIdx = (i + 1).coerceIn(1, paragraphs.size - 1)
-                break
-            }
-        }
-        val first = paragraphs.subList(0, splitIdx).joinToString("\n\n")
-        val second = paragraphs.subList(splitIdx, paragraphs.size).joinToString("\n\n")
-        return first to second
-    }
-
-    val sentences = rawText
-        .split(Regex("(?<=[。！？!?；;])"))
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-    if (sentences.size >= 2) {
-        val mid = (sentences.size / 2).coerceIn(1, sentences.size - 1)
-        return sentences.subList(0, mid).joinToString("") to
-            sentences.subList(mid, sentences.size).joinToString("")
-    }
-
-    if (rawText.length < 2) return rawText to ""
     val mid = rawText.length / 2
-    return rawText.substring(0, mid).trim() to rawText.substring(mid).trim()
+    val first = rawText.indexOfFirst { !it.isWhitespace() }
+    val last = rawText.indexOfLast { !it.isWhitespace() }
+    if (first >= last) return rawText to ""
+    fun nearest(regex: Regex) = regex.findAll(rawText).map { it.range.last + 1 }
+        .filter { it > first && it <= last }.minByOrNull { kotlin.math.abs(it - mid) }
+    var cut = nearest(Regex("""[\r\n]+""")) ?: nearest(Regex("""[。！？!?；;][”」』"]?"""))
+        ?: mid.coerceIn(first + 1, last)
+    if (rawText[cut - 1].isHighSurrogate()) cut++
+    return rawText.substring(0, cut) to rawText.substring(cut)
+
 }
 
 internal fun DramaRepository.mergeNonBlankText(primary: String, secondary: String): String {

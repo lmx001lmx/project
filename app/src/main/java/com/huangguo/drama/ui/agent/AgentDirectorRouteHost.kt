@@ -20,7 +20,6 @@ import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.data.DramaRepository
-import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.copyBounded
 import com.huangguo.drama.resolveUriDisplayName
 import com.huangguo.drama.runCatchingCancellable
@@ -32,6 +31,11 @@ import com.huangguo.drama.media.EpisodeVideoAssembler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import com.huangguo.drama.agent.currentAgentExports
+import com.huangguo.drama.data.isProjectTrashed
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -53,7 +57,6 @@ fun AgentDirectorRouteHost(
     val sessionState by agentCore.sessionState.collectAsState()
     val registryState by modelSlotStore.registryState.collectAsState()
     val configuredKeyAliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
-    val secureConfigStore = remember(context) { SecureConfigStore(context) }
     val episodeVideoAssembler = remember(context) { EpisodeVideoAssembler(context.applicationContext) }
 
     val activeProjectId = sessionState.projectId
@@ -65,10 +68,24 @@ fun AgentDirectorRouteHost(
         }
     }
     val resolvedProjectId = activeProject?.id.orEmpty()
+    LaunchedEffect(activeProjectId, resolvedProjectId) {
+        if (activeProjectId.isNotBlank() && activeProject == null && repository.isProjectTrashed(activeProjectId) &&
+            agentCore.sessionState.value.projectId == activeProjectId) {
+            agentCore.createNewSession()
+        }
+    }
 
     val episodes by remember(resolvedProjectId) {
         if (resolvedProjectId.isNotBlank()) repository.observeEpisodes(resolvedProjectId) else flowOf(emptyList<Episode>())
     }.collectAsState(initial = emptyList())
+
+    val exportFlow = remember(resolvedProjectId) {
+        if (resolvedProjectId.isBlank()) flowOf(emptyList<Episode>()) else combine(
+            repository.observeEpisodes(resolvedProjectId), repository.observeProjectShots(resolvedProjectId)
+        ) { rows, shots -> currentAgentExports(resolvedProjectId, rows, shots) }.flowOn(Dispatchers.IO)
+    }
+    val validExports by exportFlow.collectAsState(initial = emptyList())
+    var historyRevision by remember { mutableStateOf(0L) }
 
     val characters by remember(resolvedProjectId) {
         if (resolvedProjectId.isNotBlank()) repository.observeCharacters(resolvedProjectId) else flowOf(emptyList<CharacterAsset>())
@@ -118,7 +135,12 @@ fun AgentDirectorRouteHost(
         sessionState = sessionState,
         projects = projects,
         activeProject = activeProject,
-        episodes = episodes,
+        episodes = episodes.filter { it.projectId == resolvedProjectId },
+        validExports = validExports.filter { it.projectId == resolvedProjectId && it in episodes },
+        verifyExport = { ep ->
+            agentCore.sessionState.value.projectId == ep.projectId && !repository.isProjectTrashed(ep.projectId) &&
+                ep in exportFlow.first()
+        },
         characters = characters,
         scenes = scenes,
         registryState = registryState,
@@ -132,9 +154,6 @@ fun AgentDirectorRouteHost(
         },
         onUpdatePolicyAndRespondApproval = { newPolicy, approvalId, approved, feedback ->
             agentCore.updatePolicyAndRespondApproval(newPolicy, approvalId, approved, feedback)
-            withContext(Dispatchers.IO) {
-                modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
-            }
         },
         onPauseRun = {
             agentCore.pauseRun()
@@ -145,16 +164,16 @@ fun AgentDirectorRouteHost(
                 agentCore.switchProjectSession(projectId = projectId, title = targetTitle)
             }
         },
-        onDeleteProject = { projectId ->
-            scope.launch {
-                runCatchingCancellable { repository.deleteProject(projectId) }.onFailure {
-                    Toast.makeText(context, it.message ?: "项目删除失败", Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-                if (activeProjectId == projectId) {
-                    agentCore.createNewSession(projectId = "", projectTitle = "")
-                }
+        historyRevision = historyRevision,
+        searchSessions = agentCore::sessionHistory,
+        onLoadSession = { id -> launchAgentAction { check(agentCore.loadSession(id)) } },
+        onDeleteSessions = { ids ->
+            launchAgentAction {
+                try { agentCore.deleteSessions(ids) } finally { historyRevision++ }
             }
+        },
+        onNewProjectSession = {
+            activeProject?.let { project -> launchAgentAction { agentCore.createNewSession(project.id, project.title) } }
         },
         onCreateNewNovelChat = {
             scope.launch {
@@ -257,40 +276,33 @@ fun AgentDirectorRouteHost(
             val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
             launchAgentAction {
                 agentCore.sendUserMessage(
-                    text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 16:9 长片 MP4，并回报输出路径。"
+                    text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。"
                 )
             }
         },
         onSaveProfile = { profile, apiKey ->
             scope.launch(Dispatchers.IO) {
                 modelSlotStore.upsertProfile(profile = profile, apiKey = apiKey)
-                modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
             }
         },
         onDeleteProfile = { profileId ->
             scope.launch(Dispatchers.IO) {
                 modelSlotStore.deleteProfile(profileId)
-                modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
             }
         },
         onClearApiKey = { alias ->
             scope.launch(Dispatchers.IO) {
                 modelSlotStore.clearApiKey(alias)
-                modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
             }
         },
         onAssignSlot = { slot, profileId ->
             scope.launch(Dispatchers.IO) {
                 modelSlotStore.assignSlot(slot, profileId)
-                modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
             }
         },
         onUpdateApprovalPolicy = { policy ->
             scope.launch {
                 agentCore.updateApprovalPolicy(policy)
-                withContext(Dispatchers.IO) {
-                    modelSlotStore.syncBackToLegacyConfig(secureConfigStore)
-                }
             }
         },
         skills = skillItems,

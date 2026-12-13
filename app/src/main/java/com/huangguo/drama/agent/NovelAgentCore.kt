@@ -2,7 +2,6 @@ package com.huangguo.drama.agent
 
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.estimateModelRequestCny
-import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.projectBudgetUsageCny
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.withModelCallBudget
@@ -19,6 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import com.huangguo.drama.data.isProjectTrashed
+import com.huangguo.drama.domain.ParsedNovelBook
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -48,7 +51,6 @@ class NovelAgentCore(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxToolIterations: Int = 32,
     initialSession: AgentSessionState? = null,
-    private val secureConfigStore: SecureConfigStore? = null,
     private val skillCatalogProvider: (() -> String)? = null,
     private val contextCompactor: ((List<AgentChatMessage>, String) -> List<AgentChatMessage>)? = null,
     private val budgetRepository: DramaRepository? = null
@@ -59,7 +61,8 @@ class NovelAgentCore(
     private data class QueuedUserMessage(
         val text: String,
         val attachedNovelTitle: String?,
-        val attachedNovelText: String?
+        val attachedNovelText: String?,
+        val attachedBook: ParsedNovelBook?
     )
 
     private val json = Json {
@@ -83,7 +86,6 @@ class NovelAgentCore(
         var budgetScope: String? = null,
         var budgetTool: String? = null,
         var budgetEstimatedCostCny: Double? = null,
-        var storyboardEpisode: String? = null
     )
 
     private val _sessionState = MutableStateFlow(
@@ -103,7 +105,7 @@ class NovelAgentCore(
             if (_sessionState.value.messages.isNotEmpty() || _sessionState.value.isRunning) {
                 return@withLock false
             }
-            val summaries = withContext(ioDispatcher) { sessionStore.listSessions() }
+            val summaries = sessionHistory("")
             if (summaries.isEmpty()) return@withLock false
             val target = summaries.firstOrNull { it.hasPendingApproval } ?: summaries.first()
             val loaded = withContext(ioDispatcher) { sessionStore.loadSession(target.sessionId) }
@@ -116,7 +118,7 @@ class NovelAgentCore(
                 ),
                 reason = "cancelled"
             )
-            _sessionState.value = converged
+            activate(converged)
             if (converged != loaded) {
                 persistCurrentState()
             }
@@ -127,7 +129,8 @@ class NovelAgentCore(
     suspend fun sendUserMessage(
         text: String,
         attachedNovelTitle: String? = null,
-        attachedNovelText: String? = null
+        attachedNovelText: String? = null,
+        attachedBook: ParsedNovelBook? = null
     ) {
         val cleanText = text.trim()
         val cleanNovel = attachedNovelText?.trim().orEmpty()
@@ -135,7 +138,7 @@ class NovelAgentCore(
 
         val owner = Any()
         synchronized(controlLock) {
-            pendingMessageQueue.addLast(QueuedUserMessage(cleanText, attachedNovelTitle, cleanNovel.ifEmpty { null }))
+            pendingMessageQueue.addLast(QueuedUserMessage(cleanText, attachedNovelTitle, cleanNovel.ifEmpty { null }, attachedBook))
             _queuedMessageCount.value = pendingMessageQueue.size
             if (queueOwner != null) return
             queueOwner = owner
@@ -197,12 +200,13 @@ class NovelAgentCore(
                 }
                 if (cleanNovel.isNotEmpty()) {
                     if (isNotEmpty()) append("\n\n")
-                    if (cleanNovel.length > LARGE_NOVEL_INLINE_THRESHOLD) {
+                    if (item.attachedBook != null || cleanNovel.length > LARGE_NOVEL_INLINE_THRESHOLD) {
                         val file = withContext(ioDispatcher + NonCancellable) {
                             sessionStore.saveAttachedNovelText(
                                 sessionId = currentSessionId,
                                 title = titleLabel,
-                                novelText = cleanNovel
+                                novelText = cleanNovel,
+                                book = item.attachedBook
                             )
                         }
                         savedNovelPath = file.absolutePath
@@ -285,7 +289,7 @@ class NovelAgentCore(
     }
 
     /**
-     * 原子化更新审批策略（含旧配置同步）并响应审批请求，避免策略保存与恢复执行之间的并发竞态。
+     * 原子化更新审批策略并响应审批请求，避免策略保存与恢复执行之间的并发竞态。
      */
     suspend fun updatePolicyAndRespondApproval(
         newPolicy: AgentApprovalPolicy,
@@ -297,12 +301,9 @@ class NovelAgentCore(
         runMutex.withLock {
             if (_sessionState.value.pendingApproval?.id != approvalId) return@withLock
             modelSlotStore.saveApprovalPolicy(safePolicy)
-            secureConfigStore?.let { cfg ->
-                safeRunCatching { modelSlotStore.syncBackToLegacyConfig(cfg) }
-            }
             updateAndPersist { current ->
                 current.copy(
-                    approvalPolicy = safePolicy,
+                    approvalPolicy = modelSlotStore.approvalPolicyState.value,
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -374,8 +375,15 @@ class NovelAgentCore(
             content = decisionPrompt
         )
 
+        val review = pending.storyboard?.takeIf { pending.kind == ApprovalKind.STORYBOARD_REVIEW }
+        val version = if (approved && review != null) withContext(ioDispatcher) { review.version() } else null
         updateAndPersistForGeneration(runGen) { state ->
             state.copy(
+                approvedStoryboards = when {
+                    review == null -> state.approvedStoryboards
+                    version == null -> state.approvedStoryboards - review.episodeId
+                    else -> state.approvedStoryboards + (review.episodeId to version)
+                },
                 messages = updatedMessages + userDecisionMsg,
                 pendingApproval = null,
                 approvalPolicy = modelSlotStore.approvalPolicyState.value,
@@ -437,16 +445,27 @@ class NovelAgentCore(
         }
     }
 
+    /** Never apply a captured policy or chat after a later restore, edit or switch. */
+    internal suspend fun observeApprovalPolicy() {
+        modelSlotStore.approvalPolicyState.collect {
+            _sessionState.update { current ->
+                val latest = modelSlotStore.approvalPolicyState.value
+                if (current.approvalPolicy == latest) current else current.copy(approvalPolicy = latest)
+            }
+        }
+    }
+
+    private fun activate(state: AgentSessionState) {
+        _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
+    }
+
     suspend fun updateApprovalPolicy(policy: AgentApprovalPolicy) {
         val safePolicy = policy.sanitized()
         runMutex.withLock {
             modelSlotStore.saveApprovalPolicy(safePolicy)
-            secureConfigStore?.let { cfg ->
-                safeRunCatching { modelSlotStore.syncBackToLegacyConfig(cfg) }
-            }
             updateAndPersist { current ->
                 current.copy(
-                    approvalPolicy = safePolicy,
+                    approvalPolicy = modelSlotStore.approvalPolicyState.value,
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -491,9 +510,26 @@ class NovelAgentCore(
         }
     }
 
+    suspend fun sessionHistory(query: String): List<AgentSessionSummary> =
+        sessionStore.listSessionSummaries(query).filterNot {
+            it.projectId.isNotBlank() && budgetRepository?.isProjectTrashed(it.projectId) == true
+        }
+
+    suspend fun deleteSessions(ids: List<String>) {
+        if (_sessionState.value.sessionId in ids) pauseRun()
+        runMutex.withLock {
+            val deleted = sessionStore.deleteSessions(ids)
+            if (_sessionState.value.sessionId in deleted) {
+                activate(AgentSessionState(newSessionId()))
+            }
+            check(deleted.containsAll(ids)) { "部分会话删除失败，请刷新后重试" }
+        }
+    }
+
     suspend fun switchProjectSession(projectId: String, title: String) {
         pauseRun()
         runMutex.withLock {
+            if (budgetRepository?.isProjectTrashed(projectId) == true) return@withLock
             val existing = sessionStore.findLatestSessionForProject(projectId)
             val next = existing?.let { loaded ->
                 convergeDanglingInvocations(
@@ -510,7 +546,7 @@ class NovelAgentCore(
                 projectTitle = title.trim(),
                 approvalPolicy = modelSlotStore.approvalPolicyState.value
             )
-            _sessionState.value = next
+            activate(next)
             persistCurrentState()
         }
     }
@@ -519,6 +555,7 @@ class NovelAgentCore(
         pauseRun()
         return runMutex.withLock {
             val loaded = sessionStore.loadSession(sessionId) ?: return@withLock false
+            if (loaded.projectId.isNotBlank() && budgetRepository?.isProjectTrashed(loaded.projectId) == true) return@withLock false
             val normalized = convergeDanglingInvocations(
                 state = loaded.copy(
                     isRunning = false,
@@ -526,7 +563,7 @@ class NovelAgentCore(
                 ),
                 reason = "cancelled"
             )
-            _sessionState.value = normalized
+            activate(normalized)
             true
         }
     }
@@ -543,7 +580,7 @@ class NovelAgentCore(
                 projectTitle = projectTitle.trim(),
                 approvalPolicy = modelSlotStore.approvalPolicyState.value
             )
-            _sessionState.value = created
+            activate(created)
             persistCurrentState()
             created
         }
@@ -562,7 +599,7 @@ class NovelAgentCore(
             content = buildString {
                 appendLine("当前尚未配置「总控导演（Director）」模型 API Key，无法启动自主导演 Agent。")
                 appendLine("请前往右上角「模型设置」为「总控导演」槽位配置兼容 OpenAI Function Calling 的模型（如 DeepSeek、Gemini、GPT-4o 或 Claude 网关）并填入 API Key。")
-                append("配置完成后，再发送指令即可一键全自动完成原著导入、故事圣经、定妆照审批、忠实分镜改编与 16:9 电影合成。")
+                append("配置完成后，再发送指令即可一键全自动完成原著导入、故事圣经、定妆照审批、忠实分镜改编与项目画幅电影合成。")
             }
         )
         updateAndPersist { state ->
@@ -613,7 +650,17 @@ class NovelAgentCore(
                             currentCoroutineContext().ensureActive()
                             if (!isGenerationActive(runGen)) return@launch
 
-                            val snapshot = _sessionState.value
+                            val current = _sessionState.value
+                            val project = budgetRepository?.let { repo ->
+                                current.projectId.takeIf { it.isNotBlank() }?.let { id ->
+                                    check(!repo.isProjectTrashed(id)) { "项目已移入回收站，请恢复后再继续" }
+                                    repo.observeProject(id).first()
+                                }
+                            }
+                            val snapshot = current.copy(
+                                projectAspectRatio = project?.aspectRatio ?: current.projectAspectRatio,
+                                approvalPolicy = modelSlotStore.approvalPolicyState.value
+                            )
                             val llmMessages = buildLlmConversation(snapshot)
                             updateStatusOnlyForGeneration(runGen, "总控导演正在规划第 ${iteration + 1} 步...")
 
@@ -665,7 +712,8 @@ class NovelAgentCore(
                                 if (repo != null) throw err
                                 consecutiveFailures++
                                 lastFailureDetail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
-                                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                                if ((consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
+                                        call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT)) {
                                     tripCircuitBreaker(
                                         runGen = runGen,
                                         failureCount = consecutiveFailures,
@@ -754,13 +802,13 @@ class NovelAgentCore(
                                         context = ToolExecutionContext(
                                             sessionId = currentState.sessionId,
                                             projectId = currentState.projectId,
-                                            approvalPolicy = currentState.approvalPolicy,
+                                            approvalPolicy = modelSlotStore.approvalPolicyState.value,
                                             spentCny = currentState.spentCny,
                                             approvedPortraitProjectId = grant.portraitProject,
                                             approvedBudgetEpisodeId = grant.budgetScope,
                                             approvedBudgetToolName = grant.budgetTool,
                                             approvedBudgetEstimatedCostCny = grant.budgetEstimatedCostCny,
-                                            approvedStoryboardEpisodeId = grant.storyboardEpisode,
+                                            approvedStoryboards = currentState.approvedStoryboards,
                                             attachedNovelFilePath = currentState.attachedNovelFilePath,
                                             attachedNovelTitle = currentState.projectTitle,
                                             onConsumePortraitApproval = { grant.portraitProject = null },
@@ -769,7 +817,6 @@ class NovelAgentCore(
                                                 grant.budgetTool = null
                                                 grant.budgetEstimatedCostCny = null
                                             },
-                                            onConsumeStoryboardApproval = { grant.storyboardEpisode = null },
                                             onStatusUpdate = { status -> updateStatusOnlyForGeneration(runGen, status) }
                                         )
                                     )
@@ -808,7 +855,8 @@ class NovelAgentCore(
                                 }
                                 val shouldTripBreaker = approvalReq == null &&
                                     !execResult.ok &&
-                                    consecutiveFailures >= MAX_CONSECUTIVE_FAILURES
+                                    (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
+                                        call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT)
 
                                 val (boundProjectId, boundProjectTitle) = extractProjectBindingFromPayload(
                                     payloadJson = execResult.payloadJson,
@@ -863,7 +911,7 @@ class NovelAgentCore(
                                         projectTitle = boundProjectTitle,
                                         messages = nextMessages,
                                         spentCny = (state.spentCny + delta).coerceAtMost(Double.MAX_VALUE),
-                                        latestPreviewVideoPath = execResult.previewVideoPath ?: state.latestPreviewVideoPath,
+                                        latestPreviewVideoPath = execResult.previewVideoPath ?: state.latestPreviewVideoPath.takeIf { state.projectId == boundProjectId },
                                         pendingApproval = approvalReq ?: state.pendingApproval,
                                         attachedNovelFilePath = if (importedNovelSucceeded) null else state.attachedNovelFilePath,
                                         activeStatusText = approvalReq?.title ?: execResult.summary,
@@ -1031,7 +1079,10 @@ class NovelAgentCore(
         existingIds: Set<String> = emptySet()
     ): List<AgentLlmToolCall> {
         val seen = HashSet<String>(existingIds)
-        return toolCalls.mapIndexed { index, call ->
+        return toolCalls.distinctBy { call ->
+            val args = runCatching { json.parseToJsonElement(call.argumentsJson) }.getOrNull()
+            Triple(call.id.trim(), call.name, args ?: call.argumentsJson.trim())
+        }.mapIndexed { index, call ->
             val baseId = call.id.trim().ifBlank { "call_${index + 1}" }
             val uniqueId = if (seen.add(baseId)) {
                 baseId
@@ -1126,24 +1177,25 @@ class NovelAgentCore(
     }
 
     internal fun buildSystemPrompt(state: AgentSessionState): String = buildString {
-        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 16:9 真人电影级长视频。")
+        appendLine("你是长篇小说影视化全自动总控导演 Agent，负责将用户的原著小说制作成高品质 ${state.projectAspectRatio} 真人电影级长视频。")
         appendLine()
         appendLine("【铁律与创作标准】")
         appendLine("1. 100% 忠实原著：严格还原小说原文的人物性格、核心情节、对白与氛围，绝不魔改、绝不套用爽文短剧/狗血反转/标题党套路。")
-        appendLine("2. 16:9 真人写实电影感：所有画面提示词、定妆照、关键帧与镜头语言必须坚持 16:9 电影级真人写实摄影质感，拒绝竖屏土味短剧风。")
+        appendLine("2. ${state.projectAspectRatio} 真人写实电影感：所有画面提示词、定妆照、关键帧与镜头语言必须坚持 ${state.projectAspectRatio} 电影级真人写实摄影质感。")
         appendLine("3. 绝不截断章节：导入或读取小说时必须完整保留全部章节内容。")
-        appendLine("4. 强制忠实度闭环：每次调用 adapt_chapter_storyboard 改编完章节分镜后，必须紧接着调用 check_and_repair_fidelity 核验并自动修复遗漏的原著对白与漏绑角色。")
+        appendLine("4. 强制忠实度闭环：adapt_chapter_storyboard 已自动核验修复；若有未解决对白，暂停制作并请用户复核。仅按用户指示重新修复或修订。")
         appendLine("5. 全自动端到端推进：除以下审批门控外，不要停下来反复询问用户，请自动串联全部工具直至合成章节 MP4 或长篇总电影：")
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
         appendLine("   - 门控 B：调用付费生图/配音/视频工具时，若预计费用触发预算上限（BUDGET_LIMIT），系统会自动暂停；用户批准后内核会自动注入一次性放行令牌，你只需直接重新调用对应工具继续执行即可。")
-        appendLine("6. 推荐使用标准流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认定妆) -> adapt_chapter_storyboard -> check_and_repair_fidelity -> generate_chapter_keyframes -> (可选 inspect_visual_consistency) -> generate_chapter_videos -> generate_chapter_voiceover -> compose_chapter_video -> (多章时 merge_long_film)。")
+        appendLine("6. 推荐使用标准流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认定妆) -> adapt_chapter_storyboard -> (按策略确认分镜) -> generate_chapter_keyframes -> (可选 inspect_visual_consistency) -> generate_chapter_videos -> generate_chapter_voiceover -> compose_chapter_video -> (多章时 merge_long_film)。")
         val skillCatalog = skillCatalogProvider?.let { provider ->
             safeRunCatching { provider().trim() }.getOrNull()
         }.orEmpty()
         if (skillCatalog.isNotBlank()) {
             appendLine()
             appendLine("【可用技能目录】")
-            appendLine(skillCatalog)
+            appendLine(skillCatalog.replace("16:9", state.projectAspectRatio))
+            appendLine("技能或历史对话中的旧画幅与当前项目冲突时，始终使用 ${state.projectAspectRatio}。")
         }
         appendLine()
         appendLine("【当前会话上下文】")
@@ -1203,7 +1255,7 @@ class NovelAgentCore(
                 buildString {
                     append("分镜脚本已确认通过。")
                     if (feedback.isNotEmpty()) append("补充意见：$feedback。")
-                    append("请继续核验忠实度并推进首帧、视频、配音与成片合成。")
+                    append("请复用已核验分镜，不要重复改编或修改镜头，继续推进首帧、视频、配音与成片合成。")
                 }
             } else {
                 buildString {
@@ -1240,7 +1292,7 @@ class NovelAgentCore(
                     budgetEstimatedCostCny = amount
                 )
             }
-            ApprovalKind.STORYBOARD_REVIEW -> ApprovalGrant(storyboardEpisode = scope("episode_id"))
+            ApprovalKind.STORYBOARD_REVIEW -> ApprovalGrant()
         }
     }
 

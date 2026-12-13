@@ -178,9 +178,10 @@ class Wave6ArchiveV2SidecarCompletenessTest {
             }
         """.trimIndent()
 
+        val moodboard = File(srcDir, "tang_noir.png").apply { writeText("mood") }
         val styleControlsJson = """
             {
-              "moodboardLocalPath": "/local/mood/tang_noir.png",
+              "moodboardLocalPath": "${moodboard.absolutePath}",
               "moodboardUrl": "https://cdn.example.com/mood/tang_noir.png",
               "globalSeed": 20260401
             }

@@ -211,6 +211,7 @@ fun SingleShotRewriteDialog(
                                 selected = isSelected,
                                 onClick = {
                                     if (!isLoading) {
+                                        if (selectedPreset != preset) proposal = null
                                         selectedPreset = preset
                                         errorMessage = null
                                     }
@@ -246,6 +247,7 @@ fun SingleShotRewriteDialog(
                     OutlinedTextField(
                         value = customInstruction,
                         onValueChange = {
+                            if (customInstruction != it) proposal = null
                             customInstruction = it
                             errorMessage = null
                         },
@@ -286,6 +288,7 @@ fun SingleShotRewriteDialog(
                                 return@Button
                             }
                             isLoading = true
+                            proposal = null
                             errorMessage = null
                             scope.launch {
                                 executeShotRewriteProposal(

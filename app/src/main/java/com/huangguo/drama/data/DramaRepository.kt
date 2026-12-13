@@ -551,6 +551,7 @@ class DramaRepository(
     suspend fun initializeSeedAndMedia() {
         val episodes = seedMutex.withLock {
             recoverPortableImports()
+            retryDeletionCleanup()
             try {
                 recoverCharacterRewrites()
             } catch (e: CancellationException) {
@@ -586,7 +587,7 @@ class DramaRepository(
             episodes
                 .map { it.videoUri }
                 .filter { uri ->
-                    !uri.startsWith("/") || File(uri).let { it.exists() && it.length() >= 1024L }
+                    !uri.startsWith("/") || File(uri).let { it.isFile && it.canRead() && it.length() >= 1024L }
                 }
                 .toSet()
         }
@@ -607,9 +608,15 @@ class DramaRepository(
             return
         }
         val file = File(uri)
-        val alreadyReady = withContext(Dispatchers.IO) { file.exists() && file.length() >= 1024L }
+        val alreadyReady = withContext(Dispatchers.IO) { file.isFile && file.canRead() && file.length() >= 1024L }
         if (alreadyReady) {
             _readyVideoUris.update { it + uri }
+            return
+        }
+        // Published videos point at the user's actual export. Only bundled previews can be regenerated.
+        if (ep.id.startsWith("te_user_") || ep.dramaId.startsWith("user_drama_") ||
+            !withContext(Dispatchers.IO) { isFileInsideDirectory(file, theaterCacheDir) }) {
+            _readyVideoUris.update { it - uri }
             return
         }
         val mutex = synthesisLocks.computeIfAbsent(uri) { Mutex() }
@@ -720,6 +727,149 @@ class DramaRepository(
         return updated
     }
 
+    @Serializable
+    private data class DeletionCleanup(
+        val projectId: String,
+        val episodes: List<String>,
+        val shots: List<String>,
+        val paths: Set<String>,
+        val wholeProject: Boolean = false,
+        val characters: List<String> = emptyList(),
+        val theaterIds: List<String> = emptyList(),
+        val priorArcs: com.huangguo.drama.data.local.ProjectArcConfig? = null,
+        val priorContinuity: String? = null,
+        val deletedNumbers: Set<Int> = emptySet()
+    )
+
+    private val deletionQueue get() = File(sidecarRootDir, "pending_deletions")
+    private val cleanupMutex = Mutex()
+    private val cleanupPending = MutableStateFlow(false)
+    val pendingDeletionCleanup: StateFlow<Boolean> = cleanupPending
+
+    // Write ahead of the Room commit. Recovery checks that the deletion actually committed
+    // before touching any files (including after process death during the transaction).
+    private suspend fun journalDeletion(task: DeletionCleanup): File = withContext(Dispatchers.IO) {
+        atomicWriteText(File(deletionQueue, "${UUID.randomUUID()}.json"), repoJson.encodeToString(task))
+    }
+
+    // Chapter sidecars live outside Room. If Room rolls back after the sidecars were
+    // shifted, replay their before-images only when the expected shift is still visible.
+    private suspend fun prepareChapterDeletion(task: DeletionCleanup) {
+        val id = task.projectId
+        val numbers = dao.getEpisodeSummaries(id).filter { it.id in task.episodes }.mapTo(hashSetOf()) { it.episodeNumber }
+        val entries = continuityStateStore.entriesForArchive(id)
+        journalDeletion(task.copy(priorArcs = projectArcStore().getArcConfig(id),
+            priorContinuity = ContinuityStateStore.encodePayloadJson(id, entries), deletedNumbers = numbers))
+        syncArcsAfterDeletion(id, task.episodes)
+    }
+
+    private suspend fun rollbackChapterDeletion(task: DeletionCleanup) {
+        val arcs = task.priorArcs ?: return
+        if (task.episodes.any { dao.getEpisode(it)?.projectId != task.projectId }) return
+        val shifted = arcs.arcs.map { arc -> arc.copy(episodeIds = arc.episodeIds - task.episodes.toSet()) }
+        val store = projectArcStore()
+        if (shifted != arcs.arcs && store.getArcConfig(task.projectId).arcs == shifted) store.saveArcConfig(arcs)
+        val previous = ContinuityStateStore.parseArchiveEntries(requireNotNull(task.priorContinuity), task.projectId)
+        val current = continuityStateStore.entriesForArchive(task.projectId).associateBy { it.id }
+        val restore = previous.filter {
+            val after = remapContinuity(it, deleted = task.deletedNumbers)
+            after != it && current[it.id] == after
+        }
+        if (restore.isNotEmpty()) continuityStateStore.upsertEntriesBatch(restore)
+    }
+
+    private suspend fun deleteChaptersAtomically(block: suspend () -> Unit) {
+        collectAllReferencedCanonicalPathsWave7()
+        try {
+            runInRoomTransaction(block)
+        } catch (failure: Throwable) {
+            retryDeletionCleanup()
+            throw failure
+        }
+    }
+
+    internal suspend fun retryDeletionCleanup() = withContext(NonCancellable + Dispatchers.IO) {
+        cleanupMutex.withLock {
+            val files = deletionQueue.listFiles { file -> file.extension == "json" && !file.name.startsWith(".") }
+            var pending = files == null && deletionQueue.exists()
+            for (file in files.orEmpty()) {
+                try {
+                    val task = repoJson.decodeFromString<DeletionCleanup>(file.readText())
+                    val committed = runInRoomTransaction {
+                        (!task.wholeProject || dao.getProject(task.projectId) == null) &&
+                            task.episodes.none { dao.getEpisode(it) != null } && task.shots.none { dao.getShot(it) != null }
+                    }
+                    if (committed) finishDeletion(task) else rollbackChapterDeletion(task)
+                    check(file.delete() || !file.exists())
+                } catch (e: Exception) {
+                    pending = true
+                }
+            }
+            cleanupPending.value = pending
+        }
+    }
+
+    private suspend fun finishDeletion(task: DeletionCleanup) {
+        val retained = collectAllReferencedCanonicalPathsWave7()
+        val projectId = task.projectId
+        val removed = mutableSetOf<String>()
+        fun remove(file: File) {
+            if (file.canonicalPath in retained) return
+            check(!file.exists() || file.delete()) { "清理失败：${file.name}" }
+            removed.add(file.absolutePath)
+        }
+        task.paths.filter { File(it).isAbsolute }.forEach { remove(File(it)) }
+        task.shots.forEach { id ->
+            val dir = shotTakesDir(id)
+            val prefix = dir.canonicalPath + File.separator
+            if (dir.isDirectory && retained.none { it.startsWith(prefix) }) {
+                check(dir.deleteRecursively())
+                removed.add(dir.absolutePath)
+            }
+        }
+        _readyVideoUris.update { it - removed }
+        removed.forEach { synthesisLocks.remove(it) }
+        removeShotMixes(task.shots)
+        removeLockedShotIds(task.shots.toSet())
+        cleanupEpisodeBgmAssets(task.episodes, retained)
+        task.episodes.forEach { id ->
+            shotReviewNoteStore.deleteNotesForEpisode(id)
+            episodeSnapshotStore.deleteSnapshotsForEpisode(id)
+            check(filmPlanDir(id).deleteRecursively())
+            removeLastActiveEpisodeIfMatches(projectId, id)
+            episodeShotMutationLocks.remove(id)
+            theaterEpisodeLocks.remove(id)
+            theaterEpisodeLocks.remove("te_user_$id")
+        }
+        task.theaterIds.forEach { theaterEpisodeLocks.remove(it) }
+        if (!task.wholeProject) {
+            shotReviewNoteStore.deleteNotesForShots(task.shots.toSet())
+            return
+        }
+        shotReviewNoteStore.deleteNotesForProject(projectId)
+        episodeSnapshotStore.deleteSnapshotsForProject(projectId)
+        deleteProjectStyleControls(projectId)
+        task.characters.forEach { id ->
+            remove(turnaroundFileFor(id))
+            deleteCharacterVoiceSpeed(id)
+        }
+        removeLastActiveEpisodeForProject(projectId)
+        glossaryMutex.withLock {
+            remove(glossaryFile(projectId))
+            remove(File(sidecarRootDir, "glossary_${sanitizeToken(projectId, "proj")}.json"))
+        }
+        listOfNotNull(sidecarRootDir, appContext?.filesDir).distinctBy { it.canonicalPath }.forEach { root ->
+            val report = ProjectSidecarRegistry.purgeProjectSidecars(root, projectId, task.shots)
+            check(!report.hasErrors) { report.errors.joinToString() }
+        }
+        continuityCandidateDirs().forEach { dir ->
+            listOf(ContinuityStateStore.toSafeProjectId(projectId), sanitizeToken(projectId, "proj")).distinct().forEach {
+                remove(File(dir, "continuity_$it.json"))
+            }
+        }
+        exportsDir.listFiles()?.filter { it.isFile && it.name.startsWith("longfilm_${projectId}_") }?.forEach(::remove)
+    }
+
     suspend fun deleteProject(projectId: String) {
         if (projectId.isBlank()) return
         val projectEpisodes = dao.getProjectEpisodes(projectId)
@@ -759,115 +909,24 @@ class DramaRepository(
             }
         }
 
+        collectAllReferencedCanonicalPathsWave7()
         runInRoomTransaction {
             check(dao.getProjectEpisodes(projectId) == projectEpisodes && dao.getProjectShots(projectId) == projectShots &&
                 dao.getProjectTakes(projectId) == projectTakes && dao.getCharacters(projectId) == projectCharacters &&
                 dao.getScenes(projectId) == projectScenes) { "删除期间项目内容已变更，请重试" }
             projectShots.forEach { requireNoVideoWork(it.toDomain()) }
+            journalDeletion(DeletionCleanup(projectId, projectEpisodes.map { it.id }, projectShots.map { it.id },
+                pathsToDelete, true, projectCharacters.map { it.id }, publishedEpisodes.map { it.id }))
             dao.deleteProjectCascadeAll(projectId, linkedDramaIds)
         }
         projectEpisodes.forEach { undoRedoManager.clearEpisode(it.id) }
         assetPreviews.remove(projectId)
-        val pathsReferencedElsewhere = collectAllReferencedCanonicalPathsWave7()
-        val deletablePaths = pathsToDelete.filterNot { canonicalOrAbsolute(it) in pathsReferencedElsewhere }.toSet()
-        val sharedTakesDirs = projectShots.map { shotTakesDir(it.id) }
-            .filter { takesDir ->
-                val prefix = canonicalOrAbsolute(takesDir.absolutePath) + File.separator
-                pathsReferencedElsewhere.any { ref -> ref.startsWith(prefix) }
-            }
-            .map { it.absolutePath }
-            .toSet()
+        retryDeletionCleanup()
+    }
 
-        cleanupEpisodeBgmAssets(projectEpisodes.map { it.id }, pathsReferencedElsewhere)
-        shotReviewNoteStore.deleteNotesForProject(projectId)
-        episodeSnapshotStore.deleteSnapshotsForProject(projectId)
-        deleteProjectStyleControls(projectId)
-        projectCharacters.forEach { character ->
-            if (canonicalOrAbsolute(turnaroundFileFor(character.id).absolutePath) !in pathsReferencedElsewhere) {
-                deleteCharacterTurnaroundFileQuietly(character.id)
-            }
-            deleteCharacterVoiceSpeed(character.id)
-        }
-        removeLockedShotIds(projectShots.map { it.id }.toSet())
-        removeLastActiveEpisodeForProject(projectId)
-        glossaryMutex.withLock {
-            withContext(Dispatchers.IO) {
-                runCatching { glossaryFile(projectId).delete() }
-                runCatching {
-                    File(sidecarRootDir, "glossary_${sanitizeToken(projectId, "proj")}.json").delete()
-                }
-            }
-        }
-
-        val projectShotIds = projectShots.map { it.id }
-        val sidecarRoots = buildList {
-            add(sidecarRootDir)
-            appContext?.filesDir?.let { add(it) }
-        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-
-        val deletedPaths = withContext(Dispatchers.IO) {
-            val removed = mutableSetOf<String>()
-            sidecarRoots.forEach { rootDir ->
-                val purgeReport = ProjectSidecarRegistry.purgeProjectSidecars(
-                    baseDir = rootDir,
-                    projectId = projectId,
-                    shotIds = projectShotIds
-                )
-                purgeReport.deletedPaths.forEach { relPath ->
-                    removed.add(File(rootDir, relPath).absolutePath)
-                }
-            }
-            deletablePaths.forEach { path ->
-                runCatching { File(path).delete() }
-                removed.add(path)
-            }
-            projectShots.forEach { shot ->
-                val takesDir = shotTakesDir(shot.id)
-                // 其他项目仍引用该 takes 目录下的文件时不得整目录删除
-                if (takesDir.exists() && takesDir.absolutePath !in sharedTakesDirs) {
-                    runCatching { takesDir.deleteRecursively() }
-                    removed.add(takesDir.absolutePath)
-                }
-            }
-            val safeContId = ContinuityStateStore.toSafeProjectId(projectId)
-            val fallbackContId = sanitizeToken(projectId, "proj")
-            continuityCandidateDirs().forEach { dir ->
-                listOf("continuity_${safeContId}.json", "continuity_${fallbackContId}.json")
-                    .distinct()
-                    .forEach { fileName ->
-                        val contFile = File(dir, fileName)
-                        if (contFile.exists()) {
-                            runCatching { contFile.delete() }
-                            removed.add(contFile.absolutePath)
-                        }
-                    }
-            }
-            val longFilmPrefix = "longfilm_${projectId}_"
-            if (exportsDir.exists() && exportsDir.isDirectory) {
-                exportsDir.listFiles()?.forEach { file ->
-                    if (file.isFile && file.name.startsWith(longFilmPrefix) &&
-                        canonicalOrAbsolute(file.absolutePath) !in pathsReferencedElsewhere) {
-                        runCatching { file.delete() }
-                        removed.add(file.absolutePath)
-                    }
-                }
-            }
-            removed
-        }
-        projectEpisodes.forEach { ep ->
-            episodeShotMutationLocks.remove(ep.id)
-            theaterEpisodeLocks.remove(ep.id)
-            theaterEpisodeLocks.remove("te_user_${ep.id}")
-        }
-        publishedEpisodes.forEach { te ->
-            theaterEpisodeLocks.remove(te.id)
-            if (te.videoUri.isNotBlank()) {
-                synthesisLocks.remove(te.videoUri)
-            }
-        }
-        if (deletedPaths.isNotEmpty()) {
-            deletedPaths.forEach { path -> synthesisLocks.remove(path) }
-            _readyVideoUris.update { it - deletedPaths }
+    private suspend fun renumberAfterDeletion(projectId: String) {
+        dao.getEpisodeSummaries(projectId).forEachIndexed { index, item ->
+            if (item.episodeNumber != index + 1) check(dao.renumberEpisode(projectId, item.id, index + 1) == 1)
         }
     }
 
@@ -919,60 +978,18 @@ class DramaRepository(
             }
         }
 
-        runInRoomTransaction {
+        deleteChaptersAtomically {
             check(dao.getEpisode(episodeId)?.projectId == projectId &&
+                dao.getEpisode(episodeId)?.exportedVideoPath == exportedVideoPath &&
+                dao.getProjectTakes(projectId).filter { take -> episodeShots.any { it.id == take.shotId } } == episodeTakes &&
                 dao.getEpisodeShots(episodeId).sortedBy { it.shotIndex } == episodeShots.sortedBy { it.shotIndex }) { "删除期间章节已变更，请重试" }
             episodeShots.forEach { requireShotEditable(it.toDomain()) }
+            prepareChapterDeletion(DeletionCleanup(projectId, listOf(episodeId), episodeShots.map { it.id }, pathsToDelete))
             dao.deleteEpisodeCascade(episodeId, publishedTheaterEpId)
+            renumberAfterDeletion(projectId)
         }
         undoRedoManager.clearEpisode(episodeId)
-        val referencedElsewhere = collectAllReferencedCanonicalPathsWave7()
-        val safePathsToDelete = pathsToDelete.filterNot { canonicalOrAbsolute(it) in referencedElsewhere }
-        val sharedTakeDirectories = episodeShots.map { shotTakesDir(it.id) }
-            .filter { takesDir ->
-                val canonicalPrefix = runCatching { takesDir.canonicalPath + File.separator }
-                    .getOrDefault(takesDir.absolutePath + File.separator)
-                referencedElsewhere.any { path ->
-                    val canonicalPath = runCatching { File(path).canonicalPath }.getOrDefault(path)
-                    canonicalPath.startsWith(canonicalPrefix)
-                }
-            }
-            .map { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-            .toSet()
-
-        cleanupEpisodeBgmAssets(listOf(episodeId), referencedElsewhere)
-        removeShotMixes(episodeShots.map { it.id })
-        shotReviewNoteStore.deleteNotesForEpisode(episodeId)
-        episodeSnapshotStore.deleteSnapshotsForEpisode(episodeId)
-        removeLockedShotIds(episodeShots.map { it.id }.toSet())
-        removeLastActiveEpisodeIfMatches(projectId, episodeId)
-
-        val deletedPaths = withContext(Dispatchers.IO) {
-            val removed = mutableSetOf<String>()
-            safePathsToDelete.forEach { path ->
-                runCatching { File(path).delete() }
-                removed.add(path)
-            }
-            episodeShots.forEach { shot ->
-                val takesDir = shotTakesDir(shot.id)
-                val canonicalDir = runCatching { takesDir.canonicalPath }.getOrDefault(takesDir.absolutePath)
-                if (takesDir.exists() && canonicalDir !in sharedTakeDirectories) {
-                    runCatching { takesDir.deleteRecursively() }
-                    removed.add(takesDir.absolutePath)
-                }
-            }
-            removed
-        }
-        episodeShotMutationLocks.remove(episodeId)
-        theaterEpisodeLocks.remove(episodeId)
-        theaterEpisodeLocks.remove(publishedTheaterEpId)
-        if (!publishedTheaterVideoUri.isNullOrBlank()) {
-            synthesisLocks.remove(publishedTheaterVideoUri)
-        }
-        if (deletedPaths.isNotEmpty()) {
-            deletedPaths.forEach { path -> synthesisLocks.remove(path) }
-            _readyVideoUris.update { it - deletedPaths }
-        }
+        retryDeletionCleanup()
     }
 
     suspend fun saveCharacter(character: CharacterAsset) {
@@ -1119,6 +1136,12 @@ class DramaRepository(
         val before = dao.getEpisodeShots(episodeId).map { it.toDomain() }
         val result = edit()
         Triple(before, result, dao.getEpisodeShots(episodeId).map { it.toDomain() })
+    }
+
+    internal suspend fun saveDialogEdit(base: StoryboardShot, edited: StoryboardShot): StoryboardShot = runInRoomTransaction {
+        val current = dao.getShot(base.id)?.toDomain() ?: error("分镜已删除，未保存更改")
+        val merged = current.mergeDialogChanges(base, edited)
+        checkNotNull(saveShotEditableFields(merged)) { "分镜归属已变化，请重新打开" }
     }
 
     /**
@@ -1316,13 +1339,18 @@ class DramaRepository(
         val cleanTitle = title.trim()
         val cleanSource = sourceNovelText.trim()
         if (cleanTitle.isEmpty() || cleanSource.isEmpty()) return null
-        val existing = dao.getEpisode(episodeId)?.toDomain() ?: return null
-        val updated = existing.copy(
-            title = cleanTitle,
-            sourceNovelText = cleanSource
-        )
-        dao.upsertEpisode(updated.toEntity())
-        return updated
+        val expected = dao.getEpisode(episodeId) ?: return null
+        return runInRoomTransaction {
+            val current = dao.getEpisode(episodeId) ?: return@runInRoomTransaction null
+            check(current.title == expected.title && current.sourceNovelText == expected.sourceNovelText &&
+                current.projectId == expected.projectId) { "原著已被修改，请刷新后重新校对" }
+            val updated = current.copy(title = cleanTitle, sourceNovelText = cleanSource)
+            if (updated != current) {
+                dao.upsertEpisode(updated)
+                dao.invalidateEpisodeExport(episodeId)
+            }
+            dao.getEpisode(episodeId)?.toDomain()
+        }
     }
 
     suspend fun splitEpisodeInHalf(episodeId: String): Result<Pair<Episode, Episode>> =
@@ -1515,7 +1543,8 @@ class DramaRepository(
 
     internal suspend fun deleteEpisodeShotsAndMedia(episodeId: String, ids: Set<String>, renumber: Boolean): Int =
         episodeShotMutationLock(episodeId).withLock {
-            val (deleted, paths) = runInRoomTransaction {
+            collectAllReferencedCanonicalPathsWave7()
+            val deleted = runInRoomTransaction {
                 val rows = dao.getEpisodeShots(episodeId)
                 val locked = getLockedShotIds()
                 val removed = rows.filter { row ->
@@ -1524,9 +1553,11 @@ class DramaRepository(
                     row.id !in locked && !isVideoGenerating(row.id) && !row.toDomain().hasActiveVideoWork()
                 }
                 val deleted = removed.mapTo(hashSetOf()) { it.id }
-                if (deleted.isEmpty()) return@runInRoomTransaction deleted to emptySet<String>()
+                if (deleted.isEmpty()) return@runInRoomTransaction deleted
                 val candidates = removed.flatMap { listOf(it.localVideoPath, it.keyframeLocalPath, it.localAudioPath, it.lipSyncedVideoPath) } +
                     dao.getProjectTakes(removed.first().projectId).filter { it.shotId in deleted }.map { it.localVideoPath }
+                journalDeletion(DeletionCleanup(removed.first().projectId, emptyList(), deleted.toList(),
+                    candidates.filter { it.isNotBlank() }.toSet()))
                 deleted.forEach { dao.deleteShotCascade(it) }
                 if (renumber) {
                     val now = System.currentTimeMillis()
@@ -1540,23 +1571,9 @@ class DramaRepository(
                     if (changed.isNotEmpty()) dao.upsertShots(changed)
                 }
                 dao.invalidateEpisodeExport(episodeId)
-                deleted to candidates.filter { it.isNotBlank() }.toSet()
+                deleted
             }
-            if (deleted.isEmpty()) return@withLock 0
-            shotReviewNoteStore.deleteNotesForShots(deleted)
-            removeShotMixes(deleted)
-            removeLockedShotIds(deleted)
-            val references = collectAllReferencedCanonicalPathsWave7()
-            withContext(Dispatchers.IO) {
-                val safe = paths.filterNot { canonicalOrAbsolute(it) in references }
-                safe.forEach { File(it).delete() }
-                deleted.forEach { id ->
-                    val dir = shotTakesDir(id)
-                    val prefix = canonicalOrAbsolute(dir.absolutePath) + File.separator
-                    if (references.none { it.startsWith(prefix) }) dir.deleteRecursively()
-                }
-                _readyVideoUris.update { it - safe.toSet() }
-            }
+            if (deleted.isNotEmpty()) retryDeletionCleanup()
             deleted.size
     }
 
@@ -1806,9 +1823,10 @@ class DramaRepository(
 
     suspend fun estimateBookRemainingCost(
         projectId: String,
-        targetShotsPerUnadaptedChapter: Int = 8
+        targetShotsPerUnadaptedChapter: Int = 8,
+        enableAutoLipSync: Boolean = false
     ): ProductionCostEstimate =
-        estimateBookRemainingCostImpl(projectId, targetShotsPerUnadaptedChapter)
+        estimateBookRemainingCostImpl(projectId, targetShotsPerUnadaptedChapter, enableAutoLipSync)
 
     suspend fun checkProjectLongFormReadiness(projectId: String): List<PreflightCheckItem> {
         require(projectId.isNotBlank()) { "项目 ID 不能为空" }
@@ -2549,19 +2567,6 @@ class DramaRepository(
         val initialTakes = dao.getProjectTakes(projectId)
         val publishedById = dao.getTheaterEpisodesByDrama("user_drama_$projectId").associateBy { it.id }
         val publishedTheaterIds = toDelete.map { "te_user_${it.id}" }
-        runInRoomTransaction {
-            check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots &&
-                dao.getProjectTakes(projectId) == initialTakes) {
-                "批量删除期间项目内容已变更，请重试"
-            }
-            deletedShots.forEach { requireShotEditable(it.toDomain()) }
-            toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id, "te_user_${ep.id}") }
-            dao.getEpisodeSummaries(projectId).forEachIndexed { index, item ->
-                if (item.episodeNumber != index + 1) check(dao.renumberEpisode(projectId, item.id, index + 1) == 1)
-            }
-        }
-        toDelete.forEach { undoRedoManager.clearEpisode(it.id) }
-        val stillReferenced = collectAllReferencedCanonicalPathsWave7()
         val candidates = buildSet<String> {
             toDelete.forEach { ep -> ep.exportedVideoPath.takeIf(String::isNotBlank)?.let(::add) }
             deletedShots.forEach { shot ->
@@ -2571,29 +2576,19 @@ class DramaRepository(
             initialTakes.filter { it.shotId in deletedIds && it.localVideoPath.startsWith('/') }.forEach { add(it.localVideoPath) }
             publishedTheaterIds.mapNotNull { publishedById[it]?.videoUri }.filter { it.startsWith("/") }.forEach(::add)
         }
-        val removed = withContext(Dispatchers.IO) {
-            val paths = candidates.filterNot { canonicalOrAbsolute(it) in stillReferenced }.toSet()
-            paths.forEach { File(it).delete() }
-            deletedIds.forEach { id ->
-                val dir = shotTakesDir(id)
-                val prefix = canonicalOrAbsolute(dir.absolutePath) + File.separator
-                if (dir.isDirectory && stillReferenced.none { it.startsWith(prefix) }) dir.deleteRecursively()
+        deleteChaptersAtomically {
+            check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots &&
+                dao.getProjectTakes(projectId) == initialTakes) {
+                "批量删除期间项目内容已变更，请重试"
             }
-            paths
+            deletedShots.forEach { requireShotEditable(it.toDomain()) }
+            val ids = toDelete.map { it.id }
+            prepareChapterDeletion(DeletionCleanup(projectId, ids, deletedIds.toList(), candidates))
+            toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id, "te_user_${ep.id}") }
+            renumberAfterDeletion(projectId)
         }
-        _readyVideoUris.update { it - removed }
-        removed.forEach { synthesisLocks.remove(it) }
-        removeShotMixes(deletedIds)
-        removeLockedShotIds(deletedIds)
-        cleanupEpisodeBgmAssets(toDelete.map { it.id }, stillReferenced)
-        toDelete.forEach { ep ->
-            shotReviewNoteStore.deleteNotesForEpisode(ep.id)
-            episodeSnapshotStore.deleteSnapshotsForEpisode(ep.id)
-            removeLastActiveEpisodeIfMatches(projectId, ep.id)
-            episodeShotMutationLocks.remove(ep.id)
-            theaterEpisodeLocks.remove(ep.id)
-            theaterEpisodeLocks.remove("te_user_${ep.id}")
-        }
+        toDelete.forEach { undoRedoManager.clearEpisode(it.id) }
+        retryDeletionCleanup()
         toDelete.size
     }
 

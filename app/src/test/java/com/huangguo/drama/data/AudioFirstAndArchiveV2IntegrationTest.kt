@@ -386,6 +386,11 @@ class AudioFirstAndArchiveV2IntegrationTest {
             )
         )
 
+        val beforeDirs = repo.audioDir.listFiles().orEmpty().toSet()
+        val outOfRange = repo.importAudioFirstChapter(project.id, "越界", wavFile, srtText, "srt")
+        assertTrue(outOfRange.exceptionOrNull()?.message.orEmpty().contains("片段 3"))
+        assertEquals(beforeDirs, repo.audioDir.listFiles().orEmpty().toSet())
+        assertEquals(listOf(srtEpisode.id), dao.getProjectEpisodes(project.id).map { it.id })
         val wavResult = repo.importAudioFirstChapter(
             projectId = project.id,
             title = "第二章 雨夜独白",

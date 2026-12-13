@@ -1,5 +1,9 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.domain.DialogueCheck
+import com.huangguo.drama.domain.DialogueStatus
+import com.huangguo.drama.domain.NovelFidelityChecker
+
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.domain.model.CameraMovement
@@ -168,10 +172,12 @@ data class SplitNovelBundle(
 data class FidelityDialoguePatch(
     val action: String,
     val targetShotId: String,
-    val dialogue: String,
+    val dialogue: String = "",
     val visualPrompt: String = "",
     val narration: String = "",
-    val characterIds: List<String> = emptyList()
+    val characterIds: List<String> = emptyList(),
+    val sourceStart: Int? = null,
+    val episodeId: String? = null
 )
 
 @Serializable
@@ -2689,8 +2695,7 @@ class LlmScriptGenerator(
         val characterLine = if (detectedNames.isNotEmpty()) {
             detectedNames.joinToString("、")
         } else {
-            buildDefaultOfflineCharacters(projectId = "local", genre = genre)
-                .joinToString("、") { "${it.name}（${it.roleTag}）" }
+            "此段未识别到明确角色，请核对原文"
         }
 
         val excerpt = normalizedLines
@@ -2706,8 +2711,9 @@ class LlmScriptGenerator(
             }
 
         return buildString {
+            appendLine("【本地规则提取】仅识别部分人物、场景和摘录，请核对原著。")
             appendLine("【作品】《$safeTitle》")
-            appendLine("【时代与世界观】${genre.label}：$eraSetting")
+            appendLine("【题材风格参考，非原著设定】${genre.label}：$eraSetting")
             appendLine("【核心人物】$characterLine")
             append("【核心设定与主线】$excerpt")
         }
@@ -3560,22 +3566,33 @@ class LlmScriptGenerator(
         lockedShotIds: Set<String> = emptySet(),
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): List<FidelityDialoguePatch> {
-        val cleanMissing = missingDialogues
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (cleanMissing.isEmpty()) return emptyList()
-
+        require(project.id == episode.projectId && existingShots.all {
+            it.episodeId == episode.id && it.projectId == project.id
+        }) { "原著对白修复章节归属不一致" }
         val orderedShots = existingShots.sortedBy { it.shotIndex }
+        val requested = missingDialogues.map { it.trim() }.toSet()
+        val checks = NovelFidelityChecker.checkDialogues(
+            episode.sourceNovelText.ifBlank { episode.synopsis }, orderedShots, characters
+        )
+        val occurrences = checks.groupingBy { it.text }.eachCount()
+        val candidates = checks.filter {
+            it.text in requested && occurrences[it.text] == 1 &&
+                (it.status == DialogueStatus.MISSING || it.status == DialogueStatus.NARRATED)
+        }
+        val cleanMissing = candidates.map { it.text }
+        if (cleanMissing.isEmpty() || orderedShots.isEmpty()) return emptyList()
+        fun validated(patches: List<FidelityDialoguePatch>) = sanitizeFidelityPatches(
+            patches, orderedShots, characters, lockedShotIds, candidates, episode.id
+        )
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
-            return buildDeterministicFidelityPatches(
+            return validated(buildDeterministicFidelityPatches(
                 episode = episode,
                 orderedShots = orderedShots,
                 missingDialogues = cleanMissing,
                 characters = characters,
                 scenes = scenes,
                 lockedShotIds = lockedShotIds
-            )
+            ))
         }
 
         return try {
@@ -3602,7 +3619,7 @@ class LlmScriptGenerator(
             }
             val charCatalog = characters.joinToString("；") { "${it.id}:${it.name}(${it.roleTag})" }
                 .ifBlank { "（无预置角色）" }
-            val missingBlock = cleanMissing.mapIndexed { idx, line -> "${idx + 1}. $line" }.joinToString("\n")
+            val missingBlock = candidates.map { "sourceStart=${it.start}：[${it.start},${it.endExclusive}) ${it.text}" }.joinToString("\n")
             val sourceNovelBlock = buildLocalDialogueContextWindows(
                 sourceText = episode.sourceNovelText.trim(),
                 missingDialogues = cleanMissing,
@@ -3615,17 +3632,15 @@ class LlmScriptGenerator(
                 规则：
                 1. 只能输出两种 action：`UPDATE_SHOT`（修改未锁定分镜的对白）或 `INSERT_AFTER`（在对应原著时间位置的前置分镜后插入新分镜）。
                 2. 严禁对标记为 [LOCKED] 的分镜使用 `UPDATE_SHOT`（可在其后使用 `INSERT_AFTER`）。
-                3. 严格保留原著对白原意与原句措辞，并参照原著正文把台词放回正确的时间顺序位置；`characterIds` 必须使用角色表中的角色 ID。
+                3. 仅选择原著缺句位置和目标分镜。不得生成对白、旁白或其他创作字段。
                 4. 仅返回严格 JSON，格式如下：
                 {
                   "patches": [
                     {
                       "action": "UPDATE_SHOT|INSERT_AFTER",
                       "targetShotId": "shot_xxx",
-                      "dialogue": "「补齐的台词」",
-                      "visualPrompt": "仅在 INSERT_AFTER 或原画面为空时填写中文画面描述",
-                      "narration": "",
-                      "characterIds": ["char_id"]
+                      "episodeId": "${episode.id}",
+                      "sourceStart": 123
                     }
                   ]
                 }
@@ -3678,16 +3693,7 @@ class LlmScriptGenerator(
                 logger.warning("repairMissingFidelityDialogues: LLM JSON output was truncated and repaired")
             }
             val payload = extracted.json
-            if (payload.isBlank()) {
-                return buildDeterministicFidelityPatches(
-                    episode = episode,
-                    orderedShots = orderedShots,
-                    missingDialogues = cleanMissing,
-                    characters = characters,
-                    scenes = scenes,
-                    lockedShotIds = lockedShotIds
-                )
-            }
+            if (payload.isBlank() || extracted.wasTruncatedRepaired) return emptyList()
 
             val parsedPatches = runCatching {
                 if (payload.trimStart().startsWith("[")) {
@@ -3697,93 +3703,48 @@ class LlmScriptGenerator(
                 }
             }.getOrNull().orEmpty()
 
-            val sanitized = sanitizeFidelityPatches(
-                rawPatches = parsedPatches,
-                orderedShots = orderedShots,
-                characters = characters,
-                lockedShotIds = lockedShotIds
-            )
-            if (sanitized.isEmpty()) {
-                buildDeterministicFidelityPatches(
-                    episode = episode,
-                    orderedShots = orderedShots,
-                    missingDialogues = cleanMissing,
-                    characters = characters,
-                    scenes = scenes,
-                    lockedShotIds = lockedShotIds
-                )
-            } else {
-                sanitized
-            }
+            validated(parsedPatches.filter { it.episodeId == episode.id && it.sourceStart != null }
+                .map { it.copy(visualPrompt = "", characterIds = emptyList()) })
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
             throw be
         } catch (_: Exception) {
-            buildDeterministicFidelityPatches(
-                episode = episode,
-                orderedShots = orderedShots,
-                missingDialogues = cleanMissing,
-                characters = characters,
-                scenes = scenes,
-                lockedShotIds = lockedShotIds
-            )
+            emptyList()
         }
     }
 
-    private fun sanitizeFidelityPatches(
+    internal fun sanitizeFidelityPatches(
         rawPatches: List<FidelityDialoguePatch>,
         orderedShots: List<StoryboardShot>,
         characters: List<CharacterAsset>,
-        lockedShotIds: Set<String>
+        lockedShotIds: Set<String>,
+        candidates: List<DialogueCheck>,
+        episodeId: String
     ): List<FidelityDialoguePatch> {
-        val validShotIds = orderedShots.map { it.id }.toSet()
-        val validCharIds = characters.map { it.id }.toSet()
-        val charIdByName = characters
-            .filter { it.name.trim().isNotEmpty() }
-            .associate { normalizeAssetKeyForMatch(it.name) to it.id }
-        val fallbackAnchorId = orderedShots.lastOrNull { it.id !in lockedShotIds }?.id
-            ?: orderedShots.lastOrNull()?.id
-            ?: ""
-
+        val validShotIds = orderedShots.filter { it.episodeId == episodeId }.mapTo(hashSetOf()) { it.id }
+        val validCharIds = characters.mapTo(hashSetOf()) { it.id }
+        val used = hashSetOf<Int>()
         return rawPatches.mapNotNull { patch ->
-            val cleanDialogue = patch.dialogue.trim()
-            if (cleanDialogue.isEmpty()) return@mapNotNull null
-
-            val rawAction = patch.action.trim().uppercase()
-            var action = if (rawAction == "UPDATE_SHOT") "UPDATE_SHOT" else "INSERT_AFTER"
-            var targetId = patch.targetShotId.trim()
-
-            if (action == "UPDATE_SHOT") {
-                if (targetId !in validShotIds || targetId in lockedShotIds) {
-                    action = "INSERT_AFTER"
-                    if (targetId !in validShotIds) {
-                        targetId = fallbackAnchorId
-                    }
-                }
-            } else if (targetId.isNotEmpty() && targetId !in validShotIds) {
-                targetId = fallbackAnchorId
-            }
-
-            val resolvedCharIds = patch.characterIds
-                .mapNotNull { raw ->
-                    val token = raw.trim()
-                    when {
-                        token in validCharIds -> token
-                        else -> charIdByName[normalizeAssetKeyForMatch(token)]
-                    }
-                }
-                .distinct()
-
-            FidelityDialoguePatch(
-                action = action,
-                targetShotId = targetId,
-                dialogue = cleanDialogue,
-                visualPrompt = patch.visualPrompt.trim(),
-                narration = patch.narration.trim(),
-                characterIds = resolvedCharIds
-            )
-        }
+            val action = patch.action.trim().uppercase()
+            if (action != "UPDATE_SHOT" && action != "INSERT_AFTER") return@mapNotNull null
+            if (patch.targetShotId !in validShotIds ||
+                (action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds) ||
+                (patch.episodeId != null && patch.episodeId != episodeId) ||
+                (patch.sourceStart != null && patch.episodeId == null) ||
+                patch.narration.isNotBlank() || !validCharIds.containsAll(patch.characterIds)
+            ) return@mapNotNull null
+            // The offline generator echoes a unique exact line; remote replies must also supply the offset.
+            val line = patch.dialogue.trim()
+            val candidate = candidates.singleOrNull { item ->
+                (patch.sourceStart == null || item.start == patch.sourceStart) &&
+                    ((line.isEmpty() && patch.sourceStart != null) || line == item.text ||
+                        line == "「${item.text}」" || line == "“${item.text}”" || line == "\"${item.text}\"")
+            } ?: return@mapNotNull null
+            if (!used.add(candidate.start)) return@mapNotNull null
+            patch.copy(action = action, dialogue = "「${candidate.text}」", sourceStart = candidate.start,
+                episodeId = episodeId, characterIds = listOfNotNull(candidate.speakerId).ifEmpty { patch.characterIds })
+        }.sortedBy { it.sourceStart }
     }
 
     internal fun buildDeterministicFidelityPatches(

@@ -70,9 +70,9 @@ class AgentSessionStore(
 
     suspend fun listSessions(): List<AgentSessionSummary> = listSessionSummaries()
 
-    suspend fun listSessionSummaries(): List<AgentSessionSummary> = ioMutex.withLock {
+    suspend fun listSessionSummaries(query: String = ""): List<AgentSessionSummary> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            listSessionSummariesLocked()
+            listSessionSummariesLocked(query.trim())
         }
     }
 
@@ -152,7 +152,8 @@ class AgentSessionStore(
     suspend fun saveAttachedNovelText(
         sessionId: String,
         title: String,
-        novelText: String
+        novelText: String,
+        book: com.huangguo.drama.domain.ParsedNovelBook? = null
     ): File = ioMutex.withLock {
         withContext(Dispatchers.IO) {
             attachmentsDir.mkdirs()
@@ -161,10 +162,11 @@ class AgentSessionStore(
             val seq = attachmentSeq.incrementAndGet()
             val target = File(
                 attachmentsDir,
-                "${safeSession}_${safeTitle}_${System.currentTimeMillis()}_$seq.txt"
+                "${safeSession}_${safeTitle}_${System.currentTimeMillis()}_$seq" + if (book == null) ".txt" else ".book"
             )
             writeFileAtomically(target) { stream ->
-                stream.bufferedWriter().apply { write(novelText); flush() }
+                if (book != null) writeReviewedBook(stream, book)
+                else stream.bufferedWriter().apply { write(novelText); flush() }
             }
             target
         }
@@ -174,7 +176,7 @@ class AgentSessionStore(
         withContext(Dispatchers.IO) { cleanupUnreferencedPrivateAttachmentsLocked(setOf(path)) }
     }
 
-    private fun listSessionSummariesLocked(): List<AgentSessionSummary> {
+    private fun listSessionSummariesLocked(query: String = ""): List<AgentSessionSummary> {
         if (!sessionsDir.exists() || !sessionsDir.isDirectory) {
             return emptyList()
         }
@@ -186,7 +188,17 @@ class AgentSessionStore(
         } ?: return emptyList()
 
         return files.mapNotNull { file ->
-            readJsonOrNull<SessionPreview>(file)?.toSummary(file)
+            val preview = readJsonOrNull<SessionPreview>(file) ?: return@mapNotNull null
+            val match = if (query.isEmpty()) null else preview.messages.lastOrNull {
+                it.content.contains(query, ignoreCase = true)
+            }
+            if (match == null && !preview.projectTitle.contains(query, ignoreCase = true)) return@mapNotNull null
+            val summary = preview.toSummary(file)
+            if (match == null) summary else {
+                val index = match.content.indexOf(query, ignoreCase = true)
+                summary.copy(lastMessagePreview = AgentContextCompactor.safeHeadSlice(
+                    match.content.drop((index - 12).coerceAtLeast(0)), 120))
+            }
         }.sortedWith(
             compareByDescending<AgentSessionSummary> { it.updatedAtMs }
                 .thenBy { it.sessionId }

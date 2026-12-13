@@ -65,7 +65,8 @@ data class QueueTaskItem(
     val canRunNow: Boolean = false,
     val workName: String = "",
     val errorMessage: String = "",
-    val errorCategory: String = ""
+    val errorCategory: String = "",
+    val lipSyncWarning: String = ""
 )
 
 data class BatchCheckpointUiItem(
@@ -86,6 +87,11 @@ data class BatchCheckpointUiItem(
 )
 
 typealias BatchCheckpointSummary = BatchCheckpointUiItem
+
+internal fun BatchCheckpointUiItem.withResumeBudget(input: String): BatchCheckpointUiItem? {
+    val amount = input.toDoubleOrNull()?.takeIf { it.isFinite() && it > accumulatedCostCny } ?: return null
+    return copy(budgetOverride = amount)
+}
 
 fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpointUiItem {
     val total = episodeIds.size.coerceAtLeast(if (episodeId.isNotBlank()) 1 else 0)
@@ -821,6 +827,10 @@ fun GenerationQueueScreen(
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
+                                if (task.lipSyncWarning.isNotBlank()) {
+                                    Text(task.lipSyncWarning, color = HuangguoColors.MangoGold, fontSize = 11.sp,
+                                        modifier = Modifier.testTag("queue_lip_sync_warning_${task.id}"))
+                                }
                                 if (isFailedTask && task.errorMessage.isNotBlank()) {
                                     Text(
                                         text = task.errorMessage,
@@ -1288,6 +1298,7 @@ fun GenerationQueueScreen(
     }
 
     budgetCheckpoint?.let { checkpoint ->
+        val resumeItem = checkpoint.withResumeBudget(budgetInput)
         AlertDialog(
             onDismissRequest = { budgetCheckpoint = null },
             title = { Text("提高任务预算") },
@@ -1296,19 +1307,19 @@ fun GenerationQueueScreen(
                     Text("已累计支出 ¥${String.format(Locale.US, "%.2f", checkpoint.accumulatedCostCny)}，请输入高于该金额的新预算。")
                     OutlinedTextField(
                         value = budgetInput,
-                        onValueChange = { budgetInput = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        onValueChange = { budgetInput = it },
+                        isError = budgetInput.isNotBlank() && resumeItem == null,
                         label = { Text("新预算（元）") },
                         singleLine = true
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val budget = budgetInput.toDoubleOrNull()
-                    if (budget != null && budget.isFinite() && budget > checkpoint.accumulatedCostCny) {
-                        onResumeCheckpoint(checkpoint.copy(budgetOverride = budget))
+                TextButton(enabled = resumeItem != null, onClick = {
+                    if (resumeItem != null) {
+                        onResumeCheckpoint(resumeItem)
                         budgetCheckpoint = null
-                    } else queueNotice = "新预算必须高于已累计支出"
+                    }
                 }) { Text("恢复任务") }
             },
             dismissButton = { TextButton(onClick = { budgetCheckpoint = null }) { Text("取消") } }

@@ -926,6 +926,18 @@ class JianyingDraftExporter {
             else -> return null
         }
         val sourceUs = probeTimelineAudioDurationUs(file) ?: minOf(shotDurationUs, 1_000_000L)
+        val offsetMs = mix?.sfxOffsetMs ?: 0L
+        if (offsetMs < -sourceUs / 1000L || offsetMs > shotDurationUs / 1000L) {
+            file.delete()
+            return null
+        }
+        val sourceStartUs = -offsetMs.coerceAtMost(0L) * 1000L
+        val offsetUs = offsetMs.coerceAtLeast(0L) * 1000L
+        val visibleUs = minOf(sourceUs - sourceStartUs, shotDurationUs - offsetUs)
+        if (visibleUs <= 0L) {
+            file.delete()
+            return null
+        }
         val materialId = "sfx_$shotKey"
         materials += buildJsonObject {
             put("id", materialId)
@@ -935,11 +947,9 @@ class JianyingDraftExporter {
             put("duration", sourceUs)
             put("cue", cueId)
         }
-        val offsetUs = ((mix?.sfxOffsetMs ?: 0L).coerceIn(0L, shotDurationUs / 1000L) * 1000L)
-            .coerceAtMost(shotDurationUs - 1L)
         segments += buildTimelineSegment(
             segmentId = "seg_$materialId", materialId = materialId, startUs = shotStartUs + offsetUs,
-            durationUs = minOf(sourceUs, shotDurationUs - offsetUs), includeSourceRange = true,
+            durationUs = visibleUs, includeSourceRange = true, sourceStartUs = sourceStartUs,
             volume = mix?.sfxGain?.takeIf { it.isFinite() }?.let {
                 round(it.coerceIn(0f, 2.0f).toDouble() * 1000.0) / 1000.0
             }

@@ -206,6 +206,25 @@ class ProjectArcStore(sidecarRootDir: File) {
         }
     }
 
+    /** Keep the surviving chapter's arc, or inherit the removed chapter's arc when unassigned. */
+    internal fun syncAfterEpisodeMerge(projectId: String, survivor: String, removed: String) {
+        ProjectSidecarRegistry.withCanonicalPathLock(getArcFile(projectId)) {
+            val current = readConfigLocked(projectId)
+            val assigned = current.arcs.any { survivor in it.episodeIds }
+            val arcs = current.arcs.map { arc ->
+                arc.copy(episodeIds = arc.episodeIds.mapNotNull { id ->
+                    when {
+                        id != removed -> id
+                        assigned -> null
+                        else -> survivor
+                    }
+                })
+            }
+            if (arcs != current.arcs) writeConfigAtomicallyLocked(projectId,
+                current.copy(arcs = arcs, updatedAtMs = System.currentTimeMillis()))
+        }
+    }
+
     fun syncAfterEpisodesDeleted(
         projectId: String,
         deletedEpisodeIds: Collection<String>

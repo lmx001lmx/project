@@ -511,6 +511,26 @@ class DramaRepositoryAndStoreTest {
     }
 
     @Test
+    fun `missing published film is never replaced by a demo on reopen`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("旅途", DramaGenre.AI_COMIC, "开场", "写实", "local_demo")
+        val film = File(testRootDir, "published_user.mp4").apply { writeBytes(ByteArray(2048)) }
+        val episode = Episode("published_user", project.id, 1, "开篇", "雨夜", exportedVideoPath = film.path, exportedAt = 100L)
+        dao.upsertEpisode(episode.toEntity())
+        repo.publishEpisodeToTheater(project.id, episode.id).getOrThrow()
+        val published = checkNotNull(dao.getTheaterEpisode("te_user_${episode.id}")).toDomain()
+        assertTrue(film.path in repo.readyVideoUris.value)
+        assertTrue(film.delete())
+        for (instance in listOf(repo, buildRepository())) {
+            instance.ensureTheaterEpisodeReady(published)
+            assertFalse(film.exists())
+            assertFalse(film.path in instance.readyVideoUris.value)
+        }
+        assertEquals(published.videoUri, dao.getTheaterEpisode(published.id)?.videoUri)
+    }
+
+    @Test
     fun `publishEpisodeToTheater and danmaku or like updates preserve state without stale overwrites`() = runTest {
         val repo = buildRepository()
         val dao = db.dramaDao()

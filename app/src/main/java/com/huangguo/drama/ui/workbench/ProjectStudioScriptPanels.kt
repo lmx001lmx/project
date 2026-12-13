@@ -194,6 +194,9 @@ internal fun BookBudgetAndReadinessCard(
                     fontWeight = FontWeight.Bold
                 )
             }
+            bookRemainingCost.breakdown.filter { it.startsWith("全书剩余进度") || it.startsWith("对口型渲染") }.forEach {
+                Text(it, color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+            }
         }
         if (longFormReadinessItems.isNotEmpty()) {
             Row(

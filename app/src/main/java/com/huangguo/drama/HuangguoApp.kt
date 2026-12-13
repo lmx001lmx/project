@@ -11,6 +11,8 @@ import com.huangguo.drama.agent.AgentContextCompactor
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentQualityBackend
 import com.huangguo.drama.agent.AgentQualityInspector
+import com.huangguo.drama.agent.inspectAgentBudget
+import com.huangguo.drama.agent.currentAgentExports
 import com.huangguo.drama.agent.AgentSessionStore
 import com.huangguo.drama.agent.AgentSkillBackend
 import com.huangguo.drama.agent.AgentSkillStore
@@ -189,6 +191,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
 
         agentModelSlotStore = AgentModelSlotStore(filesDir)
         agentModelSlotStore.markBootstrapPending()
+        configStore.bindAgentSlots(agentModelSlotStore)
         agentSessionStore = AgentSessionStore(filesDir)
         agentSkillStore = AgentSkillStore(File(filesDir, "agent_skills"))
         val agentClient = NovelAgentClient(httpClient = okHttpClient)
@@ -249,7 +252,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     project = project,
                     characters = chars,
                     scenes = scenes,
-                    availableStorageMb = availMb
+                    availableStorageMb = availMb,
+                    budgetIssues = repository.inspectAgentBudget(projectId, novelAgentCore.sessionState.value)
                 )
                 return PreflightCheckSnapshot(
                     passed = report.ready,
@@ -294,22 +298,18 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                     shots = shots,
                     verifyLocalFiles = true
                 )
-                val score = if (report.totalShots <= 0) 0 else {
-                    ((report.shotsWithVideo * 100) / report.totalShots).coerceIn(0, 100)
-                }
-                val exportedValid = episode.exportedVideoPath.isNotBlank() && File(episode.exportedVideoPath).let {
-                    it.isFile && it.length() > AgentQualityInspector.MIN_VALID_MEDIA_BYTES
-                }
+                val exportedValid = currentAgentExports(projectId, listOf(episode), shots).isNotEmpty()
                 return EpisodeQualitySnapshot(
                     episodeId = report.episodeId,
                     chapterNumber = report.episodeNumber,
                     episodeTitle = episode.title,
                     passed = report.readyToAssemble,
-                    score = score,
+                    score = report.score,
                     totalShots = report.totalShots,
                     completedShots = report.shotsWithVideo,
                     missingKeyframeShotIds = report.missingKeyframeShotIds,
                     missingVideoShotIds = report.missingVideoShotIds,
+                    missingAudioShotIds = report.missingAudioShotIds,
                     failedShotIds = report.failedShotIds,
                     exportedVideoPath = episode.exportedVideoPath,
                     exportedVideoValid = exportedValid,
@@ -336,12 +336,12 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             llmBackend = agentClient,
             toolExecutor = agentToolExecutor,
             budgetRepository = repository,
-            secureConfigStore = configStore,
             skillCatalogProvider = { agentSkillStore.buildActiveSkillsCatalogPrompt() },
             contextCompactor = { messages, projectTitle ->
                 AgentContextCompactor.compact(messages = messages, projectTitle = projectTitle).messages
             }
         )
+        appScope.launch { novelAgentCore.observeApprovalPolicy() }
         appScope.launch {
             try {
                 runCatching { agentModelSlotStore.bootstrapFromLegacyConfig(configStore) }

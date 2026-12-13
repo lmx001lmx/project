@@ -24,6 +24,33 @@ internal fun DramaRepository.requireShotEditable(shot: StoryboardShot) {
     requireNoVideoWork(shot)
 }
 
+/** A dialog owns only fields changed since it opened. Compare the paired frame references together. */
+internal fun StoryboardShot.mergeDialogChanges(base: StoryboardShot, edited: StoryboardShot): StoryboardShot {
+    require(listOf(base, edited).all { it.id == id && it.episodeId == episodeId && it.projectId == projectId }) {
+        "分镜归属已变化，请重新打开"
+    }
+    fun <T> merge(label: String, read: (StoryboardShot) -> T): T {
+        val before = read(base)
+        val after = read(edited)
+        val latest = read(this)
+        if (before == after) return latest
+        check(latest == before || latest == after) { "$label 已被其他操作修改，请复制需要保留的内容并重新打开分镜" }
+        return after
+    }
+    val frame = merge("首帧") { it.firstFrameUrl to it.keyframeLocalPath }
+    return copy(
+        visualPrompt = merge("画面提示词") { it.visualPrompt },
+        dialogue = merge("对白") { it.dialogue },
+        narration = merge("旁白") { it.narration },
+        cameraMovement = merge("运镜") { it.cameraMovement },
+        scale = merge("景别") { it.scale },
+        durationSeconds = merge("时长") { it.durationSeconds },
+        characterIds = merge("角色绑定") { it.characterIds },
+        sceneId = merge("场景绑定") { it.sceneId },
+        firstFrameUrl = frame.first, keyframeLocalPath = frame.second
+    )
+}
+
 internal fun ShotTake.isOriginalFor(shot: StoryboardShot): Boolean =
     shotId == shot.id && projectId == shot.projectId && remoteVideoUrl == shot.remoteVideoUrl &&
         (id.startsWith("take_pre_lipsync_") || note.contains("对口型前"))

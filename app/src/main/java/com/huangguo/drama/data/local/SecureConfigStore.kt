@@ -11,6 +11,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.huangguo.drama.agent.AgentExecutionConfig
+import com.huangguo.drama.agent.AgentConfigBackup
+import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
@@ -22,6 +25,7 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.work.BackgroundNetworkPolicy
 import com.huangguo.drama.work.BackgroundWorkPolicy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -30,6 +34,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 
 private val budgetRecoveryRequired = booleanPreferencesKey("budget_recovery_required")
@@ -153,6 +161,8 @@ data class ExportedConfigBundle(
     val backgroundWorkPolicy: ExportedBackgroundWorkPolicy? = null
 )
 
+data class EncryptedRestoreReport(val count: Int, val restoredAgent: Boolean)
+
 class SecureConfigStore(
     private val context: Context,
     private val cipher: SecretCipher = AndroidKeystoreCipher(),
@@ -164,6 +174,13 @@ class SecureConfigStore(
     }
 ) {
     private val appContext: Context = context.applicationContext ?: context
+
+    @Volatile
+    private var agentSlots: AgentModelSlotStore? = null
+
+    fun bindAgentSlots(store: AgentModelSlotStore) {
+        agentSlots = store
+    }
 
     private val videoConfigsKey = stringPreferencesKey("video_model_configs_encrypted")
     private val llmConfigKey = stringPreferencesKey("llm_model_config_encrypted")
@@ -208,19 +225,23 @@ class SecureConfigStore(
     }
 
     val videoConfigsFlow: Flow<List<VideoModelConfig>> = safeDataFlow.map { prefs ->
-        decodeVideoConfigs(prefs[videoConfigsKey])
+        val video = currentCoroutineContext()[AgentExecutionConfig]?.video
+        val configs = decodeVideoConfigs(prefs[videoConfigsKey])
+        if (video == null) configs else configs.map { if (it.providerType == video.providerType) video else it }
     }
 
     val llmConfigFlow: Flow<LlmModelConfig> = safeDataFlow.map { prefs ->
-        decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
+        val execution = currentCoroutineContext()[AgentExecutionConfig]
+        if (execution == null) decodeOrDefault(prefs[llmConfigKey], LlmModelConfig())
+        else checkNotNull(execution.script) { "请先为编剧槽绑定支持 /chat/completions 的 OpenAI 兼容模型" }
     }
 
     val imageConfigFlow: Flow<ImageModelConfig> = safeDataFlow.map { prefs ->
-        decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
+        currentCoroutineContext()[AgentExecutionConfig]?.image ?: decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
     }
 
     val ttsConfigFlow: Flow<TtsModelConfig> = safeDataFlow.map { prefs ->
-        decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
+        currentCoroutineContext()[AgentExecutionConfig]?.voice ?: decodeOrDefault(prefs[ttsConfigKey], TtsModelConfig())
     }
 
     val lipSyncConfigFlow: Flow<LipSyncModelConfig> = safeDataFlow.map { prefs ->
@@ -239,13 +260,17 @@ class SecureConfigStore(
         decodeOrDefault(prefs[costGovernanceConfigKey], CostGovernanceConfig()).sanitized()
     }
 
-    val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map { videoConcurrency(it) }
+    val maxVideoConcurrencyFlow: Flow<Int> = safeDataFlow.map {
+        currentCoroutineContext()[AgentExecutionConfig]?.concurrency ?: videoConcurrency(it)
+    }
 
     private fun videoConcurrency(prefs: Preferences): Int =
         (prefs[maxVideoConcurrencyKey] ?: DEFAULT_MAX_VIDEO_CONCURRENCY)
             .coerceIn(MIN_MAX_VIDEO_CONCURRENCY, MAX_MAX_VIDEO_CONCURRENCY)
 
-    val activeProviderIdFlow: Flow<String> = safeDataFlow.map { activeProvider(it) }
+    val activeProviderIdFlow: Flow<String> = safeDataFlow.map {
+        currentCoroutineContext()[AgentExecutionConfig]?.video?.providerType?.id ?: activeProvider(it)
+    }
 
     private fun activeProvider(prefs: Preferences): String {
         val normalized = prefs[activeProviderIdKey]?.trim().orEmpty()
@@ -557,7 +582,15 @@ class SecureConfigStore(
             return Result.failure(IllegalArgumentException("导出 .hgcfg 加密配置需要非空口令"))
         }
         return try {
-            val fullJson = exportSanitizedConfigJson(includeSecrets = true)
+            val agent = agentSlots?.encryptedBackupSnapshot()
+            val workbench = exportSanitizedConfigJson(includeSecrets = true)
+            val fullJson = if (agent == null) workbench else {
+                val fields = json.parseToJsonElement(workbench) as JsonObject
+                JsonObject(fields + mapOf(
+                    "schemaVersion" to JsonPrimitive(3),
+                    "agentConfig" to Json(json) { encodeDefaults = true }.encodeToJsonElement(agent)
+                )).toString()
+            }
             val encrypted = PassphraseConfigCrypto.encrypt(fullJson, passphrase)
             Result.success(encrypted)
         } catch (ce: CancellationException) {
@@ -570,10 +603,64 @@ class SecureConfigStore(
     /**
      * 从 `.hgcfg` 口令加密字节流恢复配置（换机迁移或 Keystore 失效后恢复）。
      */
-    suspend fun importEncryptedConfigBytes(bytes: ByteArray, passphrase: String): Result<Int> {
+    suspend fun importEncryptedConfigBytes(bytes: ByteArray, passphrase: String): Result<Int> =
+        importEncryptedConfigWithReport(bytes, passphrase).map { it.count }
+
+    suspend fun importEncryptedConfigWithReport(bytes: ByteArray, passphrase: String): Result<EncryptedRestoreReport> {
         val decrypted = PassphraseConfigCrypto.decrypt(bytes, passphrase)
         val jsonText = decrypted.getOrElse { err -> return Result.failure(err) }
-        return importConfigJsonInternal(jsonText, allowOverwriteInvalidated = true)
+        return try {
+            val fields = json.parseToJsonElement(jsonText) as JsonObject
+            val version = fields["schemaVersion"]?.jsonPrimitive?.int ?: 2
+            if (version in 1..2 && "agentConfig" !in fields) {
+                return importConfigJsonInternal(jsonText, allowOverwriteInvalidated = true)
+                    .map { EncryptedRestoreReport(it, false) }
+            }
+            val bundle = Json { ignoreUnknownKeys = true }.decodeFromString<ExportedConfigBundle>(jsonText)
+            require(bundle.schemaVersion == 3 && bundle.includesSecrets) { "不支持的加密备份版本" }
+            val slots = checkNotNull(agentSlots) { "Agent 模型库未初始化，已取消恢复" }
+            val agentFields = fields.getValue("agentConfig") as JsonObject
+            require((agentFields.getValue("registry") as JsonObject).keys.containsAll(listOf("profiles", "assignments")))
+            require((agentFields.getValue("approvalPolicy") as JsonObject).keys.containsAll(listOf(
+                "pauseAfterCharacterPortraits", "pauseOnBudgetLimit", "pauseAfterChapterStoryboard", "budgetCapCny"
+            )))
+            val agent = Json.decodeFromString<AgentConfigBackup>(agentFields.toString())
+            val budget = decodeBudget(fields.getValue("costGovernanceConfig").toString())
+            val background = requireNotNull(bundle.backgroundWorkPolicy).toDomain().sanitized()
+            require(bundle.videoConfigs.map { it.providerType }.toSet() == VideoProviderType.entries.toSet() &&
+                bundle.videoConfigs.size == VideoProviderType.entries.size &&
+                bundle.videoConfigs.any { it.providerType.id == bundle.activeDefaultProviderId } &&
+                bundle.maxVideoConcurrency in MIN_MAX_VIDEO_CONCURRENCY..MAX_MAX_VIDEO_CONCURRENCY &&
+                "activeDefaultProviderId" in fields && "maxVideoConcurrency" in fields) { "视频路由备份不完整" }
+            // A full encrypted snapshot replaces even blank keys. Never inherit credentials from the target device.
+            val encrypted = mapOf(
+                videoConfigsKey to cipher.encrypt(json.encodeToString(bundle.videoConfigs)),
+                llmConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.llmConfig))),
+                imageConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageConfig))),
+                ttsConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.ttsConfig))),
+                lipSyncConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.lipSyncConfig))),
+                imageHostConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageHostConfig))),
+                audioHostConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.audioHostConfig))),
+                costGovernanceConfigKey to cipher.encrypt(budgetJson.encodeToString(budget))
+            )
+            slots.restoreEncryptedBackup(agent) {
+                appContext.modelConfigDataStore.edit { prefs ->
+                    encrypted.forEach { (key, value) -> prefs[key] = value }
+                    prefs.remove(budgetRecoveryRequired)
+                    prefs[activeProviderIdKey] = bundle.activeDefaultProviderId
+                    prefs[maxVideoConcurrencyKey] = bundle.maxVideoConcurrency
+                    prefs[backgroundNetworkPolicyKey] = background.network.id
+                    prefs[backgroundRequireChargingKey] = background.requireCharging
+                    prefs[backgroundRequireBatteryNotLowKey] = background.requireBatteryNotLow
+                    prefs[backgroundMinBatteryPercentKey] = background.minBatteryPercent
+                }
+            }
+            Result.success(EncryptedRestoreReport(encrypted.size + 4, true))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            Result.failure(IllegalArgumentException("备份不完整或写入失败，请检查文件及设备存储", err))
+        }
     }
 
     suspend fun importConfigJson(jsonText: String): Result<Int> =
@@ -591,6 +678,7 @@ class SecureConfigStore(
             val element = json.parseToJsonElement(trimmed)
             val obj = element as? JsonObject
                 ?: return Result.failure(IllegalArgumentException("配置 JSON 顶层必须是对象"))
+            require("agentConfig" !in obj) { "含 Agent 配置的备份必须通过 .hgcfg 加密恢复" }
             val knownKeys = setOf(
                 "videoConfigs",
                 "llmConfig",

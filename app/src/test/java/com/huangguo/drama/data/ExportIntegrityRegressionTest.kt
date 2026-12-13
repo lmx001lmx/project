@@ -86,6 +86,24 @@ class ExportIntegrityRegressionTest {
     }
 
     @Test
+    fun dialogMergesOnlyChangedFieldsAndRejectsConflictsAndStaleRewrites() = runTest {
+        val newer = shot.copy(dialogue = "久等了", localAudioPath = "new.wav", localVideoPath = "new.mp4",
+            status = ShotStatus.COMPLETED, updatedAt = 11L)
+        seed(newer)
+        val saved = repo.saveDialogEdit(shot, shot.copy(durationSeconds = shot.durationSeconds + 1))
+        assertEquals(newer.dialogue, saved.dialogue)
+        assertEquals(newer.localAudioPath, saved.localAudioPath)
+        assertEquals("", saved.localVideoPath)
+        assertEquals(shot.durationSeconds + 1, saved.durationSeconds)
+        val conflict = runCatching { repo.saveDialogEdit(shot, shot.copy(dialogue = "再见")) }
+        assertTrue(conflict.exceptionOrNull()?.message.orEmpty().contains("对白"))
+        assertTrue(repo.applySingleShotRewrite(shot.id, "旧提示", "", "旧对白", expectedShot = shot).isFailure)
+        repo.toggleShotLocked(shot.id)
+        assertTrue(runCatching { repo.saveDialogEdit(saved, saved.copy(narration = "旁白")) }.isFailure)
+        assertEquals(saved.toEntity(), dao.getShot(shot.id))
+    }
+
+    @Test
     fun queuedRenderRejectsChangedMusicAndTheaterAutoRenderRequiresVoiceover() = runTest {
         val video = File(root, "shot.mp4").apply { writeBytes(ByteArray(8192)) }
         seed(shot.copy(status = ShotStatus.COMPLETED, localVideoPath = video.absolutePath))

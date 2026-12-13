@@ -399,6 +399,7 @@ private fun WorkInfo.toQueueTaskItem(
         canRunNow = canRunNow,
         workName = workName,
         errorMessage = errorMessage,
+        lipSyncWarning = outputData.getString(BatchGenerationWorker.KEY_LIP_SYNC_WARNING).orEmpty(),
         errorCategory = errorCategory
     )
 }
@@ -426,6 +427,11 @@ fun HuangguoRootApp(
     val watchHistory by repository.watchHistoryFlow.collectAsState(initial = emptyList())
     val videoConfigs by repository.videoConfigsFlow.collectAsState(initial = emptyList())
     val context = LocalContext.current
+    var lifecycleRecords by remember(repository) { mutableStateOf<Map<String, ProjectLifecycleRecord>?>(null) }
+    LaunchedEffect(repository, context) {
+        val loaded = withContext(Dispatchers.IO) { repository.projectLifecycleStore(context.filesDir).loadAll() }
+        if (lifecycleRecords == null) lifecycleRecords = loaded
+    }
     val llmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
     val imageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
     val ttsConfig by repository.ttsConfigFlow.collectAsState(initial = TtsModelConfig())
@@ -478,6 +484,10 @@ fun HuangguoRootApp(
     var isCreatingProject by remember { mutableStateOf(false) }
     var externalImportBanner by remember { mutableStateOf<String?>(null) }
     var backgroundNotice by remember { mutableStateOf<String?>(null) }
+    val cleanupPending by repository.pendingDeletionCleanup.collectAsState()
+    LaunchedEffect(cleanupPending) {
+        if (cleanupPending) backgroundNotice = "删除已完成，部分文件待下次启动重试清理"
+    }
     val projectProgressMap by repository.observeAllProjectEpisodeProgress().collectAsState(initial = emptyMap())
     suspend fun deleteProjectOrNotify(id: String): Boolean =
         runCatchingCancellable { repository.deleteProject(id) }.onFailure { error ->
@@ -541,9 +551,10 @@ fun HuangguoRootApp(
                     scope.launch {
                         runCatchingCancellable {
                             agentCore.sendUserMessage(
-                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的真人定妆照等我确认，确认后再全自动按 16:9 影视标准出片。",
+                                text = "我导入了长篇小说《${novel.title}》（约 ${novel.text.length} 字）。请严格按原著解析章节、建立世界观与角色设定，先生成主要角色的真人定妆照等我确认，确认后再按项目画幅全自动出片。",
                                 attachedNovelTitle = novel.title,
-                                attachedNovelText = novel.text
+                                attachedNovelText = novel.text,
+                                attachedBook = novel.book
                             )
                         }.onFailure { externalImportBanner = "发送小说失败，请重新选择文件后重试" }
                     }
@@ -587,7 +598,9 @@ fun HuangguoRootApp(
                         agentCore = agentCore,
                         modelSlotStore = agentModelSlotStore,
                         skillStore = agentSkillStore,
-                        projects = projects,
+                        projects = lifecycleRecords?.let { records ->
+                            projects.filterNot { records[it.id]?.isTrashed == true }
+                        }.orEmpty(),
                         onImportNovelFile = {
                             runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
                                 .onFailure { externalImportBanner = "无法打开文件选择器" }
@@ -616,16 +629,6 @@ fun HuangguoRootApp(
                 }
             }
             composable(TopTab.WORKBENCH.route) {
-                var lifecycleRecords by remember {
-                    mutableStateOf<Map<String, ProjectLifecycleRecord>>(emptyMap())
-                }
-                LaunchedEffect(context) {
-                    lifecycleRecords = withContext(Dispatchers.IO) {
-                        runCatchingCancellable {
-                            repository.projectLifecycleStore(context.filesDir).loadAll()
-                        }.getOrElse { emptyMap() }
-                    }
-                }
                 WorkbenchProjectsScreen(
                     projects = projects,
                     videoConfigs = videoConfigs,
@@ -751,7 +754,7 @@ fun HuangguoRootApp(
                             }
                         }
                     },
-                    lifecycleRecords = lifecycleRecords,
+                    lifecycleRecords = lifecycleRecords.orEmpty(),
                     onTogglePinProject = { projectId, pinned ->
                         scope.launch {
                             val updated = withContext(Dispatchers.IO) {
@@ -785,7 +788,12 @@ fun HuangguoRootApp(
                                     store.loadAll()
                                 }.getOrNull()
                             }
-                            if (updated != null) lifecycleRecords = updated
+                            if (updated != null) {
+                                lifecycleRecords = updated
+                                runCatchingCancellable {
+                                    BatchGenerationScheduler.pauseTrashedProject(context, repository, projectId)
+                                }.onFailure { backgroundNotice = "项目已移入回收站，请检查后台任务暂停状态" }
+                            }
                         }
                     },
                     onRestoreProject = { projectId ->
@@ -998,8 +1006,18 @@ fun HuangguoRootApp(
                 route = "studio/{projectId}",
                 arguments = listOf(navArgument("projectId") { type = NavType.StringType })
             ) { entry ->
+                val studioId = entry.arguments?.getString("projectId").orEmpty()
+                var theaterEpisode by rememberSaveable(studioId) { mutableStateOf<String?>(null) }
+                theaterEpisode?.let { sourceId ->
+                    com.huangguo.drama.ui.workbench.ProjectTheaterDialog(
+                        episodes = allEpisodes.filter { it.dramaId == "user_drama_$studioId" }.sortedBy { it.episodeNumber },
+                        initialId = "te_user_$sourceId",
+                        aspectRatio = projects.firstOrNull { it.id == studioId }?.aspectRatio ?: "16:9",
+                        onDismiss = { theaterEpisode = null }
+                    )
+                }
                 StudioRouteContent(
-                    projectId = entry.arguments?.getString("projectId").orEmpty(),
+                    projectId = studioId,
                     repository = repository,
                     context = context,
                     scope = scope,
@@ -1014,7 +1032,7 @@ fun HuangguoRootApp(
                     onSpeakDialogue = onSpeakDialogue,
                     onPreviewNarratorVoice = onPreviewNarratorVoice,
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
-                    onOpenTheater = { navigateTopTab(TopTab.WORKBENCH.route) },
+                    onOpenTheater = { theaterEpisode = it },
                     onRenderingActiveChanged = onRenderingActiveChanged
                 )
             }
@@ -1029,7 +1047,9 @@ fun HuangguoRootApp(
                 var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
                 var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
                 var maxVideoConcurrency by remember { mutableIntStateOf(2) }
-                val wave8ConfigStore = remember(context) { SecureConfigStore(context) }
+                val wave8ConfigStore = remember(context, agentModelSlotStore) {
+                    SecureConfigStore(context).apply { agentModelSlotStore?.let { bindAgentSlots(it) } }
+                }
                 val audioHostConfig by repository.audioHostConfigFlow.collectAsState(initial = AudioHostConfig())
                 val costGovernanceConfig by repository.costGovernanceConfigFlow.collectAsState(initial = CostGovernanceConfig())
                 var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
@@ -1060,18 +1080,22 @@ fun HuangguoRootApp(
                                         copyBounded(input, output, MAX_ENCRYPTED_CONFIG_BYTES)
                                         output.toByteArray()
                                     } ?: error("无法读取所选的 .hgcfg 备份文件")
-                                    wave8ConfigStore.importEncryptedConfigBytes(bytes, String(heldPassphrase)).getOrThrow()
+                                    wave8ConfigStore.importEncryptedConfigWithReport(bytes, String(heldPassphrase)).getOrThrow()
                                 }
                             }
                         } finally {
                             heldPassphrase.fill('\u0000')
                         }
                         encryptedBackupState = result.fold(
-                            onSuccess = { count ->
+                            onSuccess = { report ->
                                 encryptedBackupState.copy(
                                     isImporting = false,
                                     isError = false,
-                                    statusMessage = "已恢复加密配置（导入 $count 项）"
+                                    statusMessage = if (report.restoredAgent) {
+                                        "已恢复工作台和 Agent 模型库、六槽绑定、独立密钥及审批策略（${report.count} 项）"
+                                    } else {
+                                        "已恢复工作台 ${report.count} 项。旧备份不含 Agent 配置，保留本机模型、密钥及审批策略，请核对六槽绑定。"
+                                    }
                                 )
                             },
                             onFailure = { err ->

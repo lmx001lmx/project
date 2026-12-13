@@ -3,6 +3,8 @@ package com.huangguo.drama.data
 import com.huangguo.drama.data.local.ProjectArcStore
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.DialogueStatus
+import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.MarkdownImportPreview
 import com.huangguo.drama.domain.StoryboardMarkdownCodec
 import com.huangguo.drama.domain.model.CameraMovement
@@ -15,12 +17,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private val projectArcStoreCache = ConcurrentHashMap<String, ProjectArcStore>()
-private val WAVE10_DIALOGUE_DEDUP_REGEX = Regex(
-    """[\s\p{P}\p{S}，。！？；：、“”‘’「」『』（）()【】\[\]《》—…·~～\-]+"""
-)
-
-private fun normalizeWave10DialogueForDedup(raw: String): String =
-    WAVE10_DIALOGUE_DEDUP_REGEX.replace(raw, "").lowercase()
 
 /**
  * 获取当前仓库对应的项目分卷/故事弧侧车存储（`sidecarRootDir/project_arcs/`）。
@@ -156,19 +152,22 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
 
             check(latestLockedShotIds == lockedShotIds) { "分镜锁定或生成状态已变化，请重新分析" }
             val validCharacters = characters.mapTo(hashSetOf()) { it.id }
+            val validAnchors = latestShots.mapTo(hashSetOf()) { it.id }
             val working = latestShots.toMutableList()
-            val existingNormalizedDialogues = working
-                .map { normalizeWave10DialogueForDedup(it.dialogue) }
-                .filter { it.isNotEmpty() }
-                .toMutableList()
+            val before = NovelFidelityChecker.checkDialogues(
+                episode.sourceNovelText.ifBlank { episode.synopsis }, latestShots, characters
+            ).associateBy { it.start }
+            val appliedOffsets = hashSetOf<Int>()
             val lastInsertedAfterAnchor = mutableMapOf<String, String>()
             val now = System.currentTimeMillis()
 
             for (patch in patches) {
                 require(validCharacters.containsAll(patch.characterIds)) { "对白修复引用了其他项目或不存在的角色" }
-                val cleanDialogue = patch.dialogue.trim()
-                if (cleanDialogue.isEmpty()) continue
-                val normalizedPatchDialogue = normalizeWave10DialogueForDedup(cleanDialogue)
+                val candidate = patch.sourceStart?.let(before::get) ?: error("原著对白位置无效")
+                require(patch.episodeId == episode.id && patch.targetShotId in validAnchors &&
+                    candidate.status in setOf(DialogueStatus.MISSING, DialogueStatus.NARRATED) &&
+                    appliedOffsets.add(candidate.start)) { "对白修复目标不匹配，请重新核对" }
+                val cleanDialogue = "「${candidate.text}」"
 
                 when (patch.action.trim().uppercase()) {
                     "UPDATE_SHOT" -> {
@@ -176,14 +175,8 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                         if (idx >= 0) {
                             val target = working[idx]
                             if (target.id in latestLockedShotIds) continue
-                            val targetNorm = normalizeWave10DialogueForDedup(target.dialogue)
-                            val alreadyPresent = normalizedPatchDialogue.isNotEmpty() &&
-                                (target.dialogue.contains(cleanDialogue) || targetNorm.contains(normalizedPatchDialogue))
-                            val mergedDialogue = when {
-                                target.dialogue.isBlank() -> cleanDialogue
-                                alreadyPresent -> target.dialogue
-                                else -> "${target.dialogue.trim()}\n$cleanDialogue"
-                            }
+                            val mergedDialogue = if (target.dialogue.isBlank()) cleanDialogue
+                                else "${target.dialogue.trim()}\n$cleanDialogue"
                             val mergedVisual = if (target.visualPrompt.isBlank() && patch.visualPrompt.isNotBlank()) {
                                 patch.visualPrompt.trim()
                             } else {
@@ -202,33 +195,17 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                                 characterIds = mergedCharacters,
                                 updatedAt = now
                             ).invalidateChangedMedia(target)
-                            if (normalizedPatchDialogue.isNotEmpty()) {
-                                existingNormalizedDialogues.add(normalizedPatchDialogue)
-                            }
                             appliedCount++
                         }
                     }
 
-                    else -> {
-                        // Deduplicate INSERT_AFTER against existing normalized dialogue text
-                        if (normalizedPatchDialogue.isNotEmpty() &&
-                            existingNormalizedDialogues.any { existingNorm ->
-                                existingNorm.contains(normalizedPatchDialogue) ||
-                                    (existingNorm.length >= 6 && normalizedPatchDialogue.contains(existingNorm))
-                            }
-                        ) {
-                            continue
-                        }
+                    "INSERT_AFTER" -> {
                         // INSERT_AFTER: preserve chronological order when multiple patches target the same anchor shot
                         val rawAnchorId = patch.targetShotId.trim()
-                        val anchorIdx = if (rawAnchorId.isNotEmpty()) {
-                            val effectiveAnchorId = lastInsertedAfterAnchor[rawAnchorId] ?: rawAnchorId
-                            val idxByEffective = working.indexOfFirst { it.id == effectiveAnchorId }
-                            if (idxByEffective >= 0) idxByEffective else working.indexOfFirst { it.id == rawAnchorId }
-                        } else {
-                            -1
-                        }
-                        val anchorShot = if (anchorIdx >= 0) working[anchorIdx] else working.lastOrNull()
+                        val effectiveAnchorId = lastInsertedAfterAnchor[rawAnchorId] ?: rawAnchorId
+                        val anchorIdx = working.indexOfFirst { it.id == effectiveAnchorId }
+                        check(anchorIdx >= 0) { "原镜头已失效，请重新分析" }
+                        val anchorShot = working[anchorIdx]
                         val newShotId = "shot_${UUID.randomUUID().toString().take(8)}"
                         val newShot = StoryboardShot(
                             id = newShotId,
@@ -237,25 +214,19 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                             shotIndex = working.size + 1,
                             scale = ShotScale.CU,
                             cameraMovement = CameraMovement.PUSH_IN,
-                            characterIds = patch.characterIds.ifEmpty { anchorShot?.characterIds.orEmpty() }.distinct(),
+                            characterIds = patch.characterIds.ifEmpty { anchorShot.characterIds }.distinct(),
                             visualPrompt = patch.visualPrompt.trim().ifBlank { "人物特写镜头，清晰承接原著关键对白与情绪氛围" },
                             dialogue = cleanDialogue,
-                            emotionMood = anchorShot?.emotionMood?.ifBlank { "人物对白" } ?: "人物对白",
+                            emotionMood = anchorShot.emotionMood.ifBlank { "人物对白" },
                             durationSeconds = 5,
                             providerId = project.defaultProviderId,
                             status = ShotStatus.DRAFT,
                             updatedAt = now,
-                            sceneId = anchorShot?.sceneId.orEmpty(),
+                            sceneId = anchorShot.sceneId,
                             narration = patch.narration.trim()
                         )
-                        val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else working.size
-                        working.add(insertPos, newShot)
-                        if (rawAnchorId.isNotEmpty()) {
-                            lastInsertedAfterAnchor[rawAnchorId] = newShotId
-                        }
-                        if (normalizedPatchDialogue.isNotEmpty()) {
-                            existingNormalizedDialogues.add(normalizedPatchDialogue)
-                        }
+                        working.add(anchorIdx + 1, newShot)
+                        lastInsertedAfterAnchor[rawAnchorId] = newShotId
                         appliedCount++
                     }
                 }
@@ -265,6 +236,13 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                 val renumbered = working.mapIndexed { idx, shot ->
                     val targetIdx = idx + 1
                     if (shot.shotIndex == targetIdx) shot else shot.copy(shotIndex = targetIdx)
+                }
+                val after = NovelFidelityChecker.checkDialogues(
+                    episode.sourceNovelText.ifBlank { episode.synopsis }, renumbered, characters
+                ).associateBy { it.start }
+                check(before.values.filter { it.status == DialogueStatus.MATCHED || it.start in appliedOffsets }
+                    .all { after[it.start]?.status == DialogueStatus.MATCHED }) {
+                    "拟补台词与原著顺序或说话人冲突，未写入，请人工核对"
                 }
                 saveSnapshotWithTakes(project.id, cleanEpisodeId, "原著对白修复前备份", existingShots)
                 replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, renumbered, existingShots)

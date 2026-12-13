@@ -296,6 +296,52 @@ class Wave12SidecarAndAtomicRepoTest {
     }
 
     @Test
+    fun corruptSurvivorBlocksDeletesAndPostCommitFailureIsRetried() = runTest {
+        val fx = buildFixture("deletion_recovery")
+        val repo = fx.repository
+        val dao = db.dramaDao()
+        val project = repo.createProject("目标", DramaGenre.ANCIENT_MYSTERY, "故事", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val other = repo.createProject("保留", DramaGenre.ANCIENT_MYSTERY, "故事", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val episode = Episode("to_delete", project.id, 1, "删除", "故事")
+        val survivor = Episode("kept", other.id, 1, "保留", "故事")
+        dao.upsertEpisodes(listOf(episode.toEntity(), survivor.toEntity()))
+        val media = File(fx.shotsDir, "clip.mp4").apply { writeText("media") }
+        val shot = StoryboardShot("clip", episode.id, project.id, 1, visualPrompt = "清晨", dialogue = "早", localVideoPath = media.absolutePath)
+        dao.upsertShot(shot.toEntity())
+        repo.undoRedoManager.recordEdit(episode.id, "新增", emptyList(), listOf(shot))
+        val bad = File(fx.sidecarRootDir, "episode_snapshots/snapshot_kept.json")
+        bad.parentFile!!.mkdirs()
+        bad.writeText("""[{"id":"bad","projectId":"${other.id}","episodeId":"kept","label":"bad","shotCount":1,"totalDurationSeconds":5,"shots":[]}]""")
+        for (failure in listOf(runCatching { repo.deleteProject(project.id) }.exceptionOrNull(),
+            runCatching { repo.deleteEpisode(episode.id) }.exceptionOrNull(),
+            repo.batchDeleteEpisodes(project.id, listOf(episode.id)).exceptionOrNull(),
+            runCatching { repo.deleteShot(shot.id) }.exceptionOrNull())) {
+            assertTrue(failure?.message.orEmpty().contains("快照"))
+        }
+        assertNotNull(dao.getProject(project.id))
+        assertEquals(episode.toEntity(), dao.getEpisode(episode.id))
+        assertEquals(shot.toEntity(), dao.getShot(shot.id))
+        assertTrue(repo.undoRedoManager.getState(episode.id).canUndo)
+        assertTrue(media.isFile)
+        assertFalse(repo.pendingDeletionCleanup.value)
+        bad.delete()
+        // A nonempty directory at a file path makes delete() fail even on a privileged test runner.
+        media.delete()
+        media.mkdir()
+        val child = File(media, "block").apply { writeText("busy") }
+        repo.deleteProject(project.id)
+        assertNull(dao.getProject(project.id))
+        assertFalse(repo.undoRedoManager.getState(episode.id).canUndo)
+        assertTrue(repo.pendingDeletionCleanup.value)
+        child.delete()
+        val restarted = buildFixture("deletion_recovery").repository
+        restarted.retryDeletionCleanup()
+        assertFalse(media.exists())
+        assertFalse(restarted.pendingDeletionCleanup.value)
+        assertNotNull(dao.getProject(other.id))
+    }
+
+    @Test
     fun `atomicWriteText and atomicCopyFile replace cleanly on success and preserve target on failure`() {
         val fx = buildFixture("atomic_write")
         val targetFile = File(fx.sidecarRootDir, "config_atomic.json")
@@ -660,7 +706,7 @@ class Wave12SidecarAndAtomicRepoTest {
         val snapshotsDir = File(baseDir, "episode_snapshots").apply { mkdirs() }
         val snapshotFile = File(snapshotsDir, "snapshot_${EpisodeSnapshotStore.toSafeEpisodeId(episodeId)}.json")
         snapshotFile.writeText(
-            """[{"id":"snap_$episodeId","projectId":"$projectId","episodeId":"$episodeId","label":"v1","shotCount":1,"totalDurationSeconds":5,"createdAt":1000,"shots":[]}]"""
+            """[{"id":"snap_$episodeId","projectId":"$projectId","episodeId":"$episodeId","label":"v1","shotCount":1,"totalDurationSeconds":5,"createdAt":1000,"shots":[{"id":"$shotId","episodeId":"$episodeId","projectId":"$projectId","shotIndex":1}]}]"""
         )
 
         // 4. ProjectArcStore (previously leaked)

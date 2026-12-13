@@ -1,5 +1,7 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.LanOnlyCleartextInterceptor
+import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -7,6 +9,8 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileInputStream
 import java.net.URI
@@ -43,8 +47,27 @@ data class EpisodeQualityReport(
     val missingVideoShotIds: List<String>,
     val failedShotIds: List<String>,
     val issues: List<InspectionIssue>,
-    val summary: String
-)
+    val summary: String,
+    val missingAudioShotIds: List<String> = emptyList()
+) {
+    val score: Int get() {
+        if (totalShots == 0) return 0
+        val blocked = (missingAudioShotIds + missingVideoShotIds + failedShotIds).distinct().size
+        return ((totalShots - blocked) * 100 / totalShots).coerceIn(0, if (readyToAssemble) 100 else 99)
+    }
+}
+
+internal fun currentAgentExports(
+    projectId: String, episodes: List<Episode>, shots: List<StoryboardShot>
+): List<Episode> {
+    if (projectId.isBlank()) return emptyList()
+    val byEpisode = shots.groupBy { it.episodeId }
+    return episodes.filter { ep ->
+        ep.projectId == projectId && ep.exportedAt > 0L && ep.exportedVideoPath.endsWith(".mp4", true) &&
+            byEpisode[ep.id].orEmpty().none { it.updatedAt > ep.exportedAt || it.localVideoPath == ep.exportedVideoPath ||
+                it.lipSyncedVideoPath == ep.exportedVideoPath } && AgentQualityInspector.validMedia(ep.exportedVideoPath)
+    }
+}
 
 object AgentQualityInspector {
 
@@ -78,9 +101,10 @@ object AgentQualityInspector {
         project: DramaProject?,
         characters: List<CharacterAsset>,
         scenes: List<SceneAsset>,
-        availableStorageMb: Long? = null
+        availableStorageMb: Long? = null,
+        budgetIssues: List<InspectionIssue> = emptyList()
     ): ProductionPreflightReport {
-        val issues = mutableListOf<InspectionIssue>()
+        val issues = budgetIssues.toMutableList()
         val normalizedAliases = configuredKeyAliases
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -128,7 +152,9 @@ object AgentQualityInspector {
                 )
             }
 
-            if (profile.requiresApiKey) {
+            val localFish = slot == AgentModelSlot.VOICE && profile.voiceProvider == TtsProviderType.FISH_SPEECH &&
+                LanOnlyCleartextInterceptor.isLanOrLocalUrl(profile.baseUrl)
+            if (profile.requiresApiKey && !localFish) {
                 val alias = profile.apiKeyAlias.trim()
                 if (alias.isEmpty() || alias !in normalizedAliases) {
                     slotReady = false
@@ -178,7 +204,7 @@ object AgentQualityInspector {
                 code = "PROJECT_MISSING",
                 targetId = "",
                 message = "当前未加载目标剧集项目，无法执行后续分镜与素材生产。",
-                suggestedAction = "请先调用 create_drama_project 创建项目或切换到已有项目。"
+                suggestedAction = "请先在工作台创建项目或切换到已有项目。"
             )
         } else if (project.title.isBlank()) {
             issues += InspectionIssue(
@@ -226,7 +252,7 @@ object AgentQualityInspector {
                             code = "SCENE_ANCHOR_INVALID",
                             targetId = scene.id,
                             message = "场景「${scene.name}」的本地锚点图文件无效（${check.reason}）。",
-                            suggestedAction = "请先调用 generate_scene_concepts 重新生成场景「${scene.name}」的锚点概念图。"
+                            suggestedAction = "请先在工作台 重新生成场景「${scene.name}」的锚点概念图。"
                         )
                     }
                 }
@@ -240,7 +266,7 @@ object AgentQualityInspector {
                                 code = "SCENE_ANCHOR_INVALID",
                                 targetId = scene.id,
                                 message = "场景「${scene.name}」的锚点图路径无效（${check.reason}）。",
-                                suggestedAction = "请先调用 generate_scene_concepts 重新生成场景「${scene.name}」的锚点概念图。"
+                                suggestedAction = "请先在工作台 重新生成场景「${scene.name}」的锚点概念图。"
                             )
                         }
                     }
@@ -252,7 +278,7 @@ object AgentQualityInspector {
                         code = "SCENE_ANCHOR_MISSING",
                         targetId = scene.id,
                         message = "场景「${scene.name}」缺少场景锚点概念图，跨镜头环境风格可能漂移。",
-                        suggestedAction = "请先调用 generate_scene_concepts 为缺失锚点图的场景生图。"
+                        suggestedAction = "请先在工作台 为缺失锚点图的场景生图。"
                     )
                 }
             }
@@ -272,8 +298,17 @@ object AgentQualityInspector {
             readySlotCount = readySlotCount,
             totalSlots = allSlots.size,
             issues = issues,
-            summary = summary
+            summary = summary + budgetIssues.joinToString(" ") { it.message }
         )
+    }
+
+    private fun repair(shot: StoryboardShot, kind: String): String {
+        val args = buildJsonObject {
+            put("project_id", shot.projectId)
+            put("shot_id", shot.id)
+            put("media_type", kind)
+        }
+        return "${NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA} $args"
     }
 
     fun inspectEpisodeQuality(
@@ -290,7 +325,7 @@ object AgentQualityInspector {
                 code = "EPISODE_NO_SHOTS",
                 targetId = episode.id,
                 message = "第 ${episode.episodeNumber} 集《${episode.title}》分镜数量为 0，无法开展生图、生视频或成片合成。",
-                suggestedAction = "请先调用 generate_episode_storyboard 为第 ${episode.episodeNumber} 集生成分镜脚本。"
+                suggestedAction = "请先调用 adapt_chapter_storyboard（chapter_number=${episode.episodeNumber}）为第 ${episode.episodeNumber} 集生成分镜脚本。"
             )
             return EpisodeQualityReport(
                 episodeId = episode.id,
@@ -314,6 +349,7 @@ object AgentQualityInspector {
         var shotsWithAudio = 0
         val missingKeyframeShotIds = mutableListOf<String>()
         val missingVideoShotIds = mutableListOf<String>()
+        val missingAudioShotIds = mutableListOf<String>()
         val failedShotIds = mutableListOf<String>()
 
         for (shot in orderedShots) {
@@ -349,7 +385,7 @@ object AgentQualityInspector {
                     code = "SHOT_GENERATION_FAILED",
                     targetId = shot.id,
                     message = "镜头 #${shot.shotIndex}（${shot.id}）处于生成失败状态$errorSuffix。",
-                    suggestedAction = "请调用 retry_failed_shot 或 render_shot_video 重新生成镜头 ${shot.id}，必要时切换备用视频模型。"
+                    suggestedAction = "请调用 ${repair(shot, "video")} 重新生成镜头 ${shot.id}，必要时切换备用视频模型。"
                 )
             } else if (shot.status in IN_PROGRESS_STATUSES) {
                 val elapsedMs = if (shot.updatedAt > 0L) nowMs - shot.updatedAt else 0L
@@ -360,7 +396,7 @@ object AgentQualityInspector {
                         code = "SHOT_STUCK_TIMEOUT",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）在「${shot.status.label}」状态停留超过 ${stuckMinutes} 分钟，疑似任务超时卡住。",
-                        suggestedAction = "请先取消或重置卡住的镜头 ${shot.id}，并调用 render_shot_video 重新提交渲染。"
+                        suggestedAction = "请先取消或重置卡住的镜头 ${shot.id}，并调用 ${repair(shot, "video")} 重新提交渲染。"
                     )
                 } else {
                     issues += InspectionIssue(
@@ -392,7 +428,7 @@ object AgentQualityInspector {
                                 code = "SHOT_KEYFRAME_INVALID",
                                 targetId = shot.id,
                                 message = "镜头 #${shot.shotIndex}（${shot.id}）本地首帧图无效（${check.reason}）。",
-                                suggestedAction = "请调用 generate_shot_keyframes 为镜头 ${shot.id} 重新生成关键首帧图。"
+                                suggestedAction = "请调用 ${repair(shot, "image")} 为镜头 ${shot.id} 重新生成关键首帧图。"
                             )
                         }
                     }
@@ -412,7 +448,7 @@ object AgentQualityInspector {
                                 code = "SHOT_KEYFRAME_INVALID",
                                 targetId = shot.id,
                                 message = "镜头 #${shot.shotIndex}（${shot.id}）首帧图文件无效（${check.reason}）。",
-                                suggestedAction = "请调用 generate_shot_keyframes 为镜头 ${shot.id} 重新生成关键首帧图。"
+                                suggestedAction = "请调用 ${repair(shot, "image")} 为镜头 ${shot.id} 重新生成关键首帧图。"
                             )
                         }
                     }
@@ -425,7 +461,7 @@ object AgentQualityInspector {
                         code = "SHOT_KEYFRAME_MISSING",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）缺少关键首帧图。",
-                        suggestedAction = "请先调用 generate_shot_keyframes 为镜头 ${shot.id} 生成首帧图。"
+                        suggestedAction = "请先调用 ${repair(shot, "image")} 为镜头 ${shot.id} 生成首帧图。"
                     )
                 }
             }
@@ -452,7 +488,7 @@ object AgentQualityInspector {
                                 code = "SHOT_VIDEO_INVALID",
                                 targetId = shot.id,
                                 message = "镜头 #${shot.shotIndex}（${shot.id}）本地视频文件无效（${check.reason}）。",
-                                suggestedAction = "请调用 render_shot_video 重新渲染并下载镜头 ${shot.id} 的视频文件。"
+                                suggestedAction = "请调用 ${repair(shot, "video")} 重新渲染并下载镜头 ${shot.id} 的视频文件。"
                             )
                         }
                     }
@@ -469,16 +505,16 @@ object AgentQualityInspector {
                         code = "SHOT_VIDEO_NOT_DOWNLOADED",
                         targetId = shot.id,
                         message = "镜头 #${shot.shotIndex}（${shot.id}）仅有远端视频地址，尚未下载到本地。",
-                        suggestedAction = "请先下载镜头 ${shot.id} 的远端视频到本地，或重新调用 render_shot_video。"
+                        suggestedAction = "请先下载镜头 ${shot.id} 的远端视频到本地，或重新调用 ${repair(shot, "video")}。"
                     )
                 }
 
                 else -> {
                     missingVideoShotIds += shot.id
                     val action = if (!hasValidKeyframe) {
-                        "请先调用 generate_shot_keyframes 为镜头 ${shot.id} 生成首帧，再调用 render_shot_video 渲染视频。"
+                        "请先调用 ${repair(shot, "image")} 为镜头 ${shot.id} 生成首帧，再调用 ${repair(shot, "video")} 渲染视频。"
                     } else {
-                        "请调用 render_shot_video 为镜头 ${shot.id} 渲染视频。"
+                        "请调用 ${repair(shot, "video")} 为镜头 ${shot.id} 渲染视频。"
                     }
                     issues += InspectionIssue(
                         severity = SEVERITY_BLOCKER,
@@ -496,6 +532,7 @@ object AgentQualityInspector {
             // 5. Audio check
             val audioLocal = shot.localAudioPath.trim()
             val needsAudio = shot.dialogue.isNotBlank() || shot.narration.isNotBlank()
+            if (!needsAudio && audioLocal.isEmpty()) continue
             if (audioLocal.isNotEmpty()) {
                 if (!verifyLocalFiles) {
                     shotsWithAudio++
@@ -504,22 +541,24 @@ object AgentQualityInspector {
                     if (check.isValid) {
                         shotsWithAudio++
                     } else {
+                        if (needsAudio) missingAudioShotIds += shot.id
                         issues += InspectionIssue(
-                            severity = SEVERITY_WARNING,
+                            severity = if (needsAudio) SEVERITY_BLOCKER else SEVERITY_WARNING,
                             code = "SHOT_AUDIO_INVALID",
                             targetId = shot.id,
                             message = "镜头 #${shot.shotIndex}（${shot.id}）本地配音文件无效（${check.reason}）。",
-                            suggestedAction = "请重新调用 generate_shot_voiceover 为镜头 ${shot.id} 合成配音。"
+                            suggestedAction = if (needsAudio) "请重新调用 ${repair(shot, "voiceover")} 为镜头 ${shot.id} 合成配音。" else "请移除失效的空镜音轨。"
                         )
                     }
                 }
             } else if (needsAudio) {
+                missingAudioShotIds += shot.id
                 issues += InspectionIssue(
-                    severity = SEVERITY_WARNING,
+                    severity = SEVERITY_BLOCKER,
                     code = "SHOT_AUDIO_MISSING",
                     targetId = shot.id,
                     message = "镜头 #${shot.shotIndex}（${shot.id}）包含对白或旁白，但尚未生成本地配音。",
-                    suggestedAction = "请调用 generate_shot_voiceover 为镜头 ${shot.id} 生成配音后再合成成片。"
+                    suggestedAction = "请调用 ${repair(shot, "voiceover")} 为镜头 ${shot.id} 生成配音后再合成成片。"
                 )
             }
         }
@@ -533,7 +572,7 @@ object AgentQualityInspector {
         val summary = if (readyToAssemble) {
             "第 ${episode.episodeNumber} 集质检通过：共 ${orderedShots.size} 个分镜（首帧 $shotsWithKeyframe、视频 $shotsWithVideo、配音 $shotsWithAudio），已满足成片合成条件，$warningCount 项提醒。"
         } else {
-            "第 ${episode.episodeNumber} 集暂不可合成：共 ${orderedShots.size} 个分镜，缺首帧 ${missingKeyframeShotIds.size} 个、缺视频 ${missingVideoShotIds.size} 个、失败 ${failedShotIds.size} 个，存在 $blockerCount 项阻断问题。"
+            "第 ${episode.episodeNumber} 集暂不可合成：共 ${orderedShots.size} 个分镜，缺首帧 ${missingKeyframeShotIds.size} 个、缺视频 ${missingVideoShotIds.size} 个、缺音 ${missingAudioShotIds.size} 个、失败 ${failedShotIds.size} 个，存在 $blockerCount 项阻断问题。"
         }
 
         return EpisodeQualityReport(
@@ -546,11 +585,14 @@ object AgentQualityInspector {
             shotsWithAudio = shotsWithAudio,
             missingKeyframeShotIds = missingKeyframeShotIds,
             missingVideoShotIds = missingVideoShotIds,
+            missingAudioShotIds = missingAudioShotIds,
             failedShotIds = failedShotIds,
             issues = issues,
             summary = summary
         )
     }
+
+    internal fun validMedia(path: String) = validateLocalMediaFile(path).isValid
 
     private fun validateLocalMediaFile(rawPath: String): FileValidationResult {
         val file = resolveLocalFile(rawPath)

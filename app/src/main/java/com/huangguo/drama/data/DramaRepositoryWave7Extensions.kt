@@ -467,7 +467,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         if (includeCacheDir) {
             fun scanCacheDir(dir: File?) {
                 if (dir == null || !dir.exists() || !dir.isDirectory) return
-                dir.walkTopDown().forEach { file ->
+                dir.walkTopDown().onEnter { it.name != "script_resume" }.forEach { file ->
                     if (!file.isFile) return@forEach
                     if (isRecentMediaFile(file)) return@forEach
                     val canonical = canonicalOrAbsolute(file.absolutePath)
@@ -538,6 +538,7 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
         for (rawPath in report.orphanedFilePaths) {
             currentCoroutineContext().ensureActive()
             val file = File(rawPath)
+            if (file.parentFile?.name == "script_resume") continue
             if (!file.exists() || isRecentMediaFile(file)) continue
             if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
             if (backupDir != null && isWithinDirectory(file, backupDir)) continue
