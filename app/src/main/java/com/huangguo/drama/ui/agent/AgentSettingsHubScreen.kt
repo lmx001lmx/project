@@ -72,7 +72,12 @@ fun AgentSettingsHubScreen(
             val profile = registryState.profileFor(slot) ?: return "未配置"
             val ready = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases
             val name = profile.name.ifBlank { profile.modelName }.ifBlank { "未命名" }
-            return if (ready) name else "$name（缺密钥）"
+            val thinkingTag = if (slot == AgentModelSlot.DIRECTOR && profile.thinkingEnabled && profile.supportsThinkingConfig) {
+                " · 思考 ${profile.thinkingEffort.shortLabel}"
+            } else {
+                ""
+            }
+            return if (ready) "$name$thinkingTag" else "$name（缺密钥）"
         }
         buildString {
             append("总导演：${slotLabel(AgentModelSlot.DIRECTOR)}\n")
@@ -193,8 +198,8 @@ fun AgentSettingsHubScreen(
 
             if (onOpenModelHub != null) {
                 WarmPaperSettingRow(
-                    title = "高级模型中心与诊断",
-                    subtitle = "模型连通性体检、加密配置导入导出、本地宿主机与高级引擎管理。",
+                    title = "专业运维与扩展中心",
+                    subtitle = "图床上传、口型同步、熔断监控、加密配置换机备份与本地宿主机管理。",
                     value = "打开中心",
                     onClick = onOpenModelHub
                 )

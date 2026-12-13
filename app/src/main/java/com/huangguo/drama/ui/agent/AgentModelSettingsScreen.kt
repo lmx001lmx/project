@@ -1,9 +1,11 @@
 package com.huangguo.drama.ui.agent
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,20 +27,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -55,8 +62,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,46 +85,52 @@ import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.AgentProviderCatalog
+import com.huangguo.drama.agent.AgentProviderConnectionGroup
 import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.AgentProviderProbeResult
+import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.supportsSlot
-import com.huangguo.drama.domain.model.TtsProviderType
-import com.huangguo.drama.LanOnlyCleartextInterceptor
-import com.huangguo.drama.ui.components.CompactAdvancedToggleRow
-import com.huangguo.drama.ui.components.HuangguoIcons
-import com.huangguo.drama.ui.components.StudioTierHeader
 import com.huangguo.drama.ui.theme.HuangguoColors
-import java.util.Locale
-import java.util.UUID
+import kotlinx.coroutines.launch
 
-private val BudgetCapOptions: List<Pair<String, Double>> = listOf(
-    "¥50" to 50.0,
-    "¥200" to 200.0,
-    "¥500" to 500.0,
-    "¥1000" to 1000.0,
-    "¥2000" to 2000.0,
-    "不限" to 0.0
+private val CORE_SLOTS = listOf(
+    AgentModelSlot.DIRECTOR,
+    AgentModelSlot.IMAGE,
+    AgentModelSlot.VIDEO,
+    AgentModelSlot.VOICE
+)
+
+private val ADVANCED_SLOTS = listOf(
+    AgentModelSlot.SCRIPT,
+    AgentModelSlot.VISION
 )
 
 @Composable
 fun AgentModelSettingsScreen(
     registryState: AgentModelRegistryState,
-    approvalPolicy: AgentApprovalPolicy,
+    @Suppress("UNUSED_PARAMETER") approvalPolicy: AgentApprovalPolicy,
     onBack: () -> Unit,
     onSaveProfile: (AgentModelProfile, String?) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onAssignSlot: (AgentModelSlot, String) -> Unit,
-    onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
     modifier: Modifier = Modifier,
     configuredKeyAliases: Set<String> = emptySet(),
-    onClearApiKey: (String) -> Unit = {}
+    onClearApiKey: (String) -> Unit = {},
+    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var editingProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
-    var isAddingNewProfile by remember { mutableStateOf(false) }
+    var isCreatingNewProfile by remember { mutableStateOf(false) }
+    var draftTemplateProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
     var pendingDeleteProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
 
     val profileById = remember(registryState.profiles) {
         registryState.profiles.associateBy { it.id }
+    }
+    val connectionGroups = remember(registryState.profiles, configuredKeyAliases) {
+        AgentProviderCatalog.groupProfilesByConnection(registryState.profiles, configuredKeyAliases)
     }
 
     Scaffold(
@@ -125,52 +140,61 @@ fun AgentModelSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(HuangguoColors.SurfaceCard)
+                    .background(HuangguoColors.ObsidianBg)
                     .statusBarsPadding()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                            tint = HuangguoColors.TextPrimary
+                    Surface(
+                        onClick = onBack,
+                        shape = RoundedCornerShape(12.dp),
+                        color = HuangguoColors.SurfaceCard,
+                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                    ) {
+                        Text(
+                            text = "← 返回",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
                     Text(
-                        text = "模型与导演设置",
+                        text = "模型与服务商",
                         color = HuangguoColors.TextPrimary,
-                        fontSize = 17.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                 }
 
-                // Scheme A Dual-Tab bar: 场景分配 | 模型库
+                // Plan B Dual-Tab bar: 场景分工 | 服务商与模型
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .padding(bottom = 12.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(HuangguoColors.SurfaceElevated)
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(HuangguoColors.InsetSurface)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val tabs = listOf(
-                        "场景分配",
-                        "模型库 (${registryState.profiles.size})"
+                        "场景分工",
+                        "服务商与模型 (${connectionGroups.size})"
                     )
                     tabs.forEachIndexed { index, label ->
                         val active = selectedTab == index
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) HuangguoColors.SurfaceCard else Color.Transparent)
                                 .clickable { selectedTab = index }
                                 .padding(vertical = 9.dp),
@@ -185,7 +209,6 @@ fun AgentModelSettingsScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = HuangguoColors.BorderSubtle)
             }
         },
         floatingActionButton = {
@@ -193,7 +216,8 @@ fun AgentModelSettingsScreen(
                 ExtendedFloatingActionButton(
                     onClick = {
                         editingProfile = null
-                        isAddingNewProfile = true
+                        draftTemplateProfile = null
+                        isCreatingNewProfile = true
                     },
                     containerColor = HuangguoColors.MangoGold,
                     contentColor = Color.White,
@@ -206,7 +230,7 @@ fun AgentModelSettingsScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "添加模型",
+                        text = "添加服务商 / 模型",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -215,33 +239,61 @@ fun AgentModelSettingsScreen(
         }
     ) { innerPadding ->
         if (selectedTab == 0) {
-            SlotAssignmentTabContent(
+            SlotRoutingTabContent(
                 registryState = registryState,
                 profileById = profileById,
                 configuredKeyAliases = configuredKeyAliases,
-                approvalPolicy = approvalPolicy,
                 onAssignSlot = onAssignSlot,
-                onUpdateApprovalPolicy = onUpdateApprovalPolicy,
-                onJumpToLibrary = { selectedTab = 1 },
+                onUpdateProfileThinking = { profile, enabled, effort ->
+                    onSaveProfile(
+                        profile.copy(
+                            thinkingEnabled = enabled,
+                            thinkingEffort = effort
+                        ),
+                        null
+                    )
+                },
+                onEditProfile = { profile ->
+                    editingProfile = profile
+                    draftTemplateProfile = null
+                    isCreatingNewProfile = false
+                },
+                onJumpToProviders = { selectedTab = 1 },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             )
         } else {
-            ModelLibraryTabContent(
+            ProviderConnectionsTabContent(
                 registryState = registryState,
-                configuredKeyAliases = configuredKeyAliases,
+                connectionGroups = connectionGroups,
+                onAddFromPreset = { preset ->
+                    editingProfile = null
+                    draftTemplateProfile = AgentProviderCatalog.buildTemplateProfileFromPreset(preset)
+                    isCreatingNewProfile = true
+                },
+                onAddSiblingModel = { group, modelId ->
+                    val sibling = AgentProviderCatalog.buildSiblingProfileForConnection(group)
+                    editingProfile = null
+                    draftTemplateProfile = if (!modelId.isNullOrBlank()) {
+                        sibling.copy(
+                            modelName = modelId,
+                            name = "${group.title} · $modelId"
+                        )
+                    } else {
+                        sibling
+                    }
+                    isCreatingNewProfile = true
+                },
                 onEditProfile = { profile ->
                     editingProfile = profile
-                    isAddingNewProfile = false
+                    draftTemplateProfile = null
+                    isCreatingNewProfile = false
                 },
                 onRequestDeleteProfile = { profile ->
                     pendingDeleteProfile = profile
                 },
-                onAddNewProfile = {
-                    editingProfile = null
-                    isAddingNewProfile = true
-                },
+                onProbeProvider = onProbeProvider,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -249,32 +301,43 @@ fun AgentModelSettingsScreen(
         }
     }
 
-    if (isAddingNewProfile || editingProfile != null) {
+    if (isCreatingNewProfile || editingProfile != null) {
         val currentEditing = editingProfile
-        val hasStoredKey = currentEditing != null &&
-            currentEditing.requiresApiKey &&
-            currentEditing.apiKeyAlias in configuredKeyAliases
+        val seedProfile = currentEditing ?: draftTemplateProfile
+        val hasStoredKey = seedProfile != null &&
+            seedProfile.requiresApiKey &&
+            seedProfile.apiKeyAlias.isNotBlank() &&
+            seedProfile.apiKeyAlias in configuredKeyAliases
         AgentModelProfileEditorDialog(
             initialProfile = currentEditing,
-            boundSlots = registryState.assignments.filterValues { it == currentEditing?.id }.keys,
+            templateProfile = draftTemplateProfile,
+            boundSlots = if (currentEditing != null) {
+                registryState.assignments.filterValues { it == currentEditing.id }.keys
+            } else {
+                emptySet()
+            },
             hasStoredKey = hasStoredKey,
-            onClearApiKey = currentEditing?.apiKeyAlias?.takeIf { it.isNotBlank() }?.let { alias ->
-                { onClearApiKey(alias) }
-            },
             onDismiss = {
-                isAddingNewProfile = false
+                isCreatingNewProfile = false
                 editingProfile = null
+                draftTemplateProfile = null
             },
-            onSave = { profile, rawApiKey ->
-                onSaveProfile(profile, rawApiKey)
-                isAddingNewProfile = false
+            onConfirm = { profile, newApiKey ->
+                onSaveProfile(profile, newApiKey)
+                isCreatingNewProfile = false
                 editingProfile = null
-            }
+                draftTemplateProfile = null
+            },
+            onClearKey = { alias ->
+                onClearApiKey(alias)
+            },
+            onProbeProvider = onProbeProvider
         )
     }
 
-    val targetToDelete = pendingDeleteProfile
-    if (targetToDelete != null) {
+    val deleteTarget = pendingDeleteProfile
+    if (deleteTarget != null) {
+        val usedBySlots = registryState.assignments.filterValues { it == deleteTarget.id }.keys
         AlertDialog(
             onDismissRequest = { pendingDeleteProfile = null },
             containerColor = HuangguoColors.SurfaceCard,
@@ -282,28 +345,28 @@ fun AgentModelSettingsScreen(
                 Text(
                     text = "删除模型配置",
                     color = HuangguoColors.TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "确定要删除「${targetToDelete.name}」吗？已绑定该模型的槽位需要重新分配。",
+                    text = if (usedBySlots.isNotEmpty()) {
+                        "「${deleteTarget.name}」当前正分配给 ${usedBySlots.joinToString("、") { it.label }}，删除后相关槽位将自动解绑或回退。确认删除？"
+                    } else {
+                        "确定要从服务商连接中删除「${deleteTarget.name}」吗？"
+                    },
                     color = HuangguoColors.TextSecondary,
                     fontSize = 13.5.sp,
-                    lineHeight = 19.sp
+                    lineHeight = 20.sp
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteProfile(targetToDelete.id)
+                        onDeleteProfile(deleteTarget.id)
                         pendingDeleteProfile = null
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = HuangguoColors.CrimsonHot,
-                        contentColor = Color.White
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.CrimsonHot)
                 ) {
                     Text("确认删除")
                 }
@@ -317,464 +380,444 @@ fun AgentModelSettingsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SlotAssignmentTabContent(
+private fun SlotRoutingTabContent(
     registryState: AgentModelRegistryState,
     profileById: Map<String, AgentModelProfile>,
     configuredKeyAliases: Set<String>,
-    approvalPolicy: AgentApprovalPolicy,
     onAssignSlot: (AgentModelSlot, String) -> Unit,
-    onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
-    onJumpToLibrary: () -> Unit,
+    onUpdateProfileThinking: (AgentModelProfile, Boolean, AgentThinkingEffort) -> Unit,
+    onEditProfile: (AgentModelProfile) -> Unit,
+    onJumpToProviders: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val readySlotCount = remember(registryState, profileById, configuredKeyAliases) {
-        AgentModelSlot.entries.count { slot ->
-            val profile = registryState.assignments[slot]?.let { profileById[it] }
-            profile != null && profile.readyFor(slot, configuredKeyAliases)
-        }
+    var showAdvancedSlots by rememberSaveable { mutableStateOf(false) }
+
+    val coreReadyCount = CORE_SLOTS.count { slot ->
+        registryState.profileFor(slot)?.readyFor(slot, configuredKeyAliases) == true
     }
+    val directorProfile = registryState.profileFor(AgentModelSlot.DIRECTOR)
+    val directorReady = directorProfile?.readyFor(AgentModelSlot.DIRECTOR, configuredKeyAliases) == true
+
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "header_approval_policy") {
-            StudioTierHeader(
-                title = "自动化审批策略",
-                subtitle = "控制总导演在关键节点是否暂停等待人工确认",
-                badge = "双闸门保护"
+        // Overview Readiness Banner
+        item(key = "readiness_summary") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = HuangguoColors.SurfaceCard,
+                border = BorderStroke(
+                    1.dp,
+                    if (directorReady) HuangguoColors.EmeraldDone.copy(alpha = 0.35f)
+                    else HuangguoColors.MangoGold.copy(alpha = 0.45f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (directorReady) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = if (directorReady) HuangguoColors.EmeraldDone else HuangguoColors.MangoGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (directorReady) {
+                                "核心场景已就绪 $coreReadyCount / ${CORE_SLOTS.size}"
+                            } else {
+                                "先配置「总控导演」API Key 即可开始对话制片"
+                            },
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onJumpToProviders,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "管服务商 →",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = "在「服务商与模型」填一次 API Key 即可复用多个模型；未配绘图/视频/配音时自动用本地演练兜底。",
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        }
+
+        // Core 4 Slots (DIRECTOR with inline Thinking Mode controls, IMAGE, VIDEO, VOICE)
+        items(CORE_SLOTS, key = { it.name }) { slot ->
+            val assignedId = registryState.assignments[slot]
+            val assignedProfile = assignedId?.let { profileById[it] }
+            SlotRoutingCard(
+                slot = slot,
+                assignedProfile = assignedProfile,
+                allProfiles = registryState.profiles,
+                configuredKeyAliases = configuredKeyAliases,
+                showThinkingControls = slot == AgentModelSlot.DIRECTOR,
+                onSelectProfile = { profileId -> onAssignSlot(slot, profileId) },
+                onUpdateThinking = { enabled, effort ->
+                    if (assignedProfile != null) {
+                        onUpdateProfileThinking(assignedProfile, enabled, effort)
+                    }
+                },
+                onEditAssignedProfile = {
+                    if (assignedProfile != null) onEditProfile(assignedProfile)
+                },
+                onOpenProviders = onJumpToProviders
             )
         }
 
-        item(key = "card_approval_policy") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(HuangguoColors.SurfaceCard)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Collapsible Advanced Override Slots (SCRIPT & VISION)
+        item(key = "advanced_slots_toggle") {
+            val advancedSummary = ADVANCED_SLOTS.joinToString(" · ") { slot ->
+                val p = registryState.profileFor(slot)
+                "${slot.label}: ${p?.modelName?.ifBlank { p.name } ?: "默认"}"
+            }
+            Surface(
+                onClick = { showAdvancedSlots = !showAdvancedSlots },
+                shape = RoundedCornerShape(14.dp),
+                color = HuangguoColors.InsetSurface,
+                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
             ) {
-                ApprovalSwitchRow(
-                    title = "角色定妆照生成后暂停确认",
-                    subtitle = "生成主角定妆照后暂停，满意后再全自动出片",
-                    checked = approvalPolicy.pauseAfterCharacterPortraits,
-                    onCheckedChange = { checked ->
-                        onUpdateApprovalPolicy(
-                            approvalPolicy.copy(pauseAfterCharacterPortraits = checked)
-                        )
-                    }
-                )
-
-                HorizontalDivider(color = HuangguoColors.BorderSubtle)
-
-                ApprovalSwitchRow(
-                    title = "预算触达上限时暂停确认",
-                    subtitle = "累计估算成本达到阈值时立即暂停，避免超支",
-                    checked = approvalPolicy.pauseOnBudgetLimit,
-                    onCheckedChange = { checked ->
-                        onUpdateApprovalPolicy(
-                            approvalPolicy.copy(pauseOnBudgetLimit = checked)
-                        )
-                    }
-                )
-
-                if (approvalPolicy.pauseOnBudgetLimit) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        BudgetCapOptions.forEach { (label, capValue) ->
-                            val isSelected = if (capValue == 0.0) {
-                                approvalPolicy.budgetCapCny <= 0.0
-                            } else {
-                                kotlin.math.abs(approvalPolicy.budgetCapCny - capValue) < 0.01
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isSelected) HuangguoColors.MangoGold else HuangguoColors.InsetSurface
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        onUpdateApprovalPolicy(
-                                            approvalPolicy.copy(budgetCapCny = capValue)
-                                        )
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (isSelected) Color.White else HuangguoColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = HuangguoColors.BorderSubtle)
-
-                ApprovalSwitchRow(
-                    title = "每章分镜完成后暂停确认",
-                    subtitle = "默认关闭，开启后每完成一章分镜即暂停审核",
-                    checked = approvalPolicy.pauseAfterChapterStoryboard,
-                    onCheckedChange = { checked ->
-                        onUpdateApprovalPolicy(
-                            approvalPolicy.copy(pauseAfterChapterStoryboard = checked)
+                        Text(
+                            text = "高级槽位独立覆盖（编剧改编 / 视觉质检）",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = advancedSummary,
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Icon(
+                        imageVector = if (showAdvancedSlots) {
+                            Icons.Rounded.KeyboardArrowUp
+                        } else {
+                            Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = null,
+                        tint = HuangguoColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        if (showAdvancedSlots) {
+            items(ADVANCED_SLOTS, key = { it.name }) { slot ->
+                val assignedId = registryState.assignments[slot]
+                val assignedProfile = assignedId?.let { profileById[it] }
+                SlotRoutingCard(
+                    slot = slot,
+                    assignedProfile = assignedProfile,
+                    allProfiles = registryState.profiles,
+                    configuredKeyAliases = configuredKeyAliases,
+                    showThinkingControls = false,
+                    onSelectProfile = { profileId -> onAssignSlot(slot, profileId) },
+                    onUpdateThinking = { _, _ -> },
+                    onEditAssignedProfile = {
+                        if (assignedProfile != null) onEditProfile(assignedProfile)
+                    },
+                    onOpenProviders = onJumpToProviders
                 )
             }
         }
 
-        item(key = "header_model_slots") {
-            Spacer(modifier = Modifier.height(4.dp))
-            StudioTierHeader(
-                title = "6 个专业模型槽位",
-                subtitle = "仅用于 Agent 工具，不覆盖工作台。编剧仅支持 OpenAI 兼容 /chat/completions，原生 Claude、Gemini 可用于导演或视觉。",
-                badge = "$readySlotCount/${AgentModelSlot.entries.size} 已就绪"
-            )
-        }
-
-        items(AgentModelSlot.entries, key = { it.name }) { slot ->
-            val assignedId = registryState.assignments[slot]
-            val assignedProfile = assignedId?.let { profileById[it] }
-            SlotAssignmentCard(
-                slot = slot,
-                assignedProfile = assignedProfile,
-                configuredKeyAliases = configuredKeyAliases,
-                allProfiles = registryState.profiles.filter { it.supportsSlot(slot) },
-                onSelectProfile = { profileId -> onAssignSlot(slot, profileId) },
-                onJumpToLibrary = onJumpToLibrary
-            )
-        }
-
-        item(key = "slot_bottom_spacer") {
+        item(key = "bottom_spacer") {
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
 
-@Composable
-private fun ApprovalSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                color = HuangguoColors.TextPrimary,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = subtitle,
-                color = HuangguoColors.TextMuted,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = HuangguoColors.MangoGold,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = HuangguoColors.BorderSubtle
-            )
-        )
-    }
-}
-
 private fun AgentModelProfile.readyFor(slot: AgentModelSlot, aliases: Set<String>): Boolean =
-    supportsSlot(slot) && (!requiresApiKey || apiKeyAlias in aliases ||
-        (slot == AgentModelSlot.VOICE && voiceProvider == TtsProviderType.FISH_SPEECH &&
-            LanOnlyCleartextInterceptor.isLanOrLocalUrl(baseUrl)))
+    supportsSlot(slot) && (!requiresApiKey || apiKeyAlias in aliases)
 
 @Composable
-private fun SlotAssignmentCard(
+private fun SlotRoutingCard(
     slot: AgentModelSlot,
     assignedProfile: AgentModelProfile?,
-    configuredKeyAliases: Set<String>,
     allProfiles: List<AgentModelProfile>,
+    configuredKeyAliases: Set<String>,
+    showThinkingControls: Boolean,
     onSelectProfile: (String) -> Unit,
-    onJumpToLibrary: () -> Unit
+    onUpdateThinking: (Boolean, AgentThinkingEffort) -> Unit,
+    onEditAssignedProfile: () -> Unit,
+    onOpenProviders: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val compatibleProfiles = remember(allProfiles, slot) {
+        allProfiles.filter { it.supportsSlot(slot) }
+    }
+    val hasValidKey = assignedProfile != null && assignedProfile.readyFor(slot, configuredKeyAliases)
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    val (statusLabel, statusBg, statusFg) = when {
+        assignedProfile == null -> Triple(
+            if (slot.isRequired) "未绑定" else "自动兜底",
+            if (slot.isRequired) HuangguoColors.ErrorSoftBg else HuangguoColors.InsetSurface,
+            if (slot.isRequired) HuangguoColors.ErrorInk else HuangguoColors.TextMuted
+        )
+        !hasValidKey -> Triple("缺密钥", HuangguoColors.WarningSoftBg, HuangguoColors.WarningInk)
+        else -> Triple("已就绪", HuangguoColors.SuccessSoftBg, HuangguoColors.EmeraldDone)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = HuangguoColors.SurfaceCard,
+        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = slot.label,
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                if (slot.subtitle.isNotBlank()) {
-                    Text(
-                        text = slot.subtitle,
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 11.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (assignedProfile != null) {
-                val isSlotReady = assignedProfile.readyFor(slot, configuredKeyAliases)
-                Text(
-                    text = when {
-                        !assignedProfile.supportsSlot(slot) -> "协议不兼容"
-                        !isSlotReady -> "未配置密钥"
-                        assignedProfile.voiceProvider == TtsProviderType.FISH_SPEECH -> "Fish Speech"
-                        else -> assignedProfile.providerKind.label
-                    },
-                    color = if (isSlotReady) HuangguoColors.MangoGold else HuangguoColors.WarningInk,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSlotReady) HuangguoColors.AccentSoftBg else HuangguoColors.WarningSoftBg)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-
-        Box(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(HuangguoColors.InsetSurface)
-                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                    .clickable {
-                        if (allProfiles.isEmpty()) {
-                            onJumpToLibrary()
-                        } else {
-                            menuExpanded = true
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = slot.label,
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (slot == AgentModelSlot.DIRECTOR) {
                     Text(
-                        text = assignedProfile?.name ?: "点击选择模型配置",
-                        color = if (assignedProfile != null) {
-                            HuangguoColors.TextPrimary
-                        } else {
-                            HuangguoColors.TextMuted
-                        },
-                        fontSize = 13.sp,
+                        text = "主脑",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HuangguoColors.InfoSoftBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
-                    if (assignedProfile != null) {
-                        Text(
-                            text = "${assignedProfile.modelName} · 并发 ${assignedProfile.maxConcurrency} · ${assignedProfile.rpmLimit} RPM",
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDropDown,
-                    contentDescription = "选择模型",
-                    tint = HuangguoColors.TextSecondary,
-                    modifier = Modifier.size(20.dp)
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = statusLabel,
+                    color = statusFg,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(statusBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
 
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = HuangguoColors.SurfaceCard
+            Text(
+                text = slot.subtitle,
+                color = HuangguoColors.TextMuted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+
+            // Model dropdown selector + quick edit button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                allProfiles.forEach { profile ->
-                    val selected = profile.id == assignedProfile?.id
-                    DropdownMenuItem(
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                            .clickable { menuExpanded = true }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = assignedProfile?.name ?: "点击选择模型配置…",
+                                color = if (assignedProfile != null) HuangguoColors.TextPrimary else HuangguoColors.TextMuted,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (assignedProfile != null) {
                                 Text(
-                                    text = profile.name,
-                                    color = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                                Text(
-                                    text = "${profile.providerKind.label} · ${profile.modelName}",
-                                    color = HuangguoColors.TextMuted,
-                                    fontSize = 11.sp
+                                    text = "${assignedProfile.providerKind.label} · ${assignedProfile.modelName.ifBlank { "未设模型名" }}",
+                                    color = HuangguoColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        },
-                        trailingIcon = if (selected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = HuangguoColors.MangoGold,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onSelectProfile(profile.id)
-                            menuExpanded = false
                         }
-                    )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "选择模型",
+                            tint = HuangguoColors.TextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(HuangguoColors.SurfaceCard)
+                    ) {
+                        if (compatibleProfiles.isEmpty()) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "暂无兼容模型，去「服务商与模型」添加",
+                                        color = HuangguoColors.MangoGold,
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenProviders()
+                                }
+                            )
+                        } else {
+                            compatibleProfiles.forEach { candidate ->
+                                val isReady = candidate.readyFor(slot, configuredKeyAliases)
+                                DropdownMenuItem(
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = candidate.name,
+                                                    color = HuangguoColors.TextPrimary,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = if (candidate.id == assignedProfile?.id) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Medium
+                                                    }
+                                                )
+                                                if (!isReady) {
+                                                    Text(
+                                                        text = "(缺密钥)",
+                                                        color = HuangguoColors.WarningInk,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "${candidate.providerKind.label} · ${candidate.modelName}" +
+                                                    if (candidate.thinkingEnabled && candidate.supportsThinkingConfig) {
+                                                        " · 思考:${candidate.thinkingEffort.shortLabel}"
+                                                    } else "",
+                                                color = HuangguoColors.TextMuted,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onSelectProfile(candidate.id)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
+
+                if (assignedProfile != null) {
+                    Surface(
+                        onClick = onEditAssignedProfile,
+                        shape = RoundedCornerShape(10.dp),
+                        color = HuangguoColors.InsetSurface,
+                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "编辑当前模型",
+                            tint = HuangguoColors.TextSecondary,
+                            modifier = Modifier
+                                .padding(10.dp)
+                                .size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Inline Thinking Mode switch + Low/Medium/High/Max selector for Director Agent
+            if (showThinkingControls && assignedProfile != null && assignedProfile.supportsThinkingConfig) {
+                ThinkingModeControlPanel(
+                    enabled = assignedProfile.thinkingEnabled,
+                    effort = assignedProfile.thinkingEffort,
+                    onToggleEnabled = { nextEnabled ->
+                        onUpdateThinking(nextEnabled, assignedProfile.thinkingEffort)
+                    },
+                    onSelectEffort = { nextEffort ->
+                        onUpdateThinking(true, nextEffort)
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ModelLibraryTabContent(
-    registryState: AgentModelRegistryState,
-    configuredKeyAliases: Set<String>,
-    onEditProfile: (AgentModelProfile) -> Unit,
-    onRequestDeleteProfile: (AgentModelProfile) -> Unit,
-    onAddNewProfile: () -> Unit,
+internal fun ThinkingModeControlPanel(
+    enabled: Boolean,
+    effort: AgentThinkingEffort,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectEffort: (AgentThinkingEffort) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val slotsByProfileId = remember(registryState.assignments) {
-        val map = mutableMapOf<String, MutableList<AgentModelSlot>>()
-        registryState.assignments.forEach { (slot, profileId) ->
-            map.getOrPut(profileId) { mutableListOf() }.add(slot)
-        }
-        map
-    }
-
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        item(key = "header_model_library") {
-            StudioTierHeader(
-                title = "模型配置库",
-                subtitle = "统一管理多厂商 API、并发数与速率限制，供 6 个槽位自由绑定"
-            )
-        }
-
-        if (registryState.profiles.isEmpty()) {
-            item(key = "empty_library") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                        .padding(22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = HuangguoIcons.CloudQueue,
-                        contentDescription = null,
-                        tint = HuangguoColors.MangoGold,
-                        modifier = Modifier.size(32.dp)
-                    )
-                    Text(
-                        text = "模型库暂无配置",
-                        color = HuangguoColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "添加一个或多个 LLM / 生图 / 视频 / 配音模型配置，即可在场景分配中绑定。",
-                        color = HuangguoColors.TextMuted,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp
-                    )
-                    Button(
-                        onClick = onAddNewProfile,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HuangguoColors.MangoGold,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("添加第一个模型")
-                    }
-                }
-            }
-        } else {
-            items(registryState.profiles, key = { it.id }) { profile ->
-                val assignedSlots = slotsByProfileId[profile.id].orEmpty()
-                ModelProfileLibraryCard(
-                    profile = profile,
-                    assignedSlots = assignedSlots,
-                    isKeyConfigured = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases,
-                    onEdit = { onEditProfile(profile) },
-                    onDelete = { onRequestDeleteProfile(profile) }
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ModelProfileLibraryCard(
-    profile: AgentModelProfile,
-    assignedSlots: List<AgentModelSlot>,
-    isKeyConfigured: Boolean,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-            .clickable(onClick = onEdit)
-            .padding(14.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.InsetSurface)
+            .border(
+                1.dp,
+                if (enabled) HuangguoColors.MangoGold.copy(alpha = 0.35f) else HuangguoColors.BorderSubtle,
+                RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -782,197 +825,588 @@ private fun ModelProfileLibraryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = profile.name,
+                        text = "思考模式（Thinking）",
                         color = HuangguoColors.TextPrimary,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Text(
-                        text = profile.providerKind.label,
-                        color = HuangguoColors.MangoGold,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(HuangguoColors.AccentSoftBg)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    if (enabled) {
+                        Text(
+                            text = effort.shortLabel,
+                            color = HuangguoColors.MangoGold,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(HuangguoColors.InfoSoftBg)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
                 Text(
-                    text = profile.modelName,
+                    text = if (enabled) effort.subtitle else "开启后可按 Low / Medium / High / Max 调节总脑推理深度",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = HuangguoColors.MangoGold
+                )
+            )
+        }
+
+        AnimatedVisibility(visible = enabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AgentThinkingEffort.entries.forEach { level ->
+                    val selected = effort == level
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard
+                            )
+                            .border(
+                                1.dp,
+                                if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                RoundedCornerShape(9.dp)
+                            )
+                            .clickable { onSelectEffort(level) }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = level.shortLabel,
+                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderConnectionsTabContent(
+    registryState: AgentModelRegistryState,
+    connectionGroups: List<AgentProviderConnectionGroup>,
+    onAddFromPreset: (com.huangguo.drama.agent.AgentProviderPreset) -> Unit,
+    onAddSiblingModel: (AgentProviderConnectionGroup, String?) -> Unit,
+    onEditProfile: (AgentModelProfile) -> Unit,
+    onRequestDeleteProfile: (AgentModelProfile) -> Unit,
+    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)?,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val probeResults = remember { mutableStateMapOf<String, AgentProviderProbeResult>() }
+    val probingKeys = remember { mutableStateMapOf<String, Boolean>() }
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Quick Provider Presets Strip
+        item(key = "preset_strip") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "常用服务商一键添加",
                     color = HuangguoColors.TextSecondary,
                     fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.SemiBold
                 )
-            }
-
-            IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = "编辑模型",
-                    tint = HuangguoColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = "删除模型",
-                    tint = HuangguoColors.TextMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        if (profile.baseUrl.isNotBlank()) {
-            Text(
-                text = profile.baseUrl,
-                color = HuangguoColors.TextMuted,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val keyBadgeLabel = when {
-                !profile.requiresApiKey -> "免密钥"
-                isKeyConfigured -> "已配置密钥"
-                else -> "未配置密钥"
-            }
-            val keyBadgeBg = if (isKeyConfigured) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
-            val keyBadgeFg = if (isKeyConfigured) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk
-            Text(
-                text = keyBadgeLabel,
-                color = keyBadgeFg,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(keyBadgeBg)
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            )
-            LibraryStatPill("并发 ${profile.maxConcurrency}")
-            LibraryStatPill("${profile.rpmLimit} RPM")
-            LibraryStatPill("超时 ${profile.timeoutSec}s")
-            if (assignedSlots.isNotEmpty()) {
-                val slotNames = assignedSlots.joinToString("、") { it.label }
-                Text(
-                    text = "已分配：$slotNames",
-                    color = HuangguoColors.EmeraldDone,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(HuangguoColors.SuccessSoftBg)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AgentProviderCatalog.PRESETS.forEach { preset ->
+                        Surface(
+                            onClick = { onAddFromPreset(preset) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = HuangguoColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                        ) {
+                            Text(
+                                text = "+ ${preset.shortLabel}",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (connectionGroups.isEmpty()) {
+            item(key = "empty_connections") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = HuangguoColors.SurfaceCard,
+                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "尚未接入任何服务商",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "点上方厂商预设（如 DeepSeek、Gemini、Claude、OpenRouter）一键建连，同一服务商下可复用密钥添加多个模型。",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            items(connectionGroups, key = { it.connectionKey }) { group ->
+                val isProbing = probingKeys[group.connectionKey] == true
+                val probeResult = probeResults[group.connectionKey]
+                ProviderConnectionCard(
+                    group = group,
+                    assignments = registryState.assignments,
+                    isProbing = isProbing,
+                    probeResult = probeResult,
+                    canProbe = onProbeProvider != null,
+                    onProbe = {
+                        val prober = onProbeProvider ?: return@ProviderConnectionCard
+                        if (isProbing) return@ProviderConnectionCard
+                        probingKeys[group.connectionKey] = true
+                        scope.launch {
+                            val result = runCatching {
+                                prober(group.providerKind, group.baseUrl, null, group.apiKeyAlias)
+                            }.getOrElse { err ->
+                                AgentProviderProbeResult(ok = false, message = "检测失败：${err.message ?: "未知错误"}")
+                            }
+                            probeResults[group.connectionKey] = result
+                            probingKeys[group.connectionKey] = false
+                        }
+                    },
+                    onAddSiblingModel = { modelId -> onAddSiblingModel(group, modelId) },
+                    onEditProfile = onEditProfile,
+                    onDeleteProfile = onRequestDeleteProfile
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LibraryStatPill(text: String) {
+private fun ProviderConnectionCard(
+    group: AgentProviderConnectionGroup,
+    assignments: Map<AgentModelSlot, String>,
+    isProbing: Boolean,
+    probeResult: AgentProviderProbeResult?,
+    canProbe: Boolean,
+    onProbe: () -> Unit,
+    onAddSiblingModel: (String?) -> Unit,
+    onEditProfile: (AgentModelProfile) -> Unit,
+    onDeleteProfile: (AgentModelProfile) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = HuangguoColors.SurfaceCard,
+        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Provider Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (group.hasStoredKey) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk
+                        )
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.title,
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (group.baseUrl.isNotBlank()) {
+                        Text(
+                            text = group.baseUrl,
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = when {
+                        !group.requiresApiKey -> "免 Key"
+                        group.hasStoredKey -> "密钥已配置"
+                        else -> "待填密钥"
+                    },
+                    color = if (group.hasStoredKey) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (group.hasStoredKey) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+
+            // Action bar: Probe & Fetch Models + Add Sibling Model
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (canProbe) {
+                    OutlinedButton(
+                        onClick = onProbe,
+                        enabled = !isProbing,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        if (isProbing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = HuangguoColors.MangoGold
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = HuangguoColors.MangoGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isProbing) "测通中…" else "测通 / 拉模型",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { onAddSiblingModel(null) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = HuangguoColors.MangoGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "复用此连接加模型",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // Probe Result Banner + Discovered Models
+            if (probeResult != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (probeResult.ok) HuangguoColors.SuccessSoftBg else HuangguoColors.ErrorSoftBg
+                        )
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = probeResult.message,
+                        color = if (probeResult.ok) HuangguoColors.EmeraldDone else HuangguoColors.ErrorInk,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (probeResult.models.isNotEmpty()) {
+                        val existingModelNames = group.profiles.map { it.modelName.trim() }.toSet()
+                        val selectable = probeResult.models.filterNot { it in existingModelNames }.take(12)
+                        if (selectable.isNotEmpty()) {
+                            Text(
+                                text = "点击下方模型直接添加到此连接：",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                selectable.forEach { modelId ->
+                                    Surface(
+                                        onClick = { onAddSiblingModel(modelId) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = HuangguoColors.SurfaceCard,
+                                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                                    ) {
+                                        Text(
+                                            text = "+ $modelId",
+                                            color = HuangguoColors.TextPrimary,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = HuangguoColors.BorderSubtle)
+
+            // Models under this connection
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                group.profiles.forEach { profile ->
+                    val boundSlots = assignments.filterValues { it == profile.id }.keys
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .clickable { onEditProfile(profile) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = profile.name,
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = profile.modelName.ifBlank { "未填写模型 ID" },
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                boundSlots.forEach { slot ->
+                                    LibraryStatPill(
+                                        text = slot.label,
+                                        bg = HuangguoColors.InfoSoftBg,
+                                        fg = HuangguoColors.MangoGold
+                                    )
+                                }
+                                if (profile.supportsThinkingConfig && profile.thinkingEnabled) {
+                                    LibraryStatPill(
+                                        text = "思考·${profile.thinkingEffort.shortLabel}",
+                                        bg = HuangguoColors.WarningSoftBg,
+                                        fg = HuangguoColors.WarningInk
+                                    )
+                                }
+                                LibraryStatPill(text = "并发 ${profile.maxConcurrency}")
+                                LibraryStatPill(text = "${profile.timeoutSec}s")
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { onEditProfile(profile) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "编辑",
+                                tint = HuangguoColors.TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteProfile(profile) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "删除",
+                                tint = HuangguoColors.CrimsonHot,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryStatPill(
+    text: String,
+    bg: Color = HuangguoColors.SurfaceCard,
+    fg: Color = HuangguoColors.TextSecondary
+) {
     Text(
         text = text,
-        color = HuangguoColors.TextSecondary,
-        fontSize = 11.sp,
+        color = fg,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Medium,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(HuangguoColors.InsetSurface)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentModelProfileEditorDialog(
     initialProfile: AgentModelProfile?,
+    templateProfile: AgentModelProfile?,
     boundSlots: Set<AgentModelSlot>,
     hasStoredKey: Boolean,
-    onClearApiKey: (() -> Unit)?,
     onDismiss: () -> Unit,
-    onSave: (AgentModelProfile, String?) -> Unit
+    onConfirm: (AgentModelProfile, String?) -> Unit,
+    onClearKey: (String) -> Unit,
+    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)?
 ) {
+    val seed = initialProfile ?: templateProfile
     val isEditing = initialProfile != null
-    var keyClearedInDialog by remember(initialProfile) { mutableStateOf(false) }
-    var name by remember(initialProfile) { mutableStateOf(initialProfile?.name.orEmpty()) }
-    var providerKind by remember(initialProfile) {
-        mutableStateOf(initialProfile?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE)
-    }
-    var baseUrl by remember(initialProfile) { mutableStateOf(initialProfile?.baseUrl.orEmpty()) }
-    var fishSpeech by remember(initialProfile) {
-        mutableStateOf(initialProfile?.voiceProvider == TtsProviderType.FISH_SPEECH ||
-            (initialProfile?.voiceProvider == null && baseUrl.contains("fish.audio", ignoreCase = true)))
-    }
-    var modelName by remember(initialProfile) { mutableStateOf(initialProfile?.modelName.orEmpty()) }
-    var apiKey by remember(initialProfile) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    var name by remember { mutableStateOf(seed?.name ?: "") }
+    var providerKind by remember { mutableStateOf(seed?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE) }
+    var baseUrl by remember { mutableStateOf(seed?.baseUrl ?: "https://api.openai.com/v1") }
+    var modelName by remember { mutableStateOf(seed?.modelName ?: "") }
+    var apiKeyInput by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
-    var maxConcurrencyText by remember(initialProfile) {
-        mutableStateOf((initialProfile?.maxConcurrency ?: 2).toString())
-    }
-    var rpmLimitText by remember(initialProfile) {
-        mutableStateOf((initialProfile?.rpmLimit ?: 30).toString())
-    }
-    var timeoutSecText by remember(initialProfile) {
-        mutableStateOf((initialProfile?.timeoutSec ?: 120).toString())
-    }
-    var temperatureText by remember(initialProfile) {
-        mutableStateOf(
-            String.format(Locale.US, "%.2f", initialProfile?.temperature ?: 0.2)
-        )
-    }
-    var maxTokensText by remember(initialProfile) {
-        mutableStateOf((initialProfile?.maxTokens ?: 8192).toString())
-    }
+    var clearedExistingKey by remember { mutableStateOf(false) }
+
+    var thinkingEnabled by remember { mutableStateOf(seed?.thinkingEnabled ?: false) }
+    var thinkingEffort by remember { mutableStateOf(seed?.thinkingEffort ?: AgentThinkingEffort.MEDIUM) }
+
+    var maxConcurrencyText by remember { mutableStateOf((seed?.maxConcurrency ?: 2).toString()) }
+    var rpmLimitText by remember { mutableStateOf((seed?.rpmLimit ?: 30).toString()) }
+    var timeoutSecText by remember { mutableStateOf((seed?.timeoutSec ?: 120).toString()) }
+    var temperatureText by remember { mutableStateOf((seed?.temperature ?: 0.2).toString()) }
+    var maxTokensText by remember { mutableStateOf((seed?.maxTokens ?: 8192).toString()) }
+    var showAdvanced by remember { mutableStateOf(false) }
     var providerMenuExpanded by remember { mutableStateOf(false) }
-    var advancedExpanded by remember { mutableStateOf(false) }
 
-    val requiresBaseUrl = providerKind != AgentProviderKind.LOCAL_BUILTIN
-    val isBaseUrlInvalid = requiresBaseUrl && baseUrl.isBlank()
-    val concurrencyParsed = maxConcurrencyText.toIntOrNull()
-    val isConcurrencyOutOfRange = maxConcurrencyText.isNotBlank() &&
-        (concurrencyParsed == null || concurrencyParsed !in 1..32)
-    val rpmParsed = rpmLimitText.toIntOrNull()
-    val isRpmOutOfRange = rpmLimitText.isNotBlank() &&
-        (rpmParsed == null || rpmParsed !in 1..6000)
-    val timeoutParsed = timeoutSecText.toIntOrNull()
-    val isTimeoutOutOfRange = timeoutSecText.isNotBlank() &&
-        (timeoutParsed == null || timeoutParsed !in 10..1800)
-    val tempParsed = temperatureText.toDoubleOrNull()
-    val isTempOutOfRange = temperatureText.isNotBlank() &&
-        (tempParsed == null || tempParsed < 0.0 || tempParsed > 2.0)
-    val maxTokensParsed = maxTokensText.toIntOrNull()
-    val isMaxTokensOutOfRange = maxTokensText.isNotBlank() &&
-        (maxTokensParsed == null || maxTokensParsed !in 256..262144)
+    var isProbing by remember { mutableStateOf(false) }
+    var probeResult by remember { mutableStateOf<AgentProviderProbeResult?>(null) }
 
-    val effectiveHasStoredKey = hasStoredKey && !keyClearedInDialog
-    val incompatibleSlots = initialProfile?.copy(providerKind = providerKind, baseUrl = baseUrl.trim())
-        ?.let { profile -> boundSlots.filterNot { profile.supportsSlot(it) } }.orEmpty()
-    val canSave = name.isNotBlank() && modelName.isNotBlank() && !isBaseUrlInvalid && incompatibleSlots.isEmpty()
+    val availableKinds = remember(boundSlots) {
+        if (boundSlots.isEmpty()) AgentProviderKind.entries
+        else AgentProviderKind.entries.filter { kind ->
+            val probe = AgentModelProfile(
+                id = "probe",
+                name = "",
+                providerKind = kind,
+                baseUrl = if (kind == AgentProviderKind.LOCAL_BUILTIN) "" else "https://example.com/v1",
+                modelName = "m",
+                apiKeyAlias = ""
+            )
+            boundSlots.all { slot -> probe.supportsSlot(slot) }
+        }.ifEmpty { AgentProviderKind.entries }
+    }
+
+    val requiresApiKey = providerKind != AgentProviderKind.LOCAL_BUILTIN
+    val supportsThinking = providerKind == AgentProviderKind.OPENAI_COMPATIBLE ||
+        providerKind == AgentProviderKind.GEMINI ||
+        providerKind == AgentProviderKind.ANTHROPIC
+
+    val trimmedBaseUrl = baseUrl.trim()
+    val isBaseUrlInvalid = requiresApiKey && trimmedBaseUrl.isNotBlank() &&
+        !trimmedBaseUrl.startsWith("http://", ignoreCase = true) &&
+        !trimmedBaseUrl.startsWith("https://", ignoreCase = true)
+    val parsedConcurrency = maxConcurrencyText.trim().toIntOrNull()
+    val isConcurrencyOutOfRange = parsedConcurrency == null || parsedConcurrency !in 1..8
+    val parsedRpm = rpmLimitText.trim().toIntOrNull()
+    val isRpmOutOfRange = parsedRpm == null || parsedRpm !in 1..600
+    val parsedTimeout = timeoutSecText.trim().toIntOrNull()
+    val isTimeoutOutOfRange = parsedTimeout == null || parsedTimeout !in 15..600
+    val parsedTemp = temperatureText.trim().toDoubleOrNull()
+    val isTempOutOfRange = parsedTemp == null || parsedTemp !in 0.0..2.0
+    val parsedMaxTokens = maxTokensText.trim().toIntOrNull()
+    val isMaxTokensOutOfRange = parsedMaxTokens == null || parsedMaxTokens !in 256..131072
+
+    val canSave = name.isNotBlank() &&
+        modelName.isNotBlank() &&
+        !isBaseUrlInvalid &&
+        (!requiresApiKey || trimmedBaseUrl.isNotBlank()) &&
+        !isConcurrencyOutOfRange &&
+        !isRpmOutOfRange &&
+        !isTimeoutOutOfRange &&
+        !isTempOutOfRange &&
+        !isMaxTokensOutOfRange
+
+    val effectiveAlias = remember(seed) {
+        seed?.apiKeyAlias?.takeIf { it.isNotBlank() }
+            ?: "key_custom_${System.currentTimeMillis().toString(36)}"
+    }
+
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = HuangguoColors.MangoGold,
         unfocusedBorderColor = HuangguoColors.BorderSubtle,
-        focusedContainerColor = HuangguoColors.SurfaceCard,
-        unfocusedContainerColor = HuangguoColors.InsetSurface,
         focusedTextColor = HuangguoColors.TextPrimary,
-        unfocusedTextColor = HuangguoColors.TextPrimary
+        unfocusedTextColor = HuangguoColors.TextPrimary,
+        cursorColor = HuangguoColors.MangoGold
     )
 
     Dialog(
@@ -982,37 +1416,35 @@ private fun AgentModelProfileEditorDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 680.dp),
+                .imePadding()
+                .navigationBarsPadding()
+                .heightIn(max = 720.dp),
             shape = RoundedCornerShape(20.dp),
             color = HuangguoColors.SurfaceCard,
             border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Dialog header
+                // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isEditing) "编辑模型配置" else "添加模型配置",
+                        text = if (isEditing) "编辑模型配置" else "添加服务商 / 模型",
                         color = HuangguoColors.TextPrimary,
-                        fontSize = 16.5.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = HuangguoColors.TextSecondary
-                        )
+                    TextButton(onClick = onDismiss) {
+                        Text("关闭", color = HuangguoColors.TextMuted)
                     }
                 }
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
 
-                // Form body
+                // Scrollable Body
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -1020,395 +1452,418 @@ private fun AgentModelProfileEditorDialog(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("配置名称") },
-                        placeholder = { Text("例如：Gemini 2.5 Pro 总导演") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // Provider selector
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "服务商类型",
-                            color = HuangguoColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Box(modifier = Modifier.fillMaxWidth()) {
+                    if (!isEditing) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "快捷套用厂商预设",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 11.5.sp
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(HuangguoColors.InsetSurface)
-                                    .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                                    .clickable { providerMenuExpanded = true }
-                                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = providerKind.label,
-                                    color = HuangguoColors.TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDropDown,
-                                    contentDescription = "选择服务商",
-                                    tint = HuangguoColors.TextSecondary
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = providerMenuExpanded,
-                                onDismissRequest = { providerMenuExpanded = false },
-                                containerColor = HuangguoColors.SurfaceCard
-                            ) {
-                                AgentProviderKind.entries.forEach { kind ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = kind.label,
-                                                color = if (kind == providerKind) {
-                                                    HuangguoColors.MangoGold
-                                                } else {
-                                                    HuangguoColors.TextPrimary
-                                                },
-                                                fontWeight = if (kind == providerKind) {
-                                                    FontWeight.SemiBold
-                                                } else {
-                                                    FontWeight.Normal
-                                                }
-                                            )
-                                        },
+                                AgentProviderCatalog.PRESETS.forEach { preset ->
+                                    Surface(
                                         onClick = {
-                                            providerKind = kind
-                                            providerMenuExpanded = false
-                                        }
-                                    )
+                                            providerKind = preset.providerKind
+                                            baseUrl = preset.defaultBaseUrl
+                                            modelName = preset.recommendedModel
+                                            name = "${preset.shortLabel} · ${preset.recommendedModel}"
+                                            thinkingEnabled = preset.defaultThinkingEnabled
+                                            thinkingEffort = preset.defaultThinkingEffort
+                                            probeResult = null
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = HuangguoColors.InsetSurface,
+                                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                                    ) {
+                                        Text(
+                                            text = preset.shortLabel,
+                                            color = HuangguoColors.TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    if (providerKind == AgentProviderKind.CLOUD_TTS) {
-                        ApprovalSwitchRow(
-                            title = "Fish Speech 协议",
-                            subtitle = "含自建 Fish 服务；关闭时使用 OpenAI 兼容 TTS",
-                            checked = fishSpeech,
-                            onCheckedChange = { fishSpeech = it }
-                        )
-                    }
-                    if (incompatibleSlots.isNotEmpty()) {
-                        Text("协议不兼容，请先更换以下槽位的绑定：${incompatibleSlots.joinToString { it.label }}",
-                            color = HuangguoColors.ErrorInk, fontSize = 12.sp)
-                    }
                     OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = { baseUrl = it },
-                        label = { Text(if (requiresBaseUrl) "Base URL *" else "Base URL（可选）") },
-                        placeholder = { Text("https://api.openai.com/v1（本地内置可留空）") },
-                        isError = isBaseUrlInvalid,
-                        supportingText = if (isBaseUrlInvalid) {
-                            {
-                                Text(
-                                    text = "非本地内置服务商需填写有效的 Base URL",
-                                    color = HuangguoColors.ErrorInk,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        } else {
-                            null
-                        },
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("配置名称（如：Claude Sonnet 总控）") },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    // Provider Kind Dropdown
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = providerKind.label,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("协议 / 服务商类型") },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = HuangguoColors.TextSecondary
+                                )
+                            },
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable { providerMenuExpanded = true }
+                        )
+                        DropdownMenu(
+                            expanded = providerMenuExpanded,
+                            onDismissRequest = { providerMenuExpanded = false },
+                            modifier = Modifier.background(HuangguoColors.SurfaceCard)
+                        ) {
+                            availableKinds.forEach { kind ->
+                                DropdownMenuItem(
+                                    text = { Text(kind.label, color = HuangguoColors.TextPrimary) },
+                                    onClick = {
+                                        providerKind = kind
+                                        providerMenuExpanded = false
+                                        if (kind == AgentProviderKind.LOCAL_BUILTIN) {
+                                            baseUrl = ""
+                                            if (modelName.isBlank()) modelName = "local-demo-engine"
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (requiresApiKey) {
+                        OutlinedTextField(
+                            value = baseUrl,
+                            onValueChange = { baseUrl = it },
+                            label = { Text("Base URL（如 https://api.openai.com/v1）") },
+                            singleLine = true,
+                            isError = isBaseUrlInvalid,
+                            supportingText = if (isBaseUrlInvalid) {
+                                { Text("须以 http:// 或 https:// 开头", color = HuangguoColors.CrimsonHot) }
+                            } else null,
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = {
+                                apiKeyInput = it
+                                if (it.isNotBlank()) clearedExistingKey = false
+                            },
+                            label = {
+                                Text(
+                                    if (hasStoredKey && !clearedExistingKey) {
+                                        "API Key（已加密保存，留空则沿用现密钥）"
+                                    } else {
+                                        "API Key"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { showApiKey = !showApiKey }) {
+                                        Text(
+                                            text = if (showApiKey) "隐藏" else "显示",
+                                            color = HuangguoColors.MangoGold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (hasStoredKey && !clearedExistingKey) {
+                                        TextButton(
+                                            onClick = {
+                                                clearedExistingKey = true
+                                                apiKeyInput = ""
+                                                onClearKey(effectiveAlias)
+                                            }
+                                        ) {
+                                            Text("清除", color = HuangguoColors.CrimsonHot, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            },
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // Probe & Fetch Models Row
+                    if (onProbeProvider != null && requiresApiKey) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (isProbing) return@OutlinedButton
+                                    isProbing = true
+                                    scope.launch {
+                                        val rawKey = apiKeyInput.trim().takeIf { it.isNotEmpty() }
+                                        val fallback = if (hasStoredKey && !clearedExistingKey) effectiveAlias else null
+                                        probeResult = runCatching {
+                                            onProbeProvider(providerKind, baseUrl.trim(), rawKey, fallback)
+                                        }.getOrElse { err ->
+                                            AgentProviderProbeResult(ok = false, message = "检测失败：${err.message ?: "未知错误"}")
+                                        }
+                                        isProbing = false
+                                    }
+                                },
+                                enabled = !isProbing && trimmedBaseUrl.isNotBlank() && !isBaseUrlInvalid,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
+                            ) {
+                                if (isProbing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = HuangguoColors.MangoGold
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = HuangguoColors.MangoGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isProbing) "测通中…" else "测试连接并拉取模型",
+                                    color = HuangguoColors.TextPrimary,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+
+                        val currentProbe = probeResult
+                        if (currentProbe != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (currentProbe.ok) HuangguoColors.SuccessSoftBg else HuangguoColors.ErrorSoftBg
+                                    )
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = currentProbe.message,
+                                    color = if (currentProbe.ok) HuangguoColors.EmeraldDone else HuangguoColors.ErrorInk,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (currentProbe.models.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        currentProbe.models.take(16).forEach { candidate ->
+                                            val chosen = modelName.trim() == candidate
+                                            Surface(
+                                                onClick = {
+                                                    modelName = candidate
+                                                    if (name.isBlank() || name.endsWith("· 新模型")) {
+                                                        name = "${providerKind.label} · $candidate"
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (chosen) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (chosen) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = candidate,
+                                                    color = if (chosen) Color.White else HuangguoColors.TextPrimary,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = modelName,
                         onValueChange = { modelName = it },
-                        label = { Text("模型名称 (Model ID)") },
-                        placeholder = { Text("例如：gemini-2.5-pro / kling-v2 / wanx2.1") },
+                        label = { Text("模型 ID（如 gpt-5 / claude-sonnet-4-5 / gemini-2.5-pro）") },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    // Thinking Mode switch + Low / Medium / High / Max selector
+                    if (supportsThinking) {
+                        ThinkingModeControlPanel(
+                            enabled = thinkingEnabled,
+                            effort = thinkingEffort,
+                            onToggleEnabled = { thinkingEnabled = it },
+                            onSelectEffort = {
+                                thinkingEnabled = true
+                                thinkingEffort = it
+                            }
+                        )
+                    }
+
+                    // Collapsible Advanced Tuning
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "密钥状态",
+                            text = "高级参数（并发 / RPM / 超时 / 温度 / Max Tokens）",
                             color = HuangguoColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
                         )
-                        val statusLabel = when {
-                            providerKind == AgentProviderKind.LOCAL_BUILTIN -> "本地免密钥"
-                            effectiveHasStoredKey -> "已配置密钥"
-                            else -> "未配置密钥"
-                        }
-                        val statusReady = providerKind == AgentProviderKind.LOCAL_BUILTIN || effectiveHasStoredKey
-                        Text(
-                            text = statusLabel,
-                            color = if (statusReady) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (statusReady) HuangguoColors.SuccessSoftBg else HuangguoColors.WarningSoftBg
-                                )
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = HuangguoColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (isEditing &&
-                            providerKind != AgentProviderKind.LOCAL_BUILTIN &&
-                            effectiveHasStoredKey &&
-                            onClearApiKey != null
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    onClearApiKey()
-                                    keyClearedInDialog = true
-                                    apiKey = ""
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    }
+
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "清除密钥",
-                                    color = HuangguoColors.CrimsonHot,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                OutlinedTextField(
+                                    value = maxConcurrencyText,
+                                    onValueChange = { maxConcurrencyText = it },
+                                    label = { Text("最大并发 (1-8)") },
+                                    singleLine = true,
+                                    isError = isConcurrencyOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = rpmLimitText,
+                                    onValueChange = { rpmLimitText = it },
+                                    label = { Text("RPM (1-600)") },
+                                    singleLine = true,
+                                    isError = isRpmOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = { apiKey = it },
-                        label = { Text("API Key") },
-                        placeholder = {
-                            Text(
-                                if (isEditing && effectiveHasStoredKey) {
-                                    "留空则保留已加密保存的密钥"
-                                } else {
-                                    "输入 API Key（本地加密存储）"
-                                }
-                            )
-                        },
-                        singleLine = true,
-                        visualTransformation = if (showApiKey) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) {
-                                        HuangguoIcons.VisibilityOff
-                                    } else {
-                                        HuangguoIcons.Visibility
-                                    },
-                                    contentDescription = if (showApiKey) "隐藏密钥" else "显示密钥",
-                                    tint = HuangguoColors.TextMuted,
-                                    modifier = Modifier.size(18.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = timeoutSecText,
+                                    onValueChange = { timeoutSecText = it },
+                                    label = { Text("超时秒数 (15-600)") },
+                                    singleLine = true,
+                                    isError = isTimeoutOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = temperatureText,
+                                    onValueChange = { temperatureText = it },
+                                    label = { Text("温度 (0.0-2.0)") },
+                                    singleLine = true,
+                                    isError = isTempOutOfRange,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // 2-column Concurrency & RPM inputs
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = maxConcurrencyText,
-                            onValueChange = { input ->
-                                maxConcurrencyText = input.filter { it.isDigit() }.take(3)
-                            },
-                            label = { Text("最大并发") },
-                            isError = isConcurrencyOutOfRange,
-                            supportingText = if (isConcurrencyOutOfRange) {
-                                { Text("范围 1–32", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = rpmLimitText,
-                            onValueChange = { input ->
-                                rpmLimitText = input.filter { it.isDigit() }.take(5)
-                            },
-                            label = { Text("RPM 限速") },
-                            isError = isRpmOutOfRange,
-                            supportingText = if (isRpmOutOfRange) {
-                                { Text("范围 1–6000", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    // Collapsible advanced low-frequency parameters
-                    CompactAdvancedToggleRow(
-                        label = "高级低频参数",
-                        expanded = advancedExpanded,
-                        onToggle = { advancedExpanded = !advancedExpanded },
-                        badgeText = "超时 / 温度 / Tokens"
-                    )
-
-                    if (advancedExpanded) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(HuangguoColors.InsetSurface)
-                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
                             OutlinedTextField(
-                                value = timeoutSecText,
-                                onValueChange = { input ->
-                                    timeoutSecText = input.filter { it.isDigit() }.take(4)
-                                },
-                                label = { Text("请求超时 (秒)") },
-                                isError = isTimeoutOutOfRange,
-                                supportingText = if (isTimeoutOutOfRange) {
-                                    { Text("范围 10–1800 秒", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
-                                } else {
-                                    null
-                                },
+                                value = maxTokensText,
+                                onValueChange = { maxTokensText = it },
+                                label = { Text("Max Tokens (256-131072)") },
                                 singleLine = true,
+                                isError = isMaxTokensOutOfRange,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                shape = RoundedCornerShape(10.dp),
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = temperatureText,
-                                    onValueChange = { input ->
-                                        temperatureText = input.filter { it.isDigit() || it == '.' }.take(5)
-                                    },
-                                    label = { Text("Temperature") },
-                                    isError = isTempOutOfRange,
-                                    supportingText = if (isTempOutOfRange) {
-                                        { Text("范围 0.0–2.0", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
-                                    } else {
-                                        null
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = maxTokensText,
-                                    onValueChange = { input ->
-                                        maxTokensText = input.filter { it.isDigit() }.take(7)
-                                    },
-                                    label = { Text("Max Tokens") },
-                                    isError = isMaxTokensOutOfRange,
-                                    supportingText = if (isMaxTokensOutOfRange) {
-                                        { Text("范围 256–262144", color = HuangguoColors.ErrorInk, fontSize = 10.5.sp) }
-                                    } else {
-                                        null
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = fieldColors,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
                         }
                     }
                 }
 
                 HorizontalDivider(color = HuangguoColors.BorderSubtle)
-
-                // Footer buttons
+                // Footer Buttons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
-                        modifier = Modifier.weight(1f)
-                    ) {
+                    TextButton(onClick = onDismiss) {
                         Text("取消", color = HuangguoColors.TextSecondary)
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            val profileId = initialProfile?.id
-                                ?: "profile_${UUID.randomUUID().toString().take(8)}"
-                            val alias = initialProfile?.apiKeyAlias?.ifBlank { "key_$profileId" }
-                                ?: "key_$profileId"
+                            val finalId = initialProfile?.id
+                                ?: templateProfile?.id
+                                ?: "profile_${System.currentTimeMillis().toString(36)}"
+                            val finalAlias = if (requiresApiKey) effectiveAlias else ""
                             val updatedProfile = AgentModelProfile(
-                                id = profileId,
+                                id = finalId,
                                 name = name.trim(),
                                 providerKind = providerKind,
-                                voiceProvider = when {
-                                    providerKind != AgentProviderKind.CLOUD_TTS -> null
-                                    fishSpeech -> TtsProviderType.FISH_SPEECH
-                                    else -> TtsProviderType.OPENAI_COMPAT_TTS
-                                },
-                                baseUrl = baseUrl.trim(),
+                                baseUrl = if (requiresApiKey) trimmedBaseUrl else "",
                                 modelName = modelName.trim(),
-                                apiKeyAlias = alias,
-                                maxConcurrency = (maxConcurrencyText.toIntOrNull() ?: 2).coerceIn(1, 32),
-                                rpmLimit = (rpmLimitText.toIntOrNull() ?: 30).coerceIn(1, 6000),
-                                timeoutSec = (timeoutSecText.toIntOrNull() ?: 120).coerceIn(10, 1800),
-                                temperature = (temperatureText.toDoubleOrNull() ?: 0.2).coerceIn(0.0, 2.0),
-                                maxTokens = (maxTokensText.toIntOrNull() ?: 8192).coerceIn(256, 262144)
+                                apiKeyAlias = finalAlias,
+                                maxConcurrency = (parsedConcurrency ?: 2).coerceIn(1, 8),
+                                rpmLimit = (parsedRpm ?: 30).coerceIn(1, 600),
+                                timeoutSec = (parsedTimeout ?: 120).coerceIn(15, 600),
+                                temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),
+                                maxTokens = (parsedMaxTokens ?: 8192).coerceIn(256, 131072),
+                                voiceProvider = initialProfile?.voiceProvider ?: templateProfile?.voiceProvider,
+                                thinkingEnabled = supportsThinking && thinkingEnabled,
+                                thinkingEffort = thinkingEffort
                             )
-                            val rawKey = apiKey.trim().takeIf { it.isNotEmpty() }
-                            onSave(updatedProfile, rawKey)
+                            val keyToSave = when {
+                                !requiresApiKey -> null
+                                apiKeyInput.isNotBlank() -> apiKeyInput.trim()
+                                clearedExistingKey -> ""
+                                else -> null
+                            }
+                            onConfirm(updatedProfile, keyToSave)
                         },
                         enabled = canSave,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = HuangguoColors.MangoGold,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.weight(1f)
+                        colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.MangoGold)
                     ) {
-                        Text("保存配置", fontWeight = FontWeight.SemiBold)
+                        Text("保存配置", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

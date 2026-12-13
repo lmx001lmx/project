@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
+import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.copyBounded
@@ -46,6 +47,7 @@ fun AgentDirectorRouteHost(
     agentCore: NovelAgentCore,
     modelSlotStore: AgentModelSlotStore,
     skillStore: AgentSkillStore? = null,
+    agentClient: NovelAgentClient? = null,
     projects: List<DramaProject>,
     onImportNovelFile: () -> Unit,
     onOpenLegacyStudio: (projectId: String?) -> Unit,
@@ -298,6 +300,20 @@ fun AgentDirectorRouteHost(
         onAssignSlot = { slot, profileId ->
             scope.launch(Dispatchers.IO) {
                 modelSlotStore.assignSlot(slot, profileId)
+            }
+        },
+        onProbeProvider = agentClient?.let { client ->
+            { providerKind, baseUrl, rawKey, fallbackAlias ->
+                withContext(Dispatchers.IO) {
+                    val effectiveKey = rawKey?.trim()?.takeIf { it.isNotBlank() }
+                        ?: fallbackAlias?.trim()?.takeIf { it.isNotBlank() }?.let { modelSlotStore.getApiKey(it) }
+                        ?: ""
+                    client.probeProviderModels(
+                        providerKind = providerKind,
+                        baseUrl = baseUrl,
+                        apiKey = effectiveKey
+                    )
+                }
             }
         },
         onUpdateApprovalPolicy = { policy ->

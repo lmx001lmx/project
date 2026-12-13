@@ -5,6 +5,44 @@ import kotlinx.serialization.Serializable
 internal fun Double.safeCny(): Double = if (isFinite() && this >= 0.0) this else 0.0
 
 @Serializable
+enum class AgentThinkingEffort(
+    val wireValue: String,
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String,
+    val budgetTokens: Int
+) {
+    LOW(
+        wireValue = "low",
+        label = "Low · 轻量",
+        shortLabel = "Low",
+        subtitle = "响应最快，轻度推理（约 1K 思考预算）",
+        budgetTokens = 1024
+    ),
+    MEDIUM(
+        wireValue = "medium",
+        label = "Medium · 均衡",
+        shortLabel = "Medium",
+        subtitle = "日常任务拆解与工具编排推荐（约 4K 思考预算）",
+        budgetTokens = 4096
+    ),
+    HIGH(
+        wireValue = "high",
+        label = "High · 深度",
+        shortLabel = "High",
+        subtitle = "长篇复杂规划、一致性核查与多轮质检（约 10K 思考预算）",
+        budgetTokens = 10240
+    ),
+    MAX(
+        wireValue = "max",
+        label = "Max · 极限",
+        shortLabel = "Max",
+        subtitle = "最高推理深度与最大思考预算（约 24K 思考预算）",
+        budgetTokens = 24576
+    )
+}
+
+@Serializable
 enum class AgentModelSlot(
     val label: String,
     val subtitle: String,
@@ -69,10 +107,17 @@ data class AgentModelProfile(
     val timeoutSec: Int = 120,
     val temperature: Double = 0.2,
     val maxTokens: Int = 8192,
-    val voiceProvider: com.huangguo.drama.domain.model.TtsProviderType? = null
+    val voiceProvider: com.huangguo.drama.domain.model.TtsProviderType? = null,
+    val thinkingEnabled: Boolean = false,
+    val thinkingEffort: AgentThinkingEffort = AgentThinkingEffort.MEDIUM
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN
+
+    val supportsThinkingConfig: Boolean
+        get() = providerKind == AgentProviderKind.OPENAI_COMPATIBLE ||
+            providerKind == AgentProviderKind.GEMINI ||
+            providerKind == AgentProviderKind.ANTHROPIC
 }
 
 @Serializable

@@ -89,6 +89,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         private set
     lateinit var agentSkillStore: AgentSkillStore
         private set
+    lateinit var novelAgentClient: NovelAgentClient
+        private set
     lateinit var novelAgentCore: NovelAgentCore
         private set
 
@@ -194,7 +196,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         configStore.bindAgentSlots(agentModelSlotStore)
         agentSessionStore = AgentSessionStore(filesDir)
         agentSkillStore = AgentSkillStore(File(filesDir, "agent_skills"))
-        val agentClient = NovelAgentClient(httpClient = okHttpClient)
+        novelAgentClient = NovelAgentClient(httpClient = okHttpClient)
+        val agentClient = novelAgentClient
         val skillBackend = object : AgentSkillBackend {
             override suspend fun listSkills(includeDisabled: Boolean): List<SkillCatalogEntry> =
                 agentSkillStore.listSkills()

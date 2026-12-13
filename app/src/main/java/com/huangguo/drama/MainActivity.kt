@@ -81,6 +81,7 @@ import com.huangguo.drama.ui.workbench.loadWorkerCheckpointUiItems
 import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
+import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.ui.agent.AgentDirectorRouteHost
 import com.huangguo.drama.ui.agent.ExternalImportReview
@@ -164,6 +165,7 @@ class MainActivity : ComponentActivity() {
                 HuangguoRootApp(
                     repository = app.repository,
                     agentCore = app.novelAgentCore,
+                    agentClient = app.novelAgentClient,
                     agentModelSlotStore = app.agentModelSlotStore,
                     agentSkillStore = app.agentSkillStore,
                     onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
@@ -412,6 +414,7 @@ fun HuangguoRootApp(
     onExternalUriConsumed: (Uri) -> Unit = {},
     onRenderingActiveChanged: (Boolean) -> Unit = {},
     agentCore: NovelAgentCore? = null,
+    agentClient: NovelAgentClient? = null,
     agentModelSlotStore: AgentModelSlotStore? = null,
     agentSkillStore: AgentSkillStore? = null,
     onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
@@ -596,6 +599,7 @@ fun HuangguoRootApp(
                     AgentDirectorRouteHost(
                         repository = repository,
                         agentCore = agentCore,
+                        agentClient = agentClient,
                         modelSlotStore = agentModelSlotStore,
                         skillStore = agentSkillStore,
                         projects = lifecycleRecords?.let { records ->

@@ -310,6 +310,13 @@ class NovelAgentClient(
         }
     }
 
+    internal fun resolveOpenAiReasoningEffort(profile: AgentModelProfile): String = when (profile.thinkingEffort) {
+        AgentThinkingEffort.LOW -> "low"
+        AgentThinkingEffort.MEDIUM -> "medium"
+        AgentThinkingEffort.HIGH -> "high"
+        AgentThinkingEffort.MAX -> if (AgentProviderCatalog.isOfficialOpenAiHost(profile.baseUrl)) "high" else "max"
+    }
+
     private fun buildOpenAiChatPayload(
         profile: AgentModelProfile,
         messages: List<AgentLlmMessage>,
@@ -317,8 +324,16 @@ class NovelAgentClient(
     ): JsonObject = buildJsonObject {
         put("model", profile.modelName.trim())
         put("temperature", profile.temperature.coerceIn(0.0, 2.0))
+        if (profile.thinkingEnabled) {
+            put("reasoning_effort", resolveOpenAiReasoningEffort(profile))
+        }
         if (profile.maxTokens > 0) {
-            put("max_tokens", profile.maxTokens)
+            val effectiveMaxTokens = if (profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX) {
+                maxOf(profile.maxTokens, 16384)
+            } else {
+                profile.maxTokens
+            }
+            put("max_tokens", effectiveMaxTokens)
         }
         put(
             "messages",
@@ -409,10 +424,23 @@ class NovelAgentClient(
             }
         }
 
+        val configuredMaxTokens = if (profile.maxTokens > 0) profile.maxTokens else DEFAULT_ANTHROPIC_MAX_TOKENS
         return buildJsonObject {
             put("model", profile.modelName.trim())
-            put("max_tokens", if (profile.maxTokens > 0) profile.maxTokens else DEFAULT_ANTHROPIC_MAX_TOKENS)
-            put("temperature", profile.temperature.coerceIn(0.0, 1.0))
+            if (profile.thinkingEnabled) {
+                val budgetTokens = profile.thinkingEffort.budgetTokens
+                put("max_tokens", maxOf(configuredMaxTokens, budgetTokens + 2048))
+                put(
+                    "thinking",
+                    buildJsonObject {
+                        put("type", "enabled")
+                        put("budget_tokens", budgetTokens)
+                    }
+                )
+            } else {
+                put("max_tokens", configuredMaxTokens)
+                put("temperature", profile.temperature.coerceIn(0.0, 1.0))
+            }
             if (systemPrompt.isNotEmpty()) {
                 put("system", systemPrompt)
             }
@@ -594,6 +622,15 @@ class NovelAgentClient(
                     put("temperature", profile.temperature.coerceIn(0.0, 2.0))
                     if (profile.maxTokens > 0) {
                         put("maxOutputTokens", profile.maxTokens)
+                    }
+                    if (profile.thinkingEnabled) {
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject {
+                                put("includeThoughts", true)
+                                put("thinkingBudget", profile.thinkingEffort.budgetTokens)
+                            }
+                        )
                     }
                 }
             )
@@ -1451,6 +1488,131 @@ class NovelAgentClient(
             trimmed.endsWith("/v1beta", ignoreCase = true) || trimmed.endsWith("/v1", ignoreCase = true) ->
                 "$trimmed/models/$cleanModel:generateContent"
             else -> "$trimmed/v1beta/models/$cleanModel:generateContent"
+        }
+    }
+
+    internal fun resolveModelsListEndpoint(providerKind: AgentProviderKind, baseUrl: String): String {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        return when (providerKind) {
+            AgentProviderKind.GEMINI -> when {
+                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/v1beta", ignoreCase = true) || trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/models"
+                else -> "$trimmed/v1beta/models"
+            }
+            AgentProviderKind.ANTHROPIC -> when {
+                trimmed.endsWith("/v1/models", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/v1/messages", ignoreCase = true) -> trimmed.removeSuffix("/messages") + "/models"
+                trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/models"
+                else -> "$trimmed/v1/models"
+            }
+            else -> when {
+                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/chat/completions", ignoreCase = true) -> trimmed.removeSuffix("/chat/completions") + "/models"
+                else -> "$trimmed/models"
+            }
+        }
+    }
+
+    internal fun parseModelsListResponse(providerKind: AgentProviderKind, rawBody: String): List<String> {
+        val root = runCatching { json.parseToJsonElement(rawBody).asJsonObjectOrNull() }.getOrNull() ?: return emptyList()
+        val rawIds = when (providerKind) {
+            AgentProviderKind.GEMINI -> root["models"]?.asJsonArrayOrNull().orEmpty().mapNotNull { item ->
+                item.asJsonObjectOrNull()?.get("name")?.asStringOrNull()?.removePrefix("models/")?.trim()
+            }
+            else -> root["data"]?.asJsonArrayOrNull().orEmpty().mapNotNull { item ->
+                item.asJsonObjectOrNull()?.get("id")?.asStringOrNull()?.trim()
+            }
+        }
+        return rawIds
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+            .take(120)
+    }
+
+    suspend fun probeProviderModels(
+        providerKind: AgentProviderKind,
+        baseUrl: String,
+        apiKey: String
+    ): AgentProviderProbeResult {
+        if (providerKind == AgentProviderKind.LOCAL_BUILTIN) {
+            return AgentProviderProbeResult(
+                ok = true,
+                latencyMs = 0L,
+                models = listOf("local-demo-engine", "local-tts"),
+                message = "本地免费演练引擎就绪（免 API Key）"
+            )
+        }
+        val cleanUrl = baseUrl.trim()
+        if (cleanUrl.isBlank()) {
+            return AgentProviderProbeResult(ok = false, message = "请先填写 Base URL")
+        }
+        val endpoint = resolveModelsListEndpoint(providerKind, cleanUrl)
+        val headers = buildAuthHeaders(providerKind, apiKey)
+        val credentials = SecretRedactor.credentials(headers)
+        val startedAt = System.currentTimeMillis()
+        return withContext(Dispatchers.IO) {
+            try {
+                val client = httpClient.newBuilder()
+                    .callTimeout(20L, TimeUnit.SECONDS)
+                    .readTimeout(20L, TimeUnit.SECONDS)
+                    .build()
+                val reqBuilder = Request.Builder()
+                    .url(endpoint)
+                    .get()
+                    .header("Accept", "application/json")
+                headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                val response = client.newCall(reqBuilder.build()).awaitResponse { res ->
+                    RawHttpResponse(
+                        code = res.code,
+                        isSuccessful = res.isSuccessful,
+                        body = res.body?.string().orEmpty().take(2 * 1024 * 1024),
+                        retryAfterHeader = res.header("Retry-After")
+                    )
+                }
+                val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                if (response.isSuccessful) {
+                    val models = parseModelsListResponse(providerKind, response.body)
+                    AgentProviderProbeResult(
+                        ok = true,
+                        latencyMs = latency,
+                        models = models,
+                        message = if (models.isNotEmpty()) {
+                            "连接成功（${latency}ms），拉取到 ${models.size} 个可用模型"
+                        } else {
+                            "连接成功（${latency}ms），接口未返回模型列表，可手动填写模型 ID"
+                        }
+                    )
+                } else {
+                    val detail = SecretRedactor.redactKnown(
+                        extractApiErrorMessage(response.body).ifBlank { response.body },
+                        *credentials
+                    ).take(240)
+                    AgentProviderProbeResult(
+                        ok = false,
+                        latencyMs = latency,
+                        message = "HTTP ${response.code}${if (detail.isNotBlank()) "：$detail" else ""}"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalArgumentException) {
+                val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                AgentProviderProbeResult(
+                    ok = false,
+                    latencyMs = latency,
+                    message = "接口地址或密钥格式无效，请检查 Base URL 与 API Key"
+                )
+            } catch (e: Exception) {
+                val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                val safeMsg = SecretRedactor.redactKnown(e.message ?: e::class.java.simpleName, *credentials).take(240)
+                AgentProviderProbeResult(
+                    ok = false,
+                    latencyMs = latency,
+                    message = "连接失败：$safeMsg"
+                )
+            }
         }
     }
 

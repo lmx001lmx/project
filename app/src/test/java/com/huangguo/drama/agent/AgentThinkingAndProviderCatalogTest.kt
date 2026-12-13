@@ -1,0 +1,302 @@
+package com.huangguo.drama.agent
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AgentThinkingAndProviderCatalogTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = true
+    }
+
+    private val sampleMessages = listOf(
+        AgentLlmMessage(role = "system", content = "你是影视导演 Agent。"),
+        AgentLlmMessage(role = "user", content = "帮我规划前三集结构。")
+    )
+
+    @Test
+    fun legacyProfileJson_withoutThinkingFields_deserializesSafely() {
+        val legacyJson = """
+            {
+              "id": "profile_legacy",
+              "name": "DeepSeek Chat",
+              "providerKind": "OPENAI_COMPATIBLE",
+              "baseUrl": "https://api.deepseek.com/v1",
+              "modelName": "deepseek-chat",
+              "apiKeyAlias": "key_deepseek"
+            }
+        """.trimIndent()
+
+        val decoded = json.decodeFromString<AgentModelProfile>(legacyJson)
+        assertFalse(decoded.thinkingEnabled)
+        assertEquals(AgentThinkingEffort.MEDIUM, decoded.thinkingEffort)
+        assertTrue(decoded.supportsThinkingConfig)
+    }
+
+    @Test
+    fun openAiChatPayload_thinkingLevels_officialVsProxy() {
+        val client = NovelAgentClient(httpClient = OkHttpClient())
+
+        // Disabled -> no reasoning_effort
+        val disabledProfile = AgentModelProfile(
+            id = "p_off",
+            name = "OpenAI Off",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            modelName = "gpt-5",
+            thinkingEnabled = false,
+            thinkingEffort = AgentThinkingEffort.HIGH
+        )
+        val disabledPayload = client.buildChatPayload(disabledProfile, sampleMessages, emptyList())
+        assertNull(disabledPayload["reasoning_effort"])
+
+        // Official OpenAI + MAX -> falls back to "high" to avoid 400, raises max_tokens >= 16384
+        val officialMax = disabledProfile.copy(
+            id = "p_official_max",
+            thinkingEnabled = true,
+            thinkingEffort = AgentThinkingEffort.MAX,
+            maxTokens = 8192
+        )
+        val officialMaxPayload = client.buildChatPayload(officialMax, sampleMessages, emptyList())
+        assertEquals("high", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertTrue((officialMaxPayload["max_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 16384)
+
+        // Proxy / OpenRouter + MAX -> emits "max"
+        val proxyMax = officialMax.copy(
+            id = "p_proxy_max",
+            baseUrl = "https://openrouter.ai/api/v1",
+            modelName = "openai/gpt-5"
+        )
+        val proxyMaxPayload = client.buildChatPayload(proxyMax, sampleMessages, emptyList())
+        assertEquals("max", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+
+        // LOW / MEDIUM / HIGH wire values
+        listOf(
+            AgentThinkingEffort.LOW to "low",
+            AgentThinkingEffort.MEDIUM to "medium",
+            AgentThinkingEffort.HIGH to "high"
+        ).forEach { (effort, expectedWire) ->
+            val p = officialMax.copy(thinkingEffort = effort)
+            val payload = client.buildChatPayload(p, sampleMessages, emptyList())
+            assertEquals(expectedWire, payload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        }
+    }
+
+    @Test
+    fun anthropicChatPayload_extendedThinking_omitsTemperatureAndRaisesMaxTokens() {
+        val client = NovelAgentClient(httpClient = OkHttpClient())
+
+        val offProfile = AgentModelProfile(
+            id = "claude_off",
+            name = "Claude Off",
+            providerKind = AgentProviderKind.ANTHROPIC,
+            baseUrl = "https://api.anthropic.com/v1",
+            modelName = "claude-sonnet-4-5",
+            temperature = 0.3,
+            maxTokens = 4096,
+            thinkingEnabled = false
+        )
+        val offPayload = client.buildChatPayload(offProfile, sampleMessages, emptyList())
+        assertNull(offPayload["thinking"])
+        assertNotNull(offPayload["temperature"])
+
+        AgentThinkingEffort.entries.forEach { effort ->
+            val onProfile = offProfile.copy(
+                id = "claude_${effort.name}",
+                thinkingEnabled = true,
+                thinkingEffort = effort,
+                maxTokens = 4096
+            )
+            val onPayload = client.buildChatPayload(onProfile, sampleMessages, emptyList())
+            val thinkingObj = onPayload["thinking"]?.jsonObject
+            assertNotNull("Expected thinking object for $effort", thinkingObj)
+            assertEquals("enabled", thinkingObj?.get("type")?.jsonPrimitive?.contentOrNull)
+            assertEquals(effort.budgetTokens, thinkingObj?.get("budget_tokens")?.jsonPrimitive?.intOrNull)
+            assertNull("Temperature must be omitted when Anthropic thinking is enabled", onPayload["temperature"])
+            val resolvedMaxTokens = onPayload["max_tokens"]?.jsonPrimitive?.intOrNull ?: 0
+            assertTrue(
+                "Expected max_tokens >= budget + 2048 for $effort, got $resolvedMaxTokens",
+                resolvedMaxTokens >= effort.budgetTokens + 2048
+            )
+        }
+    }
+
+    @Test
+    fun geminiChatPayload_thinkingConfig_emitsBudgetAndIncludeThoughts() {
+        val client = NovelAgentClient(httpClient = OkHttpClient())
+
+        val baseProfile = AgentModelProfile(
+            id = "gem_1",
+            name = "Gemini 2.5 Pro",
+            providerKind = AgentProviderKind.GEMINI,
+            baseUrl = "https://generativelanguage.googleapis.com",
+            modelName = "gemini-2.5-pro",
+            thinkingEnabled = false
+        )
+        val offPayload = client.buildChatPayload(baseProfile, sampleMessages, emptyList())
+        val offGenConfig = offPayload["generationConfig"]?.jsonObject
+        assertNull(offGenConfig?.get("thinkingConfig"))
+
+        AgentThinkingEffort.entries.forEach { effort ->
+            val onPayload = client.buildChatPayload(
+                baseProfile.copy(thinkingEnabled = true, thinkingEffort = effort),
+                sampleMessages,
+                emptyList()
+            )
+            val thinkingConfig = onPayload["generationConfig"]?.jsonObject?.get("thinkingConfig")?.jsonObject
+            assertNotNull("Expected thinkingConfig for $effort", thinkingConfig)
+            assertEquals(true, thinkingConfig?.get("includeThoughts")?.jsonPrimitive?.booleanOrNull)
+            assertEquals(effort.budgetTokens, thinkingConfig?.get("thinkingBudget")?.jsonPrimitive?.intOrNull)
+        }
+    }
+
+    @Test
+    fun probeProviderModels_openAiAnthropicGeminiLocalAndSecretRedaction() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = NovelAgentClient(httpClient = OkHttpClient())
+
+            // 1. LOCAL_BUILTIN instant ready
+            val localRes = client.probeProviderModels(AgentProviderKind.LOCAL_BUILTIN, "", "")
+            assertTrue(localRes.ok)
+            assertTrue(localRes.models.isNotEmpty())
+
+            // 2. OpenAI /v1/models
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"data":[{"id":"gpt-5"},{"id":"deepseek-reasoner"},{"id":"gpt-5"}]}""")
+            )
+            val openAiRes = client.probeProviderModels(
+                providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+                baseUrl = server.url("/v1").toString(),
+                apiKey = "sk-test-1234567890"
+            )
+            assertTrue(openAiRes.ok)
+            assertEquals(listOf("deepseek-reasoner", "gpt-5"), openAiRes.models)
+            assertEquals("/v1/models", server.takeRequest().path)
+
+            // 3. Gemini /v1beta/models strips "models/" prefix
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}""")
+            )
+            val geminiRes = client.probeProviderModels(
+                providerKind = AgentProviderKind.GEMINI,
+                baseUrl = server.url("/").toString(),
+                apiKey = "AIzaTestKey123456"
+            )
+            assertTrue(geminiRes.ok)
+            assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-pro"), geminiRes.models)
+            assertEquals("/v1beta/models", server.takeRequest().path)
+
+            // 4. HTTP 401 redacts secret key if echoed by upstream
+            val leakedSecret = "sk-live-secret-999999999"
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(401)
+                    .setBody("""{"error":{"message":"Invalid token: $leakedSecret"}}""")
+            )
+            val failRes = client.probeProviderModels(
+                providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+                baseUrl = server.url("/v1").toString(),
+                apiKey = leakedSecret
+            )
+            assertFalse(failRes.ok)
+            assertFalse("Secret key must be redacted", failRes.message.contains(leakedSecret))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun providerCatalog_groupsConnectionsAndBuildsSiblingProfile() {
+        assertTrue(AgentProviderCatalog.PRESETS.size >= 8)
+        assertEquals(
+            AgentProviderCatalog.PRESETS.size,
+            AgentProviderCatalog.PRESETS.map { it.id }.distinct().size
+        )
+
+        val p1 = AgentModelProfile(
+            id = "p1",
+            name = "OpenRouter Claude",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://openrouter.ai/api/v1/",
+            modelName = "anthropic/claude-sonnet-4",
+            apiKeyAlias = "key_openrouter",
+            thinkingEnabled = true,
+            thinkingEffort = AgentThinkingEffort.HIGH
+        )
+        val p2 = AgentModelProfile(
+            id = "p2",
+            name = "OpenRouter Gemini",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://openrouter.ai/api/v1",
+            modelName = "google/gemini-2.5-pro",
+            apiKeyAlias = "key_openrouter"
+        )
+        val groups = AgentProviderCatalog.groupProfilesByConnection(
+            profiles = listOf(p1, p2),
+            configuredKeyAliases = setOf("key_openrouter")
+        )
+        assertEquals(1, groups.size)
+        val group = groups.first()
+        assertEquals(2, group.profiles.size)
+        assertTrue(group.hasStoredKey)
+
+        val sibling = AgentProviderCatalog.buildSiblingProfileForConnection(group)
+        assertEquals("key_openrouter", sibling.apiKeyAlias)
+        assertEquals(group.baseUrl, sibling.baseUrl)
+        assertEquals(AgentProviderKind.OPENAI_COMPATIBLE, sibling.providerKind)
+        assertTrue(sibling.thinkingEnabled)
+        assertEquals(AgentThinkingEffort.HIGH, sibling.thinkingEffort)
+    }
+
+    @Test
+    fun modelSlotStore_persistsThinkingModeAndEffortAcrossReload() {
+        val dir = tempFolder.newFolder("slot_store_thinking")
+        val store1 = AgentModelSlotStore(dir)
+        val profile = AgentModelProfile(
+            id = "director_thinking_test",
+            name = "Claude Thinking Max",
+            providerKind = AgentProviderKind.ANTHROPIC,
+            baseUrl = "https://api.anthropic.com/v1",
+            modelName = "claude-sonnet-4-5",
+            apiKeyAlias = "key_claude_test",
+            thinkingEnabled = true,
+            thinkingEffort = AgentThinkingEffort.MAX
+        )
+        store1.upsertProfile(profile, apiKey = "sk-ant-test-key")
+        store1.assignSlot(AgentModelSlot.DIRECTOR, profile.id)
+
+        val store2 = AgentModelSlotStore(dir)
+        val restored = store2.registryState.value.profileFor(AgentModelSlot.DIRECTOR)
+        assertNotNull(restored)
+        assertEquals(profile.id, restored?.id)
+        assertTrue(restored?.thinkingEnabled == true)
+        assertEquals(AgentThinkingEffort.MAX, restored?.thinkingEffort)
+    }
+}

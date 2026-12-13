@@ -99,6 +99,8 @@ import com.huangguo.drama.agent.AgentMessageRole
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.ApprovalKind
@@ -152,6 +154,7 @@ fun AgentDirectorScreen(
     configuredKeyAliases: Set<String> = emptySet(),
     isImportingNovel: Boolean = false,
     onClearApiKey: (String) -> Unit = {},
+    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null,
     validExports: List<Episode>,
     verifyExport: suspend (Episode) -> Boolean,
     historyRevision: Long,
@@ -236,7 +239,12 @@ fun AgentDirectorScreen(
             val profile = registryState.profileFor(slot) ?: return "未配置"
             val ready = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases
             val label = profile.name.ifBlank { profile.modelName }.ifBlank { "未配置" }
-            return if (ready) label else "$label(缺密钥)"
+            val thinkingTag = if (slot == AgentModelSlot.DIRECTOR && profile.thinkingEnabled && profile.supportsThinkingConfig) {
+                "[思考·${profile.thinkingEffort.shortLabel}]"
+            } else {
+                ""
+            }
+            return if (ready) "$label$thinkingTag" else "$label(缺密钥)"
         }
         "总导演 ${slotShort(AgentModelSlot.DIRECTOR)} · 视频 ${slotShort(AgentModelSlot.VIDEO)} · 绘图 ${slotShort(AgentModelSlot.IMAGE)} ▸"
     }
@@ -659,7 +667,8 @@ fun AgentDirectorScreen(
                 onUpdateApprovalPolicy = onUpdateApprovalPolicy,
                 modifier = Modifier.fillMaxSize(),
                 configuredKeyAliases = configuredKeyAliases,
-                onClearApiKey = onClearApiKey
+                onClearApiKey = onClearApiKey,
+                onProbeProvider = onProbeProvider
             )
         }
 
