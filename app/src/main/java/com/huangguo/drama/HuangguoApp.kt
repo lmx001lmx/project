@@ -58,9 +58,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import com.huangguo.drama.agent.NovelAgentComicToolExecutor
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicGenerationPipeline
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -346,11 +346,18 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             qualityBackend = qualityBackend,
             shotRegenerator = RepositoryShotMediaRegenerator(repository)
         )
+        val comicToolExecutor = NovelAgentComicToolExecutor(
+            repository = repository,
+            modelSlotStore = agentModelSlotStore,
+            comicBookStore = comicBookStore,
+            comicGenerationPipeline = comicGenerationPipeline
+        )
         val agentToolExecutor = RepositoryNovelToolExecutor(
             repository = repository,
             modelSlotStore = agentModelSlotStore,
             agentClient = agentClient,
-            skillAndCheckTools = skillAndCheckTools
+            skillAndCheckTools = skillAndCheckTools,
+            comicToolExecutor = comicToolExecutor
         )
         novelAgentCore = NovelAgentCore(
             modelSlotStore = agentModelSlotStore,

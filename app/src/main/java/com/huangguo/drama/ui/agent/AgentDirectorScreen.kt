@@ -106,7 +106,9 @@ import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.ui.comic.ComicChatResultCard
 import com.huangguo.drama.ui.comic.ComicCreationDialog
+import com.huangguo.drama.ui.comic.parseComicCardSummaryFromToolPayload
 import com.huangguo.drama.ui.comic.ComicReaderScreen
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentToolInvocation
@@ -188,7 +190,7 @@ fun AgentDirectorScreen(
     onUpdateComicPanelBubbles: (panelId: String, bubbles: List<ComicSpeechBubble>) -> Unit = { _, _ -> },
     onRegenerateComicPanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingComicPanels: () -> Unit = {},
-    onExportComic: (exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _ -> },
+    onExportComic: (chapterId: String?, exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _, _ -> },
     onUpdatePolicyAndRespondApproval: suspend (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
@@ -597,7 +599,15 @@ fun AgentDirectorScreen(
                                             message = message,
                                             onPlayVideo = onPlayVideo,
                                             onExportVideo = onExportVideo,
-                                            onInspectTool = { inspectedToolInvocation = it }
+                                            onInspectTool = { inspectedToolInvocation = it },
+                                            onOpenComicReader = { chapterId ->
+                                                onSelectComicChapter(chapterId)
+                                                activeSubPage = AgentSubPage.COMIC_READER
+                                            },
+                                            onExportComicPdf = { chapterId ->
+                                                onSelectComicChapter(chapterId)
+                                                onExportComic(chapterId, true, false)
+                                            }
                                         )
                                     }
                                 }
@@ -717,23 +727,87 @@ fun AgentDirectorScreen(
         }
 
         // 覆盖层：暖纸漫画阅读器与单格气泡编辑器（ComicReaderScreen）
-        if (activeSubPage == AgentSubPage.COMIC_READER && activeComicChapter != null) {
-            ComicReaderScreen(
-                chapter = activeComicChapter,
-                chapters = comicChapters,
-                isBusy = isComicBusy,
-                statusMessage = comicStatusMessage,
-                onBack = closeSubPage,
-                onSelectChapter = onSelectComicChapter,
-                onToggleFormat = onToggleComicFormat,
-                onUpdatePanelBubbles = onUpdateComicPanelBubbles,
-                onRegeneratePanel = onRegenerateComicPanel,
-                onRenderMissingPanels = onRenderMissingComicPanels,
-                onExportStrips = { onExportComic(false, false) },
-                onExportPdf = { onExportComic(true, false) },
-                onExportCbz = { onExportComic(false, true) },
-                modifier = Modifier.fillMaxSize()
-            )
+        if (activeSubPage == AgentSubPage.COMIC_READER) {
+            if (activeComicChapter != null) {
+                ComicReaderScreen(
+                    chapter = activeComicChapter,
+                    chapters = comicChapters,
+                    isBusy = isComicBusy,
+                    statusMessage = comicStatusMessage,
+                    onBack = closeSubPage,
+                    onSelectChapter = onSelectComicChapter,
+                    onToggleFormat = onToggleComicFormat,
+                    onUpdatePanelBubbles = onUpdateComicPanelBubbles,
+                    onRegeneratePanel = onRegenerateComicPanel,
+                    onRenderMissingPanels = onRenderMissingComicPanels,
+                    onExportStrips = { onExportComic(activeComicChapter.id, false, false) },
+                    onExportPdf = { onExportComic(activeComicChapter.id, true, false) },
+                    onExportCbz = { onExportComic(activeComicChapter.id, false, true) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(HuangguoColors.BgPrimary)
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "← 返回",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(HuangguoColors.BgSurface)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                .clickable(onClick = closeSubPage)
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (isComicBusy) {
+                                CircularProgressIndicator(
+                                    color = HuangguoColors.BrandPrimary,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Text(
+                                text = comicStatusMessage.ifBlank { "当前项目暂无漫画章节" },
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center
+                            )
+                            if (!isComicBusy) {
+                                Button(
+                                    onClick = { showComicCreationDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = HuangguoColors.BrandPrimary,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("新建漫画章节")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1407,7 +1481,9 @@ private fun DirectorMessageCard(
     message: AgentChatMessage,
     onPlayVideo: (String) -> Unit,
     onExportVideo: (String) -> Unit,
-    onInspectTool: (AgentToolInvocation) -> Unit = {}
+    onInspectTool: (AgentToolInvocation) -> Unit = {},
+    onOpenComicReader: (chapterId: String) -> Unit = {},
+    onExportComicPdf: (chapterId: String) -> Unit = {}
 ) {
     var thinkingExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val formattedContent = remember(message.content) { formatCleanProse(message.content) }
@@ -1541,6 +1617,30 @@ private fun DirectorMessageCard(
                 videoPath = videoPath,
                 onPlayVideo = { onPlayVideo(videoPath) },
                 onExportVideo = { onExportVideo(videoPath) }
+            )
+        }
+
+        // Inline Comic Result Preview Card (from latest succeeded comic tool invocation)
+        val comicCardModel = remember(message.toolInvocations) {
+            message.toolInvocations
+                .asReversed()
+                .firstNotNullOfOrNull { inv ->
+                    if (inv.status == ToolCallStatus.SUCCEEDED) {
+                        parseComicCardSummaryFromToolPayload(
+                            toolName = inv.toolName,
+                            payloadJson = inv.payloadJson,
+                            artifactPaths = inv.artifactPaths
+                        )
+                    } else {
+                        null
+                    }
+                }
+        }
+        if (comicCardModel != null) {
+            ComicChatResultCard(
+                model = comicCardModel,
+                onOpenReader = onOpenComicReader,
+                onExportPdf = onExportComicPdf
             )
         }
     }

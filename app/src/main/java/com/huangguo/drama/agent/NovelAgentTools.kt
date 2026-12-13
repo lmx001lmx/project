@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -109,18 +110,21 @@ data class ToolExecutionContext(
 
 internal fun JsonObject.str(key: String): String {
     val value = this[key] ?: return ""
+    if (value is JsonNull) return ""
     require(value is JsonPrimitive && value.isString) { "$key 必须是字符串" }
     return value.content
 }
 
 internal fun JsonObject.int(key: String): Int? {
     val value = this[key] ?: return null
+    if (value is JsonNull) return null
     require(value is JsonPrimitive && !value.isString && value.intOrNull != null) { "$key 必须是整数" }
     return value.intOrNull
 }
 
 internal fun JsonObject.bool(key: String): Boolean? {
     val value = this[key] ?: return null
+    if (value is JsonNull) return null
     require(value is JsonPrimitive && !value.isString && value.booleanOrNull != null) { "$key 必须是布尔值" }
     return value.booleanOrNull
 }
@@ -151,13 +155,16 @@ class RepositoryNovelToolExecutor(
     private val modelSlotStore: AgentModelSlotStore,
     private val agentClient: AgentLlmBackend,
     private val skillAndCheckTools: NovelAgentSkillAndCheckTools? = null,
+    private val comicToolExecutor: NovelAgentComicToolExecutor? = null,
     private val json: Json = Json {
         ignoreUnknownKeys = true
     }
 ) : NovelToolExecutor {
 
     override fun toolSpecs(): List<AgentToolSpec> =
-        DEFAULT_TOOL_SPECS + skillAndCheckTools?.toolSpecs().orEmpty()
+        DEFAULT_TOOL_SPECS +
+            skillAndCheckTools?.toolSpecs().orEmpty() +
+            if (comicToolExecutor != null) NovelAgentComicTools.toolSpecs() else emptyList()
 
     override suspend fun execute(
         toolName: String,
@@ -193,7 +200,13 @@ class RepositoryNovelToolExecutor(
                     TOOL_COMPOSE_CHAPTER_VIDEO -> handleComposeChapterVideo(args, context)
                     TOOL_MERGE_LONG_FILM -> handleMergeLongFilm(args, context)
                     NovelAgentSkillAndCheckTools.TOOL_REGENERATE_SHOT_MEDIA -> handleRegenerateShotMedia(args, context)
-                    else -> if (skillAndCheckTools != null && skillAndCheckTools.handlesTool(toolName)) {
+                    else -> if (comicToolExecutor != null && comicToolExecutor.supports(toolName)) {
+                        comicToolExecutor.execute(
+                            toolName = toolName,
+                            argumentsJson = argsJson,
+                            context = context.copy(projectId = resolveProjectId(args, context))
+                        )
+                    } else if (skillAndCheckTools != null && skillAndCheckTools.handlesTool(toolName)) {
                         skillAndCheckTools.executeTool(
                             toolName = toolName,
                             arguments = args,

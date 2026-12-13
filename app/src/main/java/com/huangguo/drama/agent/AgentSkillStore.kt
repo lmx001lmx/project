@@ -428,6 +428,7 @@ class AgentSkillStore(
         const val SKILL_CHARACTER_CONSISTENCY_AUDIT = "character-consistency-audit"
         const val SKILL_CINEMATIC_STORYBOARD_POLISH = "cinematic-storyboard-polish"
         const val SKILL_EPISODE_QUALITY_GATE = "episode-quality-gate"
+        const val SKILL_NOVEL_TO_COMIC_PIPELINE = "novel-to-comic-pipeline"
 
         private const val FRONTMATTER_DELIMITER = "---"
         private const val TRUNCATION_NOTICE = "...（更多技能已省略，请按需检索）"
@@ -438,7 +439,8 @@ class AgentSkillStore(
             SKILL_NOVEL_TO_CINEMA_PIPELINE,
             SKILL_CHARACTER_CONSISTENCY_AUDIT,
             SKILL_CINEMATIC_STORYBOARD_POLISH,
-            SKILL_EPISODE_QUALITY_GATE
+            SKILL_EPISODE_QUALITY_GATE,
+            SKILL_NOVEL_TO_COMIC_PIPELINE
         )
 
         private val BUILT_IN_SKILLS: List<AgentSkill> = listOf(
@@ -521,6 +523,25 @@ class AgentSkillStore(
                        - 仅视频渲染失败或运动畸变：保留已达标首帧，收窄运镜幅度后仅重渲染该单镜；
                        - 仅配音缺失或断句异常：使用 `regenerate_shot_media`（shot_id、media_type=voiceover）单独重新生成对应台词音轨，不触碰视频资产。
                     4. **回归验证与放行**：所有故障镜修复完毕后重新执行 `compose_chapter_video`，确认最终成片文件存在、非空且音画完整，再向用户交付结果并如实列出本次自愈修复的镜号。
+                """.trimIndent(),
+                enabled = true,
+                builtIn = true
+            ),
+            AgentSkill(
+                name = SKILL_NOVEL_TO_COMIC_PIPELINE,
+                title = "全自动小说转漫画流水线",
+                description = "将小说章节改编为竖屏条漫或传统页漫的标准作业流：涵盖画风与角色锁脸、分格编排、并行出图、矢量气泡零费用微调与 PDF/CBZ 导出。",
+                body = """
+                    # 全自动小说转漫画流水线
+
+                    执行小说章节改编漫画（竖屏条漫 Webtoon 或传统页漫）任务时，严格按以下 6 步 SOP 顺序推进，并恪守「纯画面无字生图 + 矢量气泡零费用微调 + 单格定点重绘」铁律：
+
+                    1. **漫画进度盘点与章目确认**：先调用 `list_comic_chapters` 盘点当前工程各章节的漫画化状态、已有分格数、出图进度与导出产物；确认目标章节及阅读排版模式（竖屏条漫 / 传统页漫），并核对故事圣经与角色定妆照（锁脸锚点）是否已就绪。
+                    2. **画风锁脸与分格剧本编排**：调用 `adapt_comic_chapter` 将原著章节拆解为连贯的漫画分格剧本，明确全局画风基调、角色外观锁脸锚点、景别构图节奏、画面视觉提示词以及独立的结构化台词/旁白/拟声词气泡数据。**生图画面严禁包含任何文字、字幕、拟声词或对话框，所有台词统一交由矢量气泡层渲染。**
+                    3. **并行批量出图渲染**：调用 `render_comic_panels` 基于角色锁脸参考与统一画风约束并行生成各分格纯画面底图，核验出图完整性、角色一致性及画面干净度（不得出现乱码文字或自绘气泡）。
+                    4. **矢量气泡零费用微调**：需要修改台词文案、增删对话气泡、调整气泡样式/位置或修正说话人归属时，必须优先调用 `edit_comic_panel_bubbles` 直接编辑矢量气泡层（0 费用、即时生效），**严禁为了改字、调气泡或修文案而重绘图片**。
+                    5. **单格缺陷定点重绘**：若个别分格存在构图偏差、人物崩坏、画风漂移或画面误出文字等纯视觉问题，仅对该故障分格调用 `regenerate_comic_panel` 执行定点重绘，**禁止整话重跑或覆盖已达标分格**。
+                    6. **成稿质检与 PDF/CBZ 导出**：确认全话分格画面与矢量气泡排版无误后，调用 `export_comic_chapter` 合成并导出目标格式的成品漫画（PDF 或 CBZ），核对导出文件存在且非空后再向用户交付。
                 """.trimIndent(),
                 enabled = true,
                 builtIn = true

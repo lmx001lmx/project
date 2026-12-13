@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.PI
@@ -717,7 +718,7 @@ class ComicPageRenderer {
                     }
                 }
 
-                val outFile = File(outputDir, "strip_%02d.png".format(chunkIdx + 1))
+                val outFile = File(outputDir, String.format(Locale.ROOT, "strip_%02d.png", chunkIdx + 1))
                 writeBitmapPngAtomically(stripBitmap, outFile)
                 outputFiles += outFile
             } finally {
@@ -828,7 +829,7 @@ class ComicPageRenderer {
                 val footerText = "— ${pageIdx + 1} / ${pageSpecs.size} —"
                 canvas.drawText(footerText, safePageW * 0.5f, safePageH - footerSpace * 0.42f, footerPaint)
 
-                val outFile = File(outputDir, "page_%03d.png".format(pageIdx + 1))
+                val outFile = File(outputDir, String.format(Locale.ROOT, "page_%03d.png", pageIdx + 1))
                 writeBitmapPngAtomically(pageBitmap, outFile)
                 outputFiles += outFile
             } finally {
@@ -1427,7 +1428,9 @@ class ComicPageRenderer {
 
     private fun writeBitmapPngAtomically(bitmap: Bitmap, outputFile: File) {
         ComicExporter.writeFileAtomically(outputFile) { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                "PNG 编码写入失败: ${outputFile.name}"
+            }
         }
     }
 }
@@ -1472,8 +1475,11 @@ object ComicExporter {
                         canvas.drawBitmap(bmp, null, dest, bitmapPaint)
                     }
                 } finally {
-                    bmp?.let { if (!it.isRecycled) it.recycle() }
-                    document.finishPage(page)
+                    try {
+                        document.finishPage(page)
+                    } finally {
+                        bmp?.let { if (!it.isRecycled) it.recycle() }
+                    }
                 }
             }
 
@@ -1525,7 +1531,7 @@ object ComicExporter {
                     val ext = file.extension.lowercase()
                         .takeIf { it in setOf("png", "jpg", "jpeg", "webp") }
                         ?: "png"
-                    val entryName = "%03d.%s".format(index + 1, ext)
+                    val entryName = String.format(Locale.ROOT, "%03d.%s", index + 1, ext)
                     zip.putNextEntry(ZipEntry(entryName))
                     FileInputStream(file).use { input ->
                         while (true) {

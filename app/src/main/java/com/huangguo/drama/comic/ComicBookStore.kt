@@ -109,10 +109,10 @@ class ComicBookStore(
         dir.deleteRecursively()
     }
 
-    fun chapterMediaDir(projectId: String, chapterId: String): File {
+    fun chapterMediaDir(projectId: String, chapterId: String): File = lock.withLock {
         val dir = safeChild(chapterDir(projectId, chapterId), MEDIA_DIR_NAME)
         ensureDirectory(dir)
-        return dir
+        dir
     }
 
     fun panelImageFile(
@@ -120,17 +120,17 @@ class ComicBookStore(
         chapterId: String,
         panelId: String,
         revision: Int = 1
-    ): File {
+    ): File = lock.withLock {
         val safePanelId = validateSegment(panelId, "panelId")
         require(revision >= 1) { "revision must be >= 1, got $revision" }
         val mediaDir = chapterMediaDir(projectId, chapterId)
-        return safeChild(mediaDir, "${safePanelId}_r${revision}.png")
+        safeChild(mediaDir, "${safePanelId}_r${revision}.png")
     }
 
-    fun exportsDir(projectId: String, chapterId: String): File {
+    fun exportsDir(projectId: String, chapterId: String): File = lock.withLock {
         val dir = safeChild(chapterDir(projectId, chapterId), EXPORTS_DIR_NAME)
         ensureDirectory(dir)
-        return dir
+        dir
     }
 
     private fun projectDir(projectId: String): File {

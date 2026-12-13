@@ -26,7 +26,10 @@ import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.agent.NovelAgentComicTools
+import com.huangguo.drama.agent.ToolCallStatus
 import com.huangguo.drama.comic.ComicScriptAdapter
+import com.huangguo.drama.comic.ComicShareHelper
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.data.DramaRepository
@@ -40,6 +43,7 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -114,28 +118,52 @@ fun AgentDirectorRouteHost(
     var activeComicChapter by remember { mutableStateOf<ComicChapter?>(null) }
     var isComicBusy by remember { mutableStateOf(false) }
     var comicStatusMessage by remember { mutableStateOf("") }
+    var comicReloadJob by remember { mutableStateOf<Job?>(null) }
 
     fun reloadComicChapters(preferredChapterId: String? = null) {
         val store = comicBookStore ?: return
         val pid = resolvedProjectId.ifBlank { "default_comic_project" }
-        scope.launch {
+        comicReloadJob?.cancel()
+        comicReloadJob = scope.launch {
             val loadedSummaries = withContext(Dispatchers.IO) {
                 runCatching { store.listChapterSummaries(pid) }.getOrDefault(emptyList())
             }
+            if (resolvedProjectId.ifBlank { "default_comic_project" } != pid) return@launch
             comicChapters = loadedSummaries
             val targetId = preferredChapterId
                 ?: activeComicChapter?.id?.takeIf { id -> loadedSummaries.any { it.id == id } }
                 ?: loadedSummaries.lastOrNull()?.id
-            activeComicChapter = if (targetId != null) {
+            val loadedChapter = if (targetId != null) {
                 withContext(Dispatchers.IO) { runCatching { store.loadChapter(pid, targetId) }.getOrNull() }
             } else {
                 null
             }
+            if (resolvedProjectId.ifBlank { "default_comic_project" } != pid) return@launch
+            activeComicChapter = loadedChapter
         }
     }
 
     LaunchedEffect(resolvedProjectId, comicBookStore) {
         reloadComicChapters()
+    }
+
+    val latestComicToolSuccessKey = remember(sessionState.messages) {
+        sessionState.messages
+            .asReversed()
+            .firstNotNullOfOrNull { msg ->
+                msg.toolInvocations
+                    .asReversed()
+                    .firstOrNull { inv ->
+                        inv.status == ToolCallStatus.SUCCEEDED &&
+                            inv.toolName in NovelAgentComicTools.TOOL_NAMES
+                    }
+                    ?.let { inv -> "${msg.id}:${inv.id}:${inv.finishedAtMs}" }
+            }
+    }
+    LaunchedEffect(latestComicToolSuccessKey) {
+        if (latestComicToolSuccessKey != null) {
+            reloadComicChapters()
+        }
     }
 
     fun reloadSkills() {
@@ -447,25 +475,29 @@ fun AgentDirectorRouteHost(
         onToggleComicFormat = { newFormat ->
             val store = comicBookStore ?: return@AgentDirectorScreen
             val current = activeComicChapter ?: return@AgentDirectorScreen
-            scope.launch {
-                val updated = withContext(Dispatchers.IO) {
-                    val pages = ComicScriptAdapter.autoAssignPages(current.panels, newFormat)
-                    store.saveChapter(current.copy(format = newFormat, pages = pages, updatedAtMs = System.currentTimeMillis()))
+            if (!isComicBusy) {
+                scope.launch {
+                    val updated = withContext(Dispatchers.IO) {
+                        val pages = ComicScriptAdapter.autoAssignPages(current.panels, newFormat)
+                        store.saveChapter(current.copy(format = newFormat, pages = pages, updatedAtMs = System.currentTimeMillis()))
+                    }
+                    activeComicChapter = updated
+                    comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
                 }
-                activeComicChapter = updated
-                comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
             }
         },
         onUpdateComicPanelBubbles = { panelId, bubbles ->
             val store = comicBookStore ?: return@AgentDirectorScreen
             val current = activeComicChapter ?: return@AgentDirectorScreen
-            scope.launch {
-                val updated = withContext(Dispatchers.IO) {
-                    store.updatePanelBubbles(current.projectId, current.id, panelId, bubbles)
-                }
-                if (updated != null) {
-                    activeComicChapter = updated
-                    Toast.makeText(context, "气泡已更新（0 费用本地生效）", Toast.LENGTH_SHORT).show()
+            if (!isComicBusy) {
+                scope.launch {
+                    val updated = withContext(Dispatchers.IO) {
+                        store.updatePanelBubbles(current.projectId, current.id, panelId, bubbles)
+                    }
+                    if (updated != null) {
+                        activeComicChapter = updated
+                        Toast.makeText(context, "气泡已更新（0 费用本地生效）", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         },
@@ -490,6 +522,9 @@ fun AgentDirectorRouteHost(
                             )
                         }
                         activeComicChapter = updated
+                        comicChapters = withContext(Dispatchers.IO) {
+                            comicBookStore?.listChapterSummaries(updated.projectId) ?: comicChapters
+                        }
                         comicStatusMessage = ""
                         Toast.makeText(context, "该分格已重绘完成", Toast.LENGTH_SHORT).show()
                     } catch (ce: CancellationException) {
@@ -533,6 +568,9 @@ fun AgentDirectorRouteHost(
                             )
                         }
                         activeComicChapter = composed
+                        comicChapters = withContext(Dispatchers.IO) {
+                            comicBookStore?.listChapterSummaries(composed.projectId) ?: comicChapters
+                        }
                         comicStatusMessage = ""
                         Toast.makeText(context, "漫画页面合成完成", Toast.LENGTH_SHORT).show()
                     } catch (ce: CancellationException) {
@@ -546,9 +584,10 @@ fun AgentDirectorRouteHost(
                 }
             }
         },
-        onExportComic = { exportPdf, exportCbz ->
+        onExportComic = { requestedChapterId, exportPdf, exportCbz ->
             val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
+            val store = comicBookStore
+            val pid = resolvedProjectId.ifBlank { "default_comic_project" }
             if (!isComicBusy) {
                 isComicBusy = true
                 comicStatusMessage = when {
@@ -558,22 +597,86 @@ fun AgentDirectorRouteHost(
                 }
                 scope.launch {
                     try {
+                        val target = withContext(Dispatchers.IO) {
+                            if (!requestedChapterId.isNullOrBlank() && store != null) {
+                                store.loadChapter(pid, requestedChapterId)
+                            } else {
+                                activeComicChapter
+                            }
+                        } ?: throw IllegalStateException("未找到待导出的漫画章节")
                         val exported = withContext(Dispatchers.IO) {
                             pipeline.composeAndExportChapter(
-                                projectId = current.projectId,
-                                chapterId = current.id,
+                                projectId = target.projectId,
+                                chapterId = target.id,
                                 exportPdf = exportPdf,
                                 exportCbz = exportCbz
                             )
                         }
-                        activeComicChapter = exported
-                        comicStatusMessage = ""
-                        val label = when {
-                            exportPdf -> "PDF 已导出"
-                            exportCbz -> "CBZ 漫画包已导出"
-                            else -> "已合成 ${exported.exportedStripPaths.size.coerceAtLeast(exported.pages.size)} 张高清漫画图"
+                        val projectTitle = activeProject?.title?.ifBlank { exported.title } ?: exported.title
+                        val deliveryMsg = withContext(Dispatchers.IO) {
+                            when {
+                                exportPdf && exported.exportedPdfPath.isNotBlank() -> {
+                                    val pdfFile = File(exported.exportedPdfPath)
+                                    val displayName = ComicShareHelper.buildComicExportFileName(
+                                        projectTitle = projectTitle,
+                                        chapterNumber = exported.chapterNumber,
+                                        suffix = "漫画书",
+                                        extension = "pdf"
+                                    )
+                                    val saved = ComicShareHelper.saveDocumentToDownloads(
+                                        context = context,
+                                        docFile = pdfFile,
+                                        displayName = displayName
+                                    )
+                                    if (saved.isSuccess) "PDF 已保存到下载目录 Download/HuangguoComic" else "PDF 已导出到应用内目录"
+                                }
+                                exportCbz && exported.exportedCbzPath.isNotBlank() -> {
+                                    val cbzFile = File(exported.exportedCbzPath)
+                                    val displayName = ComicShareHelper.buildComicExportFileName(
+                                        projectTitle = projectTitle,
+                                        chapterNumber = exported.chapterNumber,
+                                        suffix = "漫画包",
+                                        extension = "cbz"
+                                    )
+                                    val saved = ComicShareHelper.saveDocumentToDownloads(
+                                        context = context,
+                                        docFile = cbzFile,
+                                        displayName = displayName
+                                    )
+                                    if (saved.isSuccess) "CBZ 已保存到下载目录 Download/HuangguoComic" else "CBZ 漫画包已导出到应用内目录"
+                                }
+                                else -> {
+                                    val imagePaths = exported.exportedStripPaths
+                                        .ifEmpty { exported.pages.map { it.composedImagePath }.filter { it.isNotBlank() } }
+                                    var savedCount = 0
+                                    imagePaths.forEachIndexed { idx, path ->
+                                        val imgFile = File(path)
+                                        if (ComicShareHelper.isSafeExportFile(imgFile)) {
+                                            val displayName = ComicShareHelper.buildComicExportFileName(
+                                                projectTitle = projectTitle,
+                                                chapterNumber = exported.chapterNumber,
+                                                suffix = String.format(java.util.Locale.ROOT, "P%02d", idx + 1),
+                                                extension = "png"
+                                            )
+                                            if (ComicShareHelper.saveImageToGallery(context, imgFile, displayName = displayName).isSuccess) {
+                                                savedCount++
+                                            }
+                                        }
+                                    }
+                                    if (savedCount > 0) {
+                                        "已保存 $savedCount 张高清漫画图到系统相册 Pictures/HuangguoComic"
+                                    } else {
+                                        "已合成 ${imagePaths.size} 张高清漫画图"
+                                    }
+                                }
+                            }
                         }
-                        Toast.makeText(context, label, Toast.LENGTH_LONG).show()
+                        activeComicChapter = exported
+                        comicChapters = withContext(Dispatchers.IO) {
+                            store?.listChapterSummaries(exported.projectId) ?: comicChapters
+                        }
+                        comicStatusMessage = ""
+                        Toast.makeText(context, deliveryMsg, Toast.LENGTH_LONG).show()
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {

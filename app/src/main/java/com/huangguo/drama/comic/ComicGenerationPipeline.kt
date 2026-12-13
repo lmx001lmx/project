@@ -226,8 +226,19 @@ class ComicGenerationPipeline(
             jobs.awaitAll()
         }
 
-        val finalChapter = initialChapter.copy(
-            panels = updatedPanels.toList(),
+        val latestChapter = comicStore.loadChapter(projectId, chapterId) ?: initialChapter
+        val renderedById = updatedPanels.associateBy { it.id }
+        val mergedPanels = latestChapter.panels.map { existing ->
+            val rendered = renderedById[existing.id] ?: return@map existing
+            existing.copy(
+                imagePath = rendered.imagePath,
+                status = rendered.status,
+                errorMessage = rendered.errorMessage,
+                revision = rendered.revision
+            )
+        }
+        val finalChapter = latestChapter.copy(
+            panels = mergedPanels,
             updatedAtMs = System.currentTimeMillis()
         )
         comicStore.saveChapter(finalChapter)
@@ -308,13 +319,22 @@ class ComicGenerationPipeline(
             )
         }
 
-        comicStore.updatePanel(projectId, chapterId, panelId) { updatedPanel }
-
-        val updatedPanels = chapter.panels.toMutableList().apply {
-            this[targetIdx] = updatedPanel
+        val latestChapter = comicStore.loadChapter(projectId, chapterId) ?: chapter
+        val mergedPanels = latestChapter.panels.map { existing ->
+            if (existing.id == panelId) {
+                existing.copy(
+                    visualPrompt = updatedPanel.visualPrompt,
+                    imagePath = updatedPanel.imagePath,
+                    status = updatedPanel.status,
+                    errorMessage = updatedPanel.errorMessage,
+                    revision = updatedPanel.revision
+                )
+            } else {
+                existing
+            }
         }
-        val updatedChapter = chapter.copy(
-            panels = updatedPanels,
+        val updatedChapter = latestChapter.copy(
+            panels = mergedPanels,
             updatedAtMs = System.currentTimeMillis()
         )
         comicStore.saveChapter(updatedChapter)
@@ -394,8 +414,9 @@ class ComicGenerationPipeline(
             }
         }
 
-        val updatedChapter = chapter.copy(
-            pages = updatedPages,
+        val latestChapter = comicStore.loadChapter(projectId, chapterId) ?: chapter
+        val updatedChapter = latestChapter.copy(
+            pages = if (latestChapter.format == chapter.format) updatedPages else latestChapter.pages,
             exportedStripPaths = exportedStripPaths,
             exportedPdfPath = exportedPdfPath,
             exportedCbzPath = exportedCbzPath,

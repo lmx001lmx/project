@@ -1,0 +1,491 @@
+package com.huangguo.drama.comic
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Locale
+
+/**
+ * 漫画导出文件（长图/页漫 PNG、PDF、CBZ）的系统相册保存、公共下载目录落盘与安全分享工具：
+ * - 纯 Kotlin 文件名清洗与长度限制（[buildComicExportFileName]）
+ * - 漫画导出格式 MIME 映射（[resolveComicMimeType]）
+ * - 导出文件安全性校验（[isSafeExportFile]）
+ * - 写入系统相册 `Pictures/<albumSubDir>`（[saveImageToGallery]，Android 10+ MediaStore `IS_PENDING` 原子提交）
+ * - 写入系统下载目录 `Download/<subDir>`（[saveDocumentToDownloads]，用于 PDF / CBZ）
+ * - 基于 FileProvider `${packageName}.fileprovider` 构建单/多文件安全分享 Intent（[buildShareIntent]）
+ */
+object ComicShareHelper {
+
+    private const val STREAM_BUFFER_SIZE = 64 * 1024
+    private const val DEFAULT_PROJECT_TITLE = "未命名漫画"
+    private const val DEFAULT_EXTENSION = "png"
+    private const val MAX_TITLE_CHARS = 40
+    private const val MAX_SUFFIX_CHARS = 24
+    private const val MAX_EXTENSION_CHARS = 12
+    private const val MAX_FILENAME_UTF8_BYTES = 180
+
+    private const val MIME_PNG = "image/png"
+    private const val MIME_JPEG = "image/jpeg"
+    private const val MIME_WEBP = "image/webp"
+    private const val MIME_PDF = "application/pdf"
+    private const val MIME_CBZ = "application/vnd.comicbook+zip"
+    private const val MIME_OCTET_STREAM = "application/octet-stream"
+
+    private val invalidFileNameChars = Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]+")
+    private val repeatedDots = Regex("\\.{2,}")
+    private val repeatedUnderscores = Regex("_{2,}")
+    private val whitespaceRuns = Regex("\\s+")
+
+    /**
+     * 构建安全的漫画导出文件名，清洗非法文件名字符（`/ \ : * ? " < > | ..` 与控制字符），
+     * 并限制字符与 UTF-8 字节长度以防止文件系统报错。
+     *
+     * 示例：`我的小说_第01话_条漫01.png`
+     */
+    fun buildComicExportFileName(
+        projectTitle: String,
+        chapterNumber: Int,
+        suffix: String,
+        extension: String
+    ): String {
+        val safeTitle = sanitizeFileSegment(projectTitle, MAX_TITLE_CHARS)
+            .ifEmpty { DEFAULT_PROJECT_TITLE }
+        val safeChapter = chapterNumber.coerceAtLeast(0)
+        val chapterTag = String.format(Locale.ROOT, "第%02d话", safeChapter)
+        val safeSuffix = sanitizeFileSegment(suffix, MAX_SUFFIX_CHARS)
+        val safeExt = sanitizeExtension(extension)
+
+        val rawStem = if (safeSuffix.isNotEmpty()) {
+            "${safeTitle}_${chapterTag}_${safeSuffix}"
+        } else {
+            "${safeTitle}_${chapterTag}"
+        }
+
+        val extSuffix = ".$safeExt"
+        val maxStemBytes = (MAX_FILENAME_UTF8_BYTES - extSuffix.toByteArray(Charsets.UTF_8).size)
+            .coerceAtLeast(16)
+        val boundedStem = truncateUtf8Safely(rawStem, maxStemBytes)
+            .trimEnd('_', '.', ' ')
+            .ifEmpty { "${DEFAULT_PROJECT_TITLE}_${chapterTag}" }
+
+        return "$boundedStem$extSuffix"
+    }
+
+    /**
+     * 解析漫画导出文件的 MIME 类型：
+     * - `.png` -> `image/png`
+     * - `.jpg` / `.jpeg` -> `image/jpeg`
+     * - `.webp` -> `image/webp`
+     * - `.pdf` -> `application/pdf`
+     * - `.cbz` -> `application/vnd.comicbook+zip`
+     * - 其他兜底 -> `application/octet-stream`
+     */
+    fun resolveComicMimeType(fileNameOrPath: String): String {
+        val trimmed = fileNameOrPath.trim()
+        if (trimmed.isEmpty()) return MIME_OCTET_STREAM
+
+        val lastSlash = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+        val fileName = if (lastSlash >= 0) trimmed.substring(lastSlash + 1) else trimmed
+        val dotIndex = fileName.lastIndexOf('.')
+        if (dotIndex < 0 || dotIndex == fileName.lastIndex) return MIME_OCTET_STREAM
+
+        val ext = fileName.substring(dotIndex + 1).trim().lowercase(Locale.ROOT)
+        return when (ext) {
+            "png" -> MIME_PNG
+            "jpg", "jpeg" -> MIME_JPEG
+            "webp" -> MIME_WEBP
+            "pdf" -> MIME_PDF
+            "cbz" -> MIME_CBZ
+            else -> MIME_OCTET_STREAM
+        }
+    }
+
+    /**
+     * 校验待导出/分享文件是否安全可用：路径非空且不含空字节、文件存在、是普通文件、可读且大小 > 0。
+     */
+    fun isSafeExportFile(file: File): Boolean = runCatching {
+        val rawPath = file.path
+        if (rawPath.isBlank() || rawPath.indexOf('\u0000') >= 0) {
+            return@runCatching false
+        }
+        file.exists() && file.isFile && file.canRead() && file.length() > 0L
+    }.getOrDefault(false)
+
+    /**
+     * 将漫画图片（长图/页漫 PNG、JPG、WebP）保存到系统相册 `Pictures/<albumSubDir>`。
+     * - Android 10+（API 29+）：使用 `MediaStore.Images.Media` 配合 `IS_PENDING` 原子写入，失败自动删除残留记录。
+     * - Android 9 及以下：写入公共 Pictures 目录并触发媒体库扫描。
+     */
+    fun saveImageToGallery(
+        context: Context,
+        imageFile: File,
+        albumSubDir: String = "HuangguoComic",
+        displayName: String = imageFile.name
+    ): Result<String> = runCatching {
+        require(isSafeExportFile(imageFile)) {
+            "待保存漫画图片不存在或为空: ${imageFile.absolutePath}"
+        }
+        val safeDisplayName = sanitizeDeliveryFileName(displayName, imageFile.name)
+        val cleanSubDir = validateRelativeSubDir(albumSubDir, "相册子目录")
+        val mimeType = resolveImageMimeType(safeDisplayName, imageFile.name)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val relativePath = if (cleanSubDir.isNotEmpty()) {
+                "${Environment.DIRECTORY_PICTURES}/$cleanSubDir"
+            } else {
+                Environment.DIRECTORY_PICTURES
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, safeDisplayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("无法在系统相册创建图片条目: $safeDisplayName")
+            try {
+                val written = resolver.openOutputStream(itemUri)?.use { rawOut ->
+                    BufferedInputStream(FileInputStream(imageFile), STREAM_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { output ->
+                            copyStream(input, output)
+                        }
+                    }
+                } ?: error("无法打开系统相册输出流: $itemUri")
+                check(written > 0L) { "写入系统相册失败，字节数为 0" }
+
+                val completedValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(itemUri, completedValues, null, null)
+                itemUri.toString()
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(itemUri, null, null) }
+                throw t
+            }
+        } else {
+            val baseDir = resolveLegacyPublicDir(
+                context = context,
+                directoryType = Environment.DIRECTORY_PICTURES,
+                fallbackDirName = "Pictures"
+            )
+            val destFile = writeFileAtomicallyToSubDir(
+                sourceFile = imageFile,
+                baseDir = baseDir,
+                cleanSubDir = cleanSubDir,
+                safeDisplayName = safeDisplayName,
+                tempPrefix = ".tmp_img_"
+            )
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context.applicationContext,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(mimeType),
+                    null
+                )
+            }
+            destFile.absolutePath
+        }
+    }
+
+    /**
+     * 将漫画文档（PDF / CBZ）保存到系统下载目录 `Download/<subDir>`。
+     * - Android 10+（API 29+）：使用 `MediaStore.Downloads` 配合 `IS_PENDING` 原子写入，失败自动删除残留记录。
+     * - Android 9 及以下：写入公共 Downloads 目录。
+     */
+    fun saveDocumentToDownloads(
+        context: Context,
+        docFile: File,
+        subDir: String = "HuangguoComic",
+        displayName: String = docFile.name
+    ): Result<String> = runCatching {
+        require(isSafeExportFile(docFile)) {
+            "待保存漫画文档不存在或为空: ${docFile.absolutePath}"
+        }
+        val safeDisplayName = sanitizeDeliveryFileName(displayName, docFile.name)
+        val cleanSubDir = validateRelativeSubDir(subDir, "下载子目录")
+        val mimeType = resolveComicMimeType(safeDisplayName).let { candidate ->
+            if (candidate == MIME_OCTET_STREAM) resolveComicMimeType(docFile.name) else candidate
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val relativePath = if (cleanSubDir.isNotEmpty()) {
+                "${Environment.DIRECTORY_DOWNLOADS}/$cleanSubDir"
+            } else {
+                Environment.DIRECTORY_DOWNLOADS
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeDisplayName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("无法在系统下载目录创建文档条目: $safeDisplayName")
+            try {
+                val written = resolver.openOutputStream(itemUri)?.use { rawOut ->
+                    BufferedInputStream(FileInputStream(docFile), STREAM_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE).use { output ->
+                            copyStream(input, output)
+                        }
+                    }
+                } ?: error("无法打开系统下载目录输出流: $itemUri")
+                check(written > 0L) { "写入系统下载目录失败，字节数为 0" }
+
+                val completedValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(itemUri, completedValues, null, null)
+                itemUri.toString()
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(itemUri, null, null) }
+                throw t
+            }
+        } else {
+            val baseDir = resolveLegacyPublicDir(
+                context = context,
+                directoryType = Environment.DIRECTORY_DOWNLOADS,
+                fallbackDirName = "Downloads"
+            )
+            val destFile = writeFileAtomicallyToSubDir(
+                sourceFile = docFile,
+                baseDir = baseDir,
+                cleanSubDir = cleanSubDir,
+                safeDisplayName = safeDisplayName,
+                tempPrefix = ".tmp_doc_"
+            )
+            destFile.absolutePath
+        }
+    }
+
+    /**
+     * 通过 `FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)`
+     * 构建单文件 `ACTION_SEND` 或多文件 `ACTION_SEND_MULTIPLE` 系统分享 Chooser Intent，
+     * 并附带 `FLAG_GRANT_READ_URI_PERMISSION` 与 `ClipData` 临时读授权。
+     */
+    fun buildShareIntent(
+        context: Context,
+        files: List<File>,
+        chooserTitle: String = "分享漫画作品"
+    ): Result<Intent> = runCatching {
+        require(files.isNotEmpty()) { "待分享文件列表不能为空" }
+        files.forEach { file ->
+            require(isSafeExportFile(file)) {
+                "待分享文件不存在或为空: ${file.absolutePath}"
+            }
+        }
+
+        val authority = "${context.packageName}.fileprovider"
+        val uris = files.map { file ->
+            FileProvider.getUriForFile(context, authority, file)
+        }
+
+        val shareIntent = if (uris.size == 1) {
+            val singleFile = files.first()
+            val singleUri = uris.first()
+            Intent(Intent.ACTION_SEND).apply {
+                type = resolveComicMimeType(singleFile.name)
+                putExtra(Intent.EXTRA_STREAM, singleUri)
+                putExtra(Intent.EXTRA_SUBJECT, singleFile.name)
+                clipData = ClipData.newRawUri(singleFile.name, singleUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            val mimeTypes = files.map { resolveComicMimeType(it.name) }.distinct()
+            val sharedMime = when {
+                mimeTypes.size == 1 -> mimeTypes.first()
+                mimeTypes.all { it.startsWith("image/") } -> "image/*"
+                else -> "*/*"
+            }
+            val clip = ClipData.newRawUri(files.first().name, uris.first()).apply {
+                for (i in 1 until uris.size) {
+                    addItem(ClipData.Item(uris[i]))
+                }
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = sharedMime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                putExtra(Intent.EXTRA_SUBJECT, chooserTitle)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        Intent.createChooser(shareIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    private fun sanitizeFileSegment(raw: String, maxChars: Int): String {
+        val replaced = raw.trim()
+            .replace(repeatedDots, "_")
+            .replace(invalidFileNameChars, "_")
+            .replace(whitespaceRuns, "_")
+            .replace(repeatedUnderscores, "_")
+            .trim { it <= ' ' || it == '.' || it == '_' }
+        if (replaced.isEmpty()) return ""
+        return truncateCharsSafely(replaced, maxChars)
+            .trimEnd { it <= ' ' || it == '.' || it == '_' }
+    }
+
+    private fun sanitizeExtension(rawExtension: String): String {
+        val cleaned = rawExtension.trim()
+            .trimStart('.')
+            .replace(invalidFileNameChars, "")
+            .replace(".", "")
+            .replace(whitespaceRuns, "")
+            .lowercase(Locale.ROOT)
+        return truncateCharsSafely(cleaned, MAX_EXTENSION_CHARS)
+            .ifEmpty { DEFAULT_EXTENSION }
+    }
+
+    private fun truncateCharsSafely(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        var end = maxChars
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
+            end--
+        }
+        return text.substring(0, end.coerceAtLeast(0))
+    }
+
+    private fun truncateUtf8Safely(text: String, maxBytes: Int): String {
+        if (text.toByteArray(Charsets.UTF_8).size <= maxBytes) return text
+        val builder = StringBuilder()
+        var currentBytes = 0
+        var i = 0
+        while (i < text.length) {
+            val codePoint = text.codePointAt(i)
+            val charCount = Character.charCount(codePoint)
+            val chunk = text.substring(i, i + charCount)
+            val chunkBytes = chunk.toByteArray(Charsets.UTF_8).size
+            if (currentBytes + chunkBytes > maxBytes) {
+                break
+            }
+            builder.append(chunk)
+            currentBytes += chunkBytes
+            i += charCount
+        }
+        return builder.toString()
+    }
+
+    private fun sanitizeDeliveryFileName(displayName: String, fallbackName: String): String {
+        val candidate = displayName.trim().ifEmpty { fallbackName.trim() }
+            .replace(repeatedDots, "_")
+            .replace(invalidFileNameChars, "_")
+            .trim { it <= ' ' || it == '.' }
+        require(candidate.isNotEmpty() && candidate != "." && candidate != "..") {
+            "无效的导出文件名: $displayName"
+        }
+        return candidate
+    }
+
+    private fun validateRelativeSubDir(subDir: String, label: String): String {
+        val cleanSubDir = subDir.trim().trim('/')
+        require(cleanSubDir.isEmpty() || cleanSubDir.split('/').all { segment ->
+            segment.isNotBlank() &&
+                segment == segment.trim() &&
+                segment != "." &&
+                segment != ".." &&
+                !repeatedDots.containsMatchIn(segment) &&
+                !invalidFileNameChars.containsMatchIn(segment)
+        }) { "$label 必须是有效的相对路径: $subDir" }
+        return cleanSubDir
+    }
+
+    private fun resolveImageMimeType(displayName: String, sourceFileName: String): String {
+        val fromDisplay = resolveComicMimeType(displayName)
+        if (fromDisplay.startsWith("image/")) return fromDisplay
+        val fromSource = resolveComicMimeType(sourceFileName)
+        if (fromSource.startsWith("image/")) return fromSource
+        return MIME_PNG
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveLegacyPublicDir(
+        context: Context,
+        directoryType: String,
+        fallbackDirName: String
+    ): File {
+        val publicDir = runCatching {
+            Environment.getExternalStoragePublicDirectory(directoryType)
+        }.getOrNull()
+        if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.isDirectory && publicDir.canWrite()) {
+            return publicDir
+        }
+        return context.getExternalFilesDir(directoryType)
+            ?: File(context.filesDir, fallbackDirName)
+    }
+
+    private fun writeFileAtomicallyToSubDir(
+        sourceFile: File,
+        baseDir: File,
+        cleanSubDir: String,
+        safeDisplayName: String,
+        tempPrefix: String
+    ): File {
+        val targetDir = if (cleanSubDir.isNotEmpty()) File(baseDir, cleanSubDir) else baseDir
+        require(targetDir.canonicalFile.toPath().startsWith(baseDir.canonicalFile.toPath())) {
+            "目标子目录超出允许目录范围: $cleanSubDir"
+        }
+        if (!targetDir.exists()) {
+            targetDir.mkdirs()
+        }
+        check(targetDir.exists() && targetDir.isDirectory) {
+            "目标目录不可用: ${targetDir.absolutePath}"
+        }
+        val destFile = File(targetDir, safeDisplayName)
+        require(destFile.canonicalFile.parentFile == targetDir.canonicalFile && !destFile.isDirectory) {
+            "无效的目标文件路径: ${destFile.absolutePath}"
+        }
+        val tmpFile = File.createTempFile(tempPrefix, ".tmp", targetDir)
+        try {
+            BufferedInputStream(FileInputStream(sourceFile), STREAM_BUFFER_SIZE).use { input ->
+                BufferedOutputStream(FileOutputStream(tmpFile), STREAM_BUFFER_SIZE).use { output ->
+                    val written = copyStream(input, output)
+                    check(written > 0L) { "写入目标文件失败，字节数为 0" }
+                }
+            }
+            if (destFile.exists()) {
+                destFile.delete()
+            }
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                runCatching { tmpFile.delete() }
+            }
+            return destFile
+        } finally {
+            if (tmpFile.exists()) {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    private fun copyStream(input: BufferedInputStream, output: BufferedOutputStream): Long {
+        val buffer = ByteArray(STREAM_BUFFER_SIZE)
+        var totalBytes = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            output.write(buffer, 0, read)
+            totalBytes += read
+        }
+        output.flush()
+        return totalBytes
+    }
+}

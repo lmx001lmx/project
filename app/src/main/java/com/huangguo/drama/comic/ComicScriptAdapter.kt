@@ -23,6 +23,9 @@ import java.util.Locale
 object ComicScriptAdapter {
 
     private const val MAX_CHAPTER_TEXT_CHARS = 16_000
+    private const val MAX_LLM_PANELS = 36
+    private const val MAX_LLM_BUBBLES_PER_PANEL = 4
+    private const val MAX_LLM_BUBBLE_TEXT_CHARS = 60
     private const val MAX_BUBBLE_TEXT_CHARS = 48
     private const val MAX_NARRATION_CHARS = 42
 
@@ -165,7 +168,7 @@ object ComicScriptAdapter {
         val panelsArray = (root["panels"] ?: root["frames"] ?: root["storyboard"]) as? JsonArray
             ?: throw IllegalArgumentException("漫画分镜 JSON 缺少 panels 数组")
 
-        val rawPanels = panelsArray.mapIndexedNotNull { idx, elem ->
+        val rawPanels = panelsArray.take(MAX_LLM_PANELS).mapIndexedNotNull { idx, elem ->
             val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
             parsePanelObject(
                 obj = obj,
@@ -498,10 +501,15 @@ object ComicScriptAdapter {
 
     private fun parseBubbles(element: JsonElement?, panelId: String): List<ComicSpeechBubble> {
         val arr = element as? JsonArray ?: return emptyList()
-        return arr.mapIndexedNotNull { idx, item ->
+        return arr.take(MAX_LLM_BUBBLES_PER_PANEL).mapIndexedNotNull { idx, item ->
             val obj = item as? JsonObject ?: return@mapIndexedNotNull null
-            val text = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
-            if (text.isEmpty()) return@mapIndexedNotNull null
+            val rawText = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
+            if (rawText.isEmpty()) return@mapIndexedNotNull null
+            val text = if (rawText.length > MAX_LLM_BUBBLE_TEXT_CHARS) {
+                rawText.take(MAX_LLM_BUBBLE_TEXT_CHARS - 1) + "…"
+            } else {
+                rawText
+            }
             val speaker = obj.stringField("speaker", "character", "name").orEmpty().trim()
             val type = parseBubbleType(obj.stringField("type", "bubble_type", "bubbleType"))
             val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx)
@@ -596,6 +604,7 @@ object ComicScriptAdapter {
         chapterTitle: String
     ): List<String> {
         val normalized = chapterText
+            .take(MAX_CHAPTER_TEXT_CHARS)
             .replace("\r\n", "\n")
             .replace("\r", "\n")
             .trim()

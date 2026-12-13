@@ -32,7 +32,8 @@ class AgentSkillStoreTest {
             AgentSkillStore.SKILL_NOVEL_TO_CINEMA_PIPELINE,
             AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT,
             AgentSkillStore.SKILL_CINEMATIC_STORYBOARD_POLISH,
-            AgentSkillStore.SKILL_EPISODE_QUALITY_GATE
+            AgentSkillStore.SKILL_EPISODE_QUALITY_GATE,
+            AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE
         )
 
         assertEquals(expectedNames, skills.map { it.name })
@@ -115,9 +116,9 @@ class AgentSkillStoreTest {
 
         // 内置技能按标准顺序排前，自定义技能按 name 升序排后
         val allNames = store.listSkills().map { it.name }
-        assertEquals(6, allNames.size)
-        assertEquals("alpha-dialogue-tune", allNames[4])
-        assertEquals("custom_lighting_guide", allNames[5])
+        assertEquals(7, allNames.size)
+        assertEquals("alpha-dialogue-tune", allNames[5])
+        assertEquals("custom_lighting_guide", allNames[6])
 
         // 空白正文应保存失败
         val blankBodyResult = store.saveSkill(
@@ -281,7 +282,7 @@ class AgentSkillStoreTest {
             }
 
             val finalSkills = store.listSkills()
-            assertEquals(4 + threadCount, finalSkills.size)
+            assertEquals(AgentSkillStore.defaultBuiltInSkills().size + threadCount, finalSkills.size)
 
             // 确认原子写入未遗留任何 .tmp 临时文件
             val leftoverTmp = root.walkTopDown().filter { it.isFile && it.name.endsWith(".tmp") }.toList()

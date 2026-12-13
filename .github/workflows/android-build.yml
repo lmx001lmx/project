@@ -44,6 +44,7 @@ jobs:
           mapping=app/build/outputs/mapping/release/mapping.txt
           test -s "$mapping"
           for name in 'agent.AgentModelProfile' 'agent.AgentModelProfile$$serializer' \
+                      'comic.ComicChapter' 'comic.ComicChapter$$serializer' \
                       'data.local.DramaDatabase_Impl' 'data.remote.FlexibleIntSerializer' \
                       'work.BatchGenerationWorker'; do
             fqcn="com.huangguo.drama.$name"
