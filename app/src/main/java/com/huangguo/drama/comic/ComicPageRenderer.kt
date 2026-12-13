@@ -2191,32 +2191,19 @@ object ComicExporter {
         }
 
         val sb = StringBuilder()
-        sb.append("%PDF-1.4
-")
+        sb.append("%PDF-1.4\n")
         val offsets = mutableListOf<Int>()
         for (idx in objects.indices) {
             offsets += sb.toString().toByteArray(StandardCharsets.US_ASCII).size
-            sb.append("${idx + 1} 0 obj
-${objects[idx]}
-endobj
-")
+            sb.append("${idx + 1} 0 obj\n${objects[idx]}\nendobj\n")
         }
         val xrefOffset = sb.toString().toByteArray(StandardCharsets.US_ASCII).size
-        sb.append("xref
-0 ${objects.size + 1}
-")
-        sb.append("0000000000 65535 f 
-")
+        sb.append("xref\n0 ${objects.size + 1}\n")
+        sb.append("0000000000 65535 f \n")
         for (offset in offsets) {
-            sb.append(String.format(Locale.ROOT, "%010d 00000 n 
-", offset))
+            sb.append(String.format(Locale.ROOT, "%010d 00000 n \n", offset))
         }
-        sb.append("trailer
-<< /Size ${objects.size + 1} /Root 1 0 R >>
-startxref
-$xrefOffset
-%%EOF
-")
+        sb.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n")
 
         val bytes = sb.toString().toByteArray(StandardCharsets.US_ASCII)
         writeFileAtomically(outputPdf) { out ->
