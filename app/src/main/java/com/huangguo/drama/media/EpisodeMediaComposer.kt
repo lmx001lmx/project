@@ -1191,6 +1191,7 @@ class EpisodeMediaComposer(private val context: Context) {
         return completedFile
     }
 
+    @OptIn(UnstableApi::class)
     internal fun buildShotVideoItem(
         segment: ShotRenderSegment,
         sourceDurationMs: Long,
@@ -1211,6 +1212,7 @@ class EpisodeMediaComposer(private val context: Context) {
             .build()
     }
 
+    @OptIn(UnstableApi::class)
     internal fun buildEpisodeComposition(sequences: List<EditedMediaItemSequence>): Composition =
         Composition.Builder(sequences)
             .setEffects(Effects(listOf(TruePeakLimiterAudioProcessor(ceilingDbtp = -1.0f)), emptyList()))
