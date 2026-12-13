@@ -647,7 +647,7 @@ fun AgentDirectorRouteHost(
                                 }
                                 else -> {
                                     val imagePaths = exported.exportedStripPaths
-                                        .ifEmpty { exported.pages.map { it.composedImagePath }.filter { it.isNotBlank() } }
+                                        .ifEmpty { exported.pages.map { it.renderedPagePath }.filter { it.isNotBlank() } }
                                     var savedCount = 0
                                     imagePaths.forEachIndexed { idx, path ->
                                         val imgFile = File(path)

@@ -749,7 +749,7 @@ fun AgentDirectorScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(HuangguoColors.BgPrimary)
+                        .background(HuangguoColors.ObsidianBg)
                         .statusBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 16.dp)
                 ) {
@@ -764,7 +764,7 @@ fun AgentDirectorScreen(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(HuangguoColors.BgSurface)
+                                .background(HuangguoColors.SurfaceCard)
                                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(999.dp))
                                 .clickable(onClick = closeSubPage)
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
@@ -780,7 +780,7 @@ fun AgentDirectorScreen(
                         ) {
                             if (isComicBusy) {
                                 CircularProgressIndicator(
-                                    color = HuangguoColors.BrandPrimary,
+                                    color = HuangguoColors.MangoGold,
                                     strokeWidth = 2.5.dp,
                                     modifier = Modifier.size(32.dp)
                                 )
@@ -796,7 +796,7 @@ fun AgentDirectorScreen(
                                 Button(
                                     onClick = { showComicCreationDialog = true },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = HuangguoColors.BrandPrimary,
+                                        containerColor = HuangguoColors.MangoGold,
                                         contentColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(12.dp)
