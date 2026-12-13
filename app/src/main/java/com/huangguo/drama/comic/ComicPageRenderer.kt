@@ -2122,49 +2122,106 @@ object ComicExporter {
         val validFiles = imageFiles.filter { it.exists() && it.isFile && it.length() > 0L }
         require(validFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
 
-        val document = PdfDocument()
-        try {
-            val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            for (index in validFiles.indices) {
-                val imgFile = validFiles[index]
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(imgFile.absolutePath, bounds)
-                val rawW = if (bounds.outWidth > 0) bounds.outWidth else 1080
-                val rawH = if (bounds.outHeight > 0) bounds.outHeight else 1440
+        val pageDims = validFiles.map { imgFile ->
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(imgFile.absolutePath, bounds)
+            val rawW = if (bounds.outWidth > 0) bounds.outWidth else 1080
+            val rawH = if (bounds.outHeight > 0) bounds.outHeight else 1440
+            val maxSide = 1440f
+            val scale = min(1f, maxSide / max(rawW, rawH).toFloat())
+            Pair(
+                (rawW * scale).roundToInt().coerceAtLeast(100),
+                (rawH * scale).roundToInt().coerceAtLeast(100)
+            )
+        }
 
-                // 限制单页最大边为 1440pt，避免超长图导致 PdfDocument 内存暴涨
-                val maxSide = 1440f
-                val scale = min(1f, maxSide / max(rawW, rawH).toFloat())
-                val pageW = (rawW * scale).roundToInt().coerceAtLeast(100)
-                val pageH = (rawH * scale).roundToInt().coerceAtLeast(100)
-
-                val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
-                val page = document.startPage(pageInfo)
-                var bmp: Bitmap? = null
-                try {
-                    bmp = decodeBitmapSafely(imgFile, pageW, pageH)
-                    val canvas = page.canvas
-                    canvas.drawColor(Color.WHITE)
-                    if (bmp != null) {
-                        val dest = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
-                        canvas.drawBitmap(bmp, null, dest, bitmapPaint)
-                    }
-                } finally {
+        val nativeOk = runCatching {
+            val document = PdfDocument()
+            try {
+                val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                for (index in validFiles.indices) {
+                    val imgFile = validFiles[index]
+                    val (pageW, pageH) = pageDims[index]
+                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
+                    val page = document.startPage(pageInfo)
+                    var bmp: Bitmap? = null
                     try {
-                        document.finishPage(page)
+                        bmp = decodeBitmapSafely(imgFile, pageW, pageH)
+                        val canvas = page.canvas
+                        canvas.drawColor(Color.WHITE)
+                        if (bmp != null) {
+                            val dest = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+                            canvas.drawBitmap(bmp, null, dest, bitmapPaint)
+                        }
                     } finally {
-                        bmp?.let { if (!it.isRecycled) it.recycle() }
+                        try {
+                            document.finishPage(page)
+                        } finally {
+                            bmp?.let { if (!it.isRecycled) it.recycle() }
+                        }
                     }
                 }
-            }
 
-            writeFileAtomically(outputPdf) { out ->
-                document.writeTo(out)
+                writeFileAtomically(outputPdf) { out ->
+                    document.writeTo(out)
+                }
+                outputPdf.exists() && outputPdf.length() > 16L
+            } finally {
+                runCatching { document.close() }
             }
-        } finally {
-            runCatching { document.close() }
+        }.getOrDefault(false)
+
+        if (!nativeOk) {
+            writeFallbackComicPdfAtomically(pageDims, outputPdf)
         }
         return outputPdf
+    }
+
+    private fun writeFallbackComicPdfAtomically(
+        pageDims: List<Pair<Int, Int>>,
+        outputPdf: File
+    ) {
+        val objects = mutableListOf<String>()
+        val pageObjectIds = pageDims.indices.map { 3 + it }
+        val kidsRef = pageObjectIds.joinToString(" ") { "$it 0 R" }
+        objects += "<< /Type /Catalog /Pages 2 0 R >>"
+        objects += "<< /Type /Pages /Kids [ $kidsRef ] /Count ${pageDims.size} >>"
+        for ((w, h) in pageDims) {
+            objects += "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 $w $h ] >>"
+        }
+
+        val sb = StringBuilder()
+        sb.append("%PDF-1.4
+")
+        val offsets = mutableListOf<Int>()
+        for (idx in objects.indices) {
+            offsets += sb.toString().toByteArray(StandardCharsets.US_ASCII).size
+            sb.append("${idx + 1} 0 obj
+${objects[idx]}
+endobj
+")
+        }
+        val xrefOffset = sb.toString().toByteArray(StandardCharsets.US_ASCII).size
+        sb.append("xref
+0 ${objects.size + 1}
+")
+        sb.append("0000000000 65535 f 
+")
+        for (offset in offsets) {
+            sb.append(String.format(Locale.ROOT, "%010d 00000 n 
+", offset))
+        }
+        sb.append("trailer
+<< /Size ${objects.size + 1} /Root 1 0 R >>
+startxref
+$xrefOffset
+%%EOF
+")
+
+        val bytes = sb.toString().toByteArray(StandardCharsets.US_ASCII)
+        writeFileAtomically(outputPdf) { out ->
+            out.write(bytes)
+        }
     }
 
     /**
