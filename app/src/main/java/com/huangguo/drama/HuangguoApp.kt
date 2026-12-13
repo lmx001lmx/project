@@ -61,6 +61,7 @@ import kotlinx.coroutines.cancel
 import com.huangguo.drama.agent.NovelAgentComicToolExecutor
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicQualityGate
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -206,6 +207,14 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         novelAgentClient = NovelAgentClient(httpClient = okHttpClient)
         val agentClient = novelAgentClient
         comicBookStore = ComicBookStore(filesDir)
+        val comicReferenceUploader: suspend (File) -> String? = { file ->
+            val hostCfg = configStore.getImageHostConfig()
+            if (hostCfg.enabled) {
+                runCatching { imageHostUploader.uploadImage(hostCfg, file) }.getOrNull()
+            } else {
+                null
+            }
+        }
         comicGenerationPipeline = ComicGenerationPipeline(
             comicStore = comicBookStore,
             llmBackend = novelAgentClient,
@@ -213,9 +222,11 @@ class HuangguoApp : Application(), ImageLoaderFactory {
                 val activeImageConfig = configStore.imageConfigFlow.first()
                 ComicGenerationPipeline.createImageServicePanelGenerator(
                     imageGenerationService = imageService,
-                    imageConfig = activeImageConfig
+                    imageConfig = activeImageConfig,
+                    referenceImageUploader = comicReferenceUploader
                 )(panel, artStyle, referencePaths, outputFile)
-            }
+            },
+            referenceImageUploader = comicReferenceUploader
         )
         val skillBackend = object : AgentSkillBackend {
             override suspend fun listSkills(includeDisabled: Boolean): List<SkillCatalogEntry> =
@@ -346,11 +357,13 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             qualityBackend = qualityBackend,
             shotRegenerator = RepositoryShotMediaRegenerator(repository)
         )
+        val comicQualityGate = ComicQualityGate(llmBackend = novelAgentClient)
         val comicToolExecutor = NovelAgentComicToolExecutor(
             repository = repository,
             modelSlotStore = agentModelSlotStore,
             comicBookStore = comicBookStore,
-            comicGenerationPipeline = comicGenerationPipeline
+            comicGenerationPipeline = comicGenerationPipeline,
+            qualityGate = comicQualityGate
         )
         val agentToolExecutor = RepositoryNovelToolExecutor(
             repository = repository,

@@ -20,9 +20,27 @@ import java.util.Locale
  * 3. 提供零 API Key 的确定性本地降级拆格器（提取中英文引号对白与旁白，稳定输出 6–12 格）。
  * 4. 按条漫/页漫格式智能分配多样化页面布局模板。
  */
+data class ComicFidelityReport(
+    val totalNovelDialogues: Int,
+    val coveredDialogues: Int,
+    val coverageRatio: Float,
+    val missingSnippets: List<String>
+)
+
+data class ComicAdaptationOutcome(
+    val chapter: ComicChapter,
+    val usedOfflineFallback: Boolean,
+    val fallbackReason: String = "",
+    val fidelityReport: ComicFidelityReport? = null
+)
+
 object ComicScriptAdapter {
 
     private const val MAX_CHAPTER_TEXT_CHARS = 16_000
+    private const val DEFAULT_CHUNK_MAX_CHARS = 12_000
+    private const val MAX_CHAPTER_CHUNKS = 4
+    private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
+    private const val MIN_TARGET_PANELS = 4
     private const val MAX_LLM_PANELS = 36
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_LLM_BUBBLE_TEXT_CHARS = 60
@@ -57,17 +75,23 @@ object ComicScriptAdapter {
         format: ComicFormat = ComicFormat.WEBTOON_STRIP,
         characters: List<CharacterAsset> = emptyList(),
         scenes: List<SceneAsset> = emptyList(),
-        targetPanelCountRange: IntRange = 12..20
+        targetPanelCountRange: IntRange = 12..20,
+        targetPanelCount: Int? = null
     ): List<AgentLlmMessage> {
-        val minPanels = targetPanelCountRange.first.coerceAtLeast(4)
-        val maxPanels = targetPanelCountRange.last.coerceAtLeast(minPanels)
+        val clampedTarget = targetPanelCount?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
+        val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
+        val maxPanels = clampedTarget ?: targetPanelCountRange.last.coerceAtLeast(minPanels)
 
         val systemPrompt = buildString {
             appendLine("你是顶级商业漫画导演、分镜编剧与视觉总监，擅长将小说章节改编为富有镜头感、情绪张力与商业阅读节奏的漫画分镜脚本。")
             appendLine()
             appendLine("【输出格式硬性要求】")
             appendLine("1. 必须仅输出一个严格合法的 JSON 对象，不要输出任何开场白、解释、注释或额外文本。")
-            appendLine("2. 本章必须拆分为 $minPanels–$maxPanels 格（panels 数组长度在 $minPanels 到 $maxPanels 之间），兼顾开场定调、中景动作推进、关键情绪特写与章末悬念钩子。")
+            if (clampedTarget != null) {
+                appendLine("2. 本章必须拆分为 $clampedTarget 格（panels 数组长度严格为 $clampedTarget 格），兼顾开场定调、中景动作推进、关键情绪特写与章末悬念钩子。")
+            } else {
+                appendLine("2. 本章必须拆分为 $minPanels–$maxPanels 格（panels 数组长度在 $minPanels 到 $maxPanels 之间），兼顾开场定调、中景动作推进、关键情绪特写与章末悬念钩子。")
+            }
             appendLine("3. 当前目标格式：${format.label}（${format.subtitle}）；当前目标画风：${artStyle.label}（${artStyle.subtitle}）。")
             appendLine("4. 【铁律】每格的 `visual_prompt` 只能描述纯视觉画面（景别、构图、人物外貌与服装、动作神态、背景道具、光影色调与氛围），绝不能包含任何对白内容、文字、台词、气泡、字幕、拟声字或水印！所有可读文字必须且只能放在 `bubbles` 数组中。")
             appendLine("5. 每格气泡数量建议 0–2 个，单条气泡文本精炼有力（建议 25 字以内），并结合画面构图在 `safe_zone_hint` 中指明留白位置，避免气泡遮挡人物面部。")
@@ -196,6 +220,34 @@ object ComicScriptAdapter {
         )
     }
 
+    fun adaptChapterOffline(
+        projectId: String,
+        chapterId: String,
+        chapterTitle: String,
+        chapterText: String,
+        format: ComicFormat = ComicFormat.WEBTOON_STRIP,
+        artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
+        characters: List<CharacterAsset> = emptyList(),
+        scenes: List<SceneAsset> = emptyList(),
+        chapterNumber: Int = 1,
+        minPanels: Int = 6,
+        maxPanels: Int = 12,
+        targetPanelCount: Int? = null
+    ): ComicChapter = buildFallbackComicChapter(
+        projectId = projectId,
+        chapterId = chapterId,
+        chapterTitle = chapterTitle,
+        chapterText = chapterText,
+        format = format,
+        artStyle = artStyle,
+        characters = characters,
+        scenes = scenes,
+        chapterNumber = chapterNumber,
+        minPanels = minPanels,
+        maxPanels = maxPanels,
+        targetPanelCount = targetPanelCount
+    )
+
     fun buildFallbackComicChapter(
         projectId: String,
         chapterId: String,
@@ -207,10 +259,12 @@ object ComicScriptAdapter {
         scenes: List<SceneAsset> = emptyList(),
         chapterNumber: Int = 1,
         minPanels: Int = 6,
-        maxPanels: Int = 12
+        maxPanels: Int = 12,
+        targetPanelCount: Int? = null
     ): ComicChapter {
-        val safeMin = minPanels.coerceAtLeast(1)
-        val safeMax = maxPanels.coerceAtLeast(safeMin)
+        val clampedTarget = targetPanelCount?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
+        val safeMin = clampedTarget ?: minPanels.coerceAtLeast(1)
+        val safeMax = clampedTarget ?: maxPanels.coerceAtLeast(safeMin)
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${chapterNumber}章" }
         val segments = segmentChapterText(chapterText, safeMin, safeMax, resolvedTitle)
 
@@ -265,6 +319,199 @@ object ComicScriptAdapter {
             panels = panels,
             pages = pages
         )
+    }
+
+    /**
+     * 将超长小说章节按段落边界拆分为多个片段：
+     * - 默认单片上限 [maxChunkChars] = 12,000 字。
+     * - 硬上限最多 4 片、总计不超过 48,000 字。
+     */
+    fun splitLongChapterText(
+        chapterText: String,
+        maxChunkChars: Int = DEFAULT_CHUNK_MAX_CHARS
+    ): List<String> {
+        val safeMaxChunk = maxChunkChars.coerceAtLeast(1)
+        val normalized = chapterText
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .trim()
+        if (normalized.isEmpty()) return emptyList()
+
+        val capped = normalized.take(MAX_TOTAL_CHUNKED_CHARS)
+        if (capped.length <= safeMaxChunk) return listOf(capped)
+
+        val paragraphs = capped
+            .split(Regex("""\n+"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+
+        fun flushCurrent() {
+            if (current.isNotEmpty() && chunks.size < MAX_CHAPTER_CHUNKS) {
+                chunks.add(current.toString())
+                current.setLength(0)
+            }
+        }
+
+        for (para in paragraphs) {
+            if (chunks.size >= MAX_CHAPTER_CHUNKS) break
+
+            if (para.length > safeMaxChunk) {
+                flushCurrent()
+                if (chunks.size >= MAX_CHAPTER_CHUNKS) break
+                var offset = 0
+                while (offset < para.length && chunks.size < MAX_CHAPTER_CHUNKS) {
+                    val end = (offset + safeMaxChunk).coerceAtMost(para.length)
+                    chunks.add(para.substring(offset, end))
+                    offset = end
+                }
+                continue
+            }
+
+            if (current.isEmpty()) {
+                current.append(para)
+            } else if (current.length + 2 + para.length <= safeMaxChunk) {
+                current.append("\n\n").append(para)
+            } else {
+                flushCurrent()
+                if (chunks.size >= MAX_CHAPTER_CHUNKS) break
+                current.append(para)
+            }
+        }
+
+        flushCurrent()
+        return chunks
+    }
+
+    /**
+     * 合并分段改编后的多个子章节：
+     * 拼接全部分格、重新编号 [ComicPanel.panelIndex] 与 [ComicPanel.id]（及气泡 ID），
+     * 并重新执行 [autoAssignPages] 与 [syncPanelPageIndices]。
+     */
+    fun mergeChunkedChapters(
+        baseChapter: ComicChapter,
+        chunkChapters: List<ComicChapter>
+    ): ComicChapter {
+        if (chunkChapters.isEmpty()) return baseChapter
+
+        val mergedPanels = chunkChapters.flatMap { it.panels }
+        if (mergedPanels.isEmpty()) {
+            return baseChapter.copy(panels = emptyList(), pages = emptyList())
+        }
+
+        val reindexedPanels = mergedPanels.mapIndexed { index, panel ->
+            val newPanelId = buildPanelId(baseChapter.id, index)
+            val reindexedBubbles = panel.bubbles.mapIndexed { bubbleIdx, bubble ->
+                bubble.copy(id = "${newPanelId}_b${bubbleIdx + 1}")
+            }
+            panel.copy(
+                id = newPanelId,
+                panelIndex = index,
+                pageIndex = index,
+                bubbles = reindexedBubbles
+            )
+        }
+
+        val pages = autoAssignPages(reindexedPanels, baseChapter.format)
+        val syncedPanels = syncPanelPageIndices(reindexedPanels, pages)
+        return baseChapter.copy(
+            panels = syncedPanels,
+            pages = pages
+        )
+    }
+
+    /**
+     * 校验原著章节中的中英文引号对白在漫画分格气泡中的保留覆盖率（纯 Kotlin 确定性实现）。
+     */
+    fun evaluateDialogueCoverage(
+        chapterText: String,
+        chapter: ComicChapter
+    ): ComicFidelityReport {
+        val novelDialogues = dialogueRegex.findAll(chapterText)
+            .map { it.groupValues[2].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+
+        if (novelDialogues.isEmpty()) {
+            return ComicFidelityReport(
+                totalNovelDialogues = 0,
+                coveredDialogues = 0,
+                coverageRatio = 1.0f,
+                missingSnippets = emptyList()
+            )
+        }
+
+        val normalizedBubbles = chapter.panels
+            .flatMap { it.bubbles }
+            .map { it.text.trim() }
+            .filter { it.isNotEmpty() }
+            .map { raw -> raw.lowercase(Locale.ROOT) to normalizeDialogueForMatch(raw) }
+
+        var covered = 0
+        val missing = mutableListOf<String>()
+
+        for (dialogue in novelDialogues) {
+            val rawLower = dialogue.lowercase(Locale.ROOT)
+            val normDialogue = normalizeDialogueForMatch(dialogue)
+            val isCovered = normalizedBubbles.any { (bubbleLower, normBubble) ->
+                isDialogueCoveredByBubble(rawLower, normDialogue, bubbleLower, normBubble)
+            }
+            if (isCovered) {
+                covered++
+            } else {
+                val snippet = if (dialogue.length > 40) dialogue.take(40) + "…" else dialogue
+                missing.add(snippet)
+            }
+        }
+
+        return ComicFidelityReport(
+            totalNovelDialogues = novelDialogues.size,
+            coveredDialogues = covered,
+            coverageRatio = covered.toFloat() / novelDialogues.size.toFloat(),
+            missingSnippets = missing
+        )
+    }
+
+    private fun normalizeDialogueForMatch(text: String): String {
+        return text
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[\s\p{P}，。！？、；：“”‘’「」『』（）【】《》…—·~～]"""), "")
+    }
+
+    private fun isDialogueCoveredByBubble(
+        rawDialogueLower: String,
+        normDialogue: String,
+        rawBubbleLower: String,
+        normBubble: String
+    ): Boolean {
+        if (normDialogue.isEmpty()) {
+            return rawBubbleLower.contains(rawDialogueLower)
+        }
+        if (normBubble.isEmpty()) return false
+        if (normBubble.contains(normDialogue)) return true
+        if (normBubble.length >= 4 && normDialogue.contains(normBubble)) return true
+        if (normDialogue.length >= 4 && normBubble.length >= 4) {
+            return bigramRecall(normDialogue, normBubble) >= 0.6f
+        }
+        return false
+    }
+
+    private fun bigramRecall(source: String, candidate: String): Float {
+        if (source.length < 2 || candidate.length < 2) return 0f
+        val candidateBigrams = HashSet<String>(candidate.length)
+        for (i in 0 until candidate.length - 1) {
+            candidateBigrams.add(candidate.substring(i, i + 2))
+        }
+        val total = source.length - 1
+        var hits = 0
+        for (i in 0 until total) {
+            if (source.substring(i, i + 2) in candidateBigrams) {
+                hits++
+            }
+        }
+        return hits.toFloat() / total.toFloat()
     }
 
     /**

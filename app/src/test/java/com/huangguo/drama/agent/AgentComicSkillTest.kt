@@ -16,6 +16,19 @@ class AgentComicSkillTest {
 
     private fun newRootDir(): File = File(tempFolder.root, "comic_skills_${System.nanoTime()}")
 
+    private val allTenComicTools = listOf(
+        "list_comic_chapters",
+        "get_comic_chapter",
+        "adapt_comic_chapter",
+        "render_comic_panels",
+        "inspect_comic_quality",
+        "edit_comic_panel_bubbles",
+        "regenerate_comic_panel",
+        "edit_comic_structure",
+        "delete_comic_chapter",
+        "export_comic_chapter"
+    )
+
     @Test
     fun init_autoInitializesNovelToComicPipelineSkillEnabledByDefault() {
         assertEquals("novel-to-comic-pipeline", AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE)
@@ -56,26 +69,37 @@ class AgentComicSkillTest {
     }
 
     @Test
-    fun body_referencesAllSixComicToolsAndMandatoryGuardrails() {
+    fun body_referencesAllTenComicToolsAndMandatoryGuardrails() {
         val store = AgentSkillStore(newRootDir())
         val skill = requireNotNull(store.getSkill(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE))
         val body = skill.body
 
-        val requiredTools = listOf(
-            "list_comic_chapters",
-            "adapt_comic_chapter",
-            "render_comic_panels",
-            "edit_comic_panel_bubbles",
-            "regenerate_comic_panel",
-            "export_comic_chapter"
-        )
-        for (toolName in requiredTools) {
+        for (toolName in allTenComicTools) {
             assertTrue("技能正文缺少工具引用: $toolName", body.contains(toolName))
         }
 
-        assertTrue("正文应强调生图严禁包含文字/对话框并走矢量气泡", body.contains("矢量气泡") && body.contains("严禁包含"))
-        assertTrue("正文应强调 0 费用修改气泡、严禁为改字重绘", body.contains("0 费用") && body.contains("重绘"))
+        // Closed-loop quality inspection & targeted regeneration
+        assertTrue(
+            "正文应记录质检闭环与 suggested_prompt_fix",
+            body.contains("inspect_comic_quality") && body.contains("suggested_prompt_fix")
+        )
         assertTrue("正文应强调单格定点重绘、禁止整话重跑", body.contains("定点重绘") && body.contains("禁止整话重跑"))
+
+        // Precise bubble editing at 0 cost
+        for (coordField in listOf("normalized_x", "normalized_y", "tail_toward_x", "tail_toward_y")) {
+            assertTrue("正文应记录精准气泡坐标参数: $coordField", body.contains(coordField))
+        }
+        assertTrue("正文应强调 0 费用修改气泡、严禁为改字重绘", body.contains("0 费用") && body.contains("重绘"))
+
+        // Structure editing without re-rendering
+        for (structureAction in listOf("rename_chapter", "delete_panel", "reorder_panels", "update_page_layout")) {
+            assertTrue("正文应记录结构编辑操作: $structureAction", body.contains(structureAction))
+        }
+        assertTrue("正文应说明结构编辑无需重绘图片", body.contains("无需重绘"))
+
+        // Prompt purity & no bilingual subtitle LLM translation
+        assertTrue("正文应强调生图严禁包含文字/对话框并走矢量气泡", body.contains("矢量气泡") && body.contains("严禁包含"))
+        assertFalse("正文严禁提及双语字幕或翻译", body.contains("双语") || body.contains("字幕"))
     }
 
     @Test
@@ -101,6 +125,7 @@ class AgentComicSkillTest {
         val reloadedBeforeReset = AgentSkillStore(root).getSkill(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE)
         assertNotNull(reloadedBeforeReset)
         assertEquals("临时漫画标题", reloadedBeforeReset?.title)
+        assertEquals("# 临时正文\n仅用于测试重置恢复。", reloadedBeforeReset?.body)
         assertEquals(false, reloadedBeforeReset?.enabled)
 
         val restored = store.resetBuiltInSkill(AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE).getOrThrow()
@@ -117,5 +142,8 @@ class AgentComicSkillTest {
         assertEquals(factoryDefault.body, reloadedAfterReset?.body)
         assertEquals(true, reloadedAfterReset?.enabled)
         assertEquals(true, reloadedAfterReset?.builtIn)
+        for (toolName in allTenComicTools) {
+            assertTrue("重置持久化后应包含全部 10 个漫画工具: $toolName", reloadedAfterReset!!.body.contains(toolName))
+        }
     }
 }

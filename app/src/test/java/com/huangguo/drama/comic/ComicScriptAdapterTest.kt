@@ -569,4 +569,237 @@ class ComicScriptAdapterTest {
             // expected
         }
     }
+
+    @Test
+    fun buildComicScriptMessages_respectsTargetPanelCountAndClampsBounds() {
+        val defaultMessages = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "默认章",
+            chapterText = "雨夜天台，风声呼啸。"
+        )
+        assertTrue(defaultMessages[0].content.orEmpty().contains("12–20"))
+
+        val exactMessages = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "精准格数",
+            chapterText = "雨夜天台，风声呼啸。",
+            targetPanelCount = 18
+        )
+        assertTrue(exactMessages[0].content.orEmpty().contains("18 格"))
+
+        val clampedLow = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "下限钳制",
+            chapterText = "雨夜天台。",
+            targetPanelCount = 1
+        )
+        assertTrue(clampedLow[0].content.orEmpty().contains("4 格"))
+
+        val clampedHigh = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "上限钳制",
+            chapterText = "雨夜天台。",
+            targetPanelCount = 80
+        )
+        assertTrue(clampedHigh[0].content.orEmpty().contains("36 格"))
+    }
+
+    @Test
+    fun adaptChapterOffline_respectsTargetPanelCountAndClampsToValidRange() {
+        val novelText = (1..20).joinToString("\n\n") { i ->
+            "第${i}段：沈砚在雨中前行，冷声道：“第${i}条线索就在前方。”"
+        }
+
+        val defaultChapter = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_target",
+            chapterId = "ch_default",
+            chapterTitle = "默认离线",
+            chapterText = novelText,
+            characters = sampleCharacters,
+            scenes = sampleScenes
+        )
+        assertTrue("targetPanelCount=null 应保持 6..12 格", defaultChapter.panels.size in 6..12)
+
+        val exact16 = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_target",
+            chapterId = "ch_16",
+            chapterTitle = "精准16格",
+            chapterText = novelText,
+            targetPanelCount = 16
+        )
+        assertEquals(16, exact16.panels.size)
+
+        val clampedMin = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_target",
+            chapterId = "ch_min",
+            chapterTitle = "钳制下限",
+            chapterText = novelText,
+            targetPanelCount = 2
+        )
+        assertEquals(4, clampedMin.panels.size)
+
+        val clampedMax = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_target",
+            chapterId = "ch_max",
+            chapterTitle = "钳制上限",
+            chapterText = novelText,
+            targetPanelCount = 60
+        )
+        assertEquals(36, clampedMax.panels.size)
+    }
+
+    @Test
+    fun splitLongChapterText_splitsOnParagraphBoundariesAndEnforcesFourChunkHardCap() {
+        val shortText = "第一段。\n\n第二段。"
+        assertEquals(listOf(shortText), ComicScriptAdapter.splitLongChapterText(shortText))
+        assertTrue(ComicScriptAdapter.splitLongChapterText("   \n  ").isEmpty())
+
+        // 构造 ~25,000 字多段正文（每段约 500 字）
+        val paragraphs50 = (1..50).map { idx ->
+            "段落${idx.toString().padStart(2, '0')}：" + "暴雨倾盆霓虹闪烁。".repeat(54)
+        }
+        val mediumLongText = paragraphs50.joinToString("\n\n")
+        assertTrue(mediumLongText.length in 22_000..28_000)
+
+        val mediumChunks = ComicScriptAdapter.splitLongChapterText(mediumLongText, maxChunkChars = 12_000)
+        assertEquals(3, mediumChunks.size)
+        assertTrue(mediumChunks.all { it.length <= 12_000 })
+        // 校验按段落边界切分：重新拼回各段应完整保留全部 50 段
+        val reconstructedParagraphs = mediumChunks.flatMap { it.split("\n\n") }
+        assertEquals(paragraphs50, reconstructedParagraphs)
+
+        // 构造 >60,000 字超长正文，校验硬上限 4 片 / 48,000 字
+        val hugeText = (1..140).joinToString("\n\n") { idx ->
+            "超长段${idx.toString().padStart(3, '0')}：" + "风雪夜归人影幢幢。".repeat(54)
+        }
+        assertTrue(hugeText.length > 60_000)
+
+        val cappedChunks = ComicScriptAdapter.splitLongChapterText(hugeText, maxChunkChars = 12_000)
+        assertEquals(4, cappedChunks.size)
+        assertTrue(cappedChunks.all { it.length <= 12_000 })
+        assertTrue(cappedChunks.sumOf { it.length } <= 48_000)
+    }
+
+    @Test
+    fun mergeChunkedChapters_concatenatesReindexesPanelsAndReassignsPages() {
+        val baseChapter = ComicChapter(
+            id = "ch_merged",
+            projectId = "proj_merge",
+            chapterNumber = 3,
+            title = "合并长章",
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.MANHWA_PAINTED
+        )
+
+        val chunk1 = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_merge",
+            chapterId = "ch_merged_c1",
+            chapterTitle = "合并长章(1)",
+            chapterText = "沈砚推开铁门：“第一段开始。”\n\n暴雨灌入走廊。",
+            format = ComicFormat.MANGA_PAGE,
+            targetPanelCount = 6
+        )
+        val chunk2 = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_merge",
+            chapterId = "ch_merged_c2",
+            chapterTitle = "合并长章(2)",
+            chapterText = "林晚回身：“第二段高潮！”\n\n闪电劈落天台。",
+            format = ComicFormat.MANGA_PAGE,
+            targetPanelCount = 5
+        )
+
+        val merged = ComicScriptAdapter.mergeChunkedChapters(baseChapter, listOf(chunk1, chunk2))
+
+        assertEquals("ch_merged", merged.id)
+        assertEquals(11, merged.panels.size)
+        assertEquals((0 until 11).toList(), merged.panels.map { it.panelIndex })
+        assertEquals(
+            (1..11).map { "ch_merged_p${it.toString().padStart(2, '0')}" },
+            merged.panels.map { it.id }
+        )
+
+        // 气泡 ID 与新 panelId 对齐且全局唯一
+        val allBubbleIds = merged.panels.flatMap { panel ->
+            panel.bubbles.map { bubble ->
+                assertTrue(bubble.id.startsWith("${panel.id}_b"))
+                bubble.id
+            }
+        }
+        assertEquals(allBubbleIds.size, allBubbleIds.toSet().size)
+
+        // 页漫分页覆盖所有新 panelId，且每个 panel.pageIndex 与页面索引同步
+        assertEquals(merged.panels.map { it.id }, merged.pages.flatMap { it.panelIds })
+        val expectedPageByPanel = merged.pages.flatMap { page ->
+            page.panelIds.map { panelId -> panelId to page.pageIndex }
+        }.toMap()
+        merged.panels.forEach { panel ->
+            assertEquals(expectedPageByPanel[panel.id], panel.pageIndex)
+        }
+    }
+
+    @Test
+    fun evaluateDialogueCoverage_checksChineseAndEnglishDialoguesAndBuildsOutcome() {
+        val novelText = """
+            沈砚冷声道：“你明知道今晚是个陷阱，为什么还要来？”
+            林晚抬头回应：「因为只有在这里，才能拿到真正的账本。」
+            黑衣人怒吼道："Stop right there! Drop the watch!"
+            沈砚低声补充：“十分钟后在北门汇合。”
+        """.trimIndent()
+
+        // 1. 完整覆盖场景
+        val fullChapter = ComicChapter(
+            id = "ch_cov_full",
+            projectId = "proj_cov",
+            chapterNumber = 1,
+            title = "全覆盖",
+            panels = listOf(
+                ComicPanel(
+                    id = "ch_cov_full_p01",
+                    panelIndex = 0,
+                    visualPrompt = "雨夜天台",
+                    bubbles = listOf(
+                        ComicSpeechBubble("b1", "沈砚", "你明知道今晚是个陷阱，为什么还要来？"),
+                        ComicSpeechBubble("b2", "林晚", "因为只有在这里，才能拿到真正的账本。")
+                    )
+                ),
+                ComicPanel(
+                    id = "ch_cov_full_p02",
+                    panelIndex = 1,
+                    visualPrompt = "天台对峙",
+                    bubbles = listOf(
+                        ComicSpeechBubble("b3", "黑衣人", "Stop right there! Drop the watch!"),
+                        ComicSpeechBubble("b4", "沈砚", "十分钟后在北门汇合。")
+                    )
+                )
+            )
+        )
+        val fullReport = ComicScriptAdapter.evaluateDialogueCoverage(novelText, fullChapter)
+        assertEquals(4, fullReport.totalNovelDialogues)
+        assertEquals(4, fullReport.coveredDialogues)
+        assertEquals(1.0f, fullReport.coverageRatio, 0.001f)
+        assertTrue(fullReport.missingSnippets.isEmpty())
+
+        // 2. 部分覆盖场景（缺失第 3、4 句）
+        val partialChapter = fullChapter.copy(panels = listOf(fullChapter.panels.first()))
+        val partialReport = ComicScriptAdapter.evaluateDialogueCoverage(novelText, partialChapter)
+        assertEquals(4, partialReport.totalNovelDialogues)
+        assertEquals(2, partialReport.coveredDialogues)
+        assertEquals(0.5f, partialReport.coverageRatio, 0.001f)
+        assertEquals(2, partialReport.missingSnippets.size)
+        assertTrue(partialReport.missingSnippets.any { it.contains("Stop right there!") })
+        assertTrue(partialReport.missingSnippets.any { it.contains("十分钟后在北门汇合") })
+
+        // 3. 无对白正文场景 + ComicAdaptationOutcome 构造验证
+        val noDialogueReport = ComicScriptAdapter.evaluateDialogueCoverage("暴雨倾盆，夜色如墨。", partialChapter)
+        assertEquals(0, noDialogueReport.totalNovelDialogues)
+        assertEquals(0, noDialogueReport.coveredDialogues)
+        assertEquals(1.0f, noDialogueReport.coverageRatio, 0.001f)
+        assertTrue(noDialogueReport.missingSnippets.isEmpty())
+
+        val outcome = ComicAdaptationOutcome(
+            chapter = partialChapter,
+            usedOfflineFallback = true,
+            fallbackReason = "timeout",
+            fidelityReport = partialReport
+        )
+        assertTrue(outcome.usedOfflineFallback)
+        assertEquals("timeout", outcome.fallbackReason)
+        assertEquals(partialReport, outcome.fidelityReport)
+    }
 }

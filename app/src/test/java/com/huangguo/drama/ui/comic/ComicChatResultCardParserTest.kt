@@ -1,8 +1,10 @@
 package com.huangguo.drama.ui.comic
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicChatResultCardParserTest {
@@ -37,6 +39,10 @@ class ComicChatResultCardParserTest {
         assertEquals(emptyList<String>(), model.previewImagePaths)
         assertEquals("", model.exportedPdfPath)
         assertEquals("", model.exportedCbzPath)
+        assertNull(model.qualityScore)
+        assertNull(model.qualityPassed)
+        assertEquals(0, model.failedPanelCount)
+        assertEquals(emptyList<String>(), model.shareablePaths)
     }
 
     @Test
@@ -179,6 +185,214 @@ class ComicChatResultCardParserTest {
         assertEquals("/storage/exports/ch_005.pdf", model.exportedPdfPath)
         assertEquals("/storage/exports/ch_005.cbz", model.exportedCbzPath)
         assertEquals(listOf("/storage/exports/page_1.png"), model.previewImagePaths)
+        assertEquals(
+            listOf(
+                "/storage/exports/ch_005.pdf",
+                "/storage/exports/ch_005.cbz",
+                "/storage/exports/page_1.png",
+                "/storage/exports/readme.md"
+            ),
+            model.shareablePaths
+        )
+    }
+
+    @Test
+    fun `parses inspect_comic_quality payload for passing and failing quality reports`() {
+        val passedJson = """
+            {
+              "chapter_id": "ch_007",
+              "chapter_number": 7,
+              "title": "山门试剑",
+              "format": "WEBTOON_STRIP",
+              "art_style": "GUOFENG_INK",
+              "panel_count": 6,
+              "ready_panel_count": 6,
+              "average_score": 92.4,
+              "passed": true,
+              "failed_count": 0
+            }
+        """.trimIndent()
+
+        val passedModel = parseComicCardSummaryFromToolPayload(
+            toolName = "inspect_comic_quality",
+            payloadJson = passedJson
+        )
+
+        assertNotNull(passedModel)
+        assertEquals("ch_007", passedModel!!.chapterId)
+        assertEquals(92, passedModel.qualityScore)
+        assertTrue(passedModel.qualityPassed == true)
+        assertEquals(0, passedModel.failedPanelCount)
+
+        val failedJson = """
+            {
+              "chapter_id": "ch_008",
+              "chapter_number": 8,
+              "title": "古刹夜战",
+              "panel_count": 8,
+              "ready_panel_count": 8,
+              "report": {
+                "average_score": 68,
+                "passed": false,
+                "failed_count": 2
+              }
+            }
+        """.trimIndent()
+
+        val failedModel = parseComicCardSummaryFromToolPayload(
+            toolName = "inspect_comic_quality",
+            payloadJson = failedJson
+        )
+
+        assertNotNull(failedModel)
+        assertEquals("ch_008", failedModel!!.chapterId)
+        assertEquals(68, failedModel.qualityScore)
+        assertFalse(failedModel.qualityPassed ?: true)
+        assertEquals(2, failedModel.failedPanelCount)
+    }
+
+    @Test
+    fun `parses get_comic_chapter and edit_comic_structure payloads cleanly`() {
+        val getChapterJson = """
+            {
+              "chapter": {
+                "chapter_id": "ch_009",
+                "chapter_number": 9,
+                "title": "青崖重逢",
+                "format": "WEBTOON_STRIP",
+                "art_style": "ANIME_CEL",
+                "panels": [
+                  {"status": "READY", "image_path": "/storage/comic/ch9_p1.png"},
+                  {"status": "READY", "image_path": "/storage/comic/ch9_p2.png"},
+                  {"status": "PENDING", "image_path": ""}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val getModel = parseComicCardSummaryFromToolPayload(
+            toolName = "get_comic_chapter",
+            payloadJson = getChapterJson
+        )
+
+        assertNotNull(getModel)
+        assertEquals("ch_009", getModel!!.chapterId)
+        assertEquals(9, getModel.chapterNumber)
+        assertEquals("青崖重逢", getModel.title)
+        assertEquals(3, getModel.panelCount)
+        assertEquals(2, getModel.readyPanelCount)
+        assertEquals(
+            listOf("/storage/comic/ch9_p1.png", "/storage/comic/ch9_p2.png"),
+            getModel.previewImagePaths
+        )
+        assertEquals(
+            listOf("/storage/comic/ch9_p1.png", "/storage/comic/ch9_p2.png"),
+            getModel.shareablePaths
+        )
+
+        val structureJson = """
+            {
+              "chapter_id": "ch_009",
+              "chapter_number": 9,
+              "title": "青崖重逢",
+              "panel_count": 4,
+              "ready_panel_count": 2
+            }
+        """.trimIndent()
+
+        val structureModel = parseComicCardSummaryFromToolPayload(
+            toolName = "edit_comic_structure",
+            payloadJson = structureJson
+        )
+
+        assertNotNull(structureModel)
+        assertEquals(4, structureModel!!.panelCount)
+        assertEquals(2, structureModel.readyPanelCount)
+    }
+
+    @Test
+    fun `returns null for delete_comic_chapter so no dead card is shown`() {
+        val json = """
+            {
+              "chapter_id": "ch_010",
+              "chapter_number": 10,
+              "title": "已删章节",
+              "deleted": true
+            }
+        """.trimIndent()
+
+        assertNull(
+            parseComicCardSummaryFromToolPayload(
+                toolName = "delete_comic_chapter",
+                payloadJson = json,
+                artifactPaths = listOf("/storage/comic/deleted.png")
+            )
+        )
+    }
+
+    @Test
+    fun `merges preview_artifact_paths exported_page_paths exported_strip_paths and artifacts into shareablePaths`() {
+        val json = """
+            {
+              "chapter_id": "ch_011",
+              "chapter_number": 11,
+              "title": "长卷终篇",
+              "format": "MANGA_PAGE",
+              "panel_count": 6,
+              "ready_panel_count": 6,
+              "exported_pdf_path": "/storage/exports/ch_011.pdf",
+              "exported_cbz_path": "/storage/exports/ch_011.cbz",
+              "preview_artifact_paths": [
+                "/storage/preview/p1.png",
+                "/storage/preview/p2.webp"
+              ],
+              "exported_strip_paths": [
+                "/storage/strips/s1.png",
+                "/storage/strips/s2.png"
+              ],
+              "exported_page_paths": [
+                "/storage/pages/page_1.jpg",
+                "/storage/pages/page_2.jpg",
+                "/storage/pages/page_3.jpg"
+              ]
+            }
+        """.trimIndent()
+
+        val model = parseComicCardSummaryFromToolPayload(
+            toolName = "export_comic_chapter",
+            payloadJson = json,
+            artifactPaths = listOf(
+                "/storage/exports/ch_011.pdf",
+                "/storage/strips/s1.png",
+                "/storage/exports/extra_cover.png"
+            )
+        )
+
+        assertNotNull(model)
+        assertEquals(
+            listOf(
+                "/storage/preview/p1.png",
+                "/storage/preview/p2.webp",
+                "/storage/strips/s1.png",
+                "/storage/strips/s2.png"
+            ),
+            model!!.previewImagePaths
+        )
+        assertEquals(
+            listOf(
+                "/storage/exports/ch_011.pdf",
+                "/storage/exports/ch_011.cbz",
+                "/storage/strips/s1.png",
+                "/storage/strips/s2.png",
+                "/storage/pages/page_1.jpg",
+                "/storage/pages/page_2.jpg",
+                "/storage/pages/page_3.jpg",
+                "/storage/preview/p1.png",
+                "/storage/preview/p2.webp",
+                "/storage/exports/extra_cover.png"
+            ),
+            model.shareablePaths
+        )
     }
 
     @Test
@@ -271,5 +485,15 @@ class ComicChatResultCardParserTest {
         )
         assertEquals("/tmp/out/book.PDF", model.exportedPdfPath)
         assertEquals("/tmp/out/archive.CBZ", model.exportedCbzPath)
+        assertEquals(
+            listOf(
+                "/tmp/out/book.PDF",
+                "/tmp/out/archive.CBZ",
+                "https://cdn.example.com/a.png?v=1",
+                "/tmp/out/cover.webp",
+                "/tmp/out/notes.zip"
+            ),
+            model.shareablePaths
+        )
     }
 }

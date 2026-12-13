@@ -105,9 +105,13 @@ import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.comic.ComicPageLayoutTemplate
+import com.huangguo.drama.comic.ComicPanelAspect
+import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.ui.comic.ComicChatResultCard
 import com.huangguo.drama.ui.comic.ComicCreationDialog
+import com.huangguo.drama.ui.comic.ComicCreationRequest
 import com.huangguo.drama.ui.comic.parseComicCardSummaryFromToolPayload
 import com.huangguo.drama.ui.comic.ComicReaderScreen
 import com.huangguo.drama.agent.AgentSessionState
@@ -185,9 +189,22 @@ fun AgentDirectorScreen(
     isComicBusy: Boolean = false,
     comicStatusMessage: String = "",
     onCreateComicChapter: (chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit = { _, _, _ -> },
+    onCreateComicRequest: ((ComicCreationRequest) -> Unit)? = null,
     onSelectComicChapter: (String) -> Unit = {},
     onToggleComicFormat: (ComicFormat) -> Unit = {},
     onUpdateComicPanelBubbles: (panelId: String, bubbles: List<ComicSpeechBubble>) -> Unit = { _, _ -> },
+    onUpdateComicPanelMetadata: (panelId: String, cameraAngle: String, characterNames: List<String>, aspect: ComicPanelAspect) -> Unit = { _, _, _, _ -> },
+    onMoveComicPanelUp: (panelId: String) -> Unit = {},
+    onMoveComicPanelDown: (panelId: String) -> Unit = {},
+    onDeleteComicPanel: (panelId: String) -> Unit = {},
+    onChangeComicPageLayout: (pageIndex: Int, template: ComicPageLayoutTemplate) -> Unit = { _, _ -> },
+    onToggleComicBookmark: (pageIndex: Int) -> Unit = {},
+    onRenameComicChapter: (newTitle: String) -> Unit = {},
+    onDeleteComicChapter: (chapterId: String) -> Unit = {},
+    onCancelComicBusy: () -> Unit = {},
+    onShareComic: (chapterId: String, paths: List<String>) -> Unit = { _, _ -> },
+    onShareComicPanel: (panelId: String) -> Unit = {},
+    onConvertComicToMotion: (chapterId: String) -> Unit = {},
     onRegenerateComicPanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingComicPanels: () -> Unit = {},
     onExportComic: (chapterId: String?, exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _, _ -> },
@@ -214,6 +231,7 @@ fun AgentDirectorScreen(
     var composerText by rememberSaveable { mutableStateOf("") }
     var showPlusMenuDialog by remember { mutableStateOf(false) }
     var showComicCreationDialog by remember { mutableStateOf(false) }
+    var initialComicPanelIndex by remember { mutableStateOf<Int?>(null) }
 
     val openModelSettings: () -> Unit = {
         focusManager.clearFocus()
@@ -601,13 +619,21 @@ fun AgentDirectorScreen(
                                             onExportVideo = onExportVideo,
                                             onInspectTool = { inspectedToolInvocation = it },
                                             onOpenComicReader = { chapterId ->
+                                                initialComicPanelIndex = null
+                                                onSelectComicChapter(chapterId)
+                                                activeSubPage = AgentSubPage.COMIC_READER
+                                            },
+                                            onOpenComicPanel = { chapterId, panelIndex ->
+                                                initialComicPanelIndex = panelIndex
                                                 onSelectComicChapter(chapterId)
                                                 activeSubPage = AgentSubPage.COMIC_READER
                                             },
                                             onExportComicPdf = { chapterId ->
                                                 onSelectComicChapter(chapterId)
                                                 onExportComic(chapterId, true, false)
-                                            }
+                                            },
+                                            onShareComic = onShareComic,
+                                            onConvertComicToMotion = onConvertComicToMotion
                                         )
                                     }
                                 }
@@ -734,8 +760,14 @@ fun AgentDirectorScreen(
                     chapters = comicChapters,
                     isBusy = isComicBusy,
                     statusMessage = comicStatusMessage,
-                    onBack = closeSubPage,
-                    onSelectChapter = onSelectComicChapter,
+                    onBack = {
+                        initialComicPanelIndex = null
+                        closeSubPage()
+                    },
+                    onSelectChapter = { cid ->
+                        initialComicPanelIndex = null
+                        onSelectComicChapter(cid)
+                    },
                     onToggleFormat = onToggleComicFormat,
                     onUpdatePanelBubbles = onUpdateComicPanelBubbles,
                     onRegeneratePanel = onRegenerateComicPanel,
@@ -743,6 +775,30 @@ fun AgentDirectorScreen(
                     onExportStrips = { onExportComic(activeComicChapter.id, false, false) },
                     onExportPdf = { onExportComic(activeComicChapter.id, true, false) },
                     onExportCbz = { onExportComic(activeComicChapter.id, false, true) },
+                    isRightToLeft = activeComicChapter.readingDirection == ComicReadingDirection.RTL,
+                    bookmarkedPages = activeComicChapter.bookmarkedPageIndices.toSet(),
+                    initialPanelIndex = initialComicPanelIndex,
+                    onToggleBookmark = onToggleComicBookmark,
+                    onCreateNewChapter = { showComicCreationDialog = true },
+                    onRenameChapter = onRenameComicChapter,
+                    onDeleteChapter = onDeleteComicChapter,
+                    onShareChapter = {
+                        val paths = buildList {
+                            if (activeComicChapter.exportedPdfPath.isNotBlank()) add(activeComicChapter.exportedPdfPath)
+                            addAll(activeComicChapter.exportedStripPaths)
+                            addAll(activeComicChapter.pages.map { it.renderedPagePath }.filter { it.isNotBlank() })
+                            addAll(activeComicChapter.panels.map { it.imagePath }.filter { it.isNotBlank() })
+                        }.distinct()
+                        onShareComic(activeComicChapter.id, paths)
+                    },
+                    onConvertToMotionComic = { onConvertComicToMotion(activeComicChapter.id) },
+                    onCancelBusy = onCancelComicBusy,
+                    onChangePageLayout = onChangeComicPageLayout,
+                    onUpdatePanelMetadata = onUpdateComicPanelMetadata,
+                    onMovePanelUp = onMoveComicPanelUp,
+                    onMovePanelDown = onMoveComicPanelDown,
+                    onDeletePanel = onDeleteComicPanel,
+                    onSharePanel = onShareComicPanel,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -819,11 +875,21 @@ fun AgentDirectorScreen(
             projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle }
                 ?: sessionState.projectTitle.ifBlank { "当前小说" },
             availableChapterNumbers = availableNumbers,
+            availableCharacterNames = remember(characters) { characters.map { it.name }.filter { it.isNotBlank() } },
             onDismiss = { showComicCreationDialog = false },
             onConfirm = { chapterNumber, format, artStyle ->
                 showComicCreationDialog = false
                 onCreateComicChapter(chapterNumber, format, artStyle)
                 activeSubPage = AgentSubPage.COMIC_READER
+            },
+            onConfirmRequest = if (onCreateComicRequest != null) {
+                { request ->
+                    showComicCreationDialog = false
+                    onCreateComicRequest(request)
+                    activeSubPage = AgentSubPage.COMIC_READER
+                }
+            } else {
+                null
             }
         )
     }
@@ -1483,7 +1549,10 @@ private fun DirectorMessageCard(
     onExportVideo: (String) -> Unit,
     onInspectTool: (AgentToolInvocation) -> Unit = {},
     onOpenComicReader: (chapterId: String) -> Unit = {},
-    onExportComicPdf: (chapterId: String) -> Unit = {}
+    onOpenComicPanel: (chapterId: String, panelIndex: Int) -> Unit = { id, _ -> onOpenComicReader(id) },
+    onExportComicPdf: (chapterId: String) -> Unit = {},
+    onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
+    onConvertComicToMotion: ((chapterId: String) -> Unit)? = null
 ) {
     var thinkingExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val formattedContent = remember(message.content) { formatCleanProse(message.content) }
@@ -1640,7 +1709,10 @@ private fun DirectorMessageCard(
             ComicChatResultCard(
                 model = comicCardModel,
                 onOpenReader = onOpenComicReader,
-                onExportPdf = onExportComicPdf
+                onOpenPanel = onOpenComicPanel,
+                onExportPdf = onExportComicPdf,
+                onShareComic = onShareComic,
+                onConvertToMotionComic = onConvertComicToMotion
             )
         }
     }

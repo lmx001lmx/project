@@ -45,12 +45,15 @@ import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 
 /**
@@ -66,7 +69,11 @@ data class ComicChatCardModel(
     val readyPanelCount: Int,
     val previewImagePaths: List<String> = emptyList(),
     val exportedPdfPath: String = "",
-    val exportedCbzPath: String = ""
+    val exportedCbzPath: String = "",
+    val qualityScore: Int? = null,
+    val qualityPassed: Boolean? = null,
+    val failedPanelCount: Int = 0,
+    val shareablePaths: List<String> = emptyList()
 )
 
 private val COMIC_TOOL_NAMES: Set<String> = setOf(
@@ -74,7 +81,10 @@ private val COMIC_TOOL_NAMES: Set<String> = setOf(
     "render_comic_panels",
     "edit_comic_panel_bubbles",
     "regenerate_comic_panel",
-    "export_comic_chapter"
+    "export_comic_chapter",
+    "get_comic_chapter",
+    "inspect_comic_quality",
+    "edit_comic_structure"
 )
 
 private val SUPPORTED_IMAGE_EXTENSIONS: Set<String> = setOf(
@@ -94,10 +104,11 @@ private val lenientComicCardJson = Json {
 /**
  * 从漫画相关工具调用的 JSON 负载与产物路径列表中宽容解析 [ComicChatCardModel]。
  *
- * - 仅识别 5 个漫画工具名，非漫画工具直接返回 `null`。
+ * - 识别 8 个可展示卡片的漫画工具名；`delete_comic_chapter` 及非漫画工具直接返回 `null`（避免为已删除章节展示失效卡片）。
  * - 非法 JSON 或无法解析为 JSON 对象时优雅返回 `null`。
  * - 合并 JSON 内图片路径与 `artifactPaths` 中的图片文件（`.png`/`.jpg`/`.jpeg`/`.webp`），去重后取前 4 张。
  * - 若 JSON 未显式给出 `exported_pdf_path` / `exported_cbz_path`，则从 `artifactPaths` 中自动补全。
+ * - 汇总 PDF、CBZ、导出的条漫/页漫路径、预览图与 `artifactPaths` 生成去重后的 `shareablePaths`。
  */
 fun parseComicCardSummaryFromToolPayload(
     toolName: String,
@@ -105,7 +116,7 @@ fun parseComicCardSummaryFromToolPayload(
     artifactPaths: List<String> = emptyList()
 ): ComicChatCardModel? {
     val normalizedToolName = toolName.trim().lowercase()
-    if (normalizedToolName !in COMIC_TOOL_NAMES) {
+    if (normalizedToolName == "delete_comic_chapter" || normalizedToolName !in COMIC_TOOL_NAMES) {
         return null
     }
     if (payloadJson.isBlank()) {
@@ -116,8 +127,18 @@ fun parseComicCardSummaryFromToolPayload(
         lenientComicCardJson.parseToJsonElement(payloadJson)
     }.getOrNull() as? JsonObject ?: return null
 
-    val nestedObj = rootObj.firstNestedObject("chapter", "data", "result")
-    val lookupChain = listOfNotNull(rootObj, nestedObj)
+    val nestedObjs = rootObj.nestedObjects(
+        "chapter",
+        "data",
+        "result",
+        "report",
+        "quality_report",
+        "qualityReport"
+    )
+    val lookupChain = buildList {
+        add(rootObj)
+        addAll(nestedObjs)
+    }
 
     val chapterId = lookupChain.firstNonBlankString("chapter_id", "chapterId", "id")
     val chapterNumber = lookupChain.firstInt("chapter_number", "chapterNumber", "chapter_no") ?: 0
@@ -150,6 +171,34 @@ fun parseComicCardSummaryFromToolPayload(
     ) ?: panelsArray?.countReadyPanels() ?: 0
     val readyPanelCount = parsedReadyCount.coerceAtLeast(0)
 
+    val qualityScore = lookupChain.firstInt(
+        "average_score",
+        "averageScore",
+        "quality_score",
+        "qualityScore",
+        "score"
+    )
+    val qualityPassed = lookupChain.firstBoolean(
+        "passed",
+        "quality_passed",
+        "qualityPassed"
+    )
+    val failedPanelCount = (
+        lookupChain.firstInt(
+            "failed_count",
+            "failedCount",
+            "failed_panel_count",
+            "failedPanelCount"
+        ) ?: 0
+        ).coerceAtLeast(0)
+
+    val exportedStripPaths = lookupChain.collectStringList(
+        "exported_strip_paths",
+        "exportedStripPaths",
+        "exported_page_paths",
+        "exportedPagePaths"
+    )
+
     val jsonImageCandidates = buildList {
         addAll(
             lookupChain.collectStringList(
@@ -160,13 +209,10 @@ fun parseComicCardSummaryFromToolPayload(
                 "image_paths",
                 "imagePaths",
                 "rendered_image_paths",
-                "renderedImagePaths",
-                "exported_strip_paths",
-                "exportedStripPaths",
-                "exported_page_paths",
-                "exportedPagePaths"
+                "renderedImagePaths"
             )
         )
+        addAll(exportedStripPaths)
         val singleImage = lookupChain.firstNonBlankString(
             "image_path",
             "imagePath",
@@ -207,6 +253,17 @@ fun parseComicCardSummaryFromToolPayload(
             cleanedArtifactPaths.firstOrNull { it.hasFileExtension("cbz") }.orEmpty()
         }
 
+    val shareablePaths = buildList {
+        if (exportedPdfPath.isNotBlank()) add(exportedPdfPath)
+        if (exportedCbzPath.isNotBlank()) add(exportedCbzPath)
+        addAll(exportedStripPaths)
+        addAll(previewImagePaths)
+        addAll(cleanedArtifactPaths)
+    }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
     val hasAnyMeaningfulField = chapterId.isNotBlank() ||
         rawTitle.isNotBlank() ||
         chapterNumber > 0 ||
@@ -214,7 +271,11 @@ fun parseComicCardSummaryFromToolPayload(
         readyPanelCount > 0 ||
         previewImagePaths.isNotEmpty() ||
         exportedPdfPath.isNotBlank() ||
-        exportedCbzPath.isNotBlank()
+        exportedCbzPath.isNotBlank() ||
+        qualityScore != null ||
+        qualityPassed != null ||
+        failedPanelCount > 0 ||
+        shareablePaths.isNotEmpty()
 
     if (!hasAnyMeaningfulField) {
         return null
@@ -236,7 +297,11 @@ fun parseComicCardSummaryFromToolPayload(
         readyPanelCount = readyPanelCount,
         previewImagePaths = previewImagePaths,
         exportedPdfPath = exportedPdfPath,
-        exportedCbzPath = exportedCbzPath
+        exportedCbzPath = exportedCbzPath,
+        qualityScore = qualityScore,
+        qualityPassed = qualityPassed,
+        failedPanelCount = failedPanelCount,
+        shareablePaths = shareablePaths
     )
 }
 
@@ -249,7 +314,10 @@ fun ComicChatResultCard(
     model: ComicChatCardModel,
     onOpenReader: (chapterId: String) -> Unit,
     onExportPdf: ((chapterId: String) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenPanel: (chapterId: String, panelIndex: Int) -> Unit = { id, _ -> onOpenReader(id) },
+    onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
+    onConvertToMotionComic: ((chapterId: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val cardShape = RoundedCornerShape(16.dp)
@@ -270,6 +338,13 @@ fun ComicChatResultCard(
     }
     val isAllReady = model.panelCount > 0 && model.readyPanelCount >= model.panelCount
     val canOpenReader = model.chapterId.isNotBlank()
+    val showShareButton = onShareComic != null && model.shareablePaths.isNotEmpty()
+    val showMotionComicButton = onConvertToMotionComic != null
+    val secondaryActionCount = listOf(
+        onExportPdf != null,
+        showShareButton,
+        showMotionComicButton
+    ).count { it }
 
     Column(
         modifier = modifier
@@ -280,7 +355,7 @@ fun ComicChatResultCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 顶部：漫画标题 + 形态/画风暖沙胶囊 + 就绪进度
+        // 顶部：漫画标题 + 形态/画风暖沙胶囊 + 就绪进度 + 质检状态
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = displayTitle,
@@ -325,6 +400,30 @@ fun ComicChatResultCard(
                         showCheckIcon = isAllReady
                     )
                 }
+                if (model.qualityScore != null) {
+                    val isQualityPassed = (model.qualityPassed ?: (model.failedPanelCount == 0)) &&
+                        model.failedPanelCount == 0
+                    val qualityText = if (isQualityPassed) {
+                        "质检 ${model.qualityScore}分 ✓"
+                    } else if (model.failedPanelCount > 0) {
+                        "质检待修 ${model.failedPanelCount}格"
+                    } else {
+                        "质检待修 ${model.qualityScore}分"
+                    }
+                    ComicMetaCapsule(
+                        text = qualityText,
+                        backgroundColor = if (isQualityPassed) {
+                            HuangguoColors.SuccessSoftBg
+                        } else {
+                            HuangguoColors.WarningSoftBg
+                        },
+                        contentColor = if (isQualityPassed) {
+                            HuangguoColors.EmeraldDone
+                        } else {
+                            HuangguoColors.WarningInk
+                        }
+                    )
+                }
                 if (model.exportedPdfPath.isNotBlank()) {
                     ComicMetaCapsule(
                         text = "PDF 已生成",
@@ -344,7 +443,7 @@ fun ComicChatResultCard(
             }
         }
 
-        // 中间：最多 4 张横向圆角缩略图
+        // 中间：最多 4 张横向圆角缩略图，点击直达对应分格
         if (previews.isNotEmpty()) {
             val thumbShape = RoundedCornerShape(10.dp)
             Row(
@@ -361,7 +460,7 @@ fun ComicChatResultCard(
                             .background(HuangguoColors.InsetSurface)
                             .border(1.dp, HuangguoColors.BorderSubtle, thumbShape)
                             .clickable(enabled = canOpenReader) {
-                                onOpenReader(model.chapterId)
+                                onOpenPanel(model.chapterId, index)
                             }
                     ) {
                         AsyncImage(
@@ -379,62 +478,156 @@ fun ComicChatResultCard(
             }
         }
 
-        // 底部：陶土棕主按钮「打开漫画阅读器」+ 可选次按钮「导出 PDF」
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = { onOpenReader(model.chapterId) },
-                enabled = canOpenReader,
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = HuangguoColors.MangoGold,
-                    contentColor = Color.White,
-                    disabledContainerColor = HuangguoColors.SandContainer,
-                    disabledContentColor = HuangguoColors.TextMuted
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                modifier = Modifier.weight(1f)
+        // 底部：陶土棕主按钮「打开阅读器」+ 可选次按钮「导出 PDF」「分享」「转动态漫」
+        if (secondaryActionCount <= 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "打开漫画阅读器",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            if (onExportPdf != null) {
-                OutlinedButton(
-                    onClick = { onExportPdf(model.chapterId) },
+                OpenReaderPrimaryButton(
                     enabled = canOpenReader,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = HuangguoColors.SurfaceCard,
-                        contentColor = HuangguoColors.TextPrimary,
-                        disabledContentColor = HuangguoColors.TextMuted
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
-                ) {
-                    Text(
+                    onClick = { onOpenReader(model.chapterId) },
+                    modifier = Modifier.weight(1f)
+                )
+                if (onExportPdf != null) {
+                    ComicSecondaryActionButton(
                         text = "导出 PDF",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        enabled = canOpenReader,
+                        onClick = { onExportPdf(model.chapterId) }
+                    )
+                }
+                if (showShareButton) {
+                    ComicSecondaryActionButton(
+                        text = "分享",
+                        enabled = model.shareablePaths.isNotEmpty(),
+                        onClick = { onShareComic?.invoke(model.chapterId, model.shareablePaths) }
+                    )
+                }
+                if (showMotionComicButton) {
+                    ComicSecondaryActionButton(
+                        text = "转动态漫",
+                        enabled = canOpenReader,
+                        highlighted = true,
+                        onClick = { onConvertToMotionComic?.invoke(model.chapterId) }
                     )
                 }
             }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OpenReaderPrimaryButton(
+                    enabled = canOpenReader,
+                    onClick = { onOpenReader(model.chapterId) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onExportPdf != null) {
+                        ComicSecondaryActionButton(
+                            text = "导出 PDF",
+                            enabled = canOpenReader,
+                            onClick = { onExportPdf(model.chapterId) }
+                        )
+                    }
+                    if (showShareButton) {
+                        ComicSecondaryActionButton(
+                            text = "分享",
+                            enabled = model.shareablePaths.isNotEmpty(),
+                            onClick = { onShareComic?.invoke(model.chapterId, model.shareablePaths) }
+                        )
+                    }
+                    if (showMotionComicButton) {
+                        ComicSecondaryActionButton(
+                            text = "转动态漫",
+                            enabled = canOpenReader,
+                            highlighted = true,
+                            onClick = { onConvertToMotionComic?.invoke(model.chapterId) }
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun OpenReaderPrimaryButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = HuangguoColors.MangoGold,
+            contentColor = Color.White,
+            disabledContainerColor = HuangguoColors.SandContainer,
+            disabledContentColor = HuangguoColors.TextMuted
+        ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = "打开阅读器",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun ComicSecondaryActionButton(
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    highlighted: Boolean = false
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (highlighted) {
+                HuangguoColors.MangoGold.copy(alpha = 0.28f)
+            } else {
+                HuangguoColors.BorderSubtle
+            }
+        ),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (highlighted) {
+                HuangguoColors.AccentSoftBg
+            } else {
+                HuangguoColors.SurfaceCard
+            },
+            contentColor = if (highlighted) {
+                HuangguoColors.MangoGold
+            } else {
+                HuangguoColors.TextPrimary
+            },
+            disabledContentColor = HuangguoColors.TextMuted
+        ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
@@ -510,12 +703,13 @@ private fun normalizeArtStyleLabel(raw: String): String {
     return trimmed
 }
 
-private fun JsonObject.firstNestedObject(vararg keys: String): JsonObject? {
-    for (key in keys) {
-        val obj = this[key] as? JsonObject
-        if (obj != null) return obj
+private fun JsonObject.nestedObjects(vararg keys: String): List<JsonObject> {
+    return buildList {
+        for (key in keys) {
+            val obj = this@nestedObjects[key] as? JsonObject
+            if (obj != null) add(obj)
+        }
     }
-    return null
 }
 
 private fun List<JsonObject>.firstNonBlankString(vararg keys: String): String {
@@ -533,6 +727,16 @@ private fun List<JsonObject>.firstInt(vararg keys: String): Int? {
         for (key in keys) {
             val element = obj[key]
             val parsed = element.asCleanInt()
+            if (parsed != null) return parsed
+        }
+    }
+    return null
+}
+
+private fun List<JsonObject>.firstBoolean(vararg keys: String): Boolean? {
+    for (obj in this) {
+        for (key in keys) {
+            val parsed = obj[key].asCleanBoolean()
             if (parsed != null) return parsed
         }
     }
@@ -591,7 +795,21 @@ private fun JsonElement?.asCleanString(): String {
 private fun JsonElement?.asCleanInt(): Int? {
     if (this == null || this is JsonNull) return null
     val primitive = this as? JsonPrimitive ?: return null
-    return primitive.intOrNull ?: primitive.content.trim().toIntOrNull()
+    return primitive.intOrNull
+        ?: primitive.doubleOrNull?.roundToInt()
+        ?: primitive.content.trim().toIntOrNull()
+        ?: primitive.content.trim().toDoubleOrNull()?.roundToInt()
+}
+
+private fun JsonElement?.asCleanBoolean(): Boolean? {
+    if (this == null || this is JsonNull) return null
+    val primitive = this as? JsonPrimitive ?: return null
+    primitive.booleanOrNull?.let { return it }
+    return when (primitive.content.trim().lowercase()) {
+        "true", "1", "yes" -> true
+        "false", "0", "no" -> false
+        else -> null
+    }
 }
 
 private fun String.extractNormalizedExtension(): String {

@@ -42,8 +42,16 @@ class ComicModelsAndStoreTest {
             type = ComicBubbleType.SFX,
             anchor = ComicBubbleAnchor.BOTTOM_CENTER
         )
+        val bubble3 = ComicSpeechBubble(
+            id = "b3",
+            speaker = "苏璃",
+            text = "小心身后……",
+            type = ComicBubbleType.WHISPER,
+            anchor = ComicBubbleAnchor.BOTTOM_LEFT
+        )
         assertEquals(ComicBubbleAnchor.TOP_RIGHT.defaultX, bubble1.normalizedX, 0.0001f)
         assertEquals(ComicBubbleAnchor.BOTTOM_CENTER.defaultY, bubble2.normalizedY, 0.0001f)
+        assertEquals("低语", ComicBubbleType.WHISPER.label)
 
         val panel1 = ComicPanel(
             id = "p1",
@@ -55,13 +63,15 @@ class ComicModelsAndStoreTest {
             cameraAngle = "low angle wide shot",
             characterNames = listOf("林墨", "苏璃"),
             sceneName = "月夜竹林",
-            bubbles = listOf(bubble1, bubble2),
-            imagePath = "/tmp/p1_r1.png",
+            bubbles = listOf(bubble1, bubble2, bubble3),
+            imagePath = "/tmp/p1_r2.png",
             renderedPath = "/tmp/p1_rendered.png",
             status = ComicPanelStatus.READY,
             qualityScore = 94,
             errorMessage = "",
-            revision = 2
+            revision = 2,
+            seed = 424242L,
+            historyImagePaths = listOf("/tmp/p1_r1.png")
         )
         val panel2 = ComicPanel(
             id = "p2",
@@ -90,7 +100,12 @@ class ComicModelsAndStoreTest {
             exportedPdfPath = "/tmp/ch_001.pdf",
             exportedCbzPath = "/tmp/ch_001.cbz",
             createdAtMs = 1700000000000L,
-            updatedAtMs = 1700000005000L
+            updatedAtMs = 1700000005000L,
+            readingDirection = ComicReadingDirection.RTL,
+            authorName = "清风客",
+            seed = 987654321L,
+            lastReadPageIndex = 0,
+            bookmarkedPageIndices = listOf(0)
         )
 
         val encoded = json.encodeToString(ComicChapter.serializer(), chapter)
@@ -107,6 +122,57 @@ class ComicModelsAndStoreTest {
         assertTrue(ComicArtStyle.BW_MANGA_TONE.isMonochrome)
         assertFalse(ComicArtStyle.MANHWA_PAINTED.isMonochrome)
         assertFalse(ComicArtStyle.GUOFENG_INK.isMonochrome)
+    }
+
+    @Test
+    fun newEnumsAndLegacyJsonDeserializationDefaultsAreBackwardCompatible() {
+        assertEquals("从左到右", ComicReadingDirection.LTR.label)
+        assertEquals("日漫从右到左", ComicReadingDirection.RTL.label)
+        assertEquals("png", ComicExportFormat.PNG.extension)
+        assertEquals("PNG无损", ComicExportFormat.PNG.label)
+        assertEquals("jpg", ComicExportFormat.JPEG.extension)
+        assertEquals("JPEG轻量", ComicExportFormat.JPEG.label)
+        assertEquals("webp", ComicExportFormat.WEBP.extension)
+        assertEquals("WebP高清", ComicExportFormat.WEBP.label)
+        assertEquals("低语", ComicBubbleType.WHISPER.label)
+        assertEquals(3, ComicPageLayoutTemplate.STRIP_VERTICAL.panelCount)
+
+        val legacyChapterJson = """
+            {
+              "id": "ch_legacy",
+              "projectId": "proj_legacy",
+              "chapterNumber": 1,
+              "title": "旧版章节",
+              "format": "MANGA_PAGE",
+              "artStyle": "ANIME_CEL",
+              "panels": [
+                {
+                  "id": "p1",
+                  "panelIndex": 0,
+                  "visualPrompt": "legacy scene"
+                }
+              ],
+              "pages": [
+                {
+                  "pageIndex": 0,
+                  "layoutTemplate": "GRID_2X2",
+                  "panelIds": ["p1"]
+                }
+              ],
+              "createdAtMs": 1700000000000,
+              "updatedAtMs": 1700000001000
+            }
+        """.trimIndent()
+
+        val decoded = json.decodeFromString(ComicChapter.serializer(), legacyChapterJson)
+        assertEquals(ComicReadingDirection.LTR, decoded.readingDirection)
+        assertEquals("", decoded.authorName)
+        assertNull(decoded.seed)
+        assertEquals(0, decoded.lastReadPageIndex)
+        assertEquals(emptyList<Int>(), decoded.bookmarkedPageIndices)
+        assertEquals(1, decoded.panels.size)
+        assertNull(decoded.panels[0].seed)
+        assertEquals(emptyList<String>(), decoded.panels[0].historyImagePaths)
     }
 
     @Test
@@ -206,13 +272,29 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
-    fun updatePanelAndUpdatePanelBubblesPersistChanges() {
+    fun updatePanelAndUpdatePanelBubblesPersistChangesAndInvalidateContainingPage() {
         val store = ComicBookStore(tempFolder.root)
         val chapter = sampleChapter(
             id = "ch_edit",
             projectId = "proj_edit",
             chapterNumber = 1,
             title = "气泡编辑测试"
+        ).copy(
+            format = ComicFormat.MANGA_PAGE,
+            pages = listOf(
+                ComicPage(
+                    pageIndex = 0,
+                    layoutTemplate = ComicPageLayoutTemplate.GRID_2X2,
+                    panelIds = listOf("p1"),
+                    renderedPagePath = "/tmp/page_0.png"
+                ),
+                ComicPage(
+                    pageIndex = 1,
+                    layoutTemplate = ComicPageLayoutTemplate.GRID_2X2,
+                    panelIds = listOf("p2"),
+                    renderedPagePath = "/tmp/page_1.png"
+                )
+            )
         )
         store.saveChapter(chapter)
 
@@ -244,9 +326,358 @@ class ComicModelsAndStoreTest {
         assertNotNull(reloaded)
         assertEquals(ComicPanelStatus.READY, reloaded!!.panels[0].status)
         assertEquals(newBubbles, reloaded.panels[1].bubbles)
+        assertEquals("/tmp/page_0.png", reloaded.pages[0].renderedPagePath)
+        assertEquals("", reloaded.pages[1].renderedPagePath)
 
         assertNull(store.updatePanel("proj_edit", "ch_edit", "missing_panel") { it })
         assertNull(store.updatePanelBubbles("proj_edit", "missing_chapter", "p1", newBubbles))
+    }
+
+    @Test
+    fun renameChapterTrimsTitleAndRejectsBlank() {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = sampleChapter(id = "ch_ren", projectId = "proj_ren", chapterNumber = 1, title = "原标题")
+        store.saveChapter(chapter)
+
+        val renamed = store.renameChapter("proj_ren", "ch_ren", "  新标题：破晓  ")
+        assertNotNull(renamed)
+        assertEquals("新标题：破晓", renamed!!.title)
+        assertEquals("新标题：破晓", store.loadChapter("proj_ren", "ch_ren")!!.title)
+
+        assertNull(store.renameChapter("proj_ren", "missing_ch", "有效标题"))
+        assertThrowsIllegalArgument { store.renameChapter("proj_ren", "ch_ren", "   ") }
+    }
+
+    @Test
+    fun addPanelReindexesUpdatesPagesAndInvalidatesRenderedPages() {
+        val store = ComicBookStore(tempFolder.root)
+        val mangaChapter = sampleChapter(
+            id = "ch_add_manga",
+            projectId = "proj_add",
+            chapterNumber = 1,
+            title = "页漫增格",
+            statuses = listOf(ComicPanelStatus.READY, ComicPanelStatus.READY, ComicPanelStatus.READY)
+        ).copy(
+            format = ComicFormat.MANGA_PAGE,
+            pages = listOf(
+                ComicPage(
+                    pageIndex = 0,
+                    layoutTemplate = ComicPageLayoutTemplate.HERO_TOP_3,
+                    panelIds = listOf("p1", "p2", "p3"),
+                    renderedPagePath = "/tmp/p0.png"
+                )
+            )
+        )
+        store.saveChapter(mangaChapter)
+
+        // Append when last page is at capacity -> creates a new page and clears renderedPagePath.
+        val p4 = ComicPanel(id = "p4", panelIndex = 99, visualPrompt = "panel 4")
+        val afterAppend = store.addPanel("proj_add", "ch_add_manga", p4)
+        assertNotNull(afterAppend)
+        assertEquals(listOf("p1", "p2", "p3", "p4"), afterAppend!!.panels.map { it.id })
+        assertEquals(listOf(0, 1, 2, 3), afterAppend.panels.map { it.panelIndex })
+        assertEquals(2, afterAppend.pages.size)
+        assertEquals(listOf("p4"), afterAppend.pages[1].panelIds)
+        assertEquals(1, afterAppend.panels[3].pageIndex)
+        assertTrue(afterAppend.pages.all { it.renderedPagePath.isEmpty() })
+
+        // Insert at index 1 -> inserted before p2 on page 0.
+        val pMid = ComicPanel(id = "p_mid", panelIndex = 0, visualPrompt = "inserted panel")
+        val afterInsert = store.addPanel("proj_add", "ch_add_manga", pMid, insertAtIndex = 1)
+        assertNotNull(afterInsert)
+        assertEquals(listOf("p1", "p_mid", "p2", "p3", "p4"), afterInsert!!.panels.map { it.id })
+        assertEquals(listOf(0, 1, 2, 3, 4), afterInsert.panels.map { it.panelIndex })
+        assertEquals(listOf("p1", "p_mid", "p2", "p3"), afterInsert.pages[0].panelIds)
+        assertEquals(0, afterInsert.panels[1].pageIndex)
+
+        // Duplicate panel ID should throw.
+        assertThrowsIllegalArgument {
+            store.addPanel("proj_add", "ch_add_manga", ComicPanel(id = "p1", panelIndex = 0, visualPrompt = "dup"))
+        }
+        assertNull(store.addPanel("proj_add", "missing", ComicPanel(id = "p9", panelIndex = 0, visualPrompt = "x")))
+
+        // Webtoon strip mode creates a dedicated page per panel.
+        val webtoonChapter = sampleChapter(
+            id = "ch_add_webtoon",
+            projectId = "proj_add",
+            chapterNumber = 2,
+            title = "条漫增格"
+        ).copy(
+            format = ComicFormat.WEBTOON_STRIP,
+            pages = listOf(
+                ComicPage(0, ComicPageLayoutTemplate.STRIP_VERTICAL, listOf("p1"), "/tmp/w0.png"),
+                ComicPage(1, ComicPageLayoutTemplate.STRIP_VERTICAL, listOf("p2"), "/tmp/w1.png")
+            )
+        )
+        store.saveChapter(webtoonChapter)
+
+        val webtoonUpdated = store.addPanel(
+            "proj_add",
+            "ch_add_webtoon",
+            ComicPanel(id = "p_top", panelIndex = 0, visualPrompt = "opening"),
+            insertAtIndex = 0
+        )
+        assertNotNull(webtoonUpdated)
+        assertEquals(listOf("p_top", "p1", "p2"), webtoonUpdated!!.panels.map { it.id })
+        assertEquals(listOf(0, 1, 2), webtoonUpdated.panels.map { it.panelIndex })
+        assertEquals(listOf(0, 1, 2), webtoonUpdated.pages.map { it.pageIndex })
+        assertEquals(listOf(listOf("p_top"), listOf("p1"), listOf("p2")), webtoonUpdated.pages.map { it.panelIds })
+        assertTrue(webtoonUpdated.pages.all { it.renderedPagePath.isEmpty() })
+    }
+
+    @Test
+    fun deletePanelReindexesRemovesEmptyPagesAndInvalidatesRenderedPages() {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = sampleChapter(
+            id = "ch_del_panel",
+            projectId = "proj_del_panel",
+            chapterNumber = 1,
+            title = "删格测试",
+            statuses = listOf(ComicPanelStatus.READY, ComicPanelStatus.READY, ComicPanelStatus.READY)
+        ).copy(
+            format = ComicFormat.MANGA_PAGE,
+            pages = listOf(
+                ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("p1"), "/tmp/pg0.png"),
+                ComicPage(1, ComicPageLayoutTemplate.GRID_2X2, listOf("p2", "p3"), "/tmp/pg1.png")
+            ),
+            lastReadPageIndex = 1,
+            bookmarkedPageIndices = listOf(0, 1)
+        )
+        store.saveChapter(chapter)
+
+        // Delete p1 -> page 0 becomes empty and is removed; page 1 shifts to index 0.
+        val updated = store.deletePanel("proj_del_panel", "ch_del_panel", "p1")
+        assertNotNull(updated)
+        assertEquals(listOf("p2", "p3"), updated!!.panels.map { it.id })
+        assertEquals(listOf(0, 1), updated.panels.map { it.panelIndex })
+        assertEquals(listOf(0, 0), updated.panels.map { it.pageIndex })
+        assertEquals(1, updated.pages.size)
+        assertEquals(0, updated.pages[0].pageIndex)
+        assertEquals(listOf("p2", "p3"), updated.pages[0].panelIds)
+        assertEquals("", updated.pages[0].renderedPagePath)
+        assertEquals(0, updated.lastReadPageIndex)
+        assertEquals(listOf(0), updated.bookmarkedPageIndices)
+
+        assertNull(store.deletePanel("proj_del_panel", "ch_del_panel", "nonexistent"))
+        assertNull(store.deletePanel("proj_del_panel", "missing_ch", "p2"))
+    }
+
+    @Test
+    fun reorderPanelsValidatesIdsReindexesAndInvalidatesRenderedPages() {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = sampleChapter(
+            id = "ch_reorder",
+            projectId = "proj_reorder",
+            chapterNumber = 1,
+            title = "重排测试",
+            statuses = listOf(ComicPanelStatus.READY, ComicPanelStatus.READY, ComicPanelStatus.READY)
+        ).copy(
+            format = ComicFormat.MANGA_PAGE,
+            pages = listOf(
+                ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("p1", "p2"), "/tmp/r0.png"),
+                ComicPage(1, ComicPageLayoutTemplate.HERO_TOP_3, listOf("p3"), "/tmp/r1.png")
+            )
+        )
+        store.saveChapter(chapter)
+
+        val reordered = store.reorderPanels("proj_reorder", "ch_reorder", listOf("p3", "p1", "p2"))
+        assertNotNull(reordered)
+        assertEquals(listOf("p3", "p1", "p2"), reordered!!.panels.map { it.id })
+        assertEquals(listOf(0, 1, 2), reordered.panels.map { it.panelIndex })
+        assertEquals(listOf("p3", "p1"), reordered.pages[0].panelIds)
+        assertEquals(listOf("p2"), reordered.pages[1].panelIds)
+        assertEquals(listOf(0, 0, 1), reordered.panels.map { it.pageIndex })
+        assertTrue(reordered.pages.all { it.renderedPagePath.isEmpty() })
+
+        assertThrowsIllegalArgument { store.reorderPanels("proj_reorder", "ch_reorder", listOf("p1", "p2")) }
+        assertThrowsIllegalArgument { store.reorderPanels("proj_reorder", "ch_reorder", listOf("p1", "p1", "p2")) }
+        assertThrowsIllegalArgument { store.reorderPanels("proj_reorder", "ch_reorder", listOf("p1", "p2", "pX")) }
+        assertNull(store.reorderPanels("proj_reorder", "missing", listOf("p1")))
+    }
+
+    @Test
+    fun updatePageLayoutAndInvalidateRenderedPagesWorkCorrectly() {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = sampleChapter(
+            id = "ch_layout",
+            projectId = "proj_layout",
+            chapterNumber = 1,
+            title = "版式切换测试"
+        ).copy(
+            format = ComicFormat.MANGA_PAGE,
+            pages = listOf(
+                ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("p1"), "/tmp/page0.png"),
+                ComicPage(1, ComicPageLayoutTemplate.HERO_TOP_3, listOf("p2"), "/tmp/page1.png")
+            )
+        )
+        store.saveChapter(chapter)
+
+        val layoutUpdated = store.updatePageLayout(
+            "proj_layout",
+            "ch_layout",
+            pageIndex = 0,
+            template = ComicPageLayoutTemplate.DYNAMIC_5
+        )
+        assertNotNull(layoutUpdated)
+        assertEquals(ComicPageLayoutTemplate.DYNAMIC_5, layoutUpdated!!.pages[0].layoutTemplate)
+        assertEquals("", layoutUpdated.pages[0].renderedPagePath)
+        assertEquals("/tmp/page1.png", layoutUpdated.pages[1].renderedPagePath)
+        assertNull(store.updatePageLayout("proj_layout", "ch_layout", pageIndex = 9, template = ComicPageLayoutTemplate.GRID_2X2))
+
+        val invalidated = store.invalidateRenderedPages("proj_layout", "ch_layout")
+        assertNotNull(invalidated)
+        assertTrue(invalidated!!.pages.all { it.renderedPagePath.isEmpty() })
+        assertNull(store.invalidateRenderedPages("proj_layout", "missing"))
+    }
+
+    @Test
+    fun updateReadingProgressSanitizesAndPreservesOptionalBookmarks() {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = sampleChapter(
+            id = "ch_prog",
+            projectId = "proj_prog",
+            chapterNumber = 1,
+            title = "阅读进度测试",
+            statuses = listOf(ComicPanelStatus.READY, ComicPanelStatus.READY, ComicPanelStatus.READY)
+        ).copy(
+            pages = listOf(
+                ComicPage(0, ComicPageLayoutTemplate.STRIP_VERTICAL, listOf("p1")),
+                ComicPage(1, ComicPageLayoutTemplate.STRIP_VERTICAL, listOf("p2")),
+                ComicPage(2, ComicPageLayoutTemplate.STRIP_VERTICAL, listOf("p3"))
+            )
+        )
+        store.saveChapter(chapter)
+
+        val step1 = store.updateReadingProgress(
+            "proj_prog",
+            "ch_prog",
+            lastReadPageIndex = 2,
+            bookmarkedPageIndices = listOf(2, 0, 2, -1, 99)
+        )
+        assertNotNull(step1)
+        assertEquals(2, step1!!.lastReadPageIndex)
+        assertEquals(listOf(0, 2), step1.bookmarkedPageIndices)
+
+        // Passing null for bookmarkedPageIndices keeps existing bookmarks; out-of-range pageIndex is clamped.
+        val step2 = store.updateReadingProgress(
+            "proj_prog",
+            "ch_prog",
+            lastReadPageIndex = 10,
+            bookmarkedPageIndices = null
+        )
+        assertNotNull(step2)
+        assertEquals(2, step2!!.lastReadPageIndex)
+        assertEquals(listOf(0, 2), step2.bookmarkedPageIndices)
+
+        val step3 = store.updateReadingProgress("proj_prog", "ch_prog", lastReadPageIndex = -5)
+        assertEquals(0, step3!!.lastReadPageIndex)
+        assertNull(store.updateReadingProgress("proj_prog", "missing", 1))
+    }
+
+    @Test
+    fun revertPanelRevisionSwapsImageAndInvalidatesPageCache() {
+        val store = ComicBookStore(tempFolder.root)
+        val p1r1 = store.panelImageFile("proj_rev", "ch_rev", "p1", 1).apply { writeBytes(byteArrayOf(1)) }
+        val p1r2 = store.panelImageFile("proj_rev", "ch_rev", "p1", 2).apply { writeBytes(byteArrayOf(2)) }
+        val p1r3 = store.panelImageFile("proj_rev", "ch_rev", "p1", 3).apply { writeBytes(byteArrayOf(3)) }
+
+        val chapter = ComicChapter(
+            id = "ch_rev",
+            projectId = "proj_rev",
+            chapterNumber = 1,
+            title = "版本回退测试",
+            format = ComicFormat.MANGA_PAGE,
+            panels = listOf(
+                ComicPanel(
+                    id = "p1",
+                    panelIndex = 0,
+                    visualPrompt = "hero",
+                    imagePath = p1r3.absolutePath,
+                    renderedPath = "/tmp/p1_rendered.png",
+                    status = ComicPanelStatus.FAILED,
+                    errorMessage = "bad redraw",
+                    revision = 3,
+                    historyImagePaths = listOf(p1r1.absolutePath, p1r2.absolutePath)
+                ),
+                ComicPanel(id = "p2", panelIndex = 1, visualPrompt = "villain")
+            ),
+            pages = listOf(
+                ComicPage(0, ComicPageLayoutTemplate.GRID_2X2, listOf("p1"), "/tmp/pg0.png"),
+                ComicPage(1, ComicPageLayoutTemplate.GRID_2X2, listOf("p2"), "/tmp/pg1.png")
+            )
+        )
+        store.saveChapter(chapter)
+
+        val reverted = store.revertPanelRevision("proj_rev", "ch_rev", "p1", p1r1.absolutePath)
+        assertNotNull(reverted)
+        val panel1 = reverted!!.panels[0]
+        assertEquals(p1r1.absolutePath, panel1.imagePath)
+        assertEquals("", panel1.renderedPath)
+        assertEquals(ComicPanelStatus.READY, panel1.status)
+        assertEquals("", panel1.errorMessage)
+        assertEquals(3, panel1.revision)
+        assertEquals(listOf(p1r2.absolutePath, p1r3.absolutePath), panel1.historyImagePaths)
+        assertEquals("", reverted.pages[0].renderedPagePath)
+        assertEquals("/tmp/pg1.png", reverted.pages[1].renderedPagePath)
+
+        // Unknown target image path returns null.
+        assertNull(store.revertPanelRevision("proj_rev", "ch_rev", "p1", "/tmp/unknown_r9.png"))
+        assertNull(store.revertPanelRevision("proj_rev", "ch_rev", "missing_panel", p1r1.absolutePath))
+        assertThrowsIllegalArgument { store.revertPanelRevision("proj_rev", "ch_rev", "p1", "   ") }
+    }
+
+    @Test
+    fun cleanupOldPanelRevisionsDeletesOnlyObsoleteFilesAndPrunesHistory() {
+        val store = ComicBookStore(tempFolder.root)
+        val p1r1 = store.panelImageFile("proj_clean", "ch_clean", "p1", 1).apply { writeBytes(byteArrayOf(1)) }
+        val p1r2 = store.panelImageFile("proj_clean", "ch_clean", "p1", 2).apply { writeBytes(byteArrayOf(2)) }
+        val p1r3 = store.panelImageFile("proj_clean", "ch_clean", "p1", 3).apply { writeBytes(byteArrayOf(3)) }
+        val p1r4 = store.panelImageFile("proj_clean", "ch_clean", "p1", 4).apply { writeBytes(byteArrayOf(4)) }
+        val p1r5 = store.panelImageFile("proj_clean", "ch_clean", "p1", 5).apply { writeBytes(byteArrayOf(5)) }
+        val nonRevisionFile = File(store.chapterMediaDir("proj_clean", "ch_clean"), "page_0_cover.png")
+            .apply { writeBytes(byteArrayOf(9)) }
+
+        val chapter = ComicChapter(
+            id = "ch_clean",
+            projectId = "proj_clean",
+            chapterNumber = 1,
+            title = "清理旧版本测试",
+            panels = listOf(
+                ComicPanel(
+                    id = "p1",
+                    panelIndex = 0,
+                    visualPrompt = "scene",
+                    imagePath = p1r5.absolutePath,
+                    status = ComicPanelStatus.READY,
+                    revision = 5,
+                    historyImagePaths = listOf(
+                        p1r1.absolutePath,
+                        p1r2.absolutePath,
+                        p1r3.absolutePath,
+                        p1r4.absolutePath
+                    )
+                )
+            )
+        )
+        store.saveChapter(chapter)
+
+        val deletedCount = store.cleanupOldPanelRevisions("proj_clean", "ch_clean", keepLatestCount = 2)
+        assertEquals(2, deletedCount)
+        assertFalse(p1r1.exists())
+        assertFalse(p1r2.exists())
+        assertTrue(p1r3.exists())
+        assertTrue(p1r4.exists())
+        assertTrue(p1r5.exists())
+        assertTrue(nonRevisionFile.exists())
+
+        val reloaded = store.loadChapter("proj_clean", "ch_clean")
+        assertNotNull(reloaded)
+        assertEquals(listOf(p1r3.absolutePath, p1r4.absolutePath), reloaded!!.panels[0].historyImagePaths)
+
+        assertEquals(0, store.cleanupOldPanelRevisions("proj_clean", "missing_ch", keepLatestCount = 2))
+        assertThrowsIllegalArgument {
+            store.cleanupOldPanelRevisions("proj_clean", "ch_clean", keepLatestCount = -1)
+        }
     }
 
     @Test

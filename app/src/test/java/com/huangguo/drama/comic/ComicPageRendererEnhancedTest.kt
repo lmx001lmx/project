@@ -1,0 +1,406 @@
+package com.huangguo.drama.comic
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
+
+@RunWith(RobolectricTestRunner::class)
+class ComicPageRendererEnhancedTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    // -------------------------------------------------------------------------
+    // 1. Japanese Manga RTL Panel Rect Mirroring
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun computePagePanelRects_rightToLeft_mirrorsAllTemplatesWithinBounds() {
+        val pageWidth = 1440f
+        val pageHeight = 2048f
+        val outerMargin = 36f
+        val gutter = 20f
+        val contentLeft = outerMargin
+        val contentRight = pageWidth - outerMargin
+
+        for (template in ComicPageLayoutTemplate.entries) {
+            val ltr = ComicLayoutEngine.computePagePanelRects(
+                template = template,
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                outerMargin = outerMargin,
+                gutter = gutter,
+                rightToLeft = false
+            )
+            val rtl = ComicLayoutEngine.computePagePanelRects(
+                template = template,
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                outerMargin = outerMargin,
+                gutter = gutter,
+                rightToLeft = true
+            )
+
+            assertEquals("模板 $template RTL 分格数量应与 LTR 一致", ltr.size, rtl.size)
+
+            for (i in ltr.indices) {
+                val expectedLeft = contentRight - (ltr[i].right - contentLeft)
+                val expectedRight = contentRight - (ltr[i].left - contentLeft)
+                assertEquals("模板 $template 格 $i left 镜像公式不匹配", expectedLeft, rtl[i].left, 0.01f)
+                assertEquals("模板 $template 格 $i right 镜像公式不匹配", expectedRight, rtl[i].right, 0.01f)
+                assertEquals("模板 $template 格 $i top 应保持不变", ltr[i].top, rtl[i].top, 0.01f)
+                assertEquals("模板 $template 格 $i bottom 应保持不变", ltr[i].bottom, rtl[i].bottom, 0.01f)
+                assertEquals("模板 $template 格 $i 宽度应保持不变", ltr[i].width, rtl[i].width, 0.01f)
+
+                assertTrue("RTL 格 $i left 不得越界", rtl[i].left >= contentLeft - 0.01f)
+                assertTrue("RTL 格 $i right 不得越界", rtl[i].right <= contentRight + 0.01f)
+            }
+
+            for (i in rtl.indices) {
+                for (j in i + 1 until rtl.size) {
+                    assertFalse(
+                        "模板 $template RTL 格 $i 与 $j 不得重叠",
+                        rtl[i].overlaps(rtl[j])
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun computePagePanelRects_rightToLeft_gridAndUnevenStartAtTopRight() {
+        val gridRtl = ComicLayoutEngine.computePagePanelRects(
+            template = ComicPageLayoutTemplate.GRID_2X2,
+            pageWidth = 1000f,
+            pageHeight = 1400f,
+            outerMargin = 40f,
+            gutter = 20f,
+            rightToLeft = true
+        )
+        assertTrue("GRID_2X2 RTL 第 1 格应在右上（位于第 2 格右侧）", gridRtl[0].left > gridRtl[1].left)
+        assertEquals("GRID_2X2 RTL 第 1 格右边缘应对齐内容区右侧", 960f, gridRtl[0].right, 0.01f)
+        assertTrue("GRID_2X2 RTL 第 3 格应在右下（位于第 4 格右侧）", gridRtl[2].left > gridRtl[3].left)
+
+        val unevenRtl = ComicLayoutEngine.computePagePanelRects(
+            template = ComicPageLayoutTemplate.CLASSIC_4_UNEVEN,
+            pageWidth = 1000f,
+            pageHeight = 1400f,
+            outerMargin = 40f,
+            gutter = 20f,
+            rightToLeft = true
+        )
+        assertTrue("CLASSIC_4_UNEVEN RTL 首格（宽格）应翻转到右上", unevenRtl[0].left > unevenRtl[1].left)
+        assertTrue("CLASSIC_4_UNEVEN RTL 首格仍宽于次格", unevenRtl[0].width > unevenRtl[1].width)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. ComicInfo.xml YesAndRightToLeft, Series & Writer
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun buildComicInfoXml_rightToLeftAndMetadata_outputsExpectedTags() {
+        val chapter = ComicChapter(
+            id = "ch-rtl-1",
+            projectId = "proj-default",
+            chapterNumber = 3,
+            title = "剑影 & 霜雪",
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.BW_MANGA_TONE
+        )
+
+        val rtlXml = ComicExporter.buildComicInfoXml(
+            chapter = chapter,
+            pageCount = 12,
+            rightToLeft = true,
+            series = "青云剑录",
+            writer = "陆沉"
+        )
+        assertTrue(rtlXml.contains("<Manga>YesAndRightToLeft</Manga>"))
+        assertTrue(rtlXml.contains("<Series>青云剑录</Series>"))
+        assertTrue(rtlXml.contains("<Writer>陆沉</Writer>"))
+        assertTrue(rtlXml.contains("<PageCount>12</PageCount>"))
+        assertTrue(rtlXml.contains("<BlackAndWhite>Yes</BlackAndWhite>"))
+
+        val ltrXml = ComicExporter.buildComicInfoXml(
+            chapter = chapter,
+            pageCount = 5,
+            rightToLeft = false
+        )
+        assertTrue(ltrXml.contains("<Manga>Yes</Manga>"))
+        assertFalse(ltrXml.contains("YesAndRightToLeft"))
+        assertTrue(ltrXml.contains("<Series>proj-default</Series>"))
+    }
+
+    @Test
+    fun exportImagesToCbz_rightToLeft_embedsYesAndRightToLeftComicInfo() {
+        val workDir = tempFolder.newFolder("cbz_rtl")
+        val p1 = File(workDir, "page_001.png").apply {
+            writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01))
+        }
+        val chapter = ComicChapter(
+            id = "ch-rtl-cbz",
+            projectId = "series-01",
+            chapterNumber = 2,
+            title = "暗夜突袭",
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.BW_MANGA_TONE
+        )
+        val outCbz = File(workDir, "rtl_chapter.cbz")
+
+        ComicExporter.exportImagesToCbz(
+            chapter = chapter,
+            imageFiles = listOf(p1),
+            outputCbz = outCbz,
+            rightToLeft = true,
+            series = "暗夜编年史",
+            writer = "林澈"
+        )
+
+        ZipFile(outCbz).use { zip ->
+            val xmlEntry = zip.getEntry("ComicInfo.xml")
+            assertNotNull(xmlEntry)
+            val xml = zip.getInputStream(xmlEntry).readBytes().toString(StandardCharsets.UTF_8)
+            assertTrue(xml.contains("<Manga>YesAndRightToLeft</Manga>"))
+            assertTrue(xml.contains("<Series>暗夜编年史</Series>"))
+            assertTrue(xml.contains("<Writer>林澈</Writer>"))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Vertical CJK Wrapping & Whisper/Shout/Screentone Rendering
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun layoutVerticalColumns_wrapsParagraphsAndRespectsColumnLimit() {
+        val cols = ComicLayoutEngine.layoutVerticalColumns(
+            text = "「风起云涌」\n剑指苍穹—…",
+            maxCharsPerColumn = 3
+        )
+        assertEquals(listOf("「风起", "云涌」", "剑指苍", "穹—…"), cols)
+    }
+
+    @Test
+    fun renderPanelWithBubbles_verticalTextAndBwMangaToneAndWhisperHelper_succeeds() {
+        val renderer = ComicPageRenderer()
+        val panel = ComicPanel(
+            id = "panel-bw-1",
+            panelIndex = 0,
+            aspect = ComicPanelAspect.PORTRAIT_3_4,
+            visualPrompt = "dramatic sword clash in rain",
+            sceneName = "古寺雨夜",
+            status = ComicPanelStatus.READY,
+            bubbles = listOf(
+                ComicSpeechBubble(
+                    id = "b-speech",
+                    text = "「你终于来了」—…",
+                    type = ComicBubbleType.SPEECH,
+                    anchor = ComicBubbleAnchor.TOP_RIGHT,
+                    tailTowardX = 0.5f,
+                    tailTowardY = 0.6f
+                ),
+                ComicSpeechBubble(
+                    id = "b-shout",
+                    text = "接招吧！",
+                    type = ComicBubbleType.SHOUT,
+                    anchor = ComicBubbleAnchor.BOTTOM_LEFT,
+                    tailTowardX = 0.65f,
+                    tailTowardY = 0.55f
+                ),
+                ComicSpeechBubble(
+                    id = "b-narration",
+                    text = "（夜雨倾盆而下）",
+                    type = ComicBubbleType.NARRATION,
+                    anchor = ComicBubbleAnchor.TOP_LEFT
+                ),
+                ComicSpeechBubble(
+                    id = "b-whisper",
+                    text = "嘘，别惊动守卫……",
+                    type = ComicBubbleType.WHISPER,
+                    anchor = ComicBubbleAnchor.BOTTOM_RIGHT,
+                    tailTowardX = 0.6f,
+                    tailTowardY = 0.7f
+                )
+            )
+        )
+
+        val bitmap = renderer.renderPanelWithBubbles(
+            panel = panel,
+            targetWidth = 600,
+            artStyle = ComicArtStyle.BW_MANGA_TONE,
+            verticalText = true
+        )
+        try {
+            assertEquals(600, bitmap.width)
+            assertEquals(800, bitmap.height)
+
+            // 直接验证虚线耳语气泡与竖排文本绘制辅助函数在 Canvas 上安全执行
+            val canvas = Canvas(bitmap)
+            val whisperRect = ComicLayoutEngine.PanelRectF(40f, 300f, 260f, 440f)
+            renderer.drawWhisperBubble(canvas, whisperRect, 320f, 480f, 3.5f)
+            renderer.drawBubbleText(
+                canvas = canvas,
+                text = "『别出声……』",
+                rect = whisperRect,
+                insetX = 20f,
+                insetY = 18f,
+                baseFontSize = 22f,
+                bold = false,
+                textColor = 0xFF3A3A44.toInt(),
+                verticalText = true
+            )
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Custom Strip Height Slicing & Export Format Options
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun renderWebtoonStrips_customMaxStripHeight_slicesIntoMultipleFilesAndSupportsJpeg() {
+        val renderer = ComicPageRenderer()
+        val panels = (0 until 4).map { idx ->
+            ComicPanel(
+                id = "strip-p-$idx",
+                panelIndex = idx,
+                aspect = ComicPanelAspect.PORTRAIT_3_4,
+                visualPrompt = "scene $idx",
+                status = ComicPanelStatus.READY
+            )
+        }
+        val chapter = ComicChapter(
+            id = "ch-strip-custom",
+            projectId = "proj-strip",
+            chapterNumber = 1,
+            title = "条漫切片测试",
+            format = ComicFormat.WEBTOON_STRIP,
+            artStyle = ComicArtStyle.MANHWA_PAINTED,
+            panels = panels
+        )
+
+        val dirSmall = tempFolder.newFolder("strips_small_max")
+        val smallMaxFiles = renderer.renderWebtoonStrips(
+            chapter = chapter,
+            outputDir = dirSmall,
+            stripWidth = 600,
+            authorWatermark = "© Studio",
+            maxStripHeightPx = 1800,
+            compressionFormat = Bitmap.CompressFormat.JPEG,
+            compressionQuality = 85
+        )
+
+        val dirDefault = tempFolder.newFolder("strips_default_max")
+        val defaultMaxFiles = renderer.renderWebtoonStrips(
+            chapter = chapter,
+            outputDir = dirDefault,
+            stripWidth = 600,
+            maxStripHeightPx = 8192
+        )
+
+        assertTrue(
+            "更小的 maxStripHeightPx 应切分出更多条漫分段: small=${smallMaxFiles.size}, default=${defaultMaxFiles.size}",
+            smallMaxFiles.size > defaultMaxFiles.size
+        )
+        assertTrue(smallMaxFiles.all { it.exists() && it.length() > 0L && it.extension == "jpg" })
+        assertTrue(defaultMaxFiles.all { it.exists() && it.length() > 0L && it.extension == "png" })
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Cover Page + Author Watermark + Single Panel Export
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun renderMangaPages_withCoverPageAndWatermark_createsCoverFirst() {
+        val renderer = ComicPageRenderer()
+        val panels = (0 until 3).map { idx ->
+            ComicPanel(
+                id = "manga-p-$idx",
+                panelIndex = idx,
+                aspect = ComicPanelAspect.PORTRAIT_3_4,
+                visualPrompt = "manga scene $idx",
+                sceneName = "场景 $idx",
+                status = if (idx == 1) ComicPanelStatus.READY else ComicPanelStatus.PENDING,
+                bubbles = listOf(
+                    ComicSpeechBubble(
+                        id = "mb-$idx",
+                        text = "「第${idx + 1}格台词」",
+                        type = ComicBubbleType.SPEECH,
+                        anchor = ComicBubbleAnchor.TOP_RIGHT
+                    )
+                )
+            )
+        }
+        val chapter = ComicChapter(
+            id = "ch-manga-cover",
+            projectId = "proj-manga",
+            chapterNumber = 5,
+            title = "星海远征",
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.BW_MANGA_TONE,
+            panels = panels
+        )
+
+        val outDir = tempFolder.newFolder("manga_cover_out")
+        val files = renderer.renderMangaPages(
+            chapter = chapter,
+            outputDir = outDir,
+            pageWidth = 720,
+            pageHeight = 1024,
+            rightToLeft = true,
+            verticalText = true,
+            includeCoverPage = true,
+            authorWatermark = "@HuangguoStudio"
+        )
+
+        assertEquals("应包含 1 张封面页 + 1 张正文页", 2, files.size)
+        assertEquals("page_000_cover.png", files[0].name)
+        assertEquals("page_001.png", files[1].name)
+        assertTrue("封面页文件必须存在且非空", files[0].exists() && files[0].length() > 0L)
+        assertTrue("正文页文件必须存在且非空", files[1].exists() && files[1].length() > 0L)
+    }
+
+    @Test
+    fun renderSinglePanelWithBubbles_writesValidOutputFile() {
+        val renderer = ComicPageRenderer()
+        val panel = ComicPanel(
+            id = "single-p-1",
+            panelIndex = 0,
+            aspect = ComicPanelAspect.SQUARE_1_1,
+            visualPrompt = "hero close-up",
+            sceneName = "决战前夜",
+            status = ComicPanelStatus.READY,
+            bubbles = listOf(
+                ComicSpeechBubble(
+                    id = "sb-1",
+                    text = "「这一战，绝不退缩！」",
+                    type = ComicBubbleType.SPEECH,
+                    anchor = ComicBubbleAnchor.TOP_LEFT
+                )
+            )
+        )
+        val outDir = tempFolder.newFolder("single_panel_out")
+        val outFile = File(outDir, "panel_share.png")
+
+        val result = renderer.renderSinglePanelWithBubbles(
+            panel = panel,
+            artStyle = ComicArtStyle.BW_MANGA_TONE,
+            outputFile = outFile,
+            verticalText = true
+        )
+
+        assertEquals(outFile.absolutePath, result.absolutePath)
+        assertTrue("单格导出文件必须存在且非空", result.exists() && result.length() > 0L)
+    }
+}

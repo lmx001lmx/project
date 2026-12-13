@@ -283,6 +283,26 @@ class RepositoryNovelToolExecutor(
             put("portraits_ready_count", characters.count { it.referenceImageUrl.isNotBlank() })
             put("scene_count", scenes.size)
             put("episode_count", episodes.size)
+            val comicSummaries = comicToolExecutor?.listChapterSummaries(project.id).orEmpty()
+            put("comic_chapter_count", comicSummaries.size)
+            if (comicSummaries.isNotEmpty()) {
+                put(
+                    "comic_chapters",
+                    buildJsonArray {
+                        comicSummaries.forEach { ch ->
+                            add(
+                                buildJsonObject {
+                                    put("chapter_id", ch.id)
+                                    put("chapter_number", ch.chapterNumber)
+                                    put("title", ch.title)
+                                    put("panel_count", ch.panelCount)
+                                    put("ready_panel_count", ch.readyPanelCount)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
             put("actual_cost_cny", actualCost)
             put(
                 "episodes",

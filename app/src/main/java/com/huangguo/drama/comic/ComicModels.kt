@@ -18,6 +18,22 @@ enum class ComicFormat(
 }
 
 @Serializable
+enum class ComicReadingDirection(val label: String) {
+    LTR("从左到右"),
+    RTL("日漫从右到左")
+}
+
+@Serializable
+enum class ComicExportFormat(
+    val extension: String,
+    val label: String
+) {
+    PNG("png", "PNG无损"),
+    JPEG("jpg", "JPEG轻量"),
+    WEBP("webp", "WebP高清")
+}
+
+@Serializable
 enum class ComicArtStyle(
     val label: String,
     val subtitle: String,
@@ -125,6 +141,7 @@ enum class ComicBubbleType(val label: String) {
     SPEECH("对白"),
     SHOUT("尖叫"),
     THOUGHT("内心"),
+    WHISPER("低语"),
     NARRATION("旁白"),
     SFX("拟声词")
 }
@@ -157,7 +174,11 @@ enum class ComicPageLayoutTemplate(
     val label: String,
     val panelCount: Int
 ) {
-    STRIP_VERTICAL("竖屏条漫", 1),
+    /**
+     * 竖屏条漫三行纵排模板：与页面渲染器（`ComicLayoutEngine.computePagePanelRects`）的 3 行分格对齐；
+     * 在 `WEBTOON_STRIP` 流式模式下，单页仍可按 1 格流式承载。
+     */
+    STRIP_VERTICAL("竖屏条漫", 3),
     GRID_2X2("四格均分", 4),
     HERO_TOP_3("顶跨三格", 3),
     HERO_BOTTOM_3("底跨三格", 3),
@@ -196,7 +217,9 @@ data class ComicPanel(
     val status: ComicPanelStatus = ComicPanelStatus.PENDING,
     val qualityScore: Int = 0,
     val errorMessage: String = "",
-    val revision: Int = 1
+    val revision: Int = 1,
+    val seed: Long? = null,
+    val historyImagePaths: List<String> = emptyList()
 )
 
 @Serializable
@@ -221,7 +244,12 @@ data class ComicChapter(
     val exportedPdfPath: String = "",
     val exportedCbzPath: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
+    val authorName: String = "",
+    val seed: Long? = null,
+    val lastReadPageIndex: Int = 0,
+    val bookmarkedPageIndices: List<Int> = emptyList()
 ) {
     fun toSummary(): ComicChapterSummary = ComicChapterSummary(
         id = id,
