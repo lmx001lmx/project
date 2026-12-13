@@ -209,7 +209,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         comicBookStore = ComicBookStore(filesDir)
         val comicReferenceUploader: suspend (File) -> String? = { file ->
             val hostCfg = configStore.getImageHostConfig()
-            if (hostCfg.enabled) {
+            if (repository.isImageHostReady(hostCfg)) {
                 runCatching { imageHostUploader.uploadImage(hostCfg, file) }.getOrNull()
             } else {
                 null

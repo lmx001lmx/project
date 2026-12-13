@@ -41,7 +41,7 @@ fun interface PanelImageGenerator {
         artStyle: ComicArtStyle,
         referenceImagePaths: List<String>,
         outputFile: File,
-        seed: Long? = null
+        seed: Long?
     ): Result<File>
 }
 

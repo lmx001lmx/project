@@ -740,7 +740,7 @@ fun AgentDirectorRouteHost(
                 val shareIntent = ComicShareHelper.buildShareIntent(
                     context = context,
                     files = files,
-                    title = "分享漫画（$chapterId）"
+                    chooserTitle = "分享漫画（$chapterId）"
                 )
                 shareIntent.onSuccess { intent ->
                     runCatching { context.startActivity(intent) }
@@ -761,7 +761,7 @@ fun AgentDirectorRouteHost(
                             store.exportsDir(current.projectId, current.id),
                             "share_${panel.id}_r${panel.revision}.png"
                         )
-                        ComicPageRenderer.renderSinglePanelWithBubbles(
+                        ComicPageRenderer().renderSinglePanelWithBubbles(
                             panel = panel,
                             artStyle = current.artStyle,
                             outputFile = outFile,
@@ -777,7 +777,7 @@ fun AgentDirectorRouteHost(
                     ComicShareHelper.buildShareIntent(
                         context = context,
                         files = listOf(targetFile),
-                        title = "分享漫画第 ${panel.panelIndex + 1} 格"
+                        chooserTitle = "分享漫画第 ${panel.panelIndex + 1} 格"
                     ).onSuccess { intent ->
                         runCatching { context.startActivity(intent) }
                             .onFailure { Toast.makeText(context, "未找到可用的分享应用", Toast.LENGTH_SHORT).show() }
