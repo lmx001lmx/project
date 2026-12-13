@@ -50,6 +50,7 @@ import com.huangguo.drama.media.FilmColorGrade
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
+import com.huangguo.drama.testutil.mp4HeaderFixture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -142,7 +143,7 @@ class Wave7RepoCoreFixesTest {
                 request: VideoGenerationRequest
             ): VideoTaskSubmission {
                 val outFile = File(shotsDir, "gen_${request.shotId}_${System.nanoTime()}.mp4").apply {
-                    writeBytes(ByteArray(128) { idx -> (idx + 7).toByte() })
+                    writeBytes(mp4HeaderFixture())
                 }
                 return VideoTaskSubmission(
                     taskId = "task_${request.shotId}",

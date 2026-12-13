@@ -22,6 +22,7 @@ import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.testutil.mp4HeaderFixture
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -473,11 +475,11 @@ class MultiCharacterReferenceTest {
                 """{"code":0,"data":{"task_id":"kling_coord_1","task_status":"succeed","task_result":{"videos":[{"url":"$videoUrl"}]}}}"""
             )
         )
-        server.enqueue(MockResponse().setResponseCode(200).setBody("KLING_MULTI_MP4_BYTES"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(mp4HeaderFixture())))
 
         val coordinator = VideoGenerationCoordinator(dao, configStore, registry, httpClient, shotsDir)
         val result = coordinator.generateShot(shot.id)
-        assertTrue(result.isSuccess)
+        assertTrue("Expected successful Kling generation, got ${result.exceptionOrNull()}", result.isSuccess)
         assertEquals(ShotStatus.COMPLETED, result.getOrThrow().status)
 
         val submitReq = server.takeRequest()
@@ -560,7 +562,7 @@ class MultiCharacterReferenceTest {
                 """{"id":"cgt_upload_1","status":"succeeded","content":{"video_url":"$videoUrl"}}"""
             )
         )
-        server.enqueue(MockResponse().setResponseCode(200).setBody("SEEDANCE_MP4_BYTES"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(mp4HeaderFixture())))
 
         val registry = VideoModelAdapterRegistry(
             listOf(
@@ -579,7 +581,7 @@ class MultiCharacterReferenceTest {
         )
 
         val result = coordinator.generateShot(shot.id)
-        assertTrue(result.isSuccess)
+        assertTrue("Expected successful Seedance generation, got ${result.exceptionOrNull()}", result.isSuccess)
         assertEquals(ShotStatus.COMPLETED, result.getOrThrow().status)
 
         val upReq1 = server.takeRequest()

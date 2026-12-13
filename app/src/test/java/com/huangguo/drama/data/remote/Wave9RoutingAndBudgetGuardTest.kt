@@ -255,7 +255,8 @@ class Wave9RoutingAndBudgetGuardTest {
         assertEquals(1, candidates.size)
         val candidate = candidates.first()
         assertEquals(987654321L, candidate.seed)
-        assertEquals(85, candidate.qaScore)
+        assertTrue(takes.single().note.contains("qaVerdict=UNKNOWN"))
+        assertEquals(30, candidate.qaScore)
         assertEquals(2.40, candidate.costCny, 0.01)
     }
 

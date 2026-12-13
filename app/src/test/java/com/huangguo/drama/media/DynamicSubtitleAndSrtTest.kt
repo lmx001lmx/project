@@ -424,17 +424,17 @@ class DynamicSubtitleAndSrtTest {
     }
 
     @Test
-    fun buildExtendedVideoClipPlanAbsorbsSub200msTrailingChunkAndMergeSrtUsesProbedShotDurations() {
+    fun buildExtendedVideoClipPlanPreservesShortTailsAndMergeSrtUsesProbedShotDurations() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val composer = EpisodeMediaComposer(context)
 
-        // 5050ms target on a 5000ms clip should absorb the 50ms tail instead of emitting a sub-frame clip
+        // Shorten the preceding chunk so the 50 ms tail can become a valid 200 ms clip.
         val shortTailPlan = composer.buildExtendedVideoClipPlan(0L, 5000L, 5050L)
-        assertEquals(listOf(0L to 5000L), shortTailPlan)
+        assertEquals(listOf(0L to 4850L, 0L to 200L), shortTailPlan)
 
-        // 10150ms target on a 5000ms clip should emit two 5000ms chunks and absorb the 150ms tail
+        // Apply the same rule when the target spans multiple full loops.
         val multiTailPlan = composer.buildExtendedVideoClipPlan(0L, 5000L, 10150L)
-        assertEquals(listOf(0L to 5000L, 0L to 5000L), multiTailPlan)
+        assertEquals(listOf(0L to 5000L, 0L to 4950L, 0L to 200L), multiTailPlan)
 
         // mergeChapterSrtFiles respects custom probed/trimmed shotDurationResolverMs
         val ep1 = Episode(id = "ep_p", projectId = "p1", episodeNumber = 1, title = "第一章", synopsis = "")

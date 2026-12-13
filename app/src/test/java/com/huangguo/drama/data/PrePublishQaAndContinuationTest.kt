@@ -21,6 +21,7 @@ import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.VideoQualityInspector
 import com.huangguo.drama.media.QaVerdict
+import com.huangguo.drama.testutil.mp4HeaderFixture
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -207,7 +208,7 @@ class PrePublishQaAndContinuationTest {
         assertTrue(beforeExportQa.isFailure)
 
         val exportedMp4 = File(testRootDir, "ep1_exported.mp4").apply {
-            writeBytes(ByteArray(128) { 7 })
+            writeBytes(mp4HeaderFixture())
         }
         db.dramaDao().upsertEpisode(ep1.copy(exportedVideoPath = exportedMp4.absolutePath).toEntity())
         val afterExportQa = repo.inspectExportedEpisode(ep1.id)

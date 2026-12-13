@@ -629,10 +629,11 @@ class MegaProductionClosureRepositoryTest {
                 Triple("0:00:01.25", "0:00:06.75", "保持无线电静默。"),
                 Triple("0:00:06.75", "0:00:08.75", "安全抵达。")
             ),
-            ass.readLines().filter { it.startsWith("Dialogue: ") }.map { line ->
-                val fields = line.split(',', limit = 10)
-                Triple(fields[1], fields[2], fields[9])
-            }
+            ass.readLines()
+                .filter { it.startsWith("Dialogue: ") }
+                .map { it.split(',', limit = 10) }
+                .filter { it[3] == "Dialogue" }
+                .map { Triple(it[1], it[2], it[9]) }
         )
 
         val jianyingDir = File(repo.exportJianyingDraft(ep.id).getOrThrow())
