@@ -8,9 +8,12 @@ import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.media.PublishPlatformPreset
-import kotlinx.coroutines.CancellationException
+import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -27,6 +30,29 @@ import java.util.UUID
  */
 
 private const val MOODBOARD_NOTE_PREFIX = "[Moodboard]"
+
+internal suspend fun DramaRepository.commitAutomaticShotEdits(
+    projectId: String, episodeId: String, original: List<StoryboardShot>,
+    modified: List<StoryboardShot>, label: String
+): List<StoryboardShot> = lockedShotsMutex.withLock {
+    runInRoomTransaction {
+        check(dao.getEpisode(episodeId)?.projectId == projectId &&
+            dao.getEpisodeShots(episodeId).map { it.toDomain() } == original) { "章节已变更，请重新分析" }
+        val locked = getLockedShotIds()
+        check(modified.none { it.id in locked }) { "分镜已锁定，请重新分析" }
+        val previous = original.associateBy { it.id }
+        val now = System.currentTimeMillis()
+        val changes = modified.associate { shot ->
+            val before = previous.getValue(shot.id)
+            requireShotEditable(before)
+            shot.id to shot.copy(updatedAt = now).invalidateChangedMedia(before)
+        }
+        saveSnapshotWithTakes(projectId, episodeId, label, original)
+        dao.upsertShots(changes.values.map { it.toEntity() })
+        dao.invalidateEpisodeExport(episodeId)
+        original.map { changes[it.id] ?: it }
+    }
+}
 
 /**
  * 对指定剧集的所有分镜执行提示词云端过审自检（按 [shotIndex] 排序）。
@@ -51,7 +77,8 @@ suspend fun DramaRepository.lintEpisodePrompts(
  */
 suspend fun DramaRepository.autoSanitizeEpisodePrompts(
     projectId: String,
-    episodeId: String
+    episodeId: String,
+    onCommitted: (StoryboardEditStep) -> Unit = {}
 ): Int {
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
@@ -78,21 +105,8 @@ suspend fun DramaRepository.autoSanitizeEpisodePrompts(
 
     if (modifiedShots.isEmpty()) return 0
 
-    try {
-        saveEpisodeSnapshot(
-            projectId = cleanProjectId,
-            episodeId = cleanEpisodeId,
-            label = "提示词安全改写前自动备份"
-        )
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // 快照失败不阻断主流程
-    }
-
-    for (updatedShot in modifiedShots) {
-        saveShot(updatedShot)
-    }
+    val saved = commitAutomaticShotEdits(cleanProjectId, cleanEpisodeId, shots, modifiedShots, "提示词安全改写前自动备份")
+    onCommitted(StoryboardEditStep("一键过审改写（${modifiedShots.size} 镜）", shots, saved))
     return modifiedShots.size
 }
 
@@ -119,7 +133,8 @@ suspend fun DramaRepository.analyzeEpisodePacing(
  */
 suspend fun DramaRepository.autoOptimizeEpisodePacing(
     projectId: String,
-    episodeId: String
+    episodeId: String,
+    onCommitted: (StoryboardEditStep) -> Unit = {}
 ): PacingOptimizeResult {
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
@@ -145,25 +160,12 @@ suspend fun DramaRepository.autoOptimizeEpisodePacing(
         }
     }
 
-    if (modifiedShots.isNotEmpty()) {
-        try {
-            saveEpisodeSnapshot(
-                projectId = cleanProjectId,
-                episodeId = cleanEpisodeId,
-                label = "镜头节奏优化前自动备份"
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // 快照失败不阻断主流程
-        }
-
-        for (updatedShot in modifiedShots) {
-            saveShot(updatedShot)
-        }
-    }
-
-    return result
+    if (modifiedShots.isEmpty()) return result
+    val saved = commitAutomaticShotEdits(
+        cleanProjectId, cleanEpisodeId, shots, modifiedShots, "镜头节奏优化前自动备份"
+    )
+    onCommitted(StoryboardEditStep("一键节奏优化（${modifiedShots.size} 镜）", shots, saved))
+    return result.copy(updatedShots = saved)
 }
 
 /**

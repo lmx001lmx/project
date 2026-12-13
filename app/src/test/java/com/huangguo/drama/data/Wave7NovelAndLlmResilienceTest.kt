@@ -40,7 +40,9 @@ class Wave7NovelAndLlmResilienceTest {
             System.getProperty("java.io.tmpdir"),
             "wave7_resilience_${UUID.randomUUID().toString().take(8)}"
         ).apply { mkdirs() }
-        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
+        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient())).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
     }
 
     @After

@@ -1,5 +1,8 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.ScriptRequestBudget
+import kotlinx.coroutines.currentCoroutineContext
+
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -84,7 +87,7 @@ class SingleShotAiRewriter(
 ) {
     var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
 
-    private fun estimateRewriteCostCny(payloadChars: Int): Double =
+    internal fun estimateRewriteCostCny(payloadChars: Int): Double =
         ((payloadChars.coerceAtLeast(0) / 1000.0) * 0.015).coerceAtLeast(0.02)
     fun buildRewritePrompt(
         context: ShotRewriteContext,
@@ -139,15 +142,16 @@ class SingleShotAiRewriter(
                 })
             }.toString()
 
-            (budgetGate ?: defaultBudgetGate)?.invoke(
-                estimateRewriteCostCny(body.length),
-                "单镜AI改写(${config.modelName.ifBlank { DEFAULT_MODEL_NAME }})"
-            )
-            val resp = support.postJson(
-                url = endpoint,
-                bodyJson = body,
-                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            )
+            val requiredBudgetGate = budgetGate ?: defaultBudgetGate
+                ?: throw IllegalStateException("单镜 AI 改写缺少预算门禁，已阻止远程调用")
+            val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
+            val estimate = estimateRewriteCostCny(body.length)
+            requiredBudgetGate(estimate, "单镜AI改写($model)")
+            val send: suspend () -> HttpCallResult = {
+                support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+            }
+            val budget = currentCoroutineContext()[ScriptRequestBudget]
+            val resp = if (budget == null) send() else budget.post(estimate, model, body, send)
             if (!resp.isSuccessful) {
                 return Result.failure(
                     AdapterException(resp.code, support.extractErrorMessage(resp), SecretRedactor.redactKnown(resp.body, config.apiKey))

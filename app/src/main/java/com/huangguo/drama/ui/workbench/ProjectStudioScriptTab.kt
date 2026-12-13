@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,14 +77,14 @@ internal fun ProjectStudioScriptTabHost(
     onAdaptChapterFaithfully: (suspend (episodeId: String, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Result<Int>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
-    onEnqueueAutoProduceProject: ((projectId: String, episodeIds: List<String>) -> Unit)? = null,
+    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> Unit)? = null,
     onPreviewNarratorVoice: ((sampleText: String, voiceId: String) -> Unit)? = null,
     bookRemainingCost: ProductionCostEstimate?,
     projectActualCostCny: Double?,
     longFormReadinessItems: List<PreflightCheckItem>,
     onSplitEpisodeInHalf: (suspend (episodeId: String) -> Result<Pair<Episode, Episode>>)? = null,
     onMergeEpisodeWithNext: (suspend (episodeId: String) -> Result<Episode>)? = null,
-    onEnqueueAutoProduceProjectWithBudget: ((projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
+    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
     onAnalyzeNovelFidelity: (suspend (episodeId: String) -> Result<NovelFidelityReport>)? = null,
     onUpdateEpisodeStoryMemory: (suspend (episodeId: String, summary: String) -> Result<Episode>)? = null,
     onBatchDeleteEpisodes: (suspend (projectId: String, episodeIds: List<String>) -> Result<Int>)? = null,
@@ -98,7 +99,7 @@ internal fun ProjectStudioScriptTabHost(
     selectedEpisodeId: String,
     selectEpisode: (String) -> Unit,
     onSelectTab: (Int) -> Unit,
-    onEnqueueBackgroundBatchAdapt: ((episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onEnqueueBackgroundBatchAdapt: (suspend (episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
     onAutoBindMissingCharacters: (() -> Unit)? = null,
     onRepairMissingDialogues: (() -> Unit)? = null,
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
@@ -174,6 +175,7 @@ internal fun ProjectStudioScriptTabHost(
         onImportNovelFile = { file ->
             val importer = onImportNovelFile
             if (importer == null) {
+                runCatching { file.delete() }
                 session.statusBanner = "当前环境暂未接入整本小说文件导入服务"
             } else if (!session.isImportingNovelFile && !session.isImportingNovel && !session.isGeneratingScript) {
                 scope.launch {
@@ -190,10 +192,9 @@ internal fun ProjectStudioScriptTabHost(
                     } catch (e: Exception) {
                         session.statusBanner = "导入小说文件失败：${e.message ?: "未知错误"}"
                     } finally {
-                        runCatching { file.delete() }
                         session.isImportingNovelFile = false
                     }
-                }
+                }.invokeOnCompletion { runCatching { file.delete() } }
             } else {
                 runCatching { file.delete() }
             }
@@ -372,22 +373,21 @@ internal fun ProjectStudioScriptTabHost(
             val budgetEnqueuer = onEnqueueAutoProduceProjectWithBudget
             val legacyEnqueuer = onEnqueueAutoProduceProject
             val targetEpisodeIds = episodes.map { it.id }
-            when {
-                budgetEnqueuer != null -> {
+            scope.enqueueStudioWork(session) {
+                require(targetEpisodeIds.isNotEmpty()) { "当前没有可制作的章节" }
+                if (budgetEnqueuer != null) {
                     budgetEnqueuer(project.id, targetEpisodeIds, maxBudgetCny)
                     val budgetHint = if (maxBudgetCny > 0.0) {
-                        "（预算熔断上限 ¥${String.format(Locale.US, "%.0f", maxBudgetCny)}）"
+                        "（预算熔断上限 ¥${String.format(Locale.US, "%.2f", maxBudgetCny)}）"
                     } else {
                         "（预算不限）"
                     }
-                    session.statusBanner = "已加入后台多章连制队列$budgetHint，切后台/锁屏也能持续出片！"
-                }
-                legacyEnqueuer != null -> {
+                    "已加入后台多章连制队列$budgetHint"
+                } else if (legacyEnqueuer != null && maxBudgetCny == 0.0) {
                     legacyEnqueuer(project.id, targetEpisodeIds)
-                    session.statusBanner = "已加入后台多章连制队列，切后台/锁屏也能持续出片！"
-                }
-                else -> {
-                    session.statusBanner = "当前环境暂未接入后台多章连制队列"
+                    "已加入后台多章连制队列"
+                } else {
+                    "当前环境不支持此后台多章连制任务"
                 }
             }
         },
@@ -395,7 +395,7 @@ internal fun ProjectStudioScriptTabHost(
             val previewer = onPreviewNarratorVoice
             if (previewer != null) {
                 previewer(sampleText, voiceId)
-                session.statusBanner = "正在试听旁白音色（$voiceId）..."
+                session.statusBanner = "系统朗读预览，非云端配音；实际使用音色见提示"
             } else {
                 onSpeakDialogue(sampleText)
                 session.statusBanner = "正在使用系统朗读试听旁白..."
@@ -619,9 +619,11 @@ internal fun ProjectStudioScriptTabHost(
         },
         onEnqueueBackgroundBatchAdapt = onEnqueueBackgroundBatchAdapt?.let { enqueuer ->
             { episodeIds, targetShots ->
-                enqueuer(episodeIds, targetShots)
-                val scopeLabel = if (episodeIds.isEmpty()) "未拆章节" else "所选 ${episodeIds.size} 章"
-                session.statusBanner = "已将${scopeLabel}加入后台拆解队列（每章目标 ${targetShots} 镜），切后台/锁屏也能继续拆解！"
+                scope.enqueueStudioWork(session) {
+                    require(episodeIds.isNotEmpty()) { "请选择待拆解的章节" }
+                    enqueuer(episodeIds, targetShots)
+                    "已将所选 ${episodeIds.size} 章加入后台拆解队列（每章目标 ${targetShots} 镜）"
+                }
             }
         },
         onAutoBindMissingCharacters = onAutoBindMissingCharacters,
@@ -732,6 +734,9 @@ private fun ScriptAndAiSplitTab(
     var audioFirstTitle by remember(project.id) { mutableStateOf("") }
     var audioFirstSubtitleText by remember(project.id) { mutableStateOf("") }
     var audioFirstFile by remember(project.id) { mutableStateOf<File?>(null) }
+    DisposableEffect(project.id) {
+        onDispose { runCatching { audioFirstFile?.delete() } }
+    }
     var audioFirstFileName by remember(project.id) { mutableStateOf("") }
     var isCopyingAudioFirst by remember(project.id) { mutableStateOf(false) }
     var pronunciationDraft by remember(project.id, projectGlossary) {
@@ -788,18 +793,16 @@ private fun ScriptAndAiSplitTab(
                         nameHint.endsWith(".txt") || mime.contains("text/plain") -> "txt"
                         else -> "txt"
                     }
-                    val dest = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.$ext")
+                    val dest = File.createTempFile("novel_import_", ".$ext", context.cacheDir)
                     tempFile = dest
-                    val ok = runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        } != null
-                    }.getOrDefault(false)
-                    if (ok && dest.exists() && dest.length() > 0L) dest else null
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.stageWorkbenchImport(dest, ext)
+                        dest
+                    }
                 }
                 if (copied != null) {
-                    handedOffToImporter = true
                     onImportNovelFile(copied)
+                    handedOffToImporter = true
                 } else {
                     onStatusMessage("导入失败：无法读取所选小说文件")
                 }
@@ -824,9 +827,7 @@ private fun ScriptAndAiSplitTab(
             isReadingMarkdownFile = true
             try {
                 val markdownText = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                        reader.readText()
-                    }
+                    context.contentResolver.openInputStream(uri)?.use { it.readWorkbenchText() }
                 }
                 if (!markdownText.isNullOrBlank()) {
                     onImportStoryboardMarkdown?.invoke(markdownText)
@@ -849,6 +850,7 @@ private fun ScriptAndAiSplitTab(
         if (uri == null || isCopyingAudioFirst) return@rememberLauncherForActivityResult
         scope.launch {
             isCopyingAudioFirst = true
+            var pendingAudio: File? = null
             try {
                 val picked = withContext(Dispatchers.IO) {
                     val displayName = runCatching {
@@ -864,21 +866,17 @@ private fun ScriptAndAiSplitTab(
                         }
                     }.getOrNull()?.trim().orEmpty()
                     val ext = resolveBgmExtension(displayName, context.contentResolver.getType(uri))
-                    val dest = File(context.cacheDir, "audio_first_${System.currentTimeMillis()}.$ext")
-                    val ok = runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        } != null
-                    }.getOrDefault(false)
-                    if (ok && dest.exists() && dest.length() > 0L) {
+                    val dest = File.createTempFile("audio_first_", ".$ext", context.cacheDir)
+                    pendingAudio = dest
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.stageWorkbenchImport(dest, "audio")
                         dest to displayName.ifBlank { dest.name }
-                    } else {
-                        runCatching { dest.delete() }
-                        null
                     }
                 }
                 if (picked != null) {
+                    runCatching { audioFirstFile?.delete() }
                     audioFirstFile = picked.first
+                    pendingAudio = null
                     audioFirstFileName = picked.second
                     onStatusMessage("已选择音频文件：${picked.second}")
                 } else {
@@ -889,11 +887,15 @@ private fun ScriptAndAiSplitTab(
             } catch (e: Exception) {
                 onStatusMessage("读取本地音频异常：${e.message ?: "未知错误"}")
             } finally {
+                runCatching { pendingAudio?.delete() }
                 isCopyingAudioFirst = false
             }
         }
     }
 
+    val unadaptedEpisodeIds = remember(episodes, episodeProgressById) {
+        episodes.filter { (episodeProgressById[it.id]?.totalShots ?: 0) == 0 }.map { it.id }
+    }
     val filteredEpisodes = remember(episodes, chapterFidelityFilter, fidelityReportsByEpisode, episodeProgressById) {
         filterEpisodesByFidelity(
             episodes = episodes,
@@ -932,6 +934,7 @@ private fun ScriptAndAiSplitTab(
             NovelImportAndSettingsCard(
                 project = project,
                 episodes = episodes,
+                unadaptedEpisodeIds = unadaptedEpisodeIds,
                 currentEp = currentEp,
                 activeAspectRatio = activeAspectRatio,
                 isGenerating = isGenerating,
@@ -1220,6 +1223,7 @@ private fun ScriptAndAiSplitTab(
                     audioFirstFileName = audioFirstFileName,
                     onPickAudioFirstFile = { audioFirstPicker.launch("audio/*") },
                     onClearAudioFirstFile = {
+                        runCatching { audioFirstFile?.delete() }
                         audioFirstFile = null
                         audioFirstFileName = ""
                     },
@@ -1239,6 +1243,7 @@ private fun ScriptAndAiSplitTab(
                                 showAudioFirstPanel = false
                                 audioFirstTitle = ""
                                 audioFirstSubtitleText = ""
+                                runCatching { audioFirstFile?.delete() }
                                 audioFirstFile = null
                                 audioFirstFileName = ""
                             }
@@ -1313,6 +1318,7 @@ private fun ScriptAndAiSplitTab(
                 Spacer(modifier = Modifier.height(8.dp))
                 EpisodeBatchManagePanel(
                     episodes = episodes,
+                    unadaptedEpisodeIds = unadaptedEpisodeIds,
                     selectedDeleteEpIds = selectedDeleteEpIds,
                     onToggleSelectEpisode = { epId ->
                         selectedDeleteEpIds = if (epId in selectedDeleteEpIds) {

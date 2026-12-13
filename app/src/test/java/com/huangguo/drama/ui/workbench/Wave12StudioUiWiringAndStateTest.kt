@@ -51,6 +51,7 @@ class Wave12StudioUiWiringAndStateTest {
             selectedTransitionPreset = TransitionDurationPreset.CINEMATIC,
             episodeDefaultTransition = "fade_black",
             watermarkCorner = WatermarkCorner.TOP_LEFT,
+            watermarkOpacity = 0.30f,
             selectedCoverAspect = CoverAspectPreset.PORTRAIT_3_4
         )
 
@@ -58,6 +59,7 @@ class Wave12StudioUiWiringAndStateTest {
         val restored = AssembleFinishingUiState.fromPersistableList(serialized)
 
         assertEquals(original, restored)
+        assertEquals(original.copy(watermarkOpacity = 0.65f), AssembleFinishingUiState.fromPersistableList(serialized.take(27)))
     }
 
     @Test

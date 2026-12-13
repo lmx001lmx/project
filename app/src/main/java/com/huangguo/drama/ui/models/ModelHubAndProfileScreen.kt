@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ActualCostLedgerSummary
+import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.StorageUsageReport
 import com.huangguo.drama.data.local.AudioHostConfig
@@ -126,6 +127,7 @@ fun ModelHubAndProfileScreen(
     backgroundWorkPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
     onSaveBackgroundWorkPolicy: (suspend (BackgroundWorkPolicy) -> Unit)? = null,
     ledgerSummary: ActualCostLedgerSummary? = null,
+    ledgerRepository: DramaRepository? = null,
     onRefreshLedger: (suspend () -> ActualCostLedgerSummary)? = null,
     onExportLedgerCsv: (suspend () -> Result<File>)? = null,
     onClearLedger: (suspend () -> Int)? = null,
@@ -531,6 +533,7 @@ fun ModelHubAndProfileScreen(
                     backgroundWorkPolicy = backgroundWorkPolicy,
                     onSaveBackgroundWorkPolicy = onSaveBackgroundWorkPolicy,
                     ledgerSummary = ledgerSummary,
+                    ledgerRepository = ledgerRepository,
                     onRefreshLedger = onRefreshLedger,
                     onExportLedgerCsv = onExportLedgerCsv,
                     onClearLedger = onClearLedger
@@ -580,6 +583,7 @@ private fun LlmAndLogsTab(
     backgroundWorkPolicy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
     onSaveBackgroundWorkPolicy: (suspend (BackgroundWorkPolicy) -> Unit)? = null,
     ledgerSummary: ActualCostLedgerSummary? = null,
+    ledgerRepository: DramaRepository? = null,
     onRefreshLedger: (suspend () -> ActualCostLedgerSummary)? = null,
     onExportLedgerCsv: (suspend () -> Result<File>)? = null,
     onClearLedger: (suspend () -> Int)? = null
@@ -629,6 +633,7 @@ private fun LlmAndLogsTab(
 
         item(key = "actual_cost_ledger_card") {
             ActualCostLedgerCard(
+                repository = ledgerRepository,
                 summary = ledgerSummary,
                 onRefresh = onRefreshLedger,
                 onExportCsv = onExportLedgerCsv,

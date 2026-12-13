@@ -123,7 +123,8 @@ class Wave8MainActivityBridgeTest {
     }
 
     @Test
-    fun discardWorkerCheckpoint_removesCheckpointFromQueueCheckpointsStore() {
+    fun discardWorkerCheckpoint_removesCheckpointFromQueueCheckpointsStore() = kotlinx.coroutines.test.runTest {
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context)
         val store = WorkerCheckpointStore(context)
         val workName = "assemble_ep_ep_9"
         store.save(

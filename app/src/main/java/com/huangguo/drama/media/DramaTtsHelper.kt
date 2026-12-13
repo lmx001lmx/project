@@ -2,6 +2,7 @@ package com.huangguo.drama.media
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import com.huangguo.drama.data.remote.CloudTtsService
 import java.util.Locale
 
 class DramaTtsHelper(context: Context) {
@@ -101,18 +102,70 @@ class DramaTtsHelper(context: Context) {
         if (isReleased || !isReady || text.isBlank()) return
         val cleaned = cleanDialogueText(text)
         if (cleaned.isEmpty()) return
+        synchronized(lock) {
+            if (!isReleased && isReady) tts?.let { speak(it, cleaned) }
+        }
+    }
 
-        val instance = synchronized(lock) {
-            if (isReleased || !isReady) null else tts
-        } ?: return
+    /** 精确音色不可用时，沿用本地配音的音调和语速近似试听，不发起云端合成。 */
+    internal fun previewNarratorVoice(
+        text: String,
+        voiceId: String,
+        profile: CloudTtsService.LocalAndroidTtsProfile? = null
+    ): String {
+        val sample = cleanDialogueText(text)
+        if (sample.isEmpty()) return "没有可试听的旁白内容"
+        val requested = voiceId.trim()
+        synchronized(lock) {
+            val engine = tts?.takeIf { !isReleased && isReady } ?: return "系统中文朗读尚不可用，请检查设备语音设置"
+            val previous = runCatching { engine.voice }.getOrNull()
+            val installed = if (previous == null) emptyList() else runCatching {
+                engine.voices.orEmpty().filter {
+                    !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
+                }
+            }.getOrDefault(emptyList())
+            val selected = installed.firstOrNull { it.name == requested }
+                ?: installed.firstOrNull { voice ->
+                    val name = voice.name.lowercase(Locale.US)
+                    voice.locale.language == "zh" && when (profile?.preferFemale) {
+                        true -> "female" in name || "woman" in name || "cmn-cn-x-ccc" in name || "cmn-cn-x-cce" in name
+                        false -> ("male" in name && "female" !in name) || "cmn-cn-x-ccd" in name || "cmn-cn-x-ssa" in name
+                        null -> false
+                    }
+                } ?: installed.firstOrNull { previous?.isNetworkConnectionRequired == true && it.locale.language == "zh" }
+            val switched = selected != null && runCatching {
+                engine.setVoice(selected) == TextToSpeech.SUCCESS
+            }.getOrDefault(false)
+            if (!switched && previous?.isNetworkConnectionRequired == true) return "请先安装离线中文朗读音色"
+            try {
+                if (profile != null) {
+                    runCatching { engine.setPitch(profile.pitch) }
+                    runCatching { engine.setSpeechRate(profile.speechRate) }
+                }
+                if (!speak(engine, sample)) return "系统朗读失败，请检查设备语音设置"
+                return when {
+                    switched && selected?.name == requested -> "使用本机音色 $requested 试听，非云端合成"
+                    requested.isBlank() -> "仅使用系统默认朗读预览，非云端配音"
+                    else -> "本机没有匹配音色 $requested，仅用系统朗读近似预览，非实际配音"
+                }
+            } finally {
+                if (switched && previous != null) runCatching { engine.setVoice(previous) }
+                if (profile != null) {
+                    runCatching { engine.setPitch(1f) }
+                    runCatching { engine.setSpeechRate(1f) }
+                }
+            }
+        }
+    }
 
+    private fun speak(instance: TextToSpeech, cleaned: String): Boolean {
         val maxLen = runCatching { TextToSpeech.getMaxSpeechInputLength() }
             .getOrDefault(DEFAULT_MAX_SPEECH_LENGTH)
-            .coerceAtLeast(1)
+            .takeIf { it > 0 } ?: DEFAULT_MAX_SPEECH_LENGTH
         val safeText = if (cleaned.length > maxLen) cleaned.take(maxLen) else cleaned
-        runCatching {
-            instance.speak(safeText, TextToSpeech.QUEUE_FLUSH, null, "shot_${System.currentTimeMillis()}")
-        }
+        return runCatching {
+            instance.speak(safeText, TextToSpeech.QUEUE_FLUSH, null, "shot_${System.currentTimeMillis()}") == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
     }
 
     fun stop() {

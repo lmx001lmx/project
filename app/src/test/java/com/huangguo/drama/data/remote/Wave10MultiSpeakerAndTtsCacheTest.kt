@@ -4,6 +4,8 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -266,6 +268,23 @@ class Wave10MultiSpeakerAndTtsCacheTest {
     // =========================================================================
     // 3. CloudTtsService SHA-256 Cache Hit & Copy Isolation
     // =========================================================================
+
+    @Test
+    fun concurrentSynthesisSharesOnePostButGivesEachCallerItsOwnCopy() = runTest {
+        val dir = tempFolder.newFolder("parallel")
+        val config = TtsModelConfig(providerType = TtsProviderType.OPENAI_COMPAT_TTS,
+            baseUrl = server.url("/v1").toString(), apiKey = "test", modelName = "tts-1")
+        val bytes = "ID3abcdefghijklmno".toByteArray()
+        repeat(4) { server.enqueue(MockResponse().setHeader("Content-Type", "audio/mpeg").setBody(Buffer().write(bytes))) }
+        val results = List(4) {
+            async { CloudTtsService(httpClient, dir).synthesizeDialogue(config, "共享一句话", "alloy", "same") }
+        }.awaitAll()
+        assertEquals(1, server.requestCount)
+        assertEquals(1, results.count { !it.cacheHit })
+        assertEquals(4, results.map { it.audioFile.canonicalPath }.distinct().size)
+        assertTrue(results.first().audioFile.delete())
+        results.drop(1).forEach { assertArrayEquals(bytes, it.audioFile.readBytes()) }
+    }
 
     @Test
     fun synthesizeDialogue_hitsCacheWithoutExtraNetworkCallAndIsolatesReturnedFile() = runTest {

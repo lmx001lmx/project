@@ -413,12 +413,14 @@ class GainAndFadeAudioProcessor(
          * - 自动统一至首个有效 WAV 的采样率与单声道 16-bit PCM（双声道/多声道取平均混为单声道，不同采样率线性重采样）；
          * - 仅 1 个有效 WAV 时直接原子复制输出；
          * - 全部为空或非法时抛出 [IllegalArgumentException]；
+         * - [requireAllSegments] 开启时，任一片段缺失或无法解码都会在写入前停止；
          * - 经过安全 `.tmp` 原子落盘写入 [outputFile] 并返回 [outputFile]。
          */
         fun concatenateWavFilesWithSilence(
             wavFiles: List<File>,
             silenceGapMs: Int = 350,
             outputFile: File,
+            requireAllSegments: Boolean = false,
             checkCancelled: () -> Unit = {}
         ): File {
             val tempDecodedFiles = mutableListOf<File>()
@@ -438,6 +440,9 @@ class GainAndFadeAudioProcessor(
                     } catch (_: Exception) {
                         null // 跳过不可解码片段
                     }
+                }
+                require(!requireAllSegments || segments.size == wavFiles.size) {
+                    "配音片段缺失或无法解码（${segments.size}/${wavFiles.size}），已停止合成"
                 }
                 require(segments.isNotEmpty()) { "No valid 16-bit PCM WAV files provided for concatenation" }
                 if (segments.size == 1) {

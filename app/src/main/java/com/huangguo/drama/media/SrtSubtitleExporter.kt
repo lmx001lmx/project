@@ -110,11 +110,12 @@ object SrtSubtitleExporter {
     fun exportWebVtt(
         shots: List<StoryboardShot>,
         outputFile: File,
-        durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L }
+        durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L },
+        startOffsetMs: Long = 0L
     ): File {
         val sortedShots = shots.sortedBy { it.shotIndex }
         val builder = StringBuilder("WEBVTT\n\n")
-        var cursorMs = 0L
+        var cursorMs = startOffsetMs.coerceAtLeast(0L)
 
         for (shot in sortedShots) {
             val durationMs = durationProvider(shot).coerceAtLeast(1L)
@@ -172,13 +173,14 @@ object SrtSubtitleExporter {
     fun exportLrc(
         shots: List<StoryboardShot>,
         outputFile: File,
-        durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L }
+        durationProvider: (StoryboardShot) -> Long = { it.durationSeconds * 1000L },
+        gapBetweenShotsMs: Long = 0L
     ): File {
         val sortedShots = shots.sortedBy { it.shotIndex }
         val lines = mutableListOf<String>()
         var cursorMs = 0L
 
-        for (shot in sortedShots) {
+        for ((index, shot) in sortedShots.withIndex()) {
             val durationMs = durationProvider(shot).coerceAtLeast(1L)
             val startMs = cursorMs
             val endMs = safeAddDuration(cursorMs, durationMs)
@@ -186,6 +188,9 @@ object SrtSubtitleExporter {
 
             val cleanNarration = sanitizeSubtitleText(shot.narration)
             val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
+            if (index < sortedShots.lastIndex) {
+                cursorMs = safeAddDuration(cursorMs, gapBetweenShotsMs.coerceAtLeast(0L))
+            }
 
             when {
                 cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> continue
@@ -408,11 +413,7 @@ object SrtSubtitleExporter {
                     maxChapterDurationMs = maxBoundMs,
                     durationResolverMs = durationResolver,
                     speakerResolver = { shot ->
-                        shot.characterIds
-                            .asSequence()
-                            .mapNotNull { id -> characterNameById[id]?.takeIf { it.isNotBlank() } }
-                            .firstOrNull()
-                            .orEmpty()
+                        shot.characterIds.firstOrNull()?.let { characterNameById[it] }.orEmpty()
                     }
                 )
             }
@@ -534,63 +535,31 @@ object SrtSubtitleExporter {
 
             val effectiveDurationMs = (shotEndMs - shotStartMs).coerceAtLeast(1L)
             val cleanNarration = sanitizeSubtitleText(shot.narration)
-            val cleanDialogue = sanitizeSubtitleText(shot.dialogue)
+            // 换行标志着对白轮次，不能先将其扁平化。说话人、无前缀续句和节拍均复用烧录路径。
+            val cleanDialogue = shot.dialogue.lineSequence().map(::sanitizeSubtitleText)
+                .filter { it.isNotEmpty() }.joinToString("\n")
             val speaker = sanitizeSubtitleText(speakerResolver(shot))
-
-            when {
-                cleanNarration.isEmpty() && cleanDialogue.isEmpty() -> continue
-                cleanNarration.isEmpty() -> {
-                    val beats = splitDialogueForSrt(shot.dialogue, effectiveDurationMs)
-                    if (beats.isEmpty()) continue
-                    for ((beatText, startOffsetMs, endOffsetMs) in beats) {
-                        val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
-                        val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs).coerceAtLeast(cueStartMs + 1L)
-                        val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
-                        appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, lineText)
+            val cues = EpisodeSubtitleWatermarkRenderer.buildSegmentSubtitleCues(
+                cleanNarration, cleanDialogue, effectiveDurationMs, speaker
+            )
+            if (cues.isEmpty()) continue
+            // 极短片段可能比台词轮次还短，合成一个合法字幕块，避免零宽、重叠或越界。
+            if ((effectiveDurationMs == 1L && cleanNarration.isNotEmpty() && cleanDialogue.isNotEmpty()) ||
+                cues.any { it.startMs >= it.endMs || it.endMs > effectiveDurationMs } ||
+                cues.zipWithNext().any { (a, b) -> a.endMs > b.startMs }
+            ) {
+                val lines = buildList {
+                    if (cleanNarration.isNotEmpty()) add(formatNarrationLine(cleanNarration))
+                    EpisodeSubtitleWatermarkRenderer.parseDialogueSubtitleTurns(cleanDialogue, speaker).forEach {
+                        add(formatDialogueLine(it.speakerName, it.text))
                     }
                 }
-                cleanDialogue.isEmpty() -> {
-                    val beats = splitDialogueForSrt(cleanNarration, effectiveDurationMs)
-                    if (beats.isEmpty()) continue
-                    for ((beatText, startOffsetMs, endOffsetMs) in beats) {
-                        val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
-                        val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs).coerceAtLeast(cueStartMs + 1L)
-                        appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, formatNarrationLine(beatText))
-                    }
-                }
-                else -> {
-                    if (effectiveDurationMs < 2L) {
-                        val dialoguePart = if (speaker.isNotEmpty()) "【$speaker】$cleanDialogue" else cleanDialogue
-                        val combined = "${formatNarrationLine(cleanNarration)}\n$dialoguePart"
-                        appendSrtCue(builder, cueIndex++, shotStartMs, shotEndMs, combined)
-                    } else {
-                        val (narrationMs, dialogueMs) = splitNarrationAndDialogueDurationMs(
-                            narrationLength = cleanNarration.length,
-                            dialogueLength = cleanDialogue.length,
-                            totalDurationMs = effectiveDurationMs
-                        )
-                        val narrationEndMs = safeAddDuration(shotStartMs, narrationMs)
-
-                        val narrationBeats = splitDialogueForSrt(cleanNarration, narrationMs)
-                        for ((beatText, startOffsetMs, endOffsetMs) in narrationBeats) {
-                            val cueStartMs = safeAddDuration(shotStartMs, startOffsetMs)
-                            val cueEndMs = safeAddDuration(shotStartMs, endOffsetMs)
-                                .coerceAtMost(narrationEndMs)
-                                .coerceAtLeast(cueStartMs + 1L)
-                            appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, formatNarrationLine(beatText))
-                        }
-
-                        val dialogueBeats = splitDialogueForSrt(shot.dialogue, dialogueMs)
-                        for ((beatText, startOffsetMs, endOffsetMs) in dialogueBeats) {
-                            val cueStartMs = safeAddDuration(narrationEndMs, startOffsetMs)
-                            val cueEndMs = safeAddDuration(narrationEndMs, endOffsetMs)
-                                .coerceAtMost(shotEndMs)
-                                .coerceAtLeast(cueStartMs + 1L)
-                            val lineText = if (speaker.isNotEmpty()) "【$speaker】$beatText" else beatText
-                            appendSrtCue(builder, cueIndex++, cueStartMs, cueEndMs, lineText)
-                        }
-                    }
-                }
+                appendSrtCue(builder, cueIndex++, shotStartMs, shotEndMs, lines.joinToString("\n"))
+                continue
+            }
+            for (cue in cues) {
+                val text = if (cue.isNarration) formatNarrationLine(cue.text) else formatDialogueLine(cue.speakerName, cue.text)
+                appendSrtCue(builder, cueIndex++, safeAddDuration(shotStartMs, cue.startMs), safeAddDuration(shotStartMs, cue.endMs), text)
             }
         }
 
@@ -827,6 +796,9 @@ object SrtSubtitleExporter {
             "【旁白】$cleanedNarration"
         }
     }
+
+    private fun formatDialogueLine(speaker: String, text: String): String =
+        if (speaker.isBlank() || text.startsWith("【$speaker】")) text else "【$speaker】$text"
 
     private fun sanitizeSubtitleText(raw: String): String =
         raw

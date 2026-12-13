@@ -97,7 +97,6 @@ fun ShotTakeComparisonDialog(
         ?: candidates.firstOrNull { it.takeId != candidateA?.takeId }
 
     val keepTakeId = candidates.firstOrNull { it.isCurrentFinal }?.takeId
-        ?: candidateA?.takeId
         ?: ""
     val obsoleteCount = if (keepTakeId.isNotEmpty()) {
         candidates.count { it.takeId != keepTakeId }

@@ -84,8 +84,15 @@ class Wave12PortableBackupIntegrityTest {
         val take2Bytes = "MP4_WAVE12_TAKE_2_BYTES".toByteArray(Charsets.UTF_8)
         val take1File = File(srcDir, "shot1_take1.mp4").apply { writeBytes(take1Bytes) }
         val take2File = File(srcDir, "shot2_take1.mp4").apply { writeBytes(take2Bytes) }
+        val chapterVideoBytes = "CHAPTER_MP4_BYTES".toByteArray(Charsets.UTF_8)
+        val chapterVideoFile = File(srcDir, "chapter.mp4").apply { writeBytes(chapterVideoBytes) }
+        val snapshotOnlyBytes = "SNAPSHOT_ONLY_MP4_BYTES".toByteArray(Charsets.UTF_8)
+        val snapshotOnlyFile = File(srcDir, "snapshot_only.mp4").apply { writeBytes(snapshotOnlyBytes) }
         val variantImgBytes = "PNG_WAVE12_VARIANT_REF_BYTES".toByteArray(Charsets.UTF_8)
         val variantImgFile = File(srcDir, "char1_injury_variant.png").apply { writeBytes(variantImgBytes) }
+        val firstFrame = File(srcDir, "first.jpg").apply { writeText("first-frame") }
+        val lastFrame = File(srcDir, "last.jpg").apply { writeText("last-frame") }
+        val effect = File(srcDir, "audio.wav").apply { writeText("custom-effect") }
 
         val project = DramaProject(
             id = "proj_wave12_src",
@@ -120,7 +127,9 @@ class Wave12PortableBackupIntegrityTest {
             projectId = project.id,
             episodeNumber = 1,
             title = "第一集 夜雨惊变",
-            synopsis = "长街伏击"
+            synopsis = "长街伏击",
+            exportedVideoPath = chapterVideoFile.absolutePath,
+            exportedAt = 1735000000000L
         )
         val ep2 = Episode(
             id = "ep_w12_02",
@@ -137,7 +146,11 @@ class Wave12PortableBackupIntegrityTest {
             characterIds = listOf(char1.id, char2.id),
             sceneId = scene1.id,
             visualPrompt = "男主拔剑护在女主身前",
-            dialogue = "小心背后！"
+            dialogue = "小心背后！",
+            firstFrameUrl = firstFrame.absolutePath,
+            lastFrameUrl = lastFrame.toURI().toASCIIString().replace("file:/", "file:///"),
+            sfxCue = "${effect.absolutePath} + heartbeat",
+            updatedAt = 1734000000000L
         )
         val shot2 = StoryboardShot(
             id = "shot_w12_02",
@@ -196,7 +209,7 @@ class Wave12PortableBackupIntegrityTest {
             createdAt = 1735000010000L,
             shots = listOf(
                 SnapshotShotRecord.fromShot(shot1),
-                SnapshotShotRecord.fromShot(deletedSnapshotShot)
+                SnapshotShotRecord.fromShot(deletedSnapshotShot.copy(localVideoPath = snapshotOnlyFile.absolutePath))
             )
         )
         val episodeSnapshotsJson = EpisodeSnapshotStore.encodeSnapshotsJson(listOf(snapshot1))
@@ -239,7 +252,7 @@ class Wave12PortableBackupIntegrityTest {
                 wardrobeOverride = "破损玄色长袍",
                 startEpisodeIndex = 1,
                 endEpisodeIndex = 2,
-                boundShotIds = setOf(shot1.id),
+                boundShotIds = setOf(shot1.id, deletedSnapshotShot.id),
                 localImagePath = variantImgFile.absolutePath,
                 isActive = true,
                 updatedAtMs = 1735000040000L
@@ -346,7 +359,12 @@ class Wave12PortableBackupIntegrityTest {
         // Delete original local media files to simulate cross-device restore
         assertTrue(take1File.delete())
         assertTrue(take2File.delete())
+        assertTrue(chapterVideoFile.delete())
+        assertTrue(snapshotOnlyFile.delete())
         assertTrue(variantImgFile.delete())
+        assertTrue(firstFrame.delete())
+        assertTrue(lastFrame.delete())
+        assertTrue(effect.delete())
 
         val targetAssetsDir = File(tempRoot, "target_device_assets")
         val imported = ProjectBackupManager.importPortableProjectArchive(
@@ -374,6 +392,14 @@ class Wave12PortableBackupIntegrityTest {
         assertEquals(newShot1.id, restoredTake1.shotId)
         assertTrue(restoredTake1.isSelected)
         assertArrayEquals(take1Bytes, File(restoredTake1.localVideoPath).readBytes())
+        val restoredEpisodeVideo = imported.episodes.first { it.episodeNumber == 1 }
+        assertTrue(File(restoredEpisodeVideo.exportedVideoPath).isFile)
+        assertArrayEquals(chapterVideoBytes, File(restoredEpisodeVideo.exportedVideoPath).readBytes())
+        assertEquals(1734000000000L, newShot1.updatedAt)
+        assertEquals("first-frame", File(newShot1.firstFrameUrl).readText())
+        assertEquals("last-frame", File(newShot1.lastFrameUrl).readText())
+        assertEquals("custom-effect", File(newShot1.sfxCue.substringBefore(" + ")).readText())
+        assertEquals("heartbeat", newShot1.sfxCue.substringAfter(" + "))
 
         assertNotEquals(take2.id, restoredTake2.id)
         assertEquals(imported.project.id, restoredTake2.projectId)
@@ -401,6 +427,8 @@ class Wave12PortableBackupIntegrityTest {
         assertTrue(restoredDeletedSnapShot.id.startsWith("shot_"))
         assertEquals(newScene1.id, restoredDeletedSnapShot.sceneId)
         assertEquals(listOf(newChar1.id), restoredDeletedSnapShot.characterIds)
+        assertTrue(File(restoredDeletedSnapShot.localVideoPath).isFile)
+        assertArrayEquals(snapshotOnlyBytes, File(restoredDeletedSnapShot.localVideoPath).readBytes())
 
         // 2. modelRouting
         val restoredRouting = testJson.decodeFromString<ProjectModelRoutingConfig>(imported.sidecar.modelRoutingJson!!)
@@ -422,7 +450,7 @@ class Wave12PortableBackupIntegrityTest {
         val rv = restoredVariants[0]
         assertEquals(imported.project.id, rv.projectId)
         assertEquals(newChar1.id, rv.characterId)
-        assertEquals(setOf(newShot1.id), rv.boundShotIds)
+        assertEquals(setOf(newShot1.id, restoredDeletedSnapShot.id), rv.boundShotIds)
         assertEquals("左肩战损", rv.label)
         assertEquals(CharacterVariantType.INJURY_MAKEUP, rv.variantType)
         assertTrue("Restored variant localImagePath should exist", File(rv.localImagePath).isFile)
@@ -683,6 +711,19 @@ class Wave12PortableBackupIntegrityTest {
             assertEquals(1, entries.size)
             assertEquals("玉佩", entries[0].subjectName)
             assertEquals("半块龙纹玉佩贴身收藏", entries[0].description)
+            val legacy = """[{"id":"legacy","category":"WARDROBE","description":"旧衣","active":false}]"""
+            repo.restoreImportedSidecar(newProjectId, SidecarRestorePayload(
+                continuityLedgerJson = rawContinuityJson, continuityStateJson = legacy))
+            val combined = repo.continuityStateStore.listEntries(newProjectId)
+            assertEquals(2, combined.size)
+            assertFalse(combined.single { it.id == "legacy" }.isActive)
+            for (bad in listOf("[null]", "[{\"description\":\"\"}]", """{"projectId":"foreign","entries":[]}""")) {
+                assertTrue(runCatching {
+                    repo.restoreImportedSidecar(newProjectId, SidecarRestorePayload(
+                        continuityLedgerJson = rawContinuityJson, continuityStateJson = bad))
+                }.isFailure)
+                assertEquals(combined, repo.continuityStateStore.listEntries(newProjectId))
+            }
         } finally {
             if (rootWrongFile.exists()) rootWrongFile.delete()
             if (expectedSubdirFile.exists()) expectedSubdirFile.delete()

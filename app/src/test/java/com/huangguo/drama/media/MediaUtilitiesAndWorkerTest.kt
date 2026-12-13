@@ -193,22 +193,33 @@ class MediaUtilitiesAndWorkerTest {
         )
         assertTrue(blankResult is ListenableWorker.Result.Failure)
 
-        // 2. Partial/full success -> progress reported + success with counts
+        // 2. Full success -> progress reported + success; partial failure -> Failure with partial_shot_failure
         val successResult = BatchGenerationWorker.executeBatchWork(
             episodeId = "ep_100",
             runAttemptCount = 0,
             onProgress = { progressEvents += it },
-            generator = { 3 to 1 }
+            generator = { 3 to 0 }
         )
         assertTrue(successResult is ListenableWorker.Result.Success)
         val successData = (successResult as ListenableWorker.Result.Success).outputData
         assertEquals(3, successData.getInt(BatchGenerationWorker.KEY_OK_COUNT, -1))
-        assertEquals(1, successData.getInt(BatchGenerationWorker.KEY_FAIL_COUNT, -1))
+        assertEquals(0, successData.getInt(BatchGenerationWorker.KEY_FAIL_COUNT, -1))
         assertEquals(1, progressEvents.size)
         assertEquals(
             BatchGenerationWorker.STAGE_RUNNING,
             progressEvents.first().getString(BatchGenerationWorker.KEY_STAGE)
         )
+
+        val partialFailResult = BatchGenerationWorker.executeBatchWork(
+            episodeId = "ep_100",
+            runAttemptCount = 0,
+            generator = { 3 to 1 }
+        )
+        assertTrue(partialFailResult is ListenableWorker.Result.Failure)
+        val partialData = (partialFailResult as ListenableWorker.Result.Failure).outputData
+        assertEquals(3, partialData.getInt(BatchGenerationWorker.KEY_OK_COUNT, -1))
+        assertEquals(1, partialData.getInt(BatchGenerationWorker.KEY_FAIL_COUNT, -1))
+        assertEquals("partial_shot_failure", partialData.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE))
 
         // 3. All shots failed -> retry when below max attempts, failure when at max attempts
         val allFailRetry = BatchGenerationWorker.executeBatchWork(

@@ -255,10 +255,12 @@ class AgentModelSlotStoreHardeningTest {
     }
 
     @Test
-    fun `syncBackToLegacyConfig budget hardStop avoids deadlock when disabled or zero cap or one-time bypassed`() = runTest {
+    fun `syncBackToLegacyConfig preserves independent hard stops across all agent policies`() = runTest {
         val store = AgentModelSlotStore(tempDir, FakeSecretCipher())
+        val original = CostGovernanceConfig(monthlyBudgetCapCny = 80.0, projectBudgetCapCny = 150.0, hardStopEnabled = true)
+        legacyConfigStore.saveCostGovernanceConfig(original)
 
-        // Case 1: pauseOnBudgetLimit = false -> hardStopEnabled must be false
+        // Agent pause disabled
         store.saveApprovalPolicy(
             AgentApprovalPolicy(
                 pauseOnBudgetLimit = false,
@@ -266,11 +268,9 @@ class AgentModelSlotStoreHardeningTest {
             )
         )
         store.syncBackToLegacyConfig(legacyConfigStore)
-        val costDisabled = legacyConfigStore.getCostGovernanceConfig()
-        assertEquals(200.0, costDisabled.projectBudgetCapCny, 0.001)
-        assertFalse(costDisabled.hardStopEnabled)
+        assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
 
-        // Case 2: pauseOnBudgetLimit = true but budgetCapCny <= 0.0 -> hardStopEnabled must be false
+        // Agent cap zero
         store.saveApprovalPolicy(
             AgentApprovalPolicy(
                 pauseOnBudgetLimit = true,
@@ -278,9 +278,7 @@ class AgentModelSlotStoreHardeningTest {
             )
         )
         store.syncBackToLegacyConfig(legacyConfigStore)
-        val costZeroCap = legacyConfigStore.getCostGovernanceConfig()
-        assertEquals(0.0, costZeroCap.projectBudgetCapCny, 0.001)
-        assertFalse(costZeroCap.hardStopEnabled)
+        assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
 
         // Case 3: pauseOnBudgetLimit = true and budgetCapCny > 0 -> hardStopEnabled = true
         store.saveApprovalPolicy(
@@ -317,9 +315,9 @@ class AgentModelSlotStoreHardeningTest {
         assertTrue(costRestored.hardStopEnabled)
         assertEquals(150.0, costRestored.projectBudgetCapCny, 0.001)
 
-        // Explicit overload with bypassBudgetHardStop = true also disables hardStop
+        // Even the legacy overload must leave the independent settings intact.
         store.syncBackToLegacyConfig(legacyConfigStore, bypassBudgetHardStop = true)
-        assertFalse(legacyConfigStore.getCostGovernanceConfig().hardStopEnabled)
+        assertEquals(original, legacyConfigStore.getCostGovernanceConfig())
     }
 
     @Test

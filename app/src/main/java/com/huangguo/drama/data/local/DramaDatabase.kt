@@ -260,8 +260,47 @@ interface DramaDao {
     @Query("SELECT * FROM drama_projects WHERE id = :projectId")
     suspend fun getProject(projectId: String): DramaProjectEntity?
 
+    @Query("UPDATE drama_projects SET isPublishedToTheater = 1, updatedAt = :now WHERE id = :projectId")
+    suspend fun markProjectPublished(projectId: String, now: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProject(project: DramaProjectEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedProject(project: DramaProjectEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedCharacters(characters: List<CharacterAssetEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedScene(scene: SceneAssetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedEpisodes(episodes: List<EpisodeEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedShots(shots: List<StoryboardShotEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedTake(take: ShotTakeEntity)
+
+    /** Insert only: a collision in any table must roll the entire import back. */
+    @Transaction
+    suspend fun importPortableRows(
+        project: DramaProjectEntity,
+        characters: List<CharacterAssetEntity>,
+        scenes: List<SceneAssetEntity>,
+        episodes: List<EpisodeEntity>,
+        shots: List<StoryboardShotEntity>,
+        takes: List<ShotTakeEntity>
+    ) {
+        insertImportedProject(project)
+        if (characters.isNotEmpty()) insertImportedCharacters(characters)
+        scenes.forEach { insertImportedScene(it) }
+        if (episodes.isNotEmpty()) insertImportedEpisodes(episodes)
+        if (shots.isNotEmpty()) insertImportedShots(shots)
+        takes.forEach { insertImportedTake(it) }
+    }
 
     @Query("DELETE FROM drama_projects WHERE id = :projectId")
     suspend fun deleteProject(projectId: String)
@@ -348,8 +387,8 @@ interface DramaDao {
     @Query("DELETE FROM shot_takes WHERE projectId = :projectId")
     suspend fun deleteTakesByProject(projectId: String)
 
-    @Query("DELETE FROM shot_takes WHERE shotId = :shotId AND id != :keepTakeId")
-    suspend fun deleteObsoleteShotTakes(shotId: String, keepTakeId: String)
+    @Query("DELETE FROM shot_takes WHERE shotId = :shotId AND id != :keepTakeId AND id != :rollbackTakeId")
+    suspend fun deleteObsoleteShotTakes(shotId: String, keepTakeId: String, rollbackTakeId: String = "")
 
     // Episodes
     @Query("SELECT * FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
@@ -378,6 +417,61 @@ interface DramaDao {
 
     @Query("SELECT * FROM episodes WHERE id = :episodeId")
     suspend fun getEpisode(episodeId: String): EpisodeEntity?
+
+    @Query("UPDATE episodes SET exportedVideoPath = '', exportedAt = 0 WHERE id = :episodeId AND (exportedAt != 0 OR exportedVideoPath != '')")
+    suspend fun invalidateEpisodeExport(episodeId: String)
+
+    @Query("""
+        UPDATE episodes SET exportedVideoPath = '', exportedAt = 0
+        WHERE projectId = :projectId AND (exportedAt != 0 OR exportedVideoPath != '')
+        AND EXISTS (SELECT 1 FROM storyboard_shots WHERE episodeId = episodes.id)
+    """)
+    suspend fun invalidateProjectExports(projectId: String)
+
+    @Query("""
+        UPDATE episodes SET episodeNumber = :number,
+            exportedVideoPath = CASE WHEN episodeNumber != :number THEN '' ELSE exportedVideoPath END,
+            exportedAt = CASE WHEN episodeNumber != :number THEN 0 ELSE exportedAt END
+        WHERE id = :episodeId AND projectId = :projectId
+    """)
+    suspend fun renumberEpisode(projectId: String, episodeId: String, number: Int): Int
+
+    @Query("""
+        UPDATE episodes SET exportedVideoPath = :path, exportedAt = :exportedAt, burnSubtitles = :burnSubtitles
+        WHERE id = :episodeId AND projectId = :projectId
+    """)
+    suspend fun updateEpisodeExport(
+        episodeId: String,
+        projectId: String,
+        path: String,
+        exportedAt: Long,
+        burnSubtitles: Boolean
+    ): Int
+
+    @Transaction
+    suspend fun commitEpisodeExportIfUnchanged(
+        episodeId: String,
+        projectId: String,
+        expectedEpisode: EpisodeEntity,
+        expectedShots: List<StoryboardShotEntity>,
+        path: String,
+        exportedAt: Long,
+        burnSubtitles: Boolean,
+        expectedProject: DramaProjectEntity? = null
+    ): Boolean {
+        if (expectedProject != null && getProject(projectId) != expectedProject) return false
+        if (expectedEpisode.id != episodeId || expectedEpisode.projectId != projectId) return false
+        if (getEpisode(episodeId) != expectedEpisode) return false
+        val currentShots = getEpisodeShots(episodeId).sortedBy { it.shotIndex }
+        if (currentShots != expectedShots) return false
+        return updateEpisodeExport(
+            episodeId = episodeId,
+            projectId = projectId,
+            path = path,
+            exportedAt = exportedAt,
+            burnSubtitles = burnSubtitles
+        ) > 0
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisode(episode: EpisodeEntity)
@@ -470,6 +564,67 @@ interface DramaDao {
     @Query("DELETE FROM storyboard_shots WHERE projectId = :projectId")
     suspend fun deleteShotsByProject(projectId: String)
 
+    @Query("UPDATE storyboard_shots SET durationSeconds = :durationSeconds, updatedAt = :updatedAt WHERE id = :shotId")
+    suspend fun updateShotDuration(shotId: String, durationSeconds: Int, updatedAt: Long): Int
+
+    @Query("UPDATE storyboard_shots SET transitionType = :transition, updatedAt = :now WHERE episodeId = :episodeId AND transitionType != :transition")
+    suspend fun setEpisodeTransitions(episodeId: String, transition: String, now: Long): Int
+
+    @Transaction
+    suspend fun updateShotSfxAndTransitionAtomic(shotId: String, sfxCue: String, transitionType: String, updatedAt: Long) {
+        val current = getShot(shotId) ?: return
+        upsertShot(current.copy(sfxCue = sfxCue, transitionType = transitionType, updatedAt = updatedAt))
+    }
+
+    @Transaction
+    suspend fun updateShotSfxAtomic(shotId: String, sfxCue: String, updatedAt: Long) {
+        val current = getShot(shotId) ?: return
+        upsertShot(current.copy(sfxCue = sfxCue, updatedAt = updatedAt))
+    }
+
+    @Transaction
+    suspend fun updateShotTimelineAtomic(
+        shotId: String,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        audioOffsetMs: Long,
+        updatedAt: Long
+    ) {
+        val current = getShot(shotId) ?: return
+        upsertShot(current.copy(trimStartMs = trimStartMs, trimEndMs = trimEndMs, audioOffsetMs = audioOffsetMs, updatedAt = updatedAt))
+    }
+
+    @Transaction
+    suspend fun updateShotLastFrameAtomic(shotId: String, lastFrameUrl: String, updatedAt: Long) {
+        val current = getShot(shotId) ?: return
+        upsertShot(current.copy(lastFrameUrl = lastFrameUrl, updatedAt = updatedAt))
+    }
+
+    @Transaction
+    suspend fun updateShotAudioAtomic(
+        shotId: String,
+        localAudioPath: String,
+        audioDurationMs: Long,
+        updatedAt: Long
+    ) {
+        val current = getShot(shotId) ?: return
+        val preLipSyncVideoPath = getShotTakes(shotId)
+            .firstOrNull { it.id.startsWith("take_pre_lipsync_") }
+            ?.localVideoPath.orEmpty()
+        val restoredVideoPath = if (current.lipSyncedVideoPath.isNotBlank() && preLipSyncVideoPath.isNotBlank()) {
+            preLipSyncVideoPath
+        } else {
+            current.localVideoPath
+        }
+        upsertShot(current.copy(
+            localAudioPath = localAudioPath,
+            audioDurationMs = audioDurationMs,
+            localVideoPath = restoredVideoPath,
+            lipSyncedVideoPath = "",
+            updatedAt = updatedAt
+        ))
+    }
+
     // Theater
     @Query("SELECT * FROM theater_dramas ORDER BY isUserCreated DESC, COALESCE(rankNumber, 999) ASC")
     fun observeTheaterDramas(): Flow<List<TheaterDramaEntity>>
@@ -527,6 +682,9 @@ interface DramaDao {
 
     @Query("DELETE FROM theater_episodes WHERE dramaId = :dramaId")
     suspend fun deleteTheaterEpisodesByDrama(dramaId: String)
+
+    @Query("UPDATE theater_episodes SET danmakuJson = :danmaku WHERE id = :episodeId")
+    suspend fun updateEpisodeDanmaku(episodeId: String, danmaku: String)
 
     @Query("UPDATE theater_episodes SET isLiked = :liked, likesCount = :likesCount WHERE id = :episodeId")
     suspend fun updateEpisodeLike(episodeId: String, liked: Boolean, likesCount: Int)
@@ -627,10 +785,25 @@ interface DramaDao {
     @Transaction
     suspend fun updateShotGeneration(
         state: StoryboardShotEntity,
-        take: ShotTakeEntity? = null
+        take: ShotTakeEntity? = null,
+        expected: StoryboardShotEntity? = null
     ): StoryboardShotEntity? {
         val latest = getShot(state.id) ?: return null
-        if (latest.projectId != state.projectId) return null
+        if (expected != null && (latest.statusName != expected.statusName ||
+            latest.remoteTaskId != expected.remoteTaskId || latest.providerId != expected.providerId ||
+            latest.remotePollEndpoint != expected.remotePollEndpoint || latest.modelName != expected.modelName ||
+            latest.localAudioPath != expected.localAudioPath || latest.localVideoPath != expected.localVideoPath ||
+            latest.lipSyncedVideoPath != expected.lipSyncedVideoPath || latest.remoteVideoUrl != expected.remoteVideoUrl)
+        ) return null
+        // A late progress or completion callback must not reactivate an invalidated render.
+        if (latest.projectId != state.projectId || latest.episodeId != state.episodeId ||
+            latest.visualPrompt != state.visualPrompt || latest.characterIdsJson != state.characterIdsJson ||
+            latest.sceneId != state.sceneId || latest.scaleName != state.scaleName ||
+            latest.cameraMovementName != state.cameraMovementName || latest.emotionMood != state.emotionMood ||
+            latest.durationSeconds != state.durationSeconds || latest.dialogue != state.dialogue ||
+            latest.narration != state.narration || latest.keyframeLocalPath != state.keyframeLocalPath ||
+            latest.firstFrameUrl != state.firstFrameUrl || latest.lastFrameUrl != state.lastFrameUrl
+        ) return null
         val updated = latest.copy(
             statusName = state.statusName,
             progressPercent = state.progressPercent,
@@ -640,29 +813,29 @@ interface DramaDao {
             remotePollEndpoint = state.remotePollEndpoint,
             remoteVideoUrl = state.remoteVideoUrl,
             localVideoPath = if (take != null) state.localVideoPath else latest.localVideoPath,
+            lipSyncedVideoPath = if (take != null && take.id.startsWith("take_lipsync_")) {
+                state.localVideoPath
+            } else if (take != null) {
+                ""
+            } else {
+                latest.lipSyncedVideoPath
+            },
             errorMessage = state.errorMessage,
             updatedAt = state.updatedAt
         )
-        if (take == null) upsertShot(updated) else replaceSelectedShotTake(state.id, take, updated)
+        if (take == null) upsertShot(updated) else {
+            replaceSelectedShotTake(state.id, take, updated)
+            invalidateEpisodeExport(updated.episodeId)
+        }
         return updated
     }
 
-    @Query("""
-        UPDATE storyboard_shots SET
-            firstFrameUrl = CASE WHEN firstFrameUrl = :oldFirst THEN COALESCE(:newFirst, firstFrameUrl) ELSE firstFrameUrl END,
-            lastFrameUrl = CASE WHEN lastFrameUrl = :oldLast THEN COALESCE(:newLast, lastFrameUrl) ELSE lastFrameUrl END,
-            updatedAt = :updatedAt
-        WHERE id = :shotId AND projectId = :projectId
-    """)
-    suspend fun updateUploadedShotFrames(
-        shotId: String,
-        projectId: String,
-        oldFirst: String,
-        oldLast: String,
-        newFirst: String?,
-        newLast: String?,
-        updatedAt: Long
-    )
+    @Transaction
+    suspend fun updateUploadedShotFrames(expected: StoryboardShotEntity, first: String, last: String, now: Long): Boolean {
+        if (getShot(expected.id) != expected) return false
+        upsertShot(expected.copy(firstFrameUrl = first, lastFrameUrl = last, updatedAt = now))
+        return true
+    }
 
     @Transaction
     suspend fun saveGeneratedScriptAtomic(
@@ -679,11 +852,22 @@ interface DramaDao {
     suspend fun publishEpisodeToTheaterAtomic(
         drama: TheaterDramaEntity,
         project: DramaProjectEntity,
-        theaterEpisode: TheaterEpisodeEntity
+        theaterEpisode: TheaterEpisodeEntity,
+        expectedEpisode: EpisodeEntity,
+        expectedShots: List<StoryboardShotEntity>
     ) {
-        upsertTheaterDrama(drama)
-        upsertProject(project)
-        upsertTheaterEpisode(theaterEpisode)
+        check(getProject(project.id) == project && expectedEpisode.projectId == project.id &&
+            expectedEpisode.exportedVideoPath == theaterEpisode.videoUri &&
+            getEpisode(expectedEpisode.id) == expectedEpisode && getEpisodeShots(expectedEpisode.id) == expectedShots) {
+            "发布期间项目、章节或分镜已变更，请重新发布"
+        }
+        val previous = getTheaterDrama(drama.id)
+        val published = getTheaterEpisode(theaterEpisode.id)
+        upsertTheaterDrama(drama.copy(isFollowed = previous?.isFollowed ?: drama.isFollowed))
+        check(markProjectPublished(project.id, System.currentTimeMillis()) == 1)
+        upsertTheaterEpisode(if (published == null) theaterEpisode else theaterEpisode.copy(
+            isLiked = published.isLiked, likesCount = published.likesCount, danmakuJson = published.danmakuJson
+        ))
     }
 
     @Transaction

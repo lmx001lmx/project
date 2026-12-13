@@ -9,6 +9,7 @@ import com.huangguo.drama.LanOnlyCleartextInterceptor
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -33,6 +34,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -217,18 +219,7 @@ class CloudTtsService(
             ""
         }
 
-        if (useCache && fingerprint.isNotBlank()) {
-            tryReadFromCache(
-                fingerprint = fingerprint,
-                outputBaseName = safeBaseName,
-                cleanedText = cleanedText,
-                usedRemote = isRemoteProvider
-            )?.let { cached ->
-                return cached
-            }
-        }
-
-        val result = when {
+        suspend fun synthesize() = when {
             config.providerType == TtsProviderType.OPENAI_COMPAT_TTS && config.apiKey.isNotBlank() -> {
                 synthesizeOpenAiCompat(
                     config = config,
@@ -297,10 +288,34 @@ class CloudTtsService(
             }
         }
 
-        if (useCache && fingerprint.isNotBlank()) {
-            saveToCacheAndPrune(fingerprint, result.audioFile)
+        if (!useCache) return synthesize()
+        val key = File(ttsCacheDir(), fingerprint).canonicalPath
+        val mine = CompletableDeferred<TtsSynthesisResult>()
+        val other = inFlight.putIfAbsent(key, mine)
+        if (other != null) {
+            // A waiter never dispatches (even if writing the cache failed), and cancellation of
+            // the waiter does not cancel the owner. Give each caller its own disposable output.
+            val result = other.await()
+            val copyName = "${safeBaseName}_${java.util.UUID.randomUUID()}"
+            return tryReadFromCache(fingerprint, copyName, cleanedText, isRemoteProvider)
+                ?: withContext(Dispatchers.IO) {
+                    val copy = writeAudioAtomically(copyName, result.audioFile.extension) {
+                        result.audioFile.copyTo(it, overwrite = true)
+                    }
+                    result.copy(audioFile = copy, cacheHit = true)
+                }
         }
-        return result
+        try {
+            val result = tryReadFromCache(fingerprint, safeBaseName, cleanedText, isRemoteProvider)
+                ?: synthesize().also { saveToCacheAndPrune(fingerprint, it.audioFile) }
+            mine.complete(result)
+            return result
+        } catch (failure: Throwable) {
+            mine.completeExceptionally(failure)
+            throw failure
+        } finally {
+            inFlight.remove(key, mine)
+        }
     }
 
     internal fun computeSynthesisFingerprint(
@@ -1297,32 +1312,9 @@ class CloudTtsService(
         val strictEmotionTag = (CanonicalTtsEmotion.fromRawEmotionOrNull(emotion)
             ?: CanonicalTtsEmotion.NEUTRAL).apiTag
 
-        val outFile = try {
-            executeDashScopeRequest(
-                endpoint = endpoint,
-                config = config,
-                cleanedText = cleanedText,
-                voiceId = voiceId,
-                outputBaseName = outputBaseName,
-                emotionTag = strictEmotionTag,
-                referenceAudioUrl = referenceAudioUrl
-            )
-        } catch (e: AdapterException) {
-            // 部分 CosyVoice 音色不支持 emotion 参数时会返回 HTTP 400，自动剥离 emotion 重试一次
-            if (e.httpCode == 400) {
-                executeDashScopeRequest(
-                    endpoint = endpoint,
-                    config = config,
-                    cleanedText = cleanedText,
-                    voiceId = voiceId,
-                    outputBaseName = outputBaseName,
-                    emotionTag = null,
-                    referenceAudioUrl = referenceAudioUrl
-                )
-            } else {
-                throw e
-            }
-        }
+        val outFile = executeDashScopeRequest(
+            endpoint, config, cleanedText, voiceId, outputBaseName, strictEmotionTag, referenceAudioUrl
+        )
 
         TtsSynthesisResult(
             audioFile = outFile,
@@ -1371,7 +1363,11 @@ class CloudTtsService(
         var downloadUrl: String? = null
         var directFile: File? = null
 
-        httpSupport.executeCancellable(request) { response ->
+        val retryWithoutEmotion = httpSupport.executeCancellable(request) { response ->
+            // Only the original POST can reject emotion. A failed audio download must never resubmit.
+            if (response.request.method == "POST" && response.code == 400 && emotionTag != null) {
+                return@executeCancellable true
+            }
             if (!response.isSuccessful) {
                 val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
                 throw AdapterException(
@@ -1441,6 +1437,10 @@ class CloudTtsService(
                     }
                 }
             }
+            false
+        }
+        if (retryWithoutEmotion) {
+            return executeDashScopeRequest(endpoint, config, cleanedText, voiceId, outputBaseName, null, referenceAudioUrl)
         }
 
         return directFile ?: downloadAudioAtomically(
@@ -1864,6 +1864,7 @@ class CloudTtsService(
         (cleanedText.length * 260L).coerceIn(1800L, 9000L)
 
     companion object {
+        private val inFlight = ConcurrentHashMap<String, CompletableDeferred<TtsSynthesisResult>>()
         internal const val ANDROID_TTS_TIMEOUT_MS = 25_000L
         private const val TTS_CACHE_DIR_NAME = "tts_cache"
         private const val TTS_CACHE_MAX_FILES = 200

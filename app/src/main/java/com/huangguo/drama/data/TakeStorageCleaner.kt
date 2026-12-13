@@ -2,6 +2,7 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.ShotTakeEntity
 import com.huangguo.drama.data.local.StoryboardShotEntity
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.serialization.json.Json
@@ -59,7 +60,11 @@ object TakeStorageCleaner {
         takes: List<ShotTakeEntity> = emptyList(),
         takeRecords: List<ShotTakeRecord> = emptyList()
     ): List<TakeCandidateInfo> {
-        val currentPathKey = normalizeLocalPath(shot.localVideoPath)
+        // Selection belongs to the historical Take. It can outlive a creative edit which
+        // invalidated the shot, so only the live completed shot can identify a final.
+        val completed = shot.statusName == ShotStatus.COMPLETED.name
+        val currentLocal = shot.lipSyncedVideoPath.ifBlank { shot.localVideoPath }.trim()
+        val currentPathKey = normalizeLocalPath(currentLocal)
         val result = mutableListOf<TakeCandidateInfo>()
         val seenTakeIds = LinkedHashSet<String>()
         val seenPathKeys = LinkedHashSet<String>()
@@ -74,8 +79,12 @@ object TakeStorageCleaner {
                     .ifBlank { take.providerId.trim() }
                     .ifBlank { shot.modelName.trim().ifBlank { shot.providerId.trim() } }
                     .ifBlank { "未知模型" }
-                val isFinal = take.isSelected ||
-                    (currentPathKey != null && pathKey != null && pathKey == currentPathKey)
+                val isFinal = completed && if (currentLocal.isNotEmpty()) {
+                    currentPathKey != null && pathKey == currentPathKey
+                } else {
+                    take.localVideoPath.isBlank() && shot.remoteVideoUrl.isNotBlank() &&
+                        take.remoteVideoUrl.trim() == shot.remoteVideoUrl.trim()
+                }
 
                 if (seenTakeIds.add(take.id)) {
                     if (pathKey != null) seenPathKeys.add(pathKey)
@@ -103,7 +112,7 @@ object TakeStorageCleaner {
 
             val candidateId = "disk_${shot.id}_${record.createdAtEpochMs}_$index"
             if (seenTakeIds.add(candidateId)) {
-                val isFinal = currentPathKey != null && pathKey != null && pathKey == currentPathKey
+                val isFinal = completed && currentPathKey != null && pathKey == currentPathKey
                 result += TakeCandidateInfo(
                     takeId = candidateId,
                     videoPath = trimmedPath,
@@ -122,8 +131,7 @@ object TakeStorageCleaner {
         }
 
         // 若分镜当前定稿视频不在 takes / takeRecords 中，自动补齐为当前定稿候选
-        val currentLocal = shot.localVideoPath.trim()
-        if (currentLocal.isNotEmpty() && (currentPathKey == null || currentPathKey !in seenPathKeys)) {
+        if (completed && currentLocal.isNotEmpty() && (currentPathKey == null || currentPathKey !in seenPathKeys)) {
             val currentId = "current_${shot.id}"
             if (seenTakeIds.add(currentId)) {
                 result += TakeCandidateInfo(
@@ -215,7 +223,7 @@ object TakeStorageCleaner {
 
     /**
      * 安全删除非 [keepTakeId] 且未被其他位置引用的本地废弃 Take 视频文件，
-     * 返回更新后的 [StoryboardShotEntity] 与清理报告 [TakeCleanupReport]。
+     * 保持原有 [StoryboardShotEntity] 不变，返回清理报告 [TakeCleanupReport]。
      */
     fun cleanupObsoleteTakes(
         shot: StoryboardShotEntity,
@@ -223,7 +231,18 @@ object TakeStorageCleaner {
         keepTakeId: String,
         protectedPaths: Set<String> = emptySet()
     ): Pair<StoryboardShotEntity, TakeCleanupReport> {
-        val keptCandidate = candidates.firstOrNull { it.takeId == keepTakeId }
+        val keptCandidate = candidates.firstOrNull { it.takeId == keepTakeId && it.isCurrentFinal }
+            ?.takeIf { candidate ->
+                if (shot.statusName != ShotStatus.COMPLETED.name) return@takeIf false
+                val path = normalizeLocalPath(candidate.videoPath)
+                if (path != null) {
+                    (path == normalizeLocalPath(shot.localVideoPath) || path == normalizeLocalPath(shot.lipSyncedVideoPath)) &&
+                        resolveLocalFileSize(candidate.videoPath) > 0L
+                } else {
+                    shot.localVideoPath.isBlank() && shot.lipSyncedVideoPath.isBlank() &&
+                        shot.remoteVideoUrl.isNotBlank() && candidate.videoPath.trim() == shot.remoteVideoUrl.trim()
+                }
+            }
             ?: return shot to TakeCleanupReport(
                 deletedCount = 0,
                 reclaimedBytes = 0L,
@@ -233,6 +252,7 @@ object TakeStorageCleaner {
         val protectedCanonicalPaths = buildProtectedPathSet(
             keptVideoPath = keptCandidate.videoPath,
             extraProtectedPaths = protectedPaths + setOf(
+                shot.localVideoPath,
                 shot.lipSyncedVideoPath,
                 shot.keyframeLocalPath,
                 shot.localAudioPath
@@ -264,12 +284,7 @@ object TakeStorageCleaner {
             }
 
         val keptPath = keptCandidate.videoPath.trim().takeIf { it.isNotEmpty() }
-        val updatedShot = shot.copy(
-            localVideoPath = keptPath ?: shot.localVideoPath,
-            modelName = keptCandidate.providerName.takeIf { it.isNotBlank() } ?: shot.modelName,
-            updatedAt = System.currentTimeMillis()
-        )
-        return updatedShot to TakeCleanupReport(
+        return shot to TakeCleanupReport(
             deletedCount = deletedCount,
             reclaimedBytes = reclaimedBytes,
             keptVideoPath = keptPath
@@ -321,18 +336,13 @@ object TakeStorageCleaner {
             audioOffsetMs = shot.audioOffsetMs,
             narration = shot.narration
         )
-        val (updatedEntity, report) = cleanupObsoleteTakes(
+        val (_, report) = cleanupObsoleteTakes(
             shot = shotEntity,
             candidates = candidates,
             keepTakeId = keepTakeId,
             protectedPaths = protectedPaths
         )
-        val updatedDomain = shot.copy(
-            localVideoPath = updatedEntity.localVideoPath,
-            modelName = updatedEntity.modelName,
-            updatedAt = updatedEntity.updatedAt
-        )
-        return updatedDomain to report
+        return shot to report
     }
 
     /**
@@ -343,7 +353,7 @@ object TakeStorageCleaner {
         keepTakeId: String,
         protectedPaths: Set<String> = emptySet()
     ): Long {
-        val kept = candidates.firstOrNull { it.takeId == keepTakeId } ?: return 0L
+        val kept = candidates.firstOrNull { it.takeId == keepTakeId && it.isCurrentFinal } ?: return 0L
         val protectedCanonicalPaths = buildProtectedPathSet(
             keptVideoPath = kept.videoPath,
             extraProtectedPaths = protectedPaths

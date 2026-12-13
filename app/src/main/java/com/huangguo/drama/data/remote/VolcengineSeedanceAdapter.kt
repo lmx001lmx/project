@@ -13,7 +13,7 @@ import kotlinx.serialization.json.put
 
 class VolcengineSeedanceAdapter(
     private val support: HttpAdapterSupport
-) : VideoModelAdapter {
+) : HttpVideoModelAdapter {
 
     override val providerType = VideoProviderType.SEEDANCE
 

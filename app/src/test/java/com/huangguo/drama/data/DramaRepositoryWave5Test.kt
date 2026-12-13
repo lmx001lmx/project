@@ -146,7 +146,8 @@ class DramaRepositoryWave5Test {
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = context,
+            roomDatabase = db
         )
     }
 
@@ -221,6 +222,10 @@ class DramaRepositoryWave5Test {
             )
         }
 
+        val oldVideo = File(testRootDir, "before_edit.mp4").apply { writeText("video") }
+        val dao = db.dramaDao()
+        dao.upsertShot(shots.first().copy(localVideoPath = oldVideo.path, status = ShotStatus.COMPLETED).toEntity())
+        dao.upsertEpisode(episode.copy(exportedVideoPath = oldVideo.path, exportedAt = System.currentTimeMillis()).toEntity())
         val initialLint = repo.lintEpisodePrompts(episode.id)
         assertEquals(3, initialLint.totalShots)
         assertEquals(2, initialLint.riskyShotCount)
@@ -242,12 +247,17 @@ class DramaRepositoryWave5Test {
         val unchangedShot3 = persistedById[shots[2].id]!!
 
         assertFalse(updatedShot1.visualPrompt.contains("鲜血四溅"))
+        assertEquals(ShotStatus.DRAFT, updatedShot1.status)
+        assertEquals("", updatedShot1.localVideoPath)
+        assertEquals("", dao.getEpisode(episode.id)?.exportedVideoPath)
         assertEquals(lockedShot.visualPrompt, persistedLockedShot2.visualPrompt)
         assertEquals(shots[2].visualPrompt, unchangedShot3.visualPrompt)
 
         val snapshots = repo.listEpisodeSnapshots(episode.id)
         assertTrue(snapshots.isNotEmpty())
         assertTrue(snapshots.first().label.contains("提示词安全改写"))
+        assertEquals(oldVideo.path, snapshots.first().shots.first().localVideoPath)
+        assertTrue(oldVideo.isFile)
     }
 
     @Test

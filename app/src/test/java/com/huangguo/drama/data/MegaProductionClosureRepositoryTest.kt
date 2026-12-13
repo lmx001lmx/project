@@ -10,6 +10,8 @@ import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.agent.RepositoryNovelToolExecutor
 import com.huangguo.drama.agent.ToolExecutionContext
 import com.huangguo.drama.data.local.DramaDatabase
+import com.huangguo.drama.data.local.CharacterVariantStore
+import com.huangguo.drama.data.local.CharacterVisualVariant
 import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toDomain
@@ -178,7 +180,8 @@ class MegaProductionClosureRepositoryTest {
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = context,
+            roomDatabase = db
         )
     }
 
@@ -312,6 +315,96 @@ class MegaProductionClosureRepositoryTest {
     }
 
     @Test
+    fun splitAndMerge_keepReviewNotesWithTheirShotsAndPreserveTiming() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("拆章", DramaGenre.ANCIENT_MYSTERY, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val episode = Episode("ep_split", project.id, 1, "雨夜", "上半章的开场对白。\n\n下半章的结尾对白。")
+        val dao = db.dramaDao()
+        dao.upsertEpisode(episode.toEntity())
+        val shots = (1..3).map { StoryboardShot("split_$it", episode.id, project.id, it, visualPrompt = "镜头 $it", dialogue = "") }
+        dao.upsertShots(shots.map { it.toEntity() })
+        val store = repo.shotReviewNoteStore
+        val first = store.addNote(project.id, episode.id, shots.first().id, ReviewIssueTag.OTHER, "上", 450L)
+        val last = store.addNote(project.id, episode.id, shots.last().id, ReviewIssueTag.PACING, "下", 800L)
+        val resolved = checkNotNull(store.toggleResolved(last.id, true))
+        val (upper, lower) = repo.splitEpisodeInHalf(episode.id).getOrThrow()
+        assertEquals(first, store.getNotesForEpisode(upper.id).single())
+        assertEquals(resolved.copy(episodeId = lower.id), store.getNotesForEpisode(lower.id).single())
+        repo.mergeEpisodeWithNext(upper.id).getOrThrow()
+        assertEquals(setOf(first, resolved), store.getNotesForEpisode(upper.id).toSet())
+        assertTrue(store.getNotesForEpisode(lower.id).isEmpty())
+    }
+
+    @Test
+    fun projectDeletionPreservesSharedMusicTurnaroundFilmAndBackupOnlyMedia() = runTest {
+        val repo = buildRepository()
+        val removed = repo.createProject("待删", DramaGenre.GOD_OF_WAR, "旧", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val kept = repo.createProject("保留", DramaGenre.GOD_OF_WAR, "新", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val source = Episode("old_music", removed.id, 1, "旧", "旧")
+        val film = File(repo.exportsDir, "longfilm_${removed.id}_123.mp4").apply { writeText("film") }
+        val other = Episode("new_music", kept.id, 1, "新", "新", exportedVideoPath = film.path)
+        repo.dao.upsertEpisodes(listOf(source.toEntity(), other.toEntity()))
+        val music = File(repo.episodeBgmDir.apply { mkdirs() }, "bgm_${source.id}_123.wav").apply { writeText("music") }
+        repo.updateEpisodeBgmPath(source.id, music.path)
+        repo.updateEpisodeBgmPath(other.id, music.path)
+        repo.dao.upsertEpisode(other.toEntity())
+        val character = CharacterAsset("sheet_source", removed.id, "角色", "主角", "短发", "黑衣")
+        val sheet = repo.turnaroundFileFor(character.id).apply { parentFile!!.mkdirs(); writeText("sheet") }
+        repo.dao.upsertCharacters(listOf(character.toEntity(), character.copy(id = "sheet_reader", projectId = kept.id,
+            referenceImageUrl = sheet.path).toEntity()))
+        val archived = File(repo.keyframesDir, "backup_only.png").apply { writeText("archive") }
+        repo.dao.upsertShot(StoryboardShot("archive_only", source.id, removed.id, 1, visualPrompt = "静帧",
+            dialogue = "", keyframeLocalPath = archived.path).toEntity())
+        repo.exportProjectBackupJson(removed.id).getOrThrow()
+        repo.deleteProject(removed.id)
+        assertEquals("music", File(repo.getEpisodeBgmPath(other.id)).readText())
+        assertEquals("sheet", sheet.readText())
+        assertEquals("film", film.readText())
+        assertEquals("archive", archived.readText())
+    }
+
+    @Test
+    fun longFilmRefusesChangesAfterRenderingAndRemovesPartialDeliverables() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("长片校验", DramaGenre.GOD_OF_WAR, "旧", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val file = File(testRootDir, "chapter.mp4").apply { writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture(256)) }
+        val episode = Episode("chapter", project.id, 1, "原章", "旧", exportedVideoPath = file.path, exportedAt = 100L)
+        val shot = StoryboardShot("versioned", episode.id, project.id, 1, visualPrompt = "窗边", dialogue = "原文",
+            localVideoPath = file.path, status = ShotStatus.COMPLETED, updatedAt = 50L)
+        repo.dao.upsertEpisode(episode.toEntity())
+        repo.dao.upsertShot(shot.toEntity())
+        val result = repo.mergeChaptersToLongFilm(project.id, listOf(episode.id)) { percent ->
+            if (percent == 100) kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                repo.dao.upsertShot(shot.copy(dialogue = "新文案").toEntity())
+            }
+        }
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("分镜或角色名已变化"))
+        assertEquals("新文案", repo.dao.getShot(shot.id)?.dialogue)
+        assertTrue(repo.exportsDir.listFiles().orEmpty().none { it.name.startsWith("longfilm_${project.id}_") })
+        assertTrue(file.isFile)
+    }
+
+    @Test
+    fun batchDelete_keepsOtherTakeDirectoriesAndSnapshotReferences() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("共享版本", DramaGenre.ANCIENT_MYSTERY, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val removed = Episode("ep_remove", project.id, 1, "旧", "旧")
+        val kept = Episode("ep_keep", project.id, 2, "新", "新")
+        val dao = db.dramaDao()
+        dao.upsertEpisodes(listOf(removed.toEntity(), kept.toEntity()))
+        val source = StoryboardShot("source", removed.id, project.id, 1, visualPrompt = "旧镜头", dialogue = "")
+        val target = StoryboardShot("target", kept.id, project.id, 1, visualPrompt = "新镜头", dialogue = "")
+        val shared = File(repo.shotTakesDir(source.id).apply { mkdirs() }, "take_1.mp4").apply { writeText("shared") }
+        val own = File(repo.shotTakesDir(target.id).apply { mkdirs() }, "take_2.mp4").apply { writeText("own") }
+        dao.upsertShots(listOf(source.copy(localVideoPath = shared.path).toEntity(), target.toEntity()))
+        repo.episodeSnapshotStore.saveSnapshot(project.id, kept.id, "共享", listOf(target.copy(localVideoPath = shared.path)))
+        assertEquals(1, repo.batchDeleteEpisodes(project.id, listOf(removed.id)).getOrThrow())
+        assertEquals("shared", shared.readText())
+        assertEquals("own", own.readText())
+        assertEquals(1, dao.getEpisode(kept.id)?.episodeNumber)
+    }
+
+    @Test
     fun duplicateShot_updateProjectMetadata_batchDeleteEpisodes_andStoryMemory() = runTest {
         val repo = buildRepository()
         val project = repo.createProject("旧片名", DramaGenre.ANCIENT_MYSTERY, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
@@ -353,6 +446,79 @@ class MegaProductionClosureRepositoryTest {
         assertEquals(1, remaining.size)
         assertEquals(ep3.id, remaining.first().id)
         assertEquals(1, remaining.first().episodeNumber)
+    }
+
+    @Test
+    fun interruptedCharacterRewriteUsesCommittedOwnerAndPreservesUnrelatedVariants() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("换装", DramaGenre.GOD_OF_WAR, "简介", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val source = CharacterAsset("alias", project.id, "别名", "主角", "短发", "黑衣")
+        val target = source.copy(id = "lead")
+        repo.dao.upsertCharacters(listOf(source.toEntity(), target.toEntity()))
+        val store = CharacterVariantStore(repo.sidecarRootDir)
+        val variant = CharacterVisualVariant("costume", project.id, source.id, label = "冬衣")
+        store.upsertVariant(variant)
+        store.stageCharacterRewrite(project.id, source.id, target.id)
+        val unrelated = variant.copy(id = "other", characterId = target.id, label = "夏衣")
+        assertTrue(runCatching { store.deleteVariant(project.id, variant.id) }.isFailure)
+        assertTrue(runCatching { store.upsertVariant(variant.copy(id = "new")) }.isFailure)
+        store.upsertVariant(unrelated)
+        val corruptJournal = File(store.getStoreDir(), "variants_unrelated.json.pending").apply { writeText("{") }
+        repo.recoverCharacterRewrites()
+        assertEquals("{", corruptJournal.readText())
+        corruptJournal.delete()
+        assertEquals(setOf(variant, unrelated), store.listVariants(project.id).toSet())
+
+        val otherFile = CharacterVariantStore(repo.primarySidecarStoreDir()).storeFileFor(project.id)
+        otherFile.parentFile!!.mkdirs()
+        otherFile.writeText("{")
+        try {
+            val otherStore = CharacterVariantStore(repo.primarySidecarStoreDir())
+            assertTrue(runCatching { otherStore.upsertVariant(variant) }.isFailure)
+            assertTrue(runCatching { otherStore.deleteVariant(project.id, variant.id) }.isFailure)
+            assertTrue(repo.mergeCharacters(project.id, source.id, target.id).isFailure)
+            assertEquals(source, repo.dao.getCharacter(source.id)?.toDomain())
+            assertEquals(setOf(variant, unrelated), store.listVariants(project.id).toSet())
+            assertEquals("{", otherFile.readText())
+        } finally {
+            otherFile.delete()
+        }
+
+        store.stageCharacterRewrite(project.id, source.id, target.id)
+        repo.dao.deleteCharacter(source.id)
+        repeat(2) { repo.recoverCharacterRewrites() }
+        assertEquals(setOf(variant.copy(characterId = target.id), unrelated), store.listVariants(project.id).toSet())
+        repo.deleteCharacter(target.id)
+        assertTrue(store.listVariants(project.id).isEmpty())
+    }
+
+    @Test
+    fun removingAssetsProtectsSharedFilesAndRestoringSnapshotDropsDeletedBindings() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("共享角色", DramaGenre.GOD_OF_WAR, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("ep_bindings", project.id, 1, "第一章", "梗概")
+        repo.dao.upsertEpisode(ep.toEntity())
+        val shared = File(repo.keyframesDir.apply { mkdirs() }, "shared.png").apply { writeText("portrait") }
+        val source = CharacterAsset("alias", project.id, "别名", "主角", "短发", "黑衣", referenceImageUrl = shared.path)
+        val target = source.copy(id = "lead", referenceImageUrl = "")
+        val other = source.copy(id = "other")
+        repo.dao.upsertCharacters(listOf(source, target, other).map { it.toEntity() })
+        val scene = SceneAsset("scene", project.id, "客厅", "白天", localImagePath = shared.path)
+        repo.saveScene(scene)
+        val shot = StoryboardShot("shot_binding", ep.id, project.id, 1, visualPrompt = "同框", dialogue = "",
+            characterIds = listOf(source.id, other.id), sceneId = scene.id)
+        repo.dao.upsertShot(shot.copy(characterIds = listOf(source.id), sceneId = "").toEntity())
+        val snapshot = repo.episodeSnapshotStore.saveSnapshot(project.id, ep.id, "原稿", listOf(shot))
+        val merged = repo.mergeCharacters(project.id, source.id, target.id).getOrThrow()
+        assertEquals(shared.path, merged.referenceImageUrl)
+        assertEquals(0, repo.cleanupUnusedProjectAssets(project.id).getOrThrow())
+        repo.deleteCharacter(target.id)
+        repo.deleteScene(scene.id)
+        assertTrue(repo.dao.getShot(shot.id)!!.toDomain().characterIds.isEmpty())
+        val restored = repo.restoreEpisodeSnapshot(ep.id, snapshot.id).getOrThrow().single()
+        assertEquals(listOf(other.id), restored.characterIds)
+        assertEquals("", restored.sceneId)
+        assertEquals("portrait", shared.readText())
     }
 
     @Test
@@ -984,7 +1150,7 @@ class MegaProductionClosureRepositoryTest {
     }
 
     @Test
-    fun staleShotEditorAndMarkdownKeepCurrentGenerationAndTake() = runTest {
+    fun creativeChangesInvalidateGenerationButKeepHistoricalTake() = runTest {
         val repo = buildRepository()
         val project = repo.createProject("并发编辑", DramaGenre.CYBER_SCI_FI, "媒体写回", "写实", VideoProviderType.LOCAL_DEMO.id)
         val episode = Episode("ep_edit", project.id, 1, "第一章", "并发编辑")
@@ -1015,7 +1181,12 @@ class MegaProductionClosureRepositoryTest {
         dao.updateShotGeneration(completed.toEntity(), take.toEntity())
 
         val edited = checkNotNull(repo.saveShotEditableFields(opened.copy(dialogue = "弹窗对白")))
-        assertEquals(completed.copy(dialogue = "弹窗对白", updatedAt = edited.updatedAt), edited)
+        assertEquals("弹窗对白", edited.dialogue)
+        assertEquals(ShotStatus.DRAFT, edited.status)
+        assertEquals("", edited.remoteTaskId)
+        assertEquals("", edited.localVideoPath)
+        assertEquals(null, dao.updateShotGeneration(completed.toEntity(), take.toEntity()))
+        assertEquals(edited, checkNotNull(dao.getShot(opened.id)).toDomain())
         val markdown = """
             | 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |
             | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1024,10 +1195,11 @@ class MegaProductionClosureRepositoryTest {
         repo.importStoryboardScriptMarkdown(project.id, episode.id, markdown).getOrThrow()
         val imported = checkNotNull(dao.getShot(opened.id)).toDomain()
         assertEquals("Markdown对白", imported.dialogue)
-        assertEquals(ShotStatus.COMPLETED, imported.status)
-        assertEquals(completed.remoteTaskId, imported.remoteTaskId)
-        assertEquals(videoFile.absolutePath, imported.localVideoPath)
+        assertEquals(ShotStatus.DRAFT, imported.status)
+        assertEquals("", imported.remoteTaskId)
+        assertEquals("", imported.localVideoPath)
         assertEquals(listOf(take.toEntity()), dao.getShotTakes(opened.id))
+        assertTrue(videoFile.isFile)
     }
 
     // ==================== R05：导入项目与原项目媒体互相隔离 ====================

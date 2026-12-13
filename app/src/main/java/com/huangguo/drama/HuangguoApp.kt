@@ -179,7 +179,8 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             mediaComposer = mediaComposer,
             jianyingExporter = jianyingExporter,
             keyframesDir = keyframesDir,
-            appContext = this
+            appContext = this,
+            roomDatabase = database
         )
         if (::ttsHelper.isInitialized) {
             runCatching { ttsHelper.release() }
@@ -334,6 +335,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             sessionStore = agentSessionStore,
             llmBackend = agentClient,
             toolExecutor = agentToolExecutor,
+            budgetRepository = repository,
             secureConfigStore = configStore,
             skillCatalogProvider = { agentSkillStore.buildActiveSkillsCatalogPrompt() },
             contextCompactor = { messages, projectTitle ->

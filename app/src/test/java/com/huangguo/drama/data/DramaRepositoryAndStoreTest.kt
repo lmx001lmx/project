@@ -132,7 +132,8 @@ class DramaRepositoryAndStoreTest {
             exportsDir = exportsDir,
             imageService = ImageGenerationService(httpSupport, keyframesDir),
             imageHostUploader = ImageHostUploader(okHttpClient),
-            keyframesDir = keyframesDir
+            keyframesDir = keyframesDir,
+            roomDatabase = database
         )
     }
 
@@ -425,7 +426,6 @@ class DramaRepositoryAndStoreTest {
             shotIndex = 1,
             visualPrompt = "v1",
             dialogue = "d1",
-            sceneId = scene.id,
             localVideoPath = shotVid.absolutePath,
             keyframeLocalPath = shotKf.absolutePath,
             localAudioPath = shotAudio.absolutePath,
@@ -465,7 +465,8 @@ class DramaRepositoryAndStoreTest {
 
         // 3) Publish episode then deleteProject cleans up exported video & published theater drama
         val exportedFile = File(testRootDir, "exported_ep1.mp4").apply { writeText("exported_mp4_content_1234") }
-        dao.upsertEpisode(ep.copy(exportedVideoPath = exportedFile.absolutePath).toEntity())
+        dao.upsertEpisode(ep.copy(exportedVideoPath = exportedFile.absolutePath,
+            exportedAt = checkNotNull(dao.getShot(shot2.id)).updatedAt + 1).toEntity())
         val pubRes = repo.publishEpisodeToTheater(project.id, ep.id)
         assertTrue(pubRes.isSuccess)
         val dramaId = pubRes.getOrThrow().id
@@ -478,6 +479,35 @@ class DramaRepositoryAndStoreTest {
         assertNull(dao.getTheaterDrama(dramaId))
         assertTrue(dao.getTheaterEpisodesByDrama(dramaId).isEmpty())
         assertFalse(exportedFile.exists())
+    }
+
+    @Test
+    fun `published exports expire after render settings change and deleted theater episodes stay deleted`() = runTest {
+        val repo = buildRepository()
+        val dao = db.dramaDao()
+        val project = repo.createProject("横屏", DramaGenre.AI_COMIC, "开场", "写实", "local_demo")
+        repo.updateProjectMetadata(project.id, project.title, project.genre, "16:9").getOrThrow()
+        val file = File(testRootDir, "published.mp4").apply { writeText("rendered") }
+        val episode = Episode("published", project.id, 1, "开篇", "旧稿", exportedVideoPath = file.path, exportedAt = 100L)
+        val shot = StoryboardShot("published_shot", episode.id, project.id, 1, visualPrompt = "城市", dialogue = "",
+            updatedAt = 50L)
+        dao.upsertEpisode(episode.toEntity())
+        dao.upsertShot(shot.toEntity())
+        repo.publishEpisodeToTheater(project.id, episode.id).getOrThrow()
+        val stale = checkNotNull(dao.getTheaterEpisode("te_user_${episode.id}")).toDomain()
+        assertTrue(stale.modelLabel.contains("16:9"))
+        repo.saveProjectGlossary(project.id, ProjectGlossaryConfig(customNegativePrompt = "模糊"))
+        assertEquals(file.path, dao.getEpisode(episode.id)?.exportedVideoPath)
+        repo.saveProjectGlossary(project.id, ProjectGlossaryConfig(introVideoPath = file.path))
+        assertEquals("", dao.getEpisode(episode.id)?.exportedVideoPath)
+        assertTrue(repo.publishEpisodeToTheater(project.id, episode.id).isFailure)
+        assertEquals(file.path, dao.getTheaterEpisode(stale.id)?.videoUri)
+        dao.upsertEpisode(episode.toEntity())
+        repo.updateProjectProductionSettings(project.id, "9:16", "", "")
+        assertEquals("", dao.getEpisode(episode.id)?.exportedVideoPath)
+        repo.deleteEpisode(episode.id)
+        repo.appendDanmaku(stale, "迟到的弹幕")
+        assertNull(dao.getTheaterEpisode(stale.id))
     }
 
     @Test
@@ -982,13 +1012,18 @@ class DramaRepositoryAndStoreTest {
         assertEquals("", updated.voiceReferenceUrl)
         val copiedFile = File(updated.voiceReferencePath)
         assertTrue("Expected copied voice reference file to exist", copiedFile.exists() && copiedFile.length() > 0L)
-        assertEquals("voice_ref_${character.id}.wav", copiedFile.name)
+        assertTrue(copiedFile.name.startsWith("voice_ref_${character.id}_") && copiedFile.extension == "wav")
         assertEquals(sourceWav.readText(), copiedFile.readText())
 
         val persisted = dao.getCharacters(project.id).firstOrNull { it.id == character.id }?.toDomain()
         assertNotNull(persisted)
         assertEquals(updated.voiceReferencePath, persisted?.voiceReferencePath)
         assertEquals("", persisted?.voiceReferenceUrl)
+        val original = copiedFile.readBytes()
+        sourceWav.writeText("RIFF_SECOND_VOICE")
+        val replacement = repo.bindCharacterVoiceReference(project.id, character.id, sourceWav).getOrThrow()
+        assertTrue(replacement.voiceReferencePath != updated.voiceReferencePath)
+        assertTrue(original.contentEquals(copiedFile.readBytes()))
 
         // Missing file, empty file, and unknown character should fail cleanly
         val missingFileRes = repo.bindCharacterVoiceReference(project.id, character.id, File(testRootDir, "missing.wav"))

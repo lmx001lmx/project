@@ -150,6 +150,11 @@ class BatchGenerationWorkerTest {
                 .getString(BatchGenerationWorker.KEY_ERROR_MESSAGE)
         )
 
+        val empty = BatchGenerationWorker.executeBatchWork("ep_empty", 0) { 0 to 0 }
+        assertTrue(empty is ListenableWorker.Result.Failure)
+        val complete = BatchGenerationWorker.executeBatchWork("ep_ok", 0) { 2 to 0 }
+        assertTrue(complete is ListenableWorker.Result.Success)
+
         val progressEvents = mutableListOf<Data>()
         val successResult = BatchGenerationWorker.executeBatchWork(
             episodeId = "ep_batch_ok",
@@ -157,10 +162,10 @@ class BatchGenerationWorkerTest {
             onProgress = { progressEvents += it },
             generator = { 4 to 1 }
         )
-        assertTrue(successResult is ListenableWorker.Result.Success)
-        val successData = (successResult as ListenableWorker.Result.Success).outputData
+        assertTrue("部分分镜失败不得标记为成功", successResult is ListenableWorker.Result.Failure)
+        val successData = (successResult as ListenableWorker.Result.Failure).outputData
         assertEquals("ep_batch_ok", successData.getString(BatchGenerationWorker.KEY_EPISODE_ID))
-        assertEquals(BatchGenerationWorker.STAGE_COMPLETED, successData.getString(BatchGenerationWorker.KEY_STAGE))
+        assertEquals("partial_shot_failure", successData.getString(BatchGenerationWorker.KEY_ERROR_MESSAGE))
         assertEquals(4, successData.getInt(BatchGenerationWorker.KEY_OK_COUNT, -1))
         assertEquals(1, successData.getInt(BatchGenerationWorker.KEY_FAIL_COUNT, -1))
         assertEquals(1, progressEvents.size)

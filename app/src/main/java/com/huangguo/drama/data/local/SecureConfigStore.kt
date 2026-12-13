@@ -8,8 +8,10 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.LipSyncModelConfig
@@ -30,9 +32,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 
+private val budgetRecoveryRequired = booleanPreferencesKey("budget_recovery_required")
+private val budgetJson = Json { encodeDefaults = true }
+
 private val Context.modelConfigDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "huangguo_model_configs",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+    // The replacement survives a restart; only saving/restoring an explicit policy clears it.
+    corruptionHandler = ReplaceFileCorruptionHandler { preferencesOf(budgetRecoveryRequired to true) }
 )
 
 enum class ProductionProfilePreset(val id: String, val label: String, val description: String) {
@@ -193,8 +199,12 @@ class SecureConfigStore(
         }
     }
 
-    val configHealthStateFlow: Flow<ConfigHealthState> = safeDataFlow.map { prefs ->
+    val configHealthStateFlow: Flow<ConfigHealthState> = appContext.modelConfigDataStore.data.map { prefs ->
         evaluateHealth(prefs)
+    }.catch { error ->
+        if (error !is IOException) throw error
+        emit(ConfigHealthState(ConfigHealthStatus.CORRUPTED, listOf(costGovernanceConfigKey.name),
+            "无法读取配置，已暂停付费调用，请检查存储后重试。"))
     }
 
     val videoConfigsFlow: Flow<List<VideoModelConfig>> = safeDataFlow.map { prefs ->
@@ -271,6 +281,7 @@ class SecureConfigStore(
                 if (!raw.isNullOrBlank()) {
                     val result = cipher.decryptWithStatus(raw)
                     if (result.isKeystoreFailure) {
+                        if (key == costGovernanceConfigKey) prefs[budgetRecoveryRequired] = true
                         prefs.remove(key)
                         cleared++
                     } else {
@@ -347,7 +358,12 @@ class SecureConfigStore(
                 targetKey = key,
                 allowOverwriteInvalidated = allowOverwriteInvalidated
             )
-            prefs[key] = cipher.encrypt(json.encodeToString(value))
+            if (key == costGovernanceConfigKey) {
+                prefs[key] = cipher.encrypt(budgetJson.encodeToString(value))
+                prefs.remove(budgetRecoveryRequired)
+            } else {
+                prefs[key] = cipher.encrypt(json.encodeToString(value))
+            }
         }
     }
 
@@ -420,7 +436,36 @@ class SecureConfigStore(
 
     suspend fun getCostGovernanceConfig(): CostGovernanceConfig = costGovernanceConfigFlow.first()
 
+    /** Billing must never mistake a failed DataStore read or an unreadable policy for first use. */
+    suspend fun requireCostGovernanceConfig(): CostGovernanceConfig = try {
+        readBudget(appContext.modelConfigDataStore.data.first())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        throw BudgetExceededException("无法核实预算配置，已暂停付费调用，请检查存储、恢复备份或重新设置预算。")
+    }
+
+    private fun readBudget(prefs: Preferences): CostGovernanceConfig {
+        check(prefs[budgetRecoveryRequired] != true)
+        val raw = prefs[costGovernanceConfigKey] ?: return CostGovernanceConfig()
+        val result = cipher.decryptWithStatus(raw)
+        check(result.isHealthy && result.status != DecryptStatus.EMPTY)
+        return decodeBudget(result.plainText)
+    }
+
+    private fun decodeBudget(text: String): CostGovernanceConfig {
+        // The store has persisted defaults since budgets were introduced. Missing fields
+        // cannot distinguish a partial/corrupt policy from an explicitly disabled cap.
+        val obj = budgetJson.parseToJsonElement(text) as JsonObject
+        check(obj.keys.containsAll(setOf("monthlyBudgetCapCny", "projectBudgetCapCny", "warningThresholdPercent", "hardStopEnabled")))
+        val config = budgetJson.decodeFromString<CostGovernanceConfig>(text)
+        check(config.monthlyBudgetCapCny.isFinite() && config.projectBudgetCapCny.isFinite() && config == config.sanitized())
+        return config
+    }
+
     suspend fun saveCostGovernanceConfig(config: CostGovernanceConfig) {
+        require(config.monthlyBudgetCapCny.isFinite() && config.monthlyBudgetCapCny >= 0.0 &&
+            config.projectBudgetCapCny.isFinite() && config.projectBudgetCapCny >= 0.0) { "预算上限必须为非负有限金额" }
         saveEncryptedConfigInternal(costGovernanceConfigKey, config.sanitized(), allowOverwriteInvalidated = false)
     }
 
@@ -462,7 +507,7 @@ class SecureConfigStore(
 
     suspend fun exportSanitizedConfigJson(includeSecrets: Boolean = false): String {
         // Read and decrypt each value once. A successful health check cannot guarantee a later read.
-        val prefs = if (includeSecrets) appContext.modelConfigDataStore.data.first() else safeDataFlow.first()
+        val prefs = appContext.modelConfigDataStore.data.first()
         val stored = decodeForExport(prefs, videoConfigsKey, emptyList<VideoModelConfig>(), includeSecrets)
         val videoConfigs = mergeWithDefaults(stored).map { cfg ->
             if (includeSecrets) cfg else cfg.copy(apiKey = "", secondaryKey = "")
@@ -480,7 +525,7 @@ class SecureConfigStore(
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
         val audioHostCfg = decodeForExport(prefs, audioHostConfigKey, AudioHostConfig(), includeSecrets)
             .let { if (includeSecrets) it else it.copy(apiKey = "") }
-        val costCfg = decodeForExport(prefs, costGovernanceConfigKey, CostGovernanceConfig(), includeSecrets).sanitized()
+        val costCfg = readBudget(prefs)
         val bgPolicy = ExportedBackgroundWorkPolicy.fromDomain(backgroundPolicy(prefs))
         val activeId = activeProvider(prefs)
         val concurrency = videoConcurrency(prefs)
@@ -564,6 +609,7 @@ class SecureConfigStore(
             }
 
             val bundle = json.decodeFromString<ExportedConfigBundle>(trimmed)
+            if (bundle.costGovernanceConfig != null) decodeBudget(obj.getValue("costGovernanceConfig").toString())
             // An authenticated restore may overwrite the imported settings, but it must never
             // rotate the alias shared with the agent store or erase unrelated unreadable settings.
             var updatedCount = 0
@@ -778,10 +824,12 @@ class SecureConfigStore(
     private fun evaluateHealth(prefs: Preferences): ConfigHealthState {
         val invalidatedKeys = mutableListOf<String>()
         val corruptedKeys = mutableListOf<String>()
+        if (prefs[budgetRecoveryRequired] == true) corruptedKeys += costGovernanceConfigKey.name
 
         for (key in encryptedPreferenceKeys) {
             val raw = prefs[key]
-            if (raw.isNullOrBlank()) continue
+            if (raw == null) continue
+            if (raw.isBlank() && key != costGovernanceConfigKey) continue
             val result = cipher.decryptWithStatus(raw)
             when (result.status) {
                 DecryptStatus.KEYSTORE_INVALIDATED,
@@ -790,7 +838,15 @@ class SecureConfigStore(
                 DecryptStatus.CORRUPTED_DATA -> corruptedKeys += key.name
                 DecryptStatus.EMPTY,
                 DecryptStatus.OK,
-                DecryptStatus.LEGACY_PLAINTEXT -> Unit
+                DecryptStatus.LEGACY_PLAINTEXT -> if (key == costGovernanceConfigKey) {
+                    try {
+                        decodeBudget(result.plainText)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        corruptedKeys += key.name
+                    }
+                }
             }
         }
 
@@ -803,7 +859,9 @@ class SecureConfigStore(
             corruptedKeys.isNotEmpty() -> ConfigHealthState(
                 status = ConfigHealthStatus.CORRUPTED,
                 affectedKeys = corruptedKeys,
-                message = "检测到 ${corruptedKeys.size} 项加密配置密文损坏，请通过 .hgcfg 备份恢复或显式重置。"
+                message = if (costGovernanceConfigKey.name in corruptedKeys) {
+                    "无法核实预算，已暂停付费调用。请恢复 .hgcfg 备份或重新保存预算设置。"
+                } else "检测到 ${corruptedKeys.size} 项加密配置密文损坏，请通过 .hgcfg 备份恢复或显式重置。"
             )
             else -> ConfigHealthState(status = ConfigHealthStatus.HEALTHY)
         }

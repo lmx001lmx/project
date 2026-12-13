@@ -103,7 +103,7 @@ suspend fun DramaRepository.reorderStoryboardShot(
         updatedAt = System.currentTimeMillis()
     )
     if (reordered != orderedShots) {
-        replaceEpisodeShotsAtomically(cleanEpisodeId, reordered)
+        replaceEpisodeShotsAtomically(cleanEpisodeId, reordered, orderedShots)
     }
     reordered
 }
@@ -129,6 +129,7 @@ suspend fun DramaRepository.importCustomAudioForShot(
     val shot = dao.getShot(cleanShotId)?.toDomain()
         ?: error("未找到指定分镜: $cleanShotId")
     require(!isShotLocked(shot.id)) { "已锁定的分镜不支持导入自定义音频，请先解锁" }
+    requireNoVideoWork(shot)
 
     val baseAudioDir = readPrivateFileFieldWave8("audioDir")
         ?: File(
@@ -140,7 +141,7 @@ suspend fun DramaRepository.importCustomAudioForShot(
         )
     val managedDir = File(baseAudioDir, "custom_shots")
     val safeShotToken = sanitizeWave8FilenameToken(cleanShotId, "shot")
-    val destFile = File(managedDir, "${targetKind.filePrefix}_${safeShotToken}.$ext")
+    val destFile = File(managedDir, "${targetKind.filePrefix}_${safeShotToken}_${java.util.UUID.randomUUID()}.$ext")
 
     val copiedFile = withContext(Dispatchers.IO) {
         if (!managedDir.exists()) {
@@ -199,8 +200,17 @@ suspend fun DramaRepository.importCustomAudioForShot(
         }
     }
 
-    saveShot(updatedShot)
-    copiedFile
+    saveProducedMedia(copiedFile, "导入期间分镜已修改或锁定，请刷新后重试") {
+        if (dao.getShot(shot.id)?.toDomain() != shot || isShotLocked(shot.id) ||
+            shot.hasActiveVideoWork() || isVideoGenerating(shot.id)) return@saveProducedMedia null
+        if (targetKind == ShotAudioImportKind.VOICEOVER) {
+            persistReplacementVoice(shot, copiedFile, updatedShot.audioDurationMs)
+        } else {
+            dao.updateShotSfxAtomic(shot.id, updatedShot.sfxCue, now)
+            dao.invalidateEpisodeExport(shot.episodeId)
+        }
+        copiedFile
+    }
 }
 
 /**
@@ -210,13 +220,15 @@ suspend fun DramaRepository.applySingleShotRewrite(
     shotId: String,
     visualPrompt: String,
     cameraMovement: String,
-    dialogue: String
+    dialogue: String,
+    expectedShot: StoryboardShot? = null
 ): Result<StoryboardShot> = runWave8Catching {
     val cleanShotId = shotId.trim()
     require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
 
     val existing = dao.getShot(cleanShotId)?.toDomain()
         ?: error("未找到指定分镜: $cleanShotId")
+    check(expectedShot == null || expectedShot == existing) { "改写期间分镜已变更，请重新生成提案" }
     require(!isShotLocked(existing.id)) { "已锁定的分镜不支持改写，请先解锁" }
 
     val resolvedVisualPrompt = visualPrompt.trim().ifEmpty { existing.visualPrompt }
@@ -229,8 +241,10 @@ suspend fun DramaRepository.applySingleShotRewrite(
         dialogue = resolvedDialogue,
         updatedAt = System.currentTimeMillis()
     )
-    saveShot(updated)
-    updated
+    runInRoomTransaction {
+        check(dao.getShot(existing.id)?.toDomain() == existing && !isShotLocked(existing.id)) { "分镜已修改，请刷新后重试" }
+        checkNotNull(saveShotEditableFields(updated))
+    }
 }
 
 /**

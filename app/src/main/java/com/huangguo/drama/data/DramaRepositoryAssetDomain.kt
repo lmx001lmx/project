@@ -2,6 +2,7 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.local.CharacterVariantStore
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
@@ -11,10 +12,12 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -46,11 +49,7 @@ internal suspend fun DramaRepository.bindCharacterVoiceReferenceImpl(
     val ext = localAudioFile.extension.lowercase().ifBlank { "wav" }
     val destFile = withContext(Dispatchers.IO) {
         if (!audioDir.exists()) audioDir.mkdirs()
-        val target = File(audioDir, "voice_ref_${characterId}.$ext")
-        if (localAudioFile.canonicalFile != target.canonicalFile) {
-            localAudioFile.copyTo(target, overwrite = true)
-        }
-        target
+        atomicCopyFile(localAudioFile, File(audioDir, "voice_ref_${characterId}_${UUID.randomUUID()}.$ext"))
     }
 
     val mime = when (ext) {
@@ -74,8 +73,9 @@ internal suspend fun DramaRepository.bindCharacterVoiceReferenceImpl(
     saveProducedMedia(destFile, "角色 $characterId 已被删除，已放弃写入音色参考") {
         val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: return@saveProducedMedia null
+        if (latest != character) return@saveProducedMedia null
         val updated = latest.copy(voiceReferencePath = destFile.absolutePath, voiceReferenceUrl = voiceReferenceUrl)
-        dao.upsertCharacter(updated.toEntity())
+        saveCharacter(updated)
         updated
     }
 }
@@ -109,6 +109,7 @@ internal suspend fun DramaRepository.bindCharacterReferenceImageImpl(
     saveProducedMedia(destFile, "角色 $characterId 已被删除，已放弃绑定参考图") {
         val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: return@saveProducedMedia null
+        if (latest != character) return@saveProducedMedia null
         val updated = latest.copy(referenceImageUrl = destFile.absolutePath)
         dao.upsertCharacter(updated.toEntity())
         updated
@@ -144,9 +145,42 @@ internal suspend fun DramaRepository.bindSceneReferenceImageImpl(
     saveProducedMedia(destFile, "场景 $sceneId 已被删除，已放弃绑定参考图") {
         val latest = dao.getScene(sceneId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: return@saveProducedMedia null
+        if (latest != scene) return@saveProducedMedia null
         val updated = latest.copy(localImagePath = destFile.absolutePath, referenceImageUrl = "")
         dao.upsertScene(updated.toEntity())
         updated
+    }
+}
+
+private val characterRewriteMutex = Mutex()
+
+internal fun DramaRepository.characterVariantStores() =
+    listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }.map { CharacterVariantStore(it) }
+
+private suspend fun DramaRepository.finishCharacterRewrites(projectId: String?) = withContext(Dispatchers.IO) {
+    characterVariantStores().forEach { store ->
+        store.recoverRewrites(projectId) { owner, source -> dao.getCharacter(source)?.projectId == owner }
+    }
+}
+
+internal suspend fun DramaRepository.recoverCharacterRewrites() = characterRewriteMutex.withLock {
+    finishCharacterRewrites(null)
+}
+
+internal suspend fun <T> DramaRepository.withCharacterRemoval(
+    projectId: String, source: String, target: String?, change: suspend () -> T
+): T = characterRewriteMutex.withLock {
+    finishCharacterRewrites(projectId)
+    try {
+        requireRoomTransaction {
+            val result = change()
+            withContext(Dispatchers.IO) {
+                characterVariantStores().forEach { it.stageCharacterRewrite(projectId, source, target) }
+            }
+            result
+        }
+    } finally {
+        withContext(NonCancellable) { finishCharacterRewrites(projectId) }
     }
 }
 
@@ -160,39 +194,41 @@ internal suspend fun DramaRepository.mergeCharactersImpl(
     require(targetCharacterId.isNotBlank()) { "目标角色 ID 不能为空" }
     require(sourceCharacterId != targetCharacterId) { "源角色与目标角色不能相同" }
 
-    val characters = dao.getCharacters(projectId).map { it.toDomain() }
-    val source = characters.firstOrNull { it.id == sourceCharacterId }
-        ?: error("源角色不存在或不属于当前项目")
-    val target = characters.firstOrNull { it.id == targetCharacterId }
-        ?: error("目标角色不存在或不属于当前项目")
+    val merged = withCharacterRemoval(projectId, sourceCharacterId, targetCharacterId) {
+        val source = dao.getCharacter(sourceCharacterId)?.takeIf { it.projectId == projectId }?.toDomain()
+            ?: error("源角色不存在或不属于当前项目")
+        val target = dao.getCharacter(targetCharacterId)?.takeIf { it.projectId == projectId }?.toDomain()
+            ?: error("目标角色不存在或不属于当前项目")
+        val mergedTarget = target.copy(
+            appearancePrompt = mergeNonBlankText(target.appearancePrompt, source.appearancePrompt),
+            wardrobePrompt = mergeNonBlankText(target.wardrobePrompt, source.wardrobePrompt),
+            outfitState = mergeNonBlankText(target.outfitState, source.outfitState),
+            referenceImageUrl = target.referenceImageUrl.ifBlank { source.referenceImageUrl },
+            voiceReferencePath = target.voiceReferencePath.ifBlank { source.voiceReferencePath },
+            voiceReferenceUrl = target.voiceReferenceUrl.ifBlank { source.voiceReferenceUrl }
+        )
+        rewriteCharacterBindings(projectId, source.id, target.id)
+        invalidateVoiceMedia(projectId, setOf(source.id))
+        saveCharacter(mergedTarget)
+        dao.deleteCharacter(source.id)
+        mergedTarget
+    }
+    deleteCharacterVoiceSpeed(sourceCharacterId)
+    merged
+}
 
-    val projectShots = dao.getProjectShots(projectId).map { it.toDomain() }
+/** Called inside the same transaction that removes the source character. */
+internal suspend fun DramaRepository.rewriteCharacterBindings(projectId: String, source: String, target: String?) {
     val now = System.currentTimeMillis()
-    val updatedShots = projectShots.mapNotNull { shot ->
-        if (sourceCharacterId !in shot.characterIds) {
-            null
-        } else {
-            val remappedIds = shot.characterIds
-                .map { id -> if (id == sourceCharacterId) targetCharacterId else id }
-                .distinct()
-            shot.copy(characterIds = remappedIds, updatedAt = now)
-        }
+    val changed = dao.getProjectShots(projectId).mapNotNull { entity ->
+        val shot = entity.toDomain()
+        if (source !in shot.characterIds) return@mapNotNull null
+        requireShotEditable(shot)
+        val ids = shot.characterIds.mapNotNull { if (it == source) target else it }.distinct()
+        shot.copy(characterIds = ids, updatedAt = now).invalidateChangedMedia(shot).toEntity()
     }
-    if (updatedShots.isNotEmpty()) {
-        dao.upsertShots(updatedShots.map { it.toEntity() })
-    }
-
-    val mergedTarget = target.copy(
-        appearancePrompt = mergeNonBlankText(target.appearancePrompt, source.appearancePrompt),
-        wardrobePrompt = mergeNonBlankText(target.wardrobePrompt, source.wardrobePrompt),
-        outfitState = mergeNonBlankText(target.outfitState, source.outfitState),
-        referenceImageUrl = target.referenceImageUrl.ifBlank { source.referenceImageUrl },
-        voiceReferencePath = target.voiceReferencePath.ifBlank { source.voiceReferencePath },
-        voiceReferenceUrl = target.voiceReferenceUrl.ifBlank { source.voiceReferenceUrl }
-    )
-    dao.upsertCharacter(mergedTarget.toEntity())
-    dao.deleteCharacter(source.id)
-    mergedTarget
+    if (changed.isNotEmpty()) dao.upsertShots(changed)
+    changed.map { it.episodeId }.distinct().forEach { dao.invalidateEpisodeExport(it) }
 }
 
 internal suspend fun DramaRepository.autoAssignCharacterVoicesImpl(
@@ -290,26 +326,38 @@ internal suspend fun DramaRepository.autoAssignCharacterVoicesImpl(
     }
 
     if (updatedCharacters.isNotEmpty()) {
-        dao.upsertCharacters(updatedCharacters.map { it.toEntity() })
+        runInRoomTransaction {
+            check(dao.getCharacters(projectId).map { it.toDomain() }.toSet() == characters.toSet()) {
+                "分配音色期间角色已变化，请重试"
+            }
+            applyVoiceAssignments(projectId, updatedCharacters, emptyMap())
+        }
     }
     updatedCharacters.size
 }
 
-internal suspend fun DramaRepository.generateCharacterPortraitImpl(characterId: String): Result<CharacterAsset> = runSuspendCatching {
+internal suspend fun DramaRepository.generateCharacterPortraitImpl(
+    characterId: String, expected: CharacterAsset? = null, appearanceOverride: String? = null
+): Result<CharacterAsset> = runSuspendCatching {
     require(characterId.isNotBlank()) { "角色 ID 不能为空" }
     withContext(Dispatchers.IO) {
         val svc = imageService ?: error("文生图服务未初始化")
         val character = dao.getCharacter(characterId)?.toDomain() ?: error("未找到角色")
+        check(expected == null || expected == character) { "角色已变化，请重新核价" }
+        val requested = appearanceOverride?.let { character.copy(appearancePrompt = it) } ?: character
         val project = dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
         val res = withImageBudgetReservation(
-            project.id, character.id, imgCfg, "角色定妆生图", "IMAGE_PORTRAIT", { it.usedRemote }
+            project.id, character.id, imgCfg, "角色定妆生图", "IMAGE_PORTRAIT", { it.usedRemote },
+            beforeReserve = {
+                check(dao.getCharacter(characterId)?.toDomain() == character) { "角色已变化，已取消定妆" }
+            }
         ) {
             svc.generateCharacterPortrait(
                 config = imgCfg,
-                character = character,
+                character = requested,
                 project = project,
                 outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
                 seed = styleControls.globalSeed,
@@ -328,23 +376,30 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(characterId: 
         saveProducedMedia(res.localFile, "角色 $characterId 已被删除，已放弃写入参考图结果") {
             val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == project.id }?.toDomain()
                 ?: return@saveProducedMedia null
-            val updated = latest.copy(referenceImageUrl = resolvedRefUrl)
+            if (latest != character) return@saveProducedMedia null
+            val updated = requested.copy(referenceImageUrl = resolvedRefUrl)
             dao.upsertCharacter(updated.toEntity())
             updated
         }
     }
 }
 
-internal suspend fun DramaRepository.generateSceneConceptArtImpl(sceneId: String): Result<SceneAsset> = runSuspendCatching {
+internal suspend fun DramaRepository.generateSceneConceptArtImpl(
+    sceneId: String, expected: SceneAsset? = null
+): Result<SceneAsset> = runSuspendCatching {
     withContext(Dispatchers.IO) {
         val svc = imageService ?: error("文生图服务未初始化")
         val scene = dao.getScene(sceneId)?.toDomain() ?: error("未找到场景")
+        check(expected == null || expected == scene) { "场景已变化，请重新核价" }
         val project = dao.getProject(scene.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
         val res = withImageBudgetReservation(
-            project.id, scene.id, imgCfg, "场景概念生图", "IMAGE_SCENE", { it.usedRemote }
+            project.id, scene.id, imgCfg, "场景概念生图", "IMAGE_SCENE", { it.usedRemote },
+            beforeReserve = {
+                check(dao.getScene(sceneId)?.toDomain() == scene) { "场景已变化，已取消概念图生成" }
+            }
         ) {
             svc.generateSceneConceptArt(
                 config = imgCfg,
@@ -366,6 +421,7 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(sceneId: String
         saveProducedMedia(res.localFile, "场景 $sceneId 已被删除，已放弃写入概念图结果") {
             val latest = dao.getScene(sceneId)?.takeIf { it.projectId == project.id }?.toDomain()
                 ?: return@saveProducedMedia null
+            if (latest != scene) return@saveProducedMedia null
             val updated = latest.copy(
                 localImagePath = res.localFile.absolutePath,
                 referenceImageUrl = publicUrl.ifBlank { latest.referenceImageUrl }
@@ -498,7 +554,8 @@ internal suspend fun DramaRepository.auditionCharacterVoiceImpl(
         val service = cloudTtsService
         val estTtsCost = estimateTtsCallCostCny(effectiveTtsCfg, line)
         withMediaBudgetReservation(
-            character.projectId, estTtsCost, "角色试听配音(${effectiveTtsCfg.providerType.displayName})"
+            character.projectId, estTtsCost, "角色试听配音(${effectiveTtsCfg.providerType.displayName})",
+            reserveOnFirstPost = true
         ) { charge ->
         val ttsResult = service.synthesizeDialogue(
             config = effectiveTtsCfg,
@@ -666,27 +723,58 @@ internal suspend fun DramaRepository.buildCharacterAppearanceIndexImpl(projectId
 
 internal suspend fun DramaRepository.findUnusedProjectAssetsImpl(projectId: String): UnusedProjectAssets {
     if (projectId.isBlank()) return UnusedProjectAssets(emptyList(), emptyList())
-    val characters = dao.getCharacters(projectId)
+    val characters = dao.getCharacters(projectId).map { it.toDomain() }
     val scenes = dao.getScenes(projectId)
-    val shots = dao.getProjectShots(projectId).map { it.toDomain() }
-    val usedCharIds = shots.flatMap { it.characterIds }.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-    val usedSceneIds = shots.map { it.sceneId.trim() }.filter { it.isNotEmpty() }.toSet()
+    val usedCharIds = mutableSetOf<String>()
+    val usedSceneIds = mutableSetOf<String>()
+    fun recordBindings(shot: StoryboardShot) {
+        shot.characterIds.mapTo(usedCharIds) { it.trim() }
+        usedSceneIds.add(shot.sceneId.trim())
+        DramaRepository.parseDialogueTurns(shot.dialogue, characters, shot.characterIds)
+            .mapNotNullTo(usedCharIds) { it.speaker?.id }
+    }
+    dao.getProjectShots(projectId).forEach { recordBindings(it.toDomain()) }
+    undoRedoManager.referencedShots().filter { it.projectId == projectId }.forEach(::recordBindings)
+    withContext(Dispatchers.IO) {
+        characterVariantStores().forEach { store -> store.variantsForMutation(projectId).mapTo(usedCharIds) { it.characterId } }
+    }
+    for (episode in dao.getProjectEpisodes(projectId)) {
+        for (snapshot in episodeSnapshotStore.snapshotsForReferences(projectId, episode.id)) {
+            snapshot.shots.forEach { recordBindings(it.toStoryboardShot()) }
+        }
+    }
 
     val unusedCharIds = characters.map { it.id }.filter { it !in usedCharIds }
     val unusedSceneIds = scenes.map { it.id }.filter { it !in usedSceneIds }
     return UnusedProjectAssets(
         unusedCharacterIds = unusedCharIds,
-        unusedSceneIds = unusedSceneIds
+        unusedSceneIds = unusedSceneIds,
+        projectId = projectId
     )
 }
 
-internal suspend fun DramaRepository.cleanupUnusedProjectAssetsImpl(projectId: String): Result<Int> = runSuspendCatching {
-    require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-    dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-    val unused = findUnusedProjectAssets(projectId)
-    unused.unusedCharacterIds.forEach { cid -> deleteCharacter(cid) }
-    unused.unusedSceneIds.forEach { sid -> deleteScene(sid) }
-    unused.unusedCharacterIds.size + unused.unusedSceneIds.size
+internal suspend fun DramaRepository.cleanupUnusedProjectAssetsImpl(
+    projectId: String, preview: UnusedProjectAssets
+): Result<Int> = runSuspendCatching {
+    require(projectId.isNotBlank() && preview.projectId == projectId) { "待清理资产预览不属于当前项目，请刷新" }
+    val confirmedCharacters = preview.unusedCharacterIds.toSet()
+    val confirmedScenes = preview.unusedSceneIds.toSet()
+    val (characters, scenes) = runInRoomTransaction {
+        checkNotNull(dao.getProject(projectId)) { "项目不存在" }
+        val unused = findUnusedProjectAssetsImpl(projectId)
+        val characters = unused.unusedCharacterIds.filter { it in confirmedCharacters }.mapNotNull { dao.getCharacter(it) }
+        val scenes = unused.unusedSceneIds.filter { it in confirmedScenes }.mapNotNull { dao.getScene(it) }
+        characters.forEach { dao.deleteCharacter(it.id) }
+        scenes.forEach { dao.deleteScene(it.id) }
+        characters to scenes
+    }
+    val retained = collectAllReferencedCanonicalPathsWave7()
+    characters.forEach { cleanupDeletedCharacter(it.toDomain(), retained) }
+    withContext(Dispatchers.IO) {
+        scenes.map { it.localImagePath }.filter { it.isNotBlank() && canonicalOrAbsolute(it) !in retained }
+            .forEach { File(it).delete() }
+    }
+    characters.size + scenes.size
 }
 
 internal suspend fun DramaRepository.resolveContinuityDirectivesForShotImpl(
@@ -752,7 +840,6 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
     val character = dao.getCharacters(projectId)
         .firstOrNull { it.id == characterId }
         ?.toDomain()
-        ?: dao.getCharacter(characterId)?.toDomain()
         ?: error("未找到角色")
     val imgCfg = resolveImageConfigForProject(projectId)
     val glossary = getProjectGlossary(projectId)
@@ -762,26 +849,35 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
         if (!characterTurnaroundsDir.exists()) characterTurnaroundsDir.mkdirs()
         turnaroundFileFor(character.id)
     }
-    val turnaroundFile = withImageBudgetReservation(
-        projectId, character.id, imgCfg, "角色三视图生图", "IMAGE_TURNAROUND"
-    ) {
-        svc.generateCharacterTurnaroundSheet(
-            config = imgCfg,
-            character = character,
-            projectStyle = effectiveStyle,
-            outputFile = targetFile,
-            storyBibleNotes = project.storyBibleNotes,
-            customNegativePrompt = glossary.customNegativePrompt,
-            seed = styleControls.globalSeed
-        ).getOrThrow()
-    }
-    saveProducedMedia(turnaroundFile, "角色 $characterId 已被删除，已放弃写入定妆图引用") {
-        val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
-            ?: return@saveProducedMedia null
-        if (latest.referenceImageUrl.isBlank()) {
-            dao.upsertCharacter(latest.copy(referenceImageUrl = turnaroundFile.absolutePath).toEntity())
+    val staged = File(characterTurnaroundsDir, ".tmp_${UUID.randomUUID()}.png")
+    val originalVersion = targetFile.lastModified() to targetFile.length()
+    try {
+        withImageBudgetReservation(projectId, character.id, imgCfg, "角色三视图生图", "IMAGE_TURNAROUND") {
+            svc.generateCharacterTurnaroundSheet(
+                config = imgCfg,
+                character = character,
+                projectStyle = effectiveStyle,
+                outputFile = staged,
+                storyBibleNotes = project.storyBibleNotes,
+                customNegativePrompt = glossary.customNegativePrompt,
+                seed = styleControls.globalSeed
+            ).getOrThrow()
         }
-        turnaroundFile
+        runInRoomTransaction {
+            check(dao.getCharacter(characterId)?.toDomain() == character &&
+                dao.getProject(projectId)?.toDomain() == project &&
+                (targetFile.lastModified() to targetFile.length()) == originalVersion) {
+                "生成三视图期间角色或项目已修改或已被删除，已放弃写入"
+            }
+            check(staged.isFile && staged.length() > 0L) { "三视图生成结果为空" }
+            if (character.referenceImageUrl.isBlank()) {
+                dao.upsertCharacter(character.copy(referenceImageUrl = targetFile.absolutePath).toEntity())
+            }
+            replaceFileAtomically(staged, targetFile)
+            targetFile
+        }
+    } finally {
+        withContext(NonCancellable + Dispatchers.IO) { staged.delete() }
     }
 }
 
@@ -792,10 +888,14 @@ private suspend fun <T> DramaRepository.withImageBudgetReservation(
     label: String,
     action: String,
     usedRemote: (T) -> Boolean = { true },
+    beforeReserve: suspend () -> Unit = {},
     generate: suspend () -> T
 ): T {
     val cost = estimateImageCallCostCny(config)
-    return withMediaBudgetReservation(projectId, cost, "$label(${config.providerType.displayName})") { charge ->
+    return withMediaBudgetReservation(projectId, cost, "$label(${config.providerType.displayName})", beforeDispatch = {
+        verifyMediaPlanImage(config)
+        beforeReserve()
+    }) { charge ->
         val result = generate()
         if (cost > 0.0 && usedRemote(result)) {
             charge(ActualCostLedgerEntry(
@@ -967,17 +1067,66 @@ internal suspend fun DramaRepository.getCharacterVoiceSpeedImpl(characterId: Str
     }
 }
 
-internal suspend fun DramaRepository.updateCharacterVoiceSpeedImpl(characterId: String, speed: Float): Float {
+/** Called in the same Room transaction as a voice edit, using the TTS speaker resolver. */
+internal suspend fun DramaRepository.invalidateVoiceMedia(
+    projectId: String,
+    characterIds: Set<String> = emptySet(),
+    narratorChanged: Boolean = false,
+    renamed: CharacterAsset? = null
+) {
+    val cast = dao.getCharacters(projectId).map { it.toDomain() }
+    val renamedCast = renamed?.let { new -> cast.map { if (it.id == new.id) new else it } }
+    val affected = dao.getProjectShots(projectId).mapNotNull { entity ->
+        val shot = entity.toDomain()
+        fun matches(characters: List<CharacterAsset>) =
+            DramaRepository.parseDialogueTurns(shot.dialogue, characters, shot.characterIds).any { turn ->
+                turn.speaker?.id?.let { it in characterIds } ?: narratorChanged
+            }
+        if ((narratorChanged && shot.narration.isNotBlank()) || matches(cast) ||
+            (renamedCast != null && matches(renamedCast))) shot else null
+    }
+    val withMedia = affected.filter { it.localAudioPath.isNotBlank() || it.audioDurationMs != 0L || it.lipSyncedVideoPath.isNotBlank() }
+    withMedia.forEach { requireShotEditable(it) }
+    for (shot in withMedia) {
+        persistVoiceAndResetLipSync(shot, "", 0L)
+    }
+    affected.map { it.episodeId }.distinct().forEach { dao.invalidateEpisodeExport(it) }
+}
+
+/** The caller holds the Room transaction. TTS commits use this same Room -> speed lock order. */
+internal suspend fun DramaRepository.applyVoiceAssignments(
+    projectId: String,
+    changes: List<CharacterAsset>,
+    speeds: Map<String, Float>,
+    restoring: Boolean = false
+): Unit = characterVoiceSpeedsMutex.withLock {
+    val affected = changes.mapTo(hashSetOf()) { it.id }
+    val previous = if (speeds.isEmpty()) emptyMap() else withContext(Dispatchers.IO) { readCharacterVoiceSpeedsMapLocked() }
+    val updated = previous.toMutableMap()
+    speeds.forEach { (id, speed) ->
+        require(speed.isFinite()) { "语速必须是有限数值" }
+        val clamped = speed.coerceIn(0.75f, 1.35f)
+        if ((previous[id] ?: 1f) != clamped) affected.add(id)
+        updated[id] = clamped
+    }
+    if (!restoring && affected.isNotEmpty()) invalidateVoiceMedia(projectId, affected)
+    if (changes.isNotEmpty()) dao.upsertCharacters(changes.map { it.toEntity() })
+    if (updated != previous) withContext(Dispatchers.IO) {
+        atomicWriteText(characterVoiceSpeedsFile, repoJson.encodeToString(updated))
+    }
+}
+
+internal suspend fun DramaRepository.updateCharacterVoiceSpeedImpl(
+    characterId: String, speed: Float, restoring: Boolean = false
+): Float {
+    require(speed.isFinite()) { "语速必须是有限数值" }
     val clamped = speed.coerceIn(0.75f, 1.35f)
     val cleanId = characterId.trim()
     if (cleanId.isEmpty()) return clamped
-    return characterVoiceSpeedsMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val map = readCharacterVoiceSpeedsMapLocked().toMutableMap()
-            map[cleanId] = clamped
-            atomicWriteText(characterVoiceSpeedsFile, repoJson.encodeToString(map))
-            clamped
-        }
+    return runInRoomTransaction {
+        val character = dao.getCharacter(cleanId) ?: error("角色已删除，未保存语速")
+        applyVoiceAssignments(character.projectId, emptyList(), mapOf(cleanId to clamped), restoring)
+        clamped
     }
 }
 

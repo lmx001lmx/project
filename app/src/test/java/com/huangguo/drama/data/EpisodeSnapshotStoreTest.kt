@@ -215,6 +215,8 @@ class EpisodeSnapshotStoreTest {
         corruptFile.writeText("{ broken json [ not valid", Charsets.UTF_8)
 
         assertTrue(store.listSnapshots("ep_broken").isEmpty())
+        assertTrue(runCatching { store.snapshotsForReferences("proj_1", "ep_broken") }.isFailure)
+        assertTrue(store.snapshotsForReferences("proj_1", "ep_missing").isEmpty())
         assertNull(store.getSnapshot("ep_broken", "any_id"))
         assertNull(store.restoreShots("ep_broken", "any_id"))
         assertFalse(store.deleteSnapshot("ep_broken", "any_id"))

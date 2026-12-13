@@ -14,8 +14,43 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 internal fun ShotRenderSegment.hasReplacementAudio(): Boolean =
-    audioFile?.let { it.isFile && it.canRead() && it.length() > 0L } == true ||
-        SfxCueType.fromId(sfxCue) != SfxCueType.NONE
+    audioFile?.let { it.isFile && it.canRead() && it.length() > 0L } == true
+
+internal fun soundEffectParts(raw: String): List<String> {
+    val value = raw.trim()
+    if (value.isEmpty()) return emptyList()
+    if (value.startsWith('/') && File(value).isFile) return listOf(value)
+    return value.split(" + ").map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+internal fun ShotRenderSegment.hasSoundEffect(): Boolean = soundEffectParts(sfxCue).any { part ->
+    SfxCueType.fromId(part) != SfxCueType.NONE ||
+        File(part).let { it.isAbsolute && it.isFile && it.canRead() && it.length() > 0L }
+}
+
+/** Merged shots store simultaneous effects separated by ` + `. Mix at unity before applying shot gain/offset. */
+internal fun renderMergedEffects(raw: String, output: File, checkCancelled: () -> Unit = {}): File? {
+    val temp = java.nio.file.Files.createTempDirectory(output.parentFile!!.toPath(), "sfx_mix_").toFile()
+    try {
+        val files = soundEffectParts(raw).mapIndexedNotNull { index, part ->
+            checkCancelled()
+            val cue = SfxCueType.fromId(part)
+            val wav = File(temp, "part_$index.wav")
+            if (cue != SfxCueType.NONE) BuiltInSfxSynthesizer.generateSfxWav(cue, wav)
+            else File(part).takeIf { it.isAbsolute && it.isFile && it.canRead() && it.length() > 0L }?.let {
+                EpisodeAudioMixPipeline.ensurePcm16MonoWav(it, wav, checkCancelled)
+            }
+        }.sortedByDescending { GainAndFadeAudioProcessor.readWavDurationMs(it) }
+        var mixed = files.firstOrNull() ?: return null
+        for (index in 1 until files.size) {
+            mixed = BuiltInSfxSynthesizer.mixSfxIntoWav(mixed, files[index], File(temp, "mix_$index.wav"),
+                sfxGain = 1f, checkCancelled = checkCancelled)
+        }
+        return copyMediaFileAtomically(mixed, output, checkCancelled)
+    } finally {
+        temp.deleteRecursively()
+    }
+}
 
 /**
  * 剧集合成音频混音管线：PCM/WAV 解码与单声道重采样、人声闪避包络计算、
@@ -230,8 +265,16 @@ internal object EpisodeAudioMixPipeline {
             val readableAudio = segment.audioFile?.takeIf {
                 it.exists() && it.isFile && it.canRead() && it.length() > 0L
             }
-            val sfxCue = SfxCueType.fromId(segment.sfxCue)
-            val generatedSfxFile = if (sfxCue != SfxCueType.NONE) {
+            val rawSfxCue = segment.sfxCue.trim()
+            val sfxCue = SfxCueType.fromId(rawSfxCue)
+            val customSfxFile = rawSfxCue.takeIf { sfxCue == SfxCueType.NONE }
+                ?.let(::File)
+                ?.takeIf { it.isAbsolute && it.exists() && it.isFile && it.canRead() && it.length() > 0L }
+            val generatedSfxFile = if (soundEffectParts(rawSfxCue).size > 1) {
+                val merged = File(gapDir, "sfx_merged_${index}_${System.nanoTime()}.wav")
+                generatedGapFiles += merged
+                renderMergedEffects(rawSfxCue, merged, checkCancelled)
+            } else if (sfxCue != SfxCueType.NONE) {
                 val rawSfxFile = File(gapDir, "sfx_${index}_${sfxCue.id}_${System.nanoTime()}.wav")
                 generatedGapFiles += rawSfxFile
                 val producedSfx = BuiltInSfxSynthesizer.generateSfxWav(sfxCue, rawSfxFile)
@@ -242,6 +285,11 @@ internal object EpisodeAudioMixPipeline {
                     generatedGapFiles = generatedGapFiles
                 )
                 producedSfx
+            } else if (customSfxFile != null) {
+                val normalizedSfx = File(gapDir, "custom_sfx_${index}_${System.nanoTime()}.wav")
+                val preparedSfx = ensurePcm16MonoWav(customSfxFile, normalizedSfx, checkCancelled)
+                if (preparedSfx == normalizedSfx) generatedGapFiles += normalizedSfx
+                preparedSfx
             } else {
                 null
             }

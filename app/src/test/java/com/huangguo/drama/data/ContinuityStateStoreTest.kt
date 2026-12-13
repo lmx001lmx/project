@@ -445,6 +445,8 @@ class ContinuityStateStoreTest {
         )
 
         val store = ContinuityStateStore(context)
+        assertEquals("leg_1", store.entriesForArchive(projectId).single().id)
+        assertTrue(legacyRootFile.exists())
         val loaded = store.listEntries(projectId)
         assertEquals(1, loaded.size)
         assertEquals("leg_1", loaded.single().id)

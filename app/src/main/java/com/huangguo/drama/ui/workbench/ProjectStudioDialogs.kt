@@ -145,34 +145,16 @@ internal fun EditShotDialog(
                 isUploadingImage = true
                 uploadNotice = "正在读取相册图片..."
                 try {
-                    val copied = withContext(Dispatchers.IO) {
-                        val dest = File(context.cacheDir, "picked_frame_${System.currentTimeMillis()}.jpg")
-                        val ok = runCatching {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                dest.outputStream().use { out -> input.copyTo(out) }
-                            } != null
-                        }.getOrDefault(false)
-                        if (ok && dest.exists() && dest.length() > 0L) {
-                            dest
-                        } else {
-                            runCatching { dest.delete() }
-                            null
-                        }
-                    }
-                    if (copied != null) {
-                        keyframeLocalPath = copied.absolutePath
-                        uploadNotice = "已选相册图片，正在上传图床..."
-                        val up = onUploadLocalImage(copied)
-                        uploadNotice = up.fold(
-                            onSuccess = { url ->
-                                firstFrameUrl = url
-                                "图床上传成功，已填入首帧 URL"
-                            },
-                            onFailure = { "已保存本地预览（${it.message}）" }
-                        )
-                    } else {
-                        uploadNotice = "读取相册图片失败"
-                    }
+                    val copied = cacheStudioMedia(context, uri, "picked_frame_", ".jpg", StudioMediaLimit.IMAGE)
+                    keyframeLocalPath = copied.absolutePath
+                    uploadNotice = "已选相册图片，正在上传图床..."
+                    uploadNotice = onUploadLocalImage(copied).fold(
+                        onSuccess = { url ->
+                            firstFrameUrl = url
+                            "图床上传成功，已填入首帧 URL"
+                        },
+                        onFailure = { "已保存本地预览（${it.message}）" }
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

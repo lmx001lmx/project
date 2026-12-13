@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -90,6 +91,12 @@ class ContinuityStateStore(private val baseDir: File) {
     fun listEntries(projectId: String): List<ContinuityEntry> = synchronized(lock) {
         val file = storeFileFor(projectId)
         readEntriesLocked(file, projectId.trim())
+    }
+
+    internal fun entriesForArchive(projectId: String): List<ContinuityEntry> = synchronized(lock) {
+        val file = (listOf(storeFileFor(projectId)) + legacyCandidateFilesFor(projectId))
+            .firstOrNull { !Files.notExists(it.toPath()) } ?: return@synchronized emptyList()
+        parseArchiveEntries(file.readText(), projectId)
     }
 
     fun upsertEntry(entry: ContinuityEntry): List<ContinuityEntry> = synchronized(lock) {
@@ -820,6 +827,28 @@ class ContinuityStateStore(private val baseDir: File) {
             return prettyJson.encodeToString(JsonObject.serializer(), root)
         }
 
+        /** Portable imports must not silently skip malformed entries or change their owner. */
+        internal fun parseArchiveEntries(json: String, projectId: String): List<ContinuityEntry> {
+            val root = prettyJson.parseToJsonElement(json)
+            val items = when (root) {
+                is JsonArray -> root
+                is JsonObject -> {
+                    val owner = root["projectId"]?.jsonPrimitive?.contentOrNull
+                    require(owner.isNullOrBlank() || owner == projectId) { "连续性台账不属于导入项目" }
+                    root["entries"] as? JsonArray ?: error("连续性台账缺少记录列表")
+                }
+                else -> error("连续性台账格式无效")
+            }
+            require(items.all { item ->
+                val description = (item as? JsonObject)?.get("description") as? JsonPrimitive
+                description != null && description.isString && description.content.isNotBlank()
+            }) { "连续性台账存在无效记录" }
+            val parsed = requireNotNull(parseEntriesJsonOrNull(json, projectId)) { "连续性台账无法解码" }
+            require(parsed.size == items.size && parsed.all { it.projectId == projectId } &&
+                parsed.distinctBy { it.id }.size == parsed.size) { "连续性记录归属异常或编号重复" }
+            return parsed
+        }
+
         fun parseEntriesJsonOrNull(json: String, fallbackProjectId: String): List<ContinuityEntry>? {
             val trimmed = json.trim()
             if (trimmed.isEmpty()) return null
@@ -854,7 +883,8 @@ class ContinuityStateStore(private val baseDir: File) {
                         description = description,
                         startEpisodeIndex = obj["startEpisodeIndex"]?.jsonPrimitive?.intOrNull ?: 1,
                         endEpisodeIndex = endEpisodeIndex,
-                        isActive = obj["isActive"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        isActive = obj["isActive"]?.jsonPrimitive?.booleanOrNull
+                            ?: obj["active"]?.jsonPrimitive?.booleanOrNull ?: true,
                         updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
                     )
                 }

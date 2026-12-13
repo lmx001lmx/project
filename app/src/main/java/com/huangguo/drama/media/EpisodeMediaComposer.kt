@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+@Serializable
 enum class FilmColorGrade(val id: String, val label: String) {
     NATURAL("natural", "自然原片"),
     WARM_GOLD("warm_gold", "暖金豪门"),
@@ -58,6 +59,7 @@ enum class FilmColorGrade(val id: String, val label: String) {
     }
 }
 
+@Serializable
 enum class ExportQualityPreset(val id: String, val label: String, val targetShortSide: Int) {
     DRAFT_720P("720p", "720p 快速审片", 720),
     CINEMA_1080P("1080p", "1080p 电影正式版", 1080);
@@ -255,7 +257,7 @@ class EpisodeMediaComposer(private val context: Context) {
         val resolvedWatermarkOpacity = (watermarkConfig?.opacity ?: 0.65f)
             .let { if (it.isFinite()) it.coerceIn(0.1f, 1.0f) else 0.65f }
 
-        val hasSfx = validSegments.any { SfxCueType.fromId(it.sfxCue) != SfxCueType.NONE }
+        val hasSfx = validSegments.any { it.hasSoundEffect() }
         val hasTransition = validSegments.size > 1 && validSegments.drop(1).any {
             resolveEffectiveTransitionKind(it.transitionType, defaultTransitionType) != ResolvedTransitionKind.CUT
         }
@@ -278,12 +280,13 @@ class EpisodeMediaComposer(private val context: Context) {
             corner = resolvedWatermarkCorner,
             opacity = resolvedWatermarkOpacity
         )
+        // 同样的标题与 3 秒默认值，显式标题卡会淡入淡出，旧调用则在首镜静态展示。
         val chapterCardSig = buildChapterCardSignature(
             enabled = chapterCardEnabled,
             titleText = resolvedColdOpenTitle,
             subtitleText = resolvedColdOpenSubtitle,
             displayDurationMs = resolvedChapterCardDurationMs
-        )
+        ) + if (hasColdOpenTitle && chapterTitleCardConfig != null) "|animated" else ""
 
         val renderFingerprint = if (reuseCachedIfUnchanged) {
             withContext(Dispatchers.IO) {
@@ -611,9 +614,10 @@ class EpisodeMediaComposer(private val context: Context) {
                     .setBackgroundFrameAnchor(0f, 0.42f)
                     .setScale(overlayScale, overlayScale)
                     .build()
+                val badgeSide = if (hasWatermark && resolvedWatermarkCorner == WatermarkCorner.TOP_LEFT) 1f else -1f
                 val badgeOverlaySettings = OverlaySettings.Builder()
-                    .setOverlayFrameAnchor(-1f, 1f)
-                    .setBackgroundFrameAnchor(-0.92f, 0.92f)
+                    .setOverlayFrameAnchor(badgeSide, 1f)
+                    .setBackgroundFrameAnchor(badgeSide * 0.92f, 0.92f)
                     .setScale(overlayScale, overlayScale)
                     .build()
                 val hookBannerOverlaySettings = OverlaySettings.Builder()
@@ -621,8 +625,11 @@ class EpisodeMediaComposer(private val context: Context) {
                     .setBackgroundFrameAnchor(0f, -0.52f)
                     .setScale(overlayScale, overlayScale)
                     .build()
+                val transitionSize = EpisodeSubtitleWatermarkRenderer.TRANSITION_BITMAP_SIZE.toFloat()
+                val transitionScaleX = referenceWidth / transitionSize
+                val transitionScaleY = referenceHeight / transitionSize
                 val transitionOverlaySettings = OverlaySettings.Builder()
-                    .setScale(40f, 40f)
+                    .setScale(transitionScaleX, transitionScaleY)
                     .build()
                 val (wmOverlayAnchor, wmBgAnchor) = resolveWatermarkAnchors(resolvedWatermarkCorner)
                 val watermarkOverlaySettings = OverlaySettings.Builder()
@@ -634,7 +641,7 @@ class EpisodeMediaComposer(private val context: Context) {
 
                 // 共享单实例叠层位图（在 Dispatchers.Default 渲染，避免在主线程或逐分镜重复分配）
                 val watermarkBitmap = if (hasWatermark) {
-                    trackBitmap(renderWatermarkBitmap(resolvedWatermarkText))
+                    trackBitmap(renderWatermarkBitmap(resolvedWatermarkText, resolvedWatermarkCorner))
                 } else {
                     null
                 }
@@ -905,10 +912,12 @@ class EpisodeMediaComposer(private val context: Context) {
                                         transitionHalfDurationUs = transitionHalfDurUs
                                     )
                                     return if (anchorX != null) {
+                                        // Media3 的两个锚点各限于 [-1, 1]。满帧幕布用两者之差表示 ±2 的位移。
+                                        val halfOffset = anchorX / 2f
                                         OverlaySettings.Builder()
-                                            .setOverlayFrameAnchor(0f, 0f)
-                                            .setBackgroundFrameAnchor(anchorX, 0f)
-                                            .setScale(40f, 40f)
+                                            .setOverlayFrameAnchor(-halfOffset, 0f)
+                                            .setBackgroundFrameAnchor(halfOffset, 0f)
+                                            .setScale(transitionScaleX, transitionScaleY)
                                             .build()
                                     } else {
                                         transitionOverlaySettings
@@ -965,7 +974,7 @@ class EpisodeMediaComposer(private val context: Context) {
                                         transitionHalfDurationUs = transitionHalfDurUs
                                     )
                                     return OverlaySettings.Builder()
-                                        .setScale(40f, 40f)
+                                        .setScale(transitionScaleX, transitionScaleY)
                                         .setAlphaScale(alpha)
                                         .build()
                                 }
@@ -1554,8 +1563,10 @@ class EpisodeMediaComposer(private val context: Context) {
         height = height
     )
 
-    internal fun renderWatermarkBitmap(watermarkText: String): Bitmap =
-        EpisodeSubtitleWatermarkRenderer.renderWatermarkBitmap(watermarkText)
+    internal fun renderWatermarkBitmap(
+        watermarkText: String,
+        corner: WatermarkCorner = WatermarkCorner.BOTTOM_RIGHT
+    ): Bitmap = EpisodeSubtitleWatermarkRenderer.renderWatermarkBitmap(watermarkText, corner)
 
     /**
      * 免重绘跨画幅重构图：将 [sourceFile] 转换为 [targetWidth] x [targetHeight] 输出至 [outputFile]。

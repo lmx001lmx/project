@@ -142,7 +142,8 @@ class NovelProductionWorkflowTest {
             imageService = ImageGenerationService(httpSupport, keyframesDir),
             cloudTtsService = CloudTtsService(okHttpClient, audioDir, context),
             keyframesDir = keyframesDir,
-            audioDir = audioDir
+            audioDir = audioDir,
+            roomDatabase = db
         )
     }
 
@@ -343,7 +344,30 @@ class NovelProductionWorkflowTest {
     }
 
     @Test
-    fun `cleanupCompletedEpisodeTempCache removes completed shot clips and orphan tmp files while preserving exported mp4 and assets`() = runTest {
+    fun `episode transition changes are atomic and preserve sound cues`() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("转场", DramaGenre.CYBER_SCI_FI, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val episode = Episode("transition_ep", project.id, 1, "第一章", "梗概", exportedVideoPath = "done.mp4", exportedAt = 123L)
+        val first = StoryboardShot("transition_a", episode.id, project.id, 1, visualPrompt = "远景", dialogue = "", sfxCue = "rain")
+        val second = first.copy(id = "transition_b", shotIndex = 2, sfxCue = "wind", status = ShotStatus.POLLING, remoteTaskId = "accepted")
+        val dao = db.dramaDao()
+        dao.upsertEpisode(episode.toEntity())
+        dao.upsertShots(listOf(first.toEntity(), second.toEntity()))
+        assertTrue(runCatching { repo.updateEpisodeTransitions(project.id, episode.id, "fade") }.isFailure)
+        assertEquals(first.toEntity(), dao.getShot(first.id))
+        assertEquals(second.toEntity(), dao.getShot(second.id))
+        assertEquals("done.mp4", dao.getEpisode(episode.id)?.exportedVideoPath)
+
+        dao.upsertShot(second.copy(status = ShotStatus.DRAFT, remoteTaskId = "").toEntity())
+        repo.updateEpisodeTransitions(project.id, episode.id, "fade")
+        val rows = dao.getEpisodeShots(episode.id).sortedBy { it.shotIndex }
+        assertEquals(listOf("fade", "fade"), rows.map { it.transitionType })
+        assertEquals(listOf("rain", "wind"), rows.map { it.sfxCue })
+        assertEquals("", dao.getEpisode(episode.id)?.exportedVideoPath)
+    }
+
+    @Test
+    fun `cleanupCompletedEpisodeTempCache only removes stale unreferenced temporary files`() = runTest {
         val repo = buildRepository()
         val project = repo.createProject(
             title = "缓存清理测试",
@@ -388,7 +412,7 @@ class NovelProductionWorkflowTest {
             )
         )
 
-        // Completed episode 1 + its intermediate shot clip (deletable) + shot pointing to exported MP4 (protected)
+        // Both source clips and the published movie remain available for future edits.
         val epDone = Episode(
             id = "ep_done_1",
             projectId = project.id,
@@ -397,7 +421,7 @@ class NovelProductionWorkflowTest {
             synopsis = "已导出成片",
             exportedVideoPath = exportedEp1Mp4.absolutePath
         )
-        val deletableShotClip = File(shotsDir, "shot_done_1a.mp4").apply { writeBytes(ByteArray(2048) { 5 }) }
+        val sourceShotClip = File(shotsDir, "shot_done_1a.mp4").apply { writeBytes(ByteArray(2048) { 5 }) }
         val shotDone1a = StoryboardShot(
             id = "shot_done_1a",
             episodeId = epDone.id,
@@ -406,7 +430,7 @@ class NovelProductionWorkflowTest {
             visualPrompt = "分镜1A",
             dialogue = "台词1A",
             status = ShotStatus.COMPLETED,
-            localVideoPath = deletableShotClip.absolutePath
+            localVideoPath = sourceShotClip.absolutePath
         )
         val shotDone1b = StoryboardShot(
             id = "shot_done_1b",
@@ -448,14 +472,20 @@ class NovelProductionWorkflowTest {
         val tmpAudio = File(audioDir, "tts_orphan.tmp").apply { writeBytes(ByteArray(256) { 8 }) }
         val tmpKeyframe = File(keyframesDir, "kf_orphan.tmp").apply { writeBytes(ByteArray(128) { 9 }) }
 
-        val expectedFreed = deletableShotClip.length() + tmpShot.length() + tmpAudio.length() + tmpKeyframe.length()
+        val fresh = File(shotsDir, "ongoing.tmp").apply { writeText("rendering") }
+        val referenced = File(audioDir, "still_in_use.tmp").apply { writeText("audio") }
+        db.dramaDao().upsertShot(shotPending2a.copy(localAudioPath = referenced.absolutePath).toEntity())
+        val stale = System.currentTimeMillis() - 25 * 60 * 60 * 1000L
+        listOf(tmpShot, tmpAudio, tmpKeyframe, referenced).forEach { assertTrue(it.setLastModified(stale)) }
+        val expectedFreed = tmpShot.length() + tmpAudio.length() + tmpKeyframe.length()
 
         val result = repo.cleanupCompletedEpisodeTempCache(project.id)
         assertTrue("Expected success but got ${result.exceptionOrNull()}", result.isSuccess)
         assertEquals(expectedFreed, result.getOrThrow())
 
-        // Verify temp files & completed shot clip were deleted
-        assertFalse(deletableShotClip.exists())
+        assertTrue(sourceShotClip.exists())
+        assertTrue(fresh.exists())
+        assertTrue(referenced.exists())
         assertFalse(tmpShot.exists())
         assertFalse(tmpAudio.exists())
         assertFalse(tmpKeyframe.exists())

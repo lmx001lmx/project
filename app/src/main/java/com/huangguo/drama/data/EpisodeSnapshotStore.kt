@@ -3,6 +3,7 @@ package com.huangguo.drama.data
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import kotlinx.coroutines.CancellationException
@@ -148,8 +149,21 @@ data class EpisodeSnapshot(
     val shotCount: Int,
     val totalDurationSeconds: Int,
     val createdAt: Long = System.currentTimeMillis(),
-    val shots: List<SnapshotShotRecord> = emptyList()
-)
+    val shots: List<SnapshotShotRecord> = emptyList(),
+    // null denotes snapshots written before Take history was recorded.
+    val takes: List<ShotTake>? = null
+) {
+    internal fun hasValidTakes(): Boolean {
+        val records = takes ?: return true
+        val shotIds = shots.mapTo(hashSetOf()) { it.id }
+        val ids = hashSetOf<String>()
+        val selected = hashSetOf<String>()
+        return records.all { take ->
+            take.projectId == projectId && take.shotId in shotIds && take.id.isNotBlank() &&
+                ids.add(take.id) && (!take.isSelected || selected.add(take.shotId))
+        }
+    }
+}
 
 /**
  * 「章节分镜版本快照与一键回滚」端侧原子存储引擎。
@@ -169,14 +183,21 @@ class EpisodeSnapshotStore(
         projectId: String,
         episodeId: String,
         label: String,
-        shots: List<StoryboardShot>
+        shots: List<StoryboardShot>,
+        preserveHistory: Boolean = false,
+        takes: List<ShotTake>? = null
     ): EpisodeSnapshot = withContext(Dispatchers.IO) {
         val normalizedProjectId = projectId.trim()
         val normalizedEpisodeId = episodeId.trim()
         val normalizedLabel = label.trim().ifEmpty { "分镜快照" }
         val file = snapshotFileFor(normalizedEpisodeId)
         ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            val existing = readSnapshotsLocked(file)
+            val existing = if (preserveHistory) {
+                require(shots.all { it.projectId == normalizedProjectId && it.episodeId == normalizedEpisodeId }) {
+                    "分镜与快照归属不符"
+                }
+                readCheckedLocked(file, normalizedProjectId, normalizedEpisodeId)
+            } else readSnapshotsLocked(file)
 
             val now = System.currentTimeMillis()
             val maxExistingCreatedAt = existing.maxOfOrNull { it.createdAt } ?: 0L
@@ -190,8 +211,10 @@ class EpisodeSnapshotStore(
                 shotCount = shots.size,
                 totalDurationSeconds = shots.sumOf { it.durationSeconds.coerceAtLeast(0) },
                 createdAt = createdAt,
-                shots = shots.map { SnapshotShotRecord.fromShot(it) }
+                shots = shots.map { SnapshotShotRecord.fromShot(it) },
+                takes = takes
             )
+            require(snapshot.hasValidTakes()) { "快照中的分镜版本归属或定稿异常" }
 
             val retained = (existing + snapshot)
                 .sortedByDescending { it.createdAt }
@@ -207,6 +230,26 @@ class EpisodeSnapshotStore(
         ProjectSidecarRegistry.withCanonicalPathLock(file) {
             readSnapshotsLocked(file).sortedByDescending { it.createdAt }
         }
+    }
+
+    /** Cleanup and backup must distinguish a missing file from an unreadable reference list. */
+    internal suspend fun snapshotsForReferences(projectId: String, episodeId: String): List<EpisodeSnapshot> =
+        withContext(Dispatchers.IO) {
+            val file = snapshotFileFor(episodeId)
+            ProjectSidecarRegistry.withCanonicalPathLock(file) {
+                readCheckedLocked(file, projectId, episodeId).sortedByDescending { it.createdAt }
+            }
+        }
+
+    private fun readCheckedLocked(file: File, projectId: String, episodeId: String): List<EpisodeSnapshot> {
+        if (Files.notExists(file.toPath())) return emptyList()
+        val snapshots = snapshotJson.decodeFromString(snapshotListSerializer, file.readText())
+        check(snapshots.all { snapshot ->
+            snapshot.projectId == projectId && snapshot.episodeId == episodeId &&
+                snapshot.shotCount == snapshot.shots.size && snapshot.hasValidTakes() &&
+                snapshot.shots.all { it.projectId == projectId && it.episodeId == episodeId }
+        }) { "章节快照不完整或归属异常，无法核对素材引用" }
+        return snapshots
     }
 
     suspend fun getSnapshot(episodeId: String, snapshotId: String): EpisodeSnapshot? = withContext(Dispatchers.IO) {

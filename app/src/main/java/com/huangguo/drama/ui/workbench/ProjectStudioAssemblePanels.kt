@@ -22,6 +22,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -233,7 +234,11 @@ internal fun AssembleLongFilmAndCacheCard(
         }
         if (!lastLongFilmPath.isNullOrBlank()) {
             ChipButton(
-                label = if (isExportingLongFilmToGallery) "保存相册中..." else "保存长片到系统相册",
+                label = when {
+                    isExportingLongFilmToGallery -> "保存长片中..."
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q -> "保存长片到系统相册"
+                    else -> "保存长片到应用影片目录"
+                },
                 selected = true,
                 enabled = !isExportingLongFilmToGallery
             ) {
@@ -414,6 +419,7 @@ internal fun AssembleOmnichannelDeliveryPanel(
                     value = importSrtDraft,
                     onValueChange = onImportSrtDraftChange,
                     label = { Text("粘贴精修 SRT 字幕内容") },
+                    supportingText = { Text("最多 $MAX_ASSEMBLE_SRT_CHARS 字符，超限请按集拆分") },
                     minLines = 3,
                     maxLines = 6,
                     colors = studioFieldColors(),
@@ -433,7 +439,8 @@ internal fun AssembleOmnichannelDeliveryPanel(
                     ChipButton(
                         label = if (isImportingEditedSrt) "导入中..." else "确认导入精修 SRT",
                         selected = true,
-                        enabled = !isImportingEditedSrt && importSrtDraft.isNotBlank()
+                        enabled = !isImportingEditedSrt && importSrtDraft.isNotBlank() &&
+                            importSrtDraft.length <= MAX_ASSEMBLE_SRT_CHARS
                     ) {
                         onConfirmImportSrt(currentEp.id, importSrtDraft)
                     }
@@ -533,16 +540,8 @@ internal fun AssembleBgmAndVolumePanel(
                                 val res = onGenerateBuiltInBgm(episodeId, preset)
                                 res.fold(
                                     onSuccess = { file ->
+                                        onUpdateEpisodeBgmPath(episodeId, file.absolutePath)
                                         onBgmSelected(file, preset)
-                                        scope.launch {
-                                            try {
-                                                onUpdateEpisodeBgmPath(episodeId, file.absolutePath)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                onStatusMessage("BGM 已选用，但保存章节选择失败：${e.message}")
-                                            }
-                                        }
                                         onStatusMessage("已选用内置情绪 BGM：${preset.uiLabel()}（支持人声闪避）")
                                     },
                                     onFailure = { err ->
@@ -552,7 +551,7 @@ internal fun AssembleBgmAndVolumePanel(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                onStatusMessage("内置情绪 BGM 生成失败：${e.message}")
+                                onStatusMessage("生成或保存内置情绪 BGM 失败：${e.message}")
                             } finally {
                                 onGeneratingBgmChange(false)
                             }
@@ -687,6 +686,8 @@ internal fun AssembleAdvancedPostProductionDisclosureCard(
     onUpdateEpisodeDefaultTransition: ((episodeId: String, transitionType: String) -> Unit)?,
     watermarkCorner: WatermarkCorner,
     onWatermarkCornerChange: (WatermarkCorner) -> Unit,
+    watermarkOpacity: Float,
+    onWatermarkOpacityChange: (Float) -> Unit,
     selectedCoverAspect: CoverAspectPreset,
     onCoverAspectChange: (CoverAspectPreset) -> Unit,
     onGenerateCoverPosterWithAspect: ((episodeId: String, preset: CoverAspectPreset) -> Unit)?,
@@ -918,6 +919,12 @@ internal fun AssembleAdvancedPostProductionDisclosureCard(
                             }
                         }
                     }
+                    Text(
+                        text = String.format(Locale.US, "水印不透明度 %.0f%%", watermarkOpacity * 100f),
+                        color = HuangguoColors.TextSecondary, fontSize = 11.sp
+                    )
+                    Slider(value = watermarkOpacity, onValueChange = onWatermarkOpacityChange,
+                        valueRange = 0.1f..1f, steps = 17)
                 }
 
                 // 4. 多画幅封面海报矩阵
@@ -1171,7 +1178,6 @@ internal fun AssembleWave8AdvancedExportSection(
                     selected = false,
                     enabled = shots.isNotEmpty()
                 ) {
-                    onStatusMessage("已提交当前集至后台 WorkManager 成片队列")
                     onEnqueueBackgroundAssemble()
                 }
                 ChipButton(
@@ -1257,6 +1263,28 @@ internal fun AssembleWave8AdvancedExportSection(
     }
 }
 
+@Composable
+internal fun MissingVoiceoverDialog(indexes: List<Int>, onDismiss: () -> Unit, onKeepOriginal: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HuangguoColors.SurfaceDark,
+        title = { Text("有 ${indexes.size} 个分镜缺少配音", color = HuangguoColors.TextPrimary) },
+        text = {
+            Text(
+                "分镜 ${indexes.joinToString("、", limit = 8, truncated = "…")} 的对白或旁白没有可用配音。" +
+                    "继续将保留这些镜头的视频原声；若素材无原声，台词将无声。也可取消并先补配音。",
+                color = HuangguoColors.TextSecondary
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onKeepOriginal) { Text("使用原声继续", color = HuangguoColors.MangoGold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = HuangguoColors.TextSecondary) }
+        }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AssembleBatchArchiveDialog(
@@ -1313,6 +1341,11 @@ internal fun AssembleBatchArchiveDialog(
                 Text(
                     text = "勾选需要批量成片并打包归档的剧集，完成后将导出归档 ZIP：",
                     color = HuangguoColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "缺少对白或旁白配音的镜头将使用视频原声；素材无原声时台词将无声。可取消并先补配音。",
+                    color = HuangguoColors.WarningInk,
                     fontSize = 12.sp
                 )
                 Text(
@@ -1436,7 +1469,7 @@ internal fun AssembleBatchArchiveDialog(
                 }
             ) {
                 Text(
-                    text = "开始批量导出 (${validation.validEpisodeIds.size})",
+                    text = "缺配音时用原声，开始批量导出 (${validation.validEpisodeIds.size})",
                     color = if (validation.isValid) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
                     fontWeight = FontWeight.Bold
                 )

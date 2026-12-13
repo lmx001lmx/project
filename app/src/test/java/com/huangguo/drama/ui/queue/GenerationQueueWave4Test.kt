@@ -153,7 +153,7 @@ class GenerationQueueWave4Test {
         composeRule.onNodeWithTag("queue_retry_all_failed_btn").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(1, retryCount)
-        composeRule.onNodeWithText("已重新入队全部失败任务").assertIsDisplayed()
+        composeRule.onNodeWithText("已重新入队全部失败任务").assertDoesNotExist()
 
         // 点击「导出真实花费 CSV」
         composeRule.onNodeWithTag("queue_export_cost_csv_btn").assertIsDisplayed().performClick()

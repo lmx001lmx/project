@@ -225,7 +225,9 @@ class SingleShotAiRewriterTest {
             server.enqueue(MockResponse().setResponseCode(200).setBody(llmReply))
 
             val support = HttpAdapterSupport(OkHttpClient())
-            val remoteRewriter = SingleShotAiRewriter(support)
+            val remoteRewriter = SingleShotAiRewriter(support).apply {
+                defaultBudgetGate = { _, _ -> }
+            }
             val config = LlmModelConfig(
                 baseUrl = server.url("/v1").toString(),
                 modelName = "deepseek-chat",

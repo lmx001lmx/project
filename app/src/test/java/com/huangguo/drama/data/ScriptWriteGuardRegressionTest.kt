@@ -1,0 +1,213 @@
+package com.huangguo.drama.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.data.local.DramaDatabase
+import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.data.remote.VideoGenerationCoordinator
+import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaGenre
+import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.ShotTake
+import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.media.EpisodeVideoAssembler
+import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.work.BatchGenerationWorker
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+import java.nio.file.Files
+
+@RunWith(RobolectricTestRunner::class)
+class ScriptWriteGuardRegressionTest {
+    private lateinit var db: DramaDatabase
+    private lateinit var repo: DramaRepository
+    private lateinit var root: File
+    private val project = DramaProject("p", "原稿", DramaGenre.NOVEL_GENERAL, "梗概")
+    private val chapter = Episode("a", project.id, 1, "第一章", "第一段雨落下。\n\n第二段雨停了。")
+    private val shot = StoryboardShot("s", chapter.id, project.id, 1, visualPrompt = "人工调整", dialogue = "")
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        root = Files.createTempDirectory("script_write").toFile()
+        db = Room.inMemoryDatabaseBuilder(context, DramaDatabase::class.java).allowMainThreadQueries().build()
+        val config = SecureConfigStore(context)
+        val registry = VideoModelAdapterRegistry(emptyList())
+        val client = OkHttpClient.Builder().addInterceptor { error("测试不允许网络调用") }.build()
+        repo = DramaRepository(
+            dao = db.dramaDao(), configStore = config, adapterRegistry = registry,
+            coordinator = VideoGenerationCoordinator(db.dramaDao(), config, registry, client, File(root, "shots")),
+            scriptGenerator = LlmScriptGenerator(HttpAdapterSupport(client)), synthesizer = LocalDramaVideoSynthesizer(),
+            episodeAssembler = EpisodeVideoAssembler(context), theaterCacheDir = File(root, "theater"),
+            exportsDir = File(root, "exports"), roomDatabase = db
+        )
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun batchNeverRewritesPopulatedChaptersEvenWhenShotsAppearAfterPlanning() = runTest {
+        val dao = repo.dao
+        dao.upsertProject(project.toEntity())
+        assertEquals(0, repo.batchAdaptChaptersFaithfully(project.id).getOrThrow())
+        dao.upsertEpisode(chapter.toEntity())
+        val count = repo.batchAdaptChaptersFaithfully(project.id, listOf(chapter.id)) { _, _, _ ->
+            runBlocking { dao.upsertShot(shot.toEntity()) }
+        }.getOrThrow()
+        assertEquals(0, count)
+        for (ids in listOf(emptyList(), listOf(chapter.id, chapter.id), listOf("foreign"))) {
+            assertEquals(0, repo.batchAdaptChaptersFaithfully(project.id, ids) { _, _, _ -> error("无目标") }.getOrThrow())
+        }
+        assertEquals(listOf(shot), repo.adaptChapterIfEmpty(chapter.id).getOrThrow())
+        assertEquals(shot.toEntity(), dao.getShot(shot.id))
+        assertTrue(repo.listEpisodeSnapshots(chapter.id).isEmpty())
+        for (status in listOf(ShotStatus.QUEUED, ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING)) {
+            val busy = shot.copy(status = status).toEntity()
+            dao.upsertShot(busy)
+            assertTrue(repo.adaptImportedChapterFaithfully(chapter.id).isFailure)
+            assertTrue(repo.splitEpisodeInHalf(chapter.id).isFailure)
+            assertEquals(busy, dao.getShot(shot.id))
+        }
+    }
+
+    @Test
+    fun staleSourceAndForeignIdCollisionLeaveNoPartialScriptOrAssets() = runTest {
+        val dao = repo.dao
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(chapter.toEntity())
+        val summaries = dao.getEpisodeSummaries(project.id)
+        val next = chapter.copy(id = "next", episodeNumber = 2)
+        val asset = CharacterAsset("new", project.id, "林舟", "男主", "短发", "黑衣")
+        val changed = chapter.copy(sourceNovelText = "生成期间修改的原著")
+        dao.upsertEpisode(changed.toEntity())
+        assertTrue(runCatching {
+            repo.appendScript(project, summaries, listOf(next), newCharacters = listOf(asset), sourceEpisodes = listOf(chapter))
+        }.isFailure)
+        val foreign = shot.copy(projectId = "other", episodeId = "other_ep").toEntity()
+        dao.upsertShot(foreign)
+        assertTrue(runCatching {
+            repo.appendScript(project, summaries, listOf(next), listOf(shot.copy(episodeId = next.id)),
+                newCharacters = listOf(asset), sourceEpisodes = listOf(changed))
+        }.isFailure)
+        assertNull(dao.getCharacter(asset.id))
+        assertNull(dao.getEpisode(next.id))
+        assertEquals(changed.toEntity(), dao.getEpisode(chapter.id))
+        assertEquals(foreign, dao.getShot(shot.id))
+    }
+
+    @Test
+    fun splitAndMergeInvalidateRenumberedExports() = runTest {
+        val dao = repo.dao
+        dao.upsertProject(project.toEntity())
+        val first = chapter.copy(exportedVideoPath = "old.mp4", exportedAt = 12L)
+        val following = first.copy(id = "b", episodeNumber = 2)
+        dao.upsertEpisodes(listOf(first.toEntity(), following.toEntity()))
+        repo.splitEpisodeInHalf(chapter.id).getOrThrow()
+        assertEquals(3, dao.getEpisode(following.id)?.episodeNumber)
+        assertTrue(dao.getEpisodeSummaries(project.id).all { it.exportedAt == 0L && it.exportedVideoPath.isEmpty() })
+        dao.upsertEpisode(following.copy(episodeNumber = 3).toEntity())
+        repo.mergeEpisodeWithNext(chapter.id).getOrThrow()
+        assertEquals(2, dao.getEpisode(following.id)?.episodeNumber)
+        assertTrue(dao.getEpisodeSummaries(project.id).all { it.exportedAt == 0L && it.exportedVideoPath.isEmpty() })
+    }
+
+    @Test
+    fun snapshotRecoversDeletedTakesAndLegacyPlaybackWithoutOverwritingForeignRows() = runTest {
+        val dao = repo.dao
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(chapter.toEntity())
+        val path = File(root, "take.mp4").apply { writeText("video") }.path
+        val finalShot = shot.copy(localVideoPath = path, status = ShotStatus.COMPLETED)
+        val selected = ShotTake("t", shot.id, project.id, "local_demo", localVideoPath = path, isSelected = true)
+        val alternative = selected.copy(id = "alt", isSelected = false, localVideoPath = File(root, "alt.mp4").apply { writeText("alt") }.path)
+        dao.upsertShot(finalShot.toEntity())
+        dao.upsertShotTake(selected.toEntity())
+        dao.upsertShotTake(alternative.toEntity())
+        val snap = repo.saveEpisodeSnapshot(project.id, chapter.id, "定稿").getOrThrow()
+        dao.deleteShotCascade(shot.id)
+        val other = selected.copy(shotId = "foreign", projectId = "other").toEntity()
+        dao.upsertShotTake(other)
+        assertTrue(repo.restoreEpisodeSnapshot(chapter.id, snap.id).isFailure)
+        assertNull(dao.getShot(shot.id))
+        assertEquals(listOf(other), dao.getShotTakes("foreign"))
+        dao.deleteTakesByShot("foreign")
+        repo.restoreEpisodeSnapshot(chapter.id, snap.id).getOrThrow()
+        assertEquals(setOf(selected, alternative), dao.getShotTakes(shot.id).map { it.toDomain() }.toSet())
+        val legacy = repo.episodeSnapshotStore.saveSnapshot(project.id, chapter.id, "旧版",
+            listOf(finalShot.copy(localVideoPath = alternative.localVideoPath)))
+        repo.restoreEpisodeSnapshot(chapter.id, legacy.id).getOrThrow()
+        val pool = dao.getShotTakes(shot.id)
+        assertEquals(2, pool.size)
+        assertEquals(alternative.id, pool.single { it.isSelected }.id)
+        assertEquals(selected.id, repo.listEpisodeSnapshots(chapter.id).first().takes!!.single { it.isSelected }.id)
+    }
+
+    @Test
+    fun snapshotKeepsRemoteFinalAndANewerLocalAlternative() = runTest {
+        val dao = repo.dao
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(chapter.toEntity())
+        val remote = shot.copy(remoteVideoUrl = "https://example.invalid/clip.mp4", status = ShotStatus.COMPLETED)
+        val take = ShotTake("remote", shot.id, project.id, "test", remoteVideoUrl = remote.remoteVideoUrl,
+            localVideoPath = "", isSelected = true)
+        dao.upsertShot(remote.toEntity())
+        dao.upsertShotTake(take.toEntity())
+        val snapshot = repo.saveEpisodeSnapshot(project.id, chapter.id, "远端定稿").getOrThrow()
+        val path = File(root, "new.mp4").apply { writeText("new") }.path
+        val newer = take.copy(id = "new", remoteVideoUrl = "", localVideoPath = path)
+        dao.clearSelectedTakes(shot.id)
+        dao.upsertShotTake(newer.toEntity())
+        dao.upsertShot(remote.copy(remoteVideoUrl = "", localVideoPath = path).toEntity())
+        val restored = repo.restoreEpisodeSnapshot(chapter.id, snapshot.id).getOrThrow().single()
+        assertEquals(ShotStatus.COMPLETED, restored.status)
+        assertEquals(remote.remoteVideoUrl, restored.remoteVideoUrl)
+        assertEquals(setOf(take, newer.copy(isSelected = false)), dao.getShotTakes(shot.id).map { it.toDomain() }.toSet())
+    }
+
+    @Test
+    fun currentDeliveryRequiresBothClipsAndMatchingExportButAdaptationOnlyNeedsShots() = runTest {
+        val dao = repo.dao
+        val header = "0000ftypisom0000"
+        val movie = File(root, "movie.mp4").apply { writeText(header) }
+        val clip = File(root, "clip.mp4").apply { writeText(header) }
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(chapter.copy(exportedVideoPath = movie.path, exportedAt = 1L).toEntity())
+        dao.upsertShot(shot.copy(status = ShotStatus.COMPLETED, localVideoPath = clip.path).toEntity())
+        suspend fun valid(mode: String = BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT) =
+            BatchGenerationWorker.isCurrentEpisodeDelivery(repo, project.id, chapter.id, mode, true)
+        assertTrue(valid())
+        clip.writeText("")
+        assertFalse(valid())
+        clip.writeText(header)
+        movie.writeText("invalid".repeat(8))
+        assertFalse(valid())
+        movie.delete()
+        assertFalse(valid())
+        assertTrue(valid(BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS))
+        dao.deleteShotCascade(shot.id)
+        assertFalse(valid(BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS))
+    }
+}

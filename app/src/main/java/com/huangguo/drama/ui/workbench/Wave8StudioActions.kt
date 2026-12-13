@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.EpisodeAssemblyOptions
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.ReframeMode
 import java.io.File
@@ -33,9 +34,11 @@ data class StudioWave8Actions(
         horizontalOffsetFraction: Float
     ) -> Result<File> = NOOP_REFRAME_EPISODE_VIDEO,
     val onExportFcpXmlZip: suspend (episodeId: String) -> Result<File> = NOOP_EXPORT_FCPXML_ZIP,
-    val onEnqueueBackgroundAssemble: (episodeId: String, burnSubtitles: Boolean) -> String = NOOP_ENQUEUE_BACKGROUND_ASSEMBLE,
-    val onEnqueueBackgroundMergeLongFilm: (projectId: String, episodeIds: List<String>) -> String = NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM,
-    val onBatchArchiveEpisodes: suspend (projectId: String, episodeIds: List<String>, archiveFormat: String) -> Result<File> = NOOP_BATCH_ARCHIVE_EPISODES
+    val onEnqueueBackgroundAssemble: suspend (episodeId: String, burnSubtitles: Boolean) -> String = NOOP_ENQUEUE_BACKGROUND_ASSEMBLE,
+    val onEnqueueBackgroundMergeLongFilm: suspend (projectId: String, episodeIds: List<String>) -> String = NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM,
+    val onBatchArchiveEpisodes: suspend (projectId: String, episodeIds: List<String>, archiveFormat: String) -> Result<File> = NOOP_BATCH_ARCHIVE_EPISODES,
+    val onRenderEpisode: (suspend (String, Boolean, EpisodeAssemblyOptions, File?, (Int) -> Unit) -> Result<String>)? = null,
+    val onQueueEpisodeRender: (suspend (String, Boolean, EpisodeAssemblyOptions) -> String)? = null
 ) {
 
     /**
@@ -58,7 +61,7 @@ data class StudioWave8Actions(
             onExportFcpXmlZip !== NOOP_EXPORT_FCPXML_ZIP ||
             onEnqueueBackgroundAssemble !== NOOP_ENQUEUE_BACKGROUND_ASSEMBLE ||
             onEnqueueBackgroundMergeLongFilm !== NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM ||
-            onBatchArchiveEpisodes !== NOOP_BATCH_ARCHIVE_EPISODES
+            onBatchArchiveEpisodes !== NOOP_BATCH_ARCHIVE_EPISODES || onRenderEpisode != null || onQueueEpisodeRender != null
 
     companion object {
         private val NOOP_SPLIT_SHOT: suspend (String) -> Result<Pair<StoryboardShot, StoryboardShot>> = {
@@ -111,9 +114,9 @@ data class StudioWave8Actions(
             Result.failure(UnsupportedOperationException("未配置 FCPXML 媒体包导出回调"))
         }
 
-        private val NOOP_ENQUEUE_BACKGROUND_ASSEMBLE: (String, Boolean) -> String = { _, _ -> "" }
+        private val NOOP_ENQUEUE_BACKGROUND_ASSEMBLE: suspend (String, Boolean) -> String = { _, _ -> "" }
 
-        private val NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM: (String, List<String>) -> String = { _, _ -> "" }
+        private val NOOP_ENQUEUE_BACKGROUND_MERGE_LONG_FILM: suspend (String, List<String>) -> String = { _, _ -> "" }
 
         private val NOOP_BATCH_ARCHIVE_EPISODES: suspend (String, List<String>, String) -> Result<File> = { _, _, _ ->
             Result.failure(UnsupportedOperationException("未配置多集批量归档回调"))

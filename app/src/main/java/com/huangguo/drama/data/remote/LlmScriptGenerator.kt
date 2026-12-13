@@ -1,5 +1,7 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.ScriptRequestBudget
+import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
@@ -12,6 +14,7 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -29,6 +32,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okio.ByteString.Companion.encodeUtf8
 import java.util.UUID
 import java.util.logging.Logger
 import kotlin.math.round
@@ -183,10 +187,28 @@ internal data class ExtractedJsonPayload(
 class LlmScriptGenerator(
     private val support: HttpAdapterSupport
 ) {
+    private val checkpoints = ChapterCheckpoints()
     var defaultBudgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
 
-    private fun estimateLlmCallCostCny(payloadChars: Int): Double =
-        ((payloadChars.coerceAtLeast(0) / 1000.0) * 0.015).coerceAtLeast(0.02)
+    private suspend fun postScriptRequest(
+        budgetGate: (suspend (Double, String) -> Unit)?,
+        config: LlmModelConfig,
+        endpoint: String,
+        body: String,
+        action: String
+    ): HttpCallResult {
+        val model = config.modelName.ifBlank { "deepseek-chat" }
+        val label = "$action($model)"
+        val estimate = estimateModelRequestCny(body.length)
+        val send: suspend () -> HttpCallResult = {
+            support.postJson(endpoint, body, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+        }
+        val gate = budgetGate ?: defaultBudgetGate
+            ?: throw BudgetExceededException("$label 缺少预算门禁，已阻止远程调用")
+        gate(estimate, label)
+        val budget = currentCoroutineContext()[ScriptRequestBudget] ?: return send()
+        return budget.post(estimate, model, body, send)
+    }
     @OptIn(ExperimentalSerializationApi::class)
     internal val lenientJson = Json {
         ignoreUnknownKeys = true
@@ -356,15 +378,7 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            (budgetGate ?: defaultBudgetGate)?.invoke(
-                estimateLlmCallCostCny(body.length),
-                "编剧脚本生成(${llmConfig.modelName.ifBlank { "deepseek-chat" }})"
-            )
-            val resp = support.postJson(
-                url = endpoint,
-                bodyJson = body,
-                headers = mapOf("Authorization" to "Bearer ${llmConfig.apiKey.trim()}")
-            )
+            val resp = postScriptRequest(budgetGate, llmConfig, endpoint, body, "编剧脚本生成")
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
@@ -623,15 +637,7 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            (budgetGate ?: defaultBudgetGate)?.invoke(
-                estimateLlmCallCostCny(body.length),
-                "连载续写(${config.modelName.ifBlank { "deepseek-chat" }})"
-            )
-            val resp = support.postJson(
-                url = endpoint,
-                bodyJson = body,
-                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            )
+            val resp = postScriptRequest(budgetGate, config, endpoint, body, "连载续写")
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
@@ -750,7 +756,9 @@ class LlmScriptGenerator(
 
         // For long novels exceeding single-request limit, split chronologically and adapt each chapter via
         // adaptNovelChapterFaithfully (which chunks automatically) so zero middle text is ever dropped.
-        if (trimmedNovel.length > MAX_REMOTE_NOVEL_CHARS) {
+        if (trimmedNovel.length > MAX_REMOTE_NOVEL_CHARS) return checkpoints.resume(
+            "novel", project.id, config.baseUrl, config.modelName, config.temperature.toString(), count.toString(), trimmedNovel
+        ) {
             val segments = segmentNovelText(trimmedNovel, count)
             val results = mutableListOf<GeneratedScriptResult>()
             var accumulatedCharacters = characters
@@ -790,7 +798,7 @@ class LlmScriptGenerator(
                     )
                 )
             }
-            return results
+            results
         }
 
         return try {
@@ -910,15 +918,7 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            (budgetGate ?: defaultBudgetGate)?.invoke(
-                estimateLlmCallCostCny(body.length),
-                "长文本智能拆集(${config.modelName.ifBlank { "deepseek-chat" }})"
-            )
-            val resp = support.postJson(
-                url = endpoint,
-                bodyJson = body,
-                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            )
+            val resp = postScriptRequest(budgetGate, config, endpoint, body, "长文本智能拆集")
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
@@ -1068,24 +1068,35 @@ class LlmScriptGenerator(
         }
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${safeChapterNumber}章" }
 
+        // Even a single chunk can lead to more paid requests when a truncated tail is continued.
+        suspend fun withCheckpoint(work: suspend () -> GeneratedScriptBundle): GeneratedScriptBundle {
+            if (config.apiKey.isBlank() || config.baseUrl.isBlank()) return work()
+            return checkpoints.resume(
+                "chapter", project.id, config.baseUrl, config.modelName, config.temperature.toString(),
+                safeChapterNumber.toString(), resolvedTitle, safeShotCount.toString(), trimmedChapter, work = work
+            )
+        }
+
         if (trimmedChapter.length > LONG_CHAPTER_CHUNK_THRESHOLD || trimmedChapter.length > MAX_REMOTE_NOVEL_CHARS) {
             val chunks = splitLongChapterIntoChunks(trimmedChapter, DEFAULT_LONG_CHAPTER_CHUNK_CHARS)
             if (chunks.size > 1) {
-                return adaptLongChapterInChunks(
-                    config = config,
-                    project = project,
-                    chapterNumber = safeChapterNumber,
-                    chapterTitle = resolvedTitle,
-                    fullChapterText = trimmedChapter,
-                    chunks = chunks,
-                    existingCharacters = existingCharacters,
-                    existingScenes = existingScenes,
-                    previousChapterSummary = previousChapterSummary,
-                    arcContextBlock = arcContextBlock,
-                    continuityDirectiveBlock = continuityDirectiveBlock,
-                    targetShotCount = safeShotCount,
-                    budgetGate = budgetGate
-                )
+                return withCheckpoint {
+                    adaptLongChapterInChunks(
+                        config = config,
+                        project = project,
+                        chapterNumber = safeChapterNumber,
+                        chapterTitle = resolvedTitle,
+                        fullChapterText = trimmedChapter,
+                        chunks = chunks,
+                        existingCharacters = existingCharacters,
+                        existingScenes = existingScenes,
+                        previousChapterSummary = previousChapterSummary,
+                        arcContextBlock = arcContextBlock,
+                        continuityDirectiveBlock = continuityDirectiveBlock,
+                        targetShotCount = safeShotCount,
+                        budgetGate = budgetGate
+                    )
+                }
             }
         }
 
@@ -1110,18 +1121,20 @@ class LlmScriptGenerator(
         }
 
         return try {
-            adaptSingleChapterChunkRemote(
-                config = config,
-                project = project,
-                chapterNumber = safeChapterNumber,
-                chapterTitle = resolvedTitle,
-                chapterText = trimmedChapter,
-                existingCharacters = existingCharacters,
-                existingScenes = existingScenes,
-                previousChapterSummary = combinedSingleChunkContext,
-                targetShotCount = safeShotCount.coerceAtMost(MAX_SHOTS_PER_CHUNK),
-                budgetGate = budgetGate
-            )
+            withCheckpoint {
+                adaptSingleChapterChunkRemote(
+                    config = config,
+                    project = project,
+                    chapterNumber = safeChapterNumber,
+                    chapterTitle = resolvedTitle,
+                    chapterText = trimmedChapter,
+                    existingCharacters = existingCharacters,
+                    existingScenes = existingScenes,
+                    previousChapterSummary = combinedSingleChunkContext,
+                    targetShotCount = safeShotCount.coerceAtMost(MAX_SHOTS_PER_CHUNK),
+                    budgetGate = budgetGate
+                )
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
@@ -1439,6 +1452,35 @@ class LlmScriptGenerator(
         }
     }
 
+    private suspend fun fetchChapterResponse(
+        budgetGate: (suspend (Double, String) -> Unit)?,
+        config: LlmModelConfig,
+        endpoint: String,
+        body: String,
+        chapterNumber: Int
+    ): ChapterResponse {
+        val resp = postScriptRequest(budgetGate, config, endpoint, body, "原著章节忠实改编")
+        if (!resp.isSuccessful) throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
+        val respJson = resp.parsedJson as? JsonObject
+            ?: throw AdapterException(resp.code, "LLM 原著改编返回非 JSON 对象响应", resp.body)
+        val content = JsonPathExtractor.firstNonBlank(respJson, "choices[0].message.content", "output.text")
+        if (content.isBlank()) throw AdapterException(resp.code, "LLM 原著改编返回空文本内容", resp.body)
+        val finishReason = extractFinishReason(respJson)
+        val extracted = extractJsonPayloadWithStatus(content)
+        val wasTruncated = extracted.wasTruncatedRepaired || finishReason.equals("length", ignoreCase = true)
+        if (wasTruncated) {
+            logger.warning(
+                "adaptSingleChapterChunkRemote: LLM JSON output for ch.$chapterNumber was truncated " +
+                    "(finish_reason=$finishReason, repaired=${extracted.wasTruncatedRepaired})"
+            )
+        }
+        val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
+        if (bundle.episodes.none { it.shots.isNotEmpty() }) {
+            throw AdapterException(resp.code, "LLM 原著改编返回空分镜列表", resp.body)
+        }
+        return ChapterResponse(bundle, wasTruncated)
+    }
+
     private suspend fun adaptSingleChapterChunkRemote(
         config: LlmModelConfig,
         project: DramaProject,
@@ -1576,41 +1618,15 @@ class LlmScriptGenerator(
             })
         }.toString()
 
-        (budgetGate ?: defaultBudgetGate)?.invoke(
-            estimateLlmCallCostCny(body.length),
-            "原著章节忠实改编(${config.modelName.ifBlank { "deepseek-chat" }})"
-        )
-        val resp = support.postJson(
-            url = endpoint,
-            bodyJson = body,
-            headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-        )
-        if (!resp.isSuccessful) {
-            throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
-        }
-
-        val respJson = resp.parsedJson as? JsonObject
-            ?: throw AdapterException(resp.code, "LLM 原著改编返回非 JSON 对象响应", resp.body)
-        val content = JsonPathExtractor.firstNonBlank(
-            respJson,
-            "choices[0].message.content",
-            "output.text"
-        )
-        if (content.isBlank()) {
-            throw AdapterException(resp.code, "LLM 原著改编返回空文本内容", resp.body)
-        }
-        val finishReason = extractFinishReason(respJson)
-        val extracted = extractJsonPayloadWithStatus(content)
-        val wasTruncated = extracted.wasTruncatedRepaired || finishReason.equals("length", ignoreCase = true)
-        if (wasTruncated) {
-            logger.warning(
-                "adaptSingleChapterChunkRemote: LLM JSON output for ch.$chapterNumber was truncated " +
-                    "(finish_reason=$finishReason, repaired=${extracted.wasTruncatedRepaired})"
-            )
-        }
-        val bundle = lenientJson.decodeFromString<GeneratedStoryboardBundle>(extracted.json)
-        val targetEpItem = bundle.episodes.firstOrNull { it.shots.isNotEmpty() }
-            ?: throw AdapterException(resp.code, "LLM 原著改编返回空分镜列表", resp.body)
+        // Re-map validated responses to the current asset IDs. The exact request body binds each
+        // hit to the rolling story memory, character and scene inputs, prompt and model settings.
+        val checkpoint = currentCoroutineContext()[ChapterCheckpoint]
+        val requestKey = if (checkpoint == null) "" else body.encodeUtf8().sha256().hex()
+        val (bundle, wasTruncated) = checkpoint?.responses?.get(requestKey)
+            ?: fetchChapterResponse(budgetGate, config, endpoint, body, chapterNumber).also {
+                checkpoint?.responses?.put(requestKey, it)
+            }
+        val targetEpItem = bundle.episodes.first { it.shots.isNotEmpty() }
 
         val resolvedEpTitle = targetEpItem.title.trim().ifBlank { chapterTitle }
         val resolvedSynopsis = targetEpItem.synopsis.trim()
@@ -2614,15 +2630,7 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            (budgetGate ?: defaultBudgetGate)?.invoke(
-                estimateLlmCallCostCny(body.length),
-                "故事圣经提炼(${config.modelName.ifBlank { "deepseek-chat" }})"
-            )
-            val resp = support.postJson(
-                url = endpoint,
-                bodyJson = body,
-                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            )
+            val resp = postScriptRequest(budgetGate, config, endpoint, body, "故事圣经提炼")
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }
@@ -3653,15 +3661,7 @@ class LlmScriptGenerator(
                 })
             }.toString()
 
-            (budgetGate ?: defaultBudgetGate)?.invoke(
-                estimateLlmCallCostCny(body.length),
-                "原著对白忠实度修复(${config.modelName.ifBlank { "deepseek-chat" }})"
-            )
-            val resp = support.postJson(
-                url = endpoint,
-                bodyJson = body,
-                headers = mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")
-            )
+            val resp = postScriptRequest(budgetGate, config, endpoint, body, "原著对白忠实度修复")
             if (!resp.isSuccessful) {
                 throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body)
             }

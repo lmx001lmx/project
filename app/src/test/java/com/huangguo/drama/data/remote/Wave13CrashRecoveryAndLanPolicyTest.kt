@@ -27,11 +27,14 @@ import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
@@ -323,6 +326,261 @@ class Wave13CrashRecoveryAndLanPolicyTest {
     }
 
     @Test
+    fun `lost submission response blocks automatic failover and repeat generation after restart`() = runTest {
+        val shot = seedShot()
+        saveProvider(VideoProviderType.SEEDANCE)
+        saveProvider(VideoProviderType.KLING)
+        val calls = mutableListOf<String>()
+        val primary = StubVideoAdapter(submit = {
+            calls += "primary"
+            throw IOException("timeout reading response for job 5031")
+        })
+        val backup = StubVideoAdapter(VideoProviderType.KLING, submit = {
+            calls += "backup"
+            error("unexpected failover")
+        })
+        repeat(2) {
+            val coordinator = coordinator(mockClient { mockVideoBody() }, primary, backup)
+            coordinator.shotBudgetGuard = { _, _, _ -> }
+            val failure = checkNotNull(coordinator.generateShot(shot.id).exceptionOrNull())
+            assertTrue(failure is UnconfirmedVideoSubmission)
+            assertFalse(com.huangguo.drama.work.BatchGenerationWorker.classifyWorkerError(failure).second)
+            assertTrue(coordinator.generateShot(shot.id, forceNewSubmit = true).exceptionOrNull() is UnconfirmedVideoSubmission)
+        }
+        assertEquals(listOf("primary"), calls)
+        val pending = BudgetLedgerCoordinator.pendingReservations(File(testRootDir, "actual_cost_ledger.jsonl")).single()
+        assertTrue(pending.dispatchStarted)
+        assertEquals(shot.id, pending.videoShotId)
+    }
+
+    @Test
+    fun `custom request validation can be corrected but a success without a task id cannot be replayed`() = runTest {
+        val shot = seedShot(VideoProviderType.CUSTOM_REST)
+        val config = saveProvider(VideoProviderType.CUSTOM_REST)
+        val ledger = File(testRootDir, "actual_cost_ledger.jsonl")
+        val calls = AtomicInteger()
+        val client = mockClient {
+            calls.incrementAndGet()
+            "{}".toResponseBody("application/json".toMediaType())
+        }
+        var archives = 0
+        val coordinator = coordinator(client, CustomRestVideoAdapter(HttpAdapterSupport(client)))
+        coordinator.shotBudgetGuard = { _, _, _ -> }
+        coordinator.archiveBeforeSubmit = { archives++ }
+        for (invalid in listOf(config.customTemplate.copy(submitPath = "https://other.example.test/jobs"),
+            config.customTemplate.copy(authHeaderName = "Invalid Header"))) {
+            configStore.saveProviderConfig(config.copy(customTemplate = invalid))
+            val error = coordinator.generateShot(shot.id).exceptionOrNull()
+            assertTrue(error != null && error !is UnconfirmedVideoSubmission)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(ledger).isEmpty())
+            assertEquals(shot.toEntity(), db.dramaDao().getShot(shot.id))
+        }
+        assertEquals(0, calls.get())
+        assertEquals(0, archives)
+        configStore.saveProviderConfig(config)
+        repeat(2) {
+            assertTrue(coordinator.generateShot(shot.id).exceptionOrNull() is UnconfirmedVideoSubmission)
+        }
+        assertEquals(1, calls.get())
+        assertEquals(1, archives)
+        val pending = BudgetLedgerCoordinator.pendingReservations(ledger).single()
+        assertTrue(pending.dispatchStarted)
+        assertEquals(shot.id, pending.videoShotId)
+    }
+
+    @Test
+    fun `HTTP 408 with a rate limit message cannot trigger a second submission`() = runTest {
+        val shot = seedShot()
+        saveProvider(VideoProviderType.SEEDANCE)
+        var attempts = 0
+        val adapter = StubVideoAdapter(submit = {
+            attempts++
+            throw AdapterException(408, "request timeout after rate limit")
+        })
+        val coordinator = coordinator(mockClient { mockVideoBody() }, adapter)
+        coordinator.shotBudgetGuard = { _, _, _ -> }
+        assertTrue(coordinator.generateShot(shot.id).exceptionOrNull() is UnconfirmedVideoSubmission)
+        val forced = kotlinx.coroutines.withContext(com.huangguo.drama.data.OperationCosts()) {
+            coordinator.generateShot(shot.id, forceNewSubmit = true)
+        }
+        assertTrue(forced.exceptionOrNull() is UnconfirmedVideoSubmission)
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun `explicit throttling retries the same submission without extra charges`() = runTest {
+        val shot = seedShot()
+        saveProvider(VideoProviderType.SEEDANCE)
+        val ledger = File(testRootDir, "actual_cost_ledger.jsonl")
+        var calls = 0
+        val adapter = StubVideoAdapter(submit = {
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(ledger).single().dispatchStarted)
+            when (++calls) {
+                1 -> throw AdapterException(429, "rate limited")
+                2 -> throw AdapterException(503, "overloaded")
+                else -> VideoTaskSubmission("accepted", immediateVideoUrl = "https://media.example.test/clip.mp4")
+            }
+        })
+        val coordinator = coordinator(mockClient { mockVideoBody() }, adapter)
+        coordinator.shotBudgetGuard = { _, _, _ -> }
+        var backoffs = 0
+        coordinator.retryDelayAction = {
+            val held = BudgetLedgerCoordinator.pendingReservations(ledger).single()
+            assertFalse(held.dispatchStarted)
+            assertTrue(held.amountCny > 0.0)
+            backoffs++
+        }
+        assertEquals("accepted", coordinator.generateShot(shot.id).getOrThrow().remoteTaskId)
+        assertEquals(2, backoffs)
+        assertEquals(3, calls)
+        assertEquals(listOf("RATE_LIMITED", "RATE_LIMITED", "SUCCEEDED"), ledgerEntries().map { it.outcome })
+        assertEquals(1, ledgerEntries().count { it.amountCny > 0 })
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(File(testRootDir, "actual_cost_ledger.jsonl")).isEmpty())
+    }
+
+    @Test
+    fun `locking during backoff cancels the next attempt without retaining a rejected charge`() = runTest {
+        val shot = seedShot()
+        saveProvider(VideoProviderType.SEEDANCE)
+        var calls = 0
+        val adapter = StubVideoAdapter(submit = { calls++; throw AdapterException(429, "rate limited") })
+        val coordinator = coordinator(mockClient { mockVideoBody() }, adapter)
+        coordinator.shotBudgetGuard = { _, _, _ -> }
+        coordinator.isShotLocked = { calls > 0 }
+        assertTrue(coordinator.generateShot(shot.id).exceptionOrNull()?.message.orEmpty().contains("锁定"))
+        assertEquals(1, calls)
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(File(testRootDir, "actual_cost_ledger.jsonl")).isEmpty())
+    }
+
+    @Test
+    fun `unconfigured provider and budget rejection leave the completed take intact`() = runTest {
+        val shot = seedShot().copy(status = ShotStatus.COMPLETED, progressPercent = 100,
+            remoteTaskId = "old", remotePollEndpoint = "https://media.example.test/old",
+            remoteVideoUrl = "https://media.example.test/old.mp4", localVideoPath = "original.mp4")
+        val dao = db.dramaDao()
+        dao.upsertShot(shot.toEntity())
+        var archived = 0
+        var submitted = 0
+        val coordinator = coordinator(mockClient { mockVideoBody() }, StubVideoAdapter(submit = {
+            submitted++
+            error("unexpected billable request")
+        }))
+        coordinator.archiveBeforeSubmit = { archived++ }
+        assertTrue(coordinator.generateShot(shot.id, forceNewSubmit = true).isFailure)
+        assertEquals(shot.toEntity(), dao.getShot(shot.id))
+        saveProvider(VideoProviderType.SEEDANCE)
+        coordinator.shotBudgetGuard = { _, _, _ ->
+            assertEquals(shot.toEntity(), dao.getShot(shot.id))
+            throw BudgetExceededException("budget")
+        }
+        val denied = coordinator.generateShot(shot.id, forceNewSubmit = true)
+        assertTrue(denied.exceptionOrNull() is BudgetExceededException)
+        assertEquals(shot.toEntity(), dao.getShot(shot.id))
+        assertEquals(0, submitted)
+        assertEquals(0, archived)
+    }
+
+    @Test
+    fun `cancelled remake restores original metadata unless another editor replaced the shot`() = runTest {
+        val shot = seedShot().copy(status = ShotStatus.COMPLETED, progressPercent = 100, modelName = "original",
+            remoteTaskId = "accepted", remotePollEndpoint = "https://media.example.test/accepted",
+            remoteVideoUrl = "https://media.example.test/old.mp4", localVideoPath = "old.mp4", lipSyncedVideoPath = "lip.mp4")
+        val dao = db.dramaDao()
+        dao.upsertShot(shot.toEntity())
+        saveProvider(VideoProviderType.SEEDANCE)
+        for (edit in listOf(false, true)) {
+            val sent = CompletableDeferred<Unit>()
+            val coordinator = coordinator(mockClient { mockVideoBody() }, StubVideoAdapter(submit = {
+                sent.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }))
+            val job = async { coordinator.generateShot(shot.id, forceNewSubmit = true) }
+            sent.await()
+            assertEquals(shot.toEntity(), dao.getShot(shot.id))
+            val expected = if (edit) shot.copy(dialogue = "edited", remoteTaskId = "replacement") else shot
+            if (edit) dao.upsertShot(expected.toEntity())
+            job.cancelAndJoin()
+            assertEquals(expected.toEntity(), dao.getShot(shot.id))
+        }
+    }
+
+    @Test
+    fun `rejected forced replacement keeps the previous accepted job resumable`() = runTest {
+        val shot = seedShot().copy(status = ShotStatus.POLLING, progressPercent = 62,
+            remoteTaskId = "prior", remotePollEndpoint = "https://seedance.example.test/tasks/prior")
+        db.dramaDao().upsertShot(shot.toEntity())
+        saveProvider(VideoProviderType.SEEDANCE)
+        val coordinator = coordinator(mockClient { mockVideoBody() }, StubVideoAdapter(submit = {
+            throw AdapterException(422, "invalid prompt")
+        }))
+        coordinator.shotBudgetGuard = { _, _, _ -> }
+        assertTrue(coordinator.generateShot(shot.id, forceNewSubmit = true, enableFailover = false).isFailure)
+        assertEquals(shot.toEntity(), db.dramaDao().getShot(shot.id))
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(File(testRootDir, "actual_cost_ledger.jsonl")).isEmpty())
+    }
+
+    @Test
+    fun `cancellation interrupts a blocked model response while retaining the dispatched charge`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val shot = seedShot(VideoProviderType.CUSTOM_REST)
+            configStore.saveProviderConfig(VideoModelConfig(providerType = VideoProviderType.CUSTOM_REST,
+                baseUrl = server.url("/").toString(), apiKey = "mock-key"))
+            val client = OkHttpClient.Builder().readTimeout(15, TimeUnit.SECONDS).build()
+            val coordinator = coordinator(client, CustomRestVideoAdapter(HttpAdapterSupport(client)))
+            coordinator.shotBudgetGuard = { _, _, _ -> }
+            val job = async(Dispatchers.IO) { coordinator.generateShot(shot.id) }
+            try {
+                assertEquals("POST", server.takeRequest(5, TimeUnit.SECONDS)?.method)
+            } finally {
+                withTimeout(3_000L) { job.cancelAndJoin() }
+            }
+            assertEquals(shot.toEntity(), db.dramaDao().getShot(shot.id))
+            val ledger = File(testRootDir, "actual_cost_ledger.jsonl")
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(ledger).single().dispatchStarted)
+            assertTrue(coordinator.generateShot(shot.id).exceptionOrNull() is UnconfirmedVideoSubmission)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `cancelling a dispatched submission retains its liability and blocks another post`() = runTest {
+        val shot = seedShot()
+        saveProvider(VideoProviderType.SEEDANCE)
+        val dispatched = CompletableDeferred<Unit>()
+        var calls = 0
+        val adapter = StubVideoAdapter(submit = {
+            calls++
+            check(calls == 1)
+            dispatched.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        })
+        val coordinator = coordinator(mockClient { mockVideoBody() }, adapter)
+        coordinator.shotBudgetGuard = { _, _, _ -> }
+        val job = async { coordinator.generateShot(shot.id) }
+        dispatched.await()
+        job.cancelAndJoin()
+        val pending = BudgetLedgerCoordinator.pendingReservations(File(testRootDir, "actual_cost_ledger.jsonl")).single()
+        assertTrue(pending.dispatchStarted)
+        assertTrue(coordinator.generateShot(shot.id).exceptionOrNull() is UnconfirmedVideoSubmission)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `missing original provider keeps accepted task and never routes a new submission`() = runTest {
+        val accepted = seedShot().copy(status = ShotStatus.POLLING, providerId = "removed_provider", remoteTaskId = "prior")
+        db.dramaDao().upsertShot(accepted.toEntity())
+        saveProvider(VideoProviderType.SEEDANCE)
+        val adapter = StubVideoAdapter(submit = { error("no new submission allowed") })
+        val coordinator = coordinator(mockClient { error("no download allowed") }, adapter)
+        val result = coordinator.generateShot(accepted.id)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("原视频供应商"))
+        assertEquals(accepted.toEntity(), db.dramaDao().getShot(accepted.id))
+        assertFalse(File(testRootDir, "actual_cost_ledger.jsonl").exists())
+    }
+
+    @Test
     fun `poll transport failure preserves accepted task and retry resumes without failover`() = runTest {
         assertAcceptedTaskResumes(ShotStatus.POLLING)
     }
@@ -431,16 +689,16 @@ class Wave13CrashRecoveryAndLanPolicyTest {
     }
 
     @Test
-    fun `completion preserves dialogue edited during download`() = runTest {
+    fun `completion preserves reordering during download`() = runTest {
         val shot = seedShot()
         val dao = db.dramaDao()
         val completed = completeAfterConcurrentChange(shot.id) {
             val downloading = checkNotNull(dao.getShot(shot.id))
             assertEquals(ShotStatus.DOWNLOADING.name, downloading.statusName)
-            dao.upsertShot(downloading.copy(dialogue = "Edited dialogue", shotIndex = 2))
+            dao.upsertShot(downloading.copy(shotIndex = 2))
         }.getOrThrow()
 
-        assertEquals("Edited dialogue", completed.dialogue)
+        assertEquals(shot.dialogue, completed.dialogue)
         assertEquals(2, completed.shotIndex)
         assertEquals(ShotStatus.COMPLETED, completed.status)
         val persisted = checkNotNull(dao.getShot(shot.id))
@@ -449,6 +707,42 @@ class Wave13CrashRecoveryAndLanPolicyTest {
         assertEquals(completed.localVideoPath, persisted.localVideoPath)
         assertEquals(completed.localVideoPath, dao.getShotTakes(shot.id).single().localVideoPath)
         assertArrayEquals(clipBytes, File(completed.localVideoPath).readBytes())
+    }
+
+    @Test
+    fun `changed dialogue rejects late completion and removes downloaded file`() = runTest {
+        val shot = seedShot()
+        val dao = db.dramaDao()
+        val result = completeAfterConcurrentChange(shot.id) {
+            val downloading = checkNotNull(dao.getShot(shot.id))
+            dao.upsertShot(downloading.copy(dialogue = "Edited dialogue", statusName = ShotStatus.DRAFT.name,
+                remoteTaskId = "", remoteVideoUrl = ""))
+        }
+        assertTrue(result.isFailure)
+        val row = checkNotNull(dao.getShot(shot.id))
+        assertEquals("Edited dialogue", row.dialogue)
+        assertEquals(ShotStatus.DRAFT.name, row.statusName)
+        assertTrue(dao.getShotTakes(shot.id).isEmpty())
+        assertTrue(row.localVideoPath.isEmpty())
+    }
+
+    @Test
+    fun `late download failure cannot mark a replacement remote task as failed`() = runTest {
+        val shot = seedShot()
+        val dao = db.dramaDao()
+        val result = completeAfterConcurrentChange(shot.id) {
+            val row = checkNotNull(dao.getShot(shot.id))
+            dao.upsertShot(row.copy(statusName = ShotStatus.POLLING.name, remoteTaskId = "replacement",
+                remoteVideoUrl = "", progressPercent = 31, errorMessage = ""))
+        }
+        assertTrue(result.isFailure)
+        val latest = checkNotNull(dao.getShot(shot.id))
+        assertEquals("replacement", latest.remoteTaskId)
+        assertEquals(ShotStatus.POLLING.name, latest.statusName)
+        assertEquals(31, latest.progressPercent)
+        assertEquals("", latest.errorMessage)
+        assertTrue(dao.getShotTakes(shot.id).isEmpty())
+        assertTrue(shotsDir.listFiles().orEmpty().isEmpty())
     }
 
     @Test

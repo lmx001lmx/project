@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.LocalLipSyncInput
 import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
@@ -9,10 +10,12 @@ import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -20,7 +23,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.ByteString.Companion.encodeUtf8
+import okio.HashingSink
+import okio.blackholeSink
+import okio.buffer
 import java.io.IOException
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
 object SecretRedactor {
@@ -90,6 +99,7 @@ internal inline fun <T> withRedactedErrors(vararg credentials: String, block: ()
     val message = SecretRedactor.redactKnown(e.message ?: e.javaClass.simpleName, *credentials)
     // Do not attach the original exception. Its cause, suppressed exceptions or body can contain the key.
     throw when (e) {
+        is BudgetExceededException -> BudgetExceededException(message)
         is AdapterException -> AdapterException(e.httpCode, message, SecretRedactor.redactKnown(e.rawBody, *credentials), e.retryAfterMs)
         is IllegalArgumentException -> IllegalArgumentException(message)
         is IOException -> if (message == e.message && e.cause == null && e.suppressed.isEmpty()) e else IOException(message)
@@ -179,6 +189,89 @@ interface VideoModelAdapter {
     suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult
 }
 
+/** These adapters dispatch submitTask through HttpAdapterSupport, after local request validation. */
+sealed interface HttpVideoModelAdapter : VideoModelAdapter
+
+/** Run on the caller's IO thread so cleanup finishes before cancellation returns. */
+internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T {
+    // The caller's completion handler runs too late to interrupt a blocking read. A child
+    // with no work of its own completes immediately when the parent starts cancelling.
+    val signal = Job(coroutineContext[Job])
+    signal.invokeOnCompletion { cause -> if (cause != null) cancel() }
+    try {
+        coroutineContext.ensureActive()
+        return execute().use(read)
+    } catch (e: IOException) {
+        coroutineContext.ensureActive()
+        throw e
+    } finally {
+        signal.complete()
+    }
+}
+
+internal fun OkHttpClient.forModelSubmissions(): OkHttpClient = newBuilder()
+    .retryOnConnectionFailure(false)
+    .addNetworkInterceptor { chain ->
+        val response = chain.proceed(chain.request())
+        // OkHttp 4 also replays 503 + Retry-After: 0 independently of retryOnConnectionFailure.
+        // Leave the response visible to our bounded retry loop, including its input checks.
+        if (response.request.method == "POST" && response.code == 503 &&
+            response.header("Retry-After")?.toLongOrNull() == 0L) {
+            response.newBuilder().header("Retry-After", "1").build()
+        } else response
+    }
+    .build()
+
+/** Track the model POST separately from any later status or media GETs. */
+internal class ModelSubmission(
+    private val beforeBackoff: suspend () -> Unit = {},
+    private val beforePost: suspend (retry: Boolean) -> Unit
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ModelSubmission>
+
+    private var started = false
+    private var responseCode: Int? = null
+    private val rejected: Boolean get() = responseCode?.let { (it in 400..499 && it != 408) || it == 503 } == true
+    val unresolved: Boolean get() = started && !rejected
+
+    var requestFingerprint: String = ""
+        private set
+    var attemptFingerprint: String = ""
+        private set
+
+    suspend fun begin(request: Request) {
+        check(!unresolved) { "上次模型提交结果待核实，已阻止重复请求" }
+        // Model POSTs use repeatable JSON bodies. Do not retain credentials, URLs or prompt text.
+        // Keep both the original request and its compatibility fallback (e.g. without emotion).
+        val body = checkNotNull(request.body)
+        check(!body.isOneShot() && !body.isDuplex()) { "无法核实模型请求身份" }
+        val digest = HashingSink.sha256(blackholeSink())
+        val url = request.url
+        val endpoint = "${url.scheme}://${url.host}:${url.port}${url.encodedPath}"
+        digest.buffer().use { sink ->
+            sink.writeUtf8("$endpoint\n")
+            body.writeTo(sink)
+        }
+        attemptFingerprint = digest.hash.hex()
+        if (!started) {
+            val local = coroutineContext[LocalLipSyncInput]
+            requestFingerprint = if (local == null) attemptFingerprint else
+                "$endpoint\nlocal-lip-sync\n${local.audioHash}\n${local.videoUrl}".encodeUtf8().sha256().hex()
+        }
+        beforePost(started)
+        coroutineContext.ensureActive()
+        started = true
+        responseCode = null
+    }
+
+    fun received(code: Int) { responseCode = code }
+
+    suspend fun prepareRetry() {
+        check(rejected) { "模型请求尚未明确拒绝" }
+        beforeBackoff()
+    }
+}
+
 class HttpAdapterSupport(
     httpClient: OkHttpClient,
     val json: Json = Json {
@@ -199,6 +292,8 @@ class HttpAdapterSupport(
             chain.proceed(request)
         }
         .build()
+    // A POST may already be billable when the connection fails or the server returns 408.
+    private val submissionClient = this.httpClient.forModelSubmissions()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun postJson(
@@ -216,24 +311,18 @@ class HttpAdapterSupport(
 
     internal suspend fun <T> executeCancellable(
         request: Request,
-        client: OkHttpClient = httpClient,
+        client: OkHttpClient = if (request.method == "POST") submissionClient else httpClient,
         block: (Response) -> T
     ): T {
         val call = client.newCall(request)
-        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                call.cancel()
+        val submission = if (request.method == "POST") coroutineContext[ModelSubmission] else null
+        submission?.begin(request)
+        return call.readCancellable { response ->
+            if (request.method == "POST" && response.request.method != "POST") {
+                throw IOException("模型请求被重定向为非提交请求，已停止重试")
             }
-        }
-        return try {
-            call.execute().use(block)
-        } catch (e: IOException) {
-            if (!coroutineContext.isActive) {
-                throw CancellationException("HTTP request cancelled", e)
-            }
-            throw e
-        } finally {
-            cancelHandle?.dispose()
+            submission?.received(response.code)
+            block(response)
         }
     }
 

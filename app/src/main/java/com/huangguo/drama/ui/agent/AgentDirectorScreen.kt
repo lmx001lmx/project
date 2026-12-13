@@ -1870,7 +1870,7 @@ private fun AgentApprovalCard(
                         sessionState.approvalPolicy.budgetCapCny,
                         sessionState.spentCny
                     )
-                    val nextCap = baseCap + 200.0
+                    val nextCap = maxOf(baseCap, approval.currentSpentCny + approval.estimatedCostCny) + 200.0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1904,7 +1904,7 @@ private fun AgentApprovalCard(
                             modifier = Modifier.weight(1.5f)
                         ) {
                             Text(
-                                text = if (isSubmittingApproval) "正在提交…" else "提高预算并继续",
+                                text = if (isSubmittingApproval) "正在提交…" else "提高至 ¥${String.format(java.util.Locale.ROOT, "%.2f", nextCap)} 并继续",
                                 fontWeight = FontWeight.SemiBold
                             )
                         }

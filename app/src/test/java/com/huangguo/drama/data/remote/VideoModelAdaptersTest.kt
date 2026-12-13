@@ -338,6 +338,19 @@ class VideoModelAdaptersTest {
     )
 
     @Test
+    fun `OkHttp never replays a timed out or overloaded model POST internally`() = runTest {
+        for (code in listOf(408, 503)) {
+            server.enqueue(MockResponse().setResponseCode(code).addHeader("Retry-After", "0"))
+        }
+        server.enqueue(MockResponse().setBody("{}"))
+        for ((index, code) in listOf(408, 503).withIndex()) {
+            val result = support.postJson(server.url("/jobs").toString(), "{}")
+            assertEquals(code, result.code)
+            assertEquals(index + 1, server.requestCount)
+        }
+    }
+
+    @Test
     fun `custom rest preserves the authenticated POST on a same origin redirect`() = runTest {
         server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", "/redirected-jobs"))
         server.enqueue(MockResponse().setBody("""{"id":"job_redirect"}"""))

@@ -16,7 +16,7 @@ import kotlinx.serialization.json.contentOrNull
 
 class CustomRestVideoAdapter(
     private val support: HttpAdapterSupport
-) : VideoModelAdapter {
+) : HttpVideoModelAdapter {
 
     override val providerType = VideoProviderType.CUSTOM_REST
 

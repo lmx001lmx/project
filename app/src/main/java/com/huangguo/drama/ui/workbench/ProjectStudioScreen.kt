@@ -228,7 +228,8 @@ internal data class AssembleFinishingUiState(
     val selectedTransitionPreset: TransitionDurationPreset = TransitionDurationPreset.STANDARD,
     val episodeDefaultTransition: String = "cut",
     val watermarkCorner: WatermarkCorner = WatermarkCorner.BOTTOM_RIGHT,
-    val selectedCoverAspect: CoverAspectPreset = CoverAspectPreset.LANDSCAPE_16_9
+    val selectedCoverAspect: CoverAspectPreset = CoverAspectPreset.LANDSCAPE_16_9,
+    val watermarkOpacity: Float = 0.65f
 ) {
     fun toPersistableList(): List<Any?> = listOf(
         burnSubtitles,
@@ -257,7 +258,8 @@ internal data class AssembleFinishingUiState(
         selectedTransitionPreset.name,
         episodeDefaultTransition,
         watermarkCorner.name,
-        selectedCoverAspect.name
+        selectedCoverAspect.name,
+        watermarkOpacity
     )
 
     companion object {
@@ -311,6 +313,7 @@ internal data class AssembleFinishingUiState(
                 selectedTransitionPreset = TransitionDurationPreset.entries.firstOrNull { it.name == transitionPresetName } ?: TransitionDurationPreset.STANDARD,
                 episodeDefaultTransition = saved[24] as? String ?: "cut",
                 watermarkCorner = WatermarkCorner.entries.firstOrNull { it.name == watermarkCornerName } ?: WatermarkCorner.BOTTOM_RIGHT,
+                watermarkOpacity = (saved.getOrNull(27) as? Float)?.takeIf { it.isFinite() }?.coerceIn(0.1f, 1f) ?: 0.65f,
                 selectedCoverAspect = CoverAspectPreset.entries.firstOrNull { it.name == coverAspectName } ?: CoverAspectPreset.LANDSCAPE_16_9
             )
         }
@@ -321,6 +324,18 @@ internal val AssembleFinishingUiStateSaver: Saver<AssembleFinishingUiState, Any>
     save = { it.toPersistableList() },
     restore = { AssembleFinishingUiState.fromPersistableList(it) }
 )
+
+internal fun CoroutineScope.enqueueStudioWork(session: ProjectStudioSessionState, action: suspend () -> String) {
+    launch {
+        session.statusBanner = try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "后台任务未入队：${e.message ?: "未知错误"}"
+        }
+    }
+}
 
 internal class ProjectStudioSessionState {
     var statusBanner by mutableStateOf<String?>(null)
@@ -343,8 +358,6 @@ internal class ProjectStudioSessionState {
     var isContinuingNextEpisode by mutableStateOf(false)
     var isInspectingQa by mutableStateOf(false)
     var qaReportsByEpisode by mutableStateOf<Map<String, EpisodeQaReport>>(emptyMap())
-    var isEstimatingCost by mutableStateOf(false)
-    var productionCostByEpisode by mutableStateOf<Map<String, ProductionCostEstimate>>(emptyMap())
     var isExportingBackup by mutableStateOf(false)
     var lastProjectBackup by mutableStateOf<ProjectBackupSummary?>(null)
     var isSplittingEpisode by mutableStateOf(false)
@@ -450,7 +463,7 @@ fun ProjectStudioScreen(
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onAutoProduceEpisode: suspend (episodeId: String, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary> = { _, _ -> Result.failure(UnsupportedOperationException()) },
     onSelectShotTake: (String, ShotTake) -> Unit = { _, _ -> },
-    onEnqueueBackgroundBatch: (String) -> Unit = {},
+    onEnqueueBackgroundBatch: suspend (String) -> Unit = {},
     onExportJianyingDraft: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onGenerateCharacterPortrait: suspend (String) -> Result<CharacterAsset> = { Result.failure(UnsupportedOperationException("未配置定妆照服务")) },
     onGenerateSceneConceptArt: suspend (String) -> Result<SceneAsset> = { Result.failure(UnsupportedOperationException("未配置场景生图服务")) },
@@ -477,7 +490,7 @@ fun ProjectStudioScreen(
     onAuditionCharacterVoice: suspend (characterId: String, sampleLine: String) -> Result<File> = { _, _ -> Result.failure(UnsupportedOperationException("未配置声纹试听")) },
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int) -> Result<List<Episode>> = { _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onUpdateShotLastFrame: suspend (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
-    onEnqueueBackgroundProduction: (episodeId: String) -> String = { "" },
+    onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onExportProjectBackup: (suspend (projectId: String) -> Result<ProjectBackupSummary>)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
@@ -497,7 +510,7 @@ fun ProjectStudioScreen(
     onUpdateShotAssetBindings: (suspend (shotId: String, characterIds: List<String>, sceneId: String) -> StoryboardShot?)? = null,
     onExportStoryboardMarkdown: (suspend (projectId: String, episodeId: String?) -> Result<File>)? = null,
     onExportLongFilmToGallery: (suspend (videoPath: String, displayTitle: String) -> Result<String>)? = null,
-    onEnqueueAutoProduceProject: ((projectId: String, episodeIds: List<String>) -> Unit)? = null,
+    onEnqueueAutoProduceProject: (suspend (projectId: String, episodeIds: List<String>) -> Unit)? = null,
     onPreviewNarratorVoice: ((sampleText: String, voiceId: String) -> Unit)? = null,
     onAssembleEpisodeFull: (suspend (episodeId: String, burnSubtitles: Boolean, bgmFile: File?, bgmVolume: Float, includeCliffhangerEndCard: Boolean, includeChapterTitleCard: Boolean, filmColorGrade: FilmColorGrade, onProgress: (Int) -> Unit) -> Result<String>)? = null,
     bookRemainingCost: ProductionCostEstimate? = null,
@@ -509,7 +522,7 @@ fun ProjectStudioScreen(
     onMergeEpisodeWithNext: (suspend (episodeId: String) -> Result<Episode>)? = null,
     onMergeCharacters: (suspend (projectId: String, sourceCharacterId: String, targetCharacterId: String) -> Result<CharacterAsset>)? = null,
     onAutoAssignCharacterVoices: (suspend (projectId: String) -> Result<Int>)? = null,
-    onEnqueueAutoProduceProjectWithBudget: ((projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
+    onEnqueueAutoProduceProjectWithBudget: (suspend (projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
     onExportPortableZip: (suspend (projectId: String) -> Result<File>)? = null,
     initialEpisodeId: String? = null,
     /** 宿主持有的章节选择。独立使用时由界面保存选择。 */
@@ -552,7 +565,7 @@ fun ProjectStudioScreen(
     projectRoutingConfig: ProjectModelRoutingConfig = ProjectModelRoutingConfig(projectId = ""),
     jumpToEpisodeAndShot: Pair<String, String>? = null,
     onConsumedJumpTarget: () -> Unit = {},
-    onEnqueueBackgroundBatchAdapt: ((projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
+    onEnqueueBackgroundBatchAdapt: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int) -> Unit)? = null,
     onUpdateEpisodeDefaultTransition: (suspend (episodeId: String, transitionType: String) -> Unit)? = null,
     onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
     onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null,
@@ -562,7 +575,10 @@ fun ProjectStudioScreen(
     onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
     onOpenProducerDashboard: (() -> Unit)? = null,
     jumpToStudioTarget: Triple<Int, String?, String?>? = null,
-    onConsumedStudioTarget: () -> Unit = {}
+    onConsumedStudioTarget: () -> Unit = {},
+    onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
+    onEstimateEpisodeWithOptions: (suspend (String, Boolean) -> ProductionCostEstimate)? = null,
+    onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
@@ -805,6 +821,10 @@ fun ProjectStudioScreen(
             )
             2 -> ProjectStudioStoryboardTabHost(
                 project = project,
+                onCreateShot = onCreateShot,
+                projectVideoOverride = projectRoutingConfig.videoProviderId.trim(),
+                projectModelOverride = projectRoutingConfig.videoModelName.trim(),
+                estimateConfigKey = remember(projectRoutingConfig, bookRemainingCost) { Any() },
                 characters = characters,
                 episodes = episodes,
                 allShots = allShots,
@@ -832,6 +852,8 @@ fun ProjectStudioScreen(
                 onUpdateShotLastFrame = onUpdateShotLastFrame,
                 onEnqueueBackgroundProduction = onEnqueueBackgroundProduction,
                 onEstimateEpisodeCost = onEstimateEpisodeCost,
+                onEstimateEpisodeWithOptions = onEstimateEpisodeWithOptions,
+                onEnqueueProductionWithOptions = onEnqueueProductionWithOptions,
                 onRetryFailedShots = onRetryFailedShots,
                 onInsertStoryboardShot = onInsertStoryboardShot,
                 onUpdateShotAssetBindings = onUpdateShotAssetBindings,
@@ -940,18 +962,21 @@ fun ProjectStudioScreen(
                             .onFailure { session.statusBanner = "导出 FCPXML 自包含包失败：${it.message ?: "未知错误"}" }
                     }
                 },
-                onEnqueueBackgroundAssemble = {
-                    val burnSubtitles = episodes.firstOrNull { it.id == selectedEpisodeId }?.burnSubtitles ?: true
-                    val workName = wave8Actions.onEnqueueBackgroundAssemble(selectedEpisodeId, burnSubtitles)
-                    session.statusBanner = if (workName.isNotBlank()) "已入队后台单集成片：$workName" else "未配置后台成片队列"
+                onRenderEpisode = wave8Actions.onRenderEpisode,
+                onQueueEpisodeRender = { epId, burnSubtitles, options ->
+                    scope.enqueueStudioWork(session) {
+                        val workName = wave8Actions.onQueueEpisodeRender?.invoke(epId, burnSubtitles, options)
+                            ?: wave8Actions.onEnqueueBackgroundAssemble(epId, burnSubtitles)
+                        if (workName.isNotBlank()) "已入队后台单集成片：$workName" else "未配置后台成片队列"
+                    }
                 },
                 onEnqueueBackgroundMergeLongFilm = { selectedIds ->
                     val ids = selectedIds
                     if (ids.isEmpty()) {
                         session.statusBanner = "未勾选任何章节，未入队后台长片合集"
-                    } else {
+                    } else scope.enqueueStudioWork(session) {
                         val workName = wave8Actions.onEnqueueBackgroundMergeLongFilm(project.id, ids)
-                        session.statusBanner = if (workName.isNotBlank()) {
+                        if (workName.isNotBlank()) {
                             "已入队后台长片合集（${ids.size} 章）：$workName"
                         } else {
                             "未配置后台长片合集队列"

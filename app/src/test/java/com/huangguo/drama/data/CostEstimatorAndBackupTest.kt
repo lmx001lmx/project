@@ -146,8 +146,8 @@ class CostEstimatorAndBackupTest {
                 dialogue = "一切才刚刚开始。",
                 durationSeconds = 6,
                 status = ShotStatus.COMPLETED,
-                localVideoPath = "/tmp/already_done.mp4",
-                localAudioPath = "/tmp/already_audio.wav"
+                localVideoPath = File(testRootDir, "already_done.mp4").apply { writeText("video") }.absolutePath,
+                localAudioPath = File(testRootDir, "already_audio.wav").apply { writeText("audio") }.absolutePath
             )
         )
 
@@ -525,6 +525,13 @@ class CostEstimatorAndBackupTest {
             )
         )
 
+        repo.toggleShotLocked("shot_r2")
+        repo.toggleShotLocked("shot_r4")
+        val locked = repo.retryFailedShotsInEpisode(ep.id)
+        assertTrue(locked.exceptionOrNull()?.message.orEmpty().contains("锁定"))
+        assertTrue(adapter.submittedShotIds.isEmpty())
+        repo.toggleShotLocked("shot_r2")
+        repo.toggleShotLocked("shot_r4")
         val retryRes = repo.retryFailedShotsInEpisode(ep.id)
         assertTrue(retryRes.isSuccess)
         assertEquals(2, retryRes.getOrThrow())

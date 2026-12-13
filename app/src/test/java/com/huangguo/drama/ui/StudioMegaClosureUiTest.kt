@@ -758,6 +758,10 @@ class StudioMegaClosureUiTest {
         // Trigger Pro Assemble and verify watermark, quality preset, and renderingActiveChanged
         scrollLazyListToText("合成导出 MP4")
         composeRule.onNodeWithText("合成导出 MP4").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("使用原声继续").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("使用原声继续").performClick()
         composeRule.waitForIdle()
         assertEquals("@黄果导演室", capturedWatermark)
         assertEquals(ExportQualityPreset.DRAFT_720P, capturedQuality)

@@ -215,7 +215,6 @@ internal fun ProjectStudioAssetsTabHost(
         onBindCharacterVoiceRef = { charId, audioFile ->
             val lockKey = "voice:$charId"
             if (lockKey !in session.busyAssetActions) {
-                scope.launch {
                     session.busyAssetActions = session.busyAssetActions + lockKey
                     session.statusBanner = "正在绑定角色参考干声..."
                     try {
@@ -231,7 +230,6 @@ internal fun ProjectStudioAssetsTabHost(
                     } finally {
                         session.busyAssetActions = session.busyAssetActions - lockKey
                     }
-                }
             }
         },
         isBatchGeneratingAssets = session.isBatchGeneratingAssets,
@@ -338,12 +336,10 @@ internal fun ProjectStudioAssetsTabHost(
         onBindCharacterRefImage = { charId, imageFile ->
             val binder = onBindCharacterRefImage
             if (binder == null) {
-                runCatching { imageFile.delete() }
                 session.statusBanner = "当前环境暂未接入角色参考图导入服务"
             } else {
                 val lockKey = "char_ref_img:$charId"
                 if (lockKey !in session.busyAssetActions) {
-                    scope.launch {
                         session.busyAssetActions = session.busyAssetActions + lockKey
                         session.statusBanner = "正在导入角色参考图..."
                         try {
@@ -359,19 +355,16 @@ internal fun ProjectStudioAssetsTabHost(
                         } finally {
                             session.busyAssetActions = session.busyAssetActions - lockKey
                         }
-                    }
                 }
             }
         },
         onBindSceneRefImage = { sceneId, imageFile ->
             val binder = onBindSceneRefImage
             if (binder == null) {
-                runCatching { imageFile.delete() }
                 session.statusBanner = "当前环境暂未接入场景参考图导入服务"
             } else {
                 val lockKey = "scene_ref_img:$sceneId"
                 if (lockKey !in session.busyAssetActions) {
-                    scope.launch {
                         session.busyAssetActions = session.busyAssetActions + lockKey
                         session.statusBanner = "正在导入场景参考图..."
                         try {
@@ -387,7 +380,6 @@ internal fun ProjectStudioAssetsTabHost(
                         } finally {
                             session.busyAssetActions = session.busyAssetActions - lockKey
                         }
-                    }
                 }
             }
         },
@@ -620,7 +612,7 @@ private fun CharacterAssetsTab(
     onGenerateCharacterPortrait: (String) -> Unit,
     onGenerateSceneConceptArt: (String) -> Unit,
     onUpdateCharacterOutfitState: (characterId: String, outfitState: String) -> Unit,
-    onBindCharacterVoiceRef: (characterId: String, audioFile: File) -> Unit,
+    onBindCharacterVoiceRef: suspend (characterId: String, audioFile: File) -> Unit,
     isBatchGeneratingAssets: Boolean = false,
     isAutoAssigningVoices: Boolean = false,
     onAutoAssignCharacterVoices: () -> Unit = {},
@@ -628,8 +620,8 @@ private fun CharacterAssetsTab(
     onMergeCharacters: (sourceCharacterId: String, targetCharacterId: String) -> Unit = { _, _ -> },
     onBatchGenerateCharactersAndScenes: () -> Unit = {},
     onBatchGenerateVisualAssets: () -> Unit = {},
-    onBindCharacterRefImage: (characterId: String, imageFile: File) -> Unit = { _, _ -> },
-    onBindSceneRefImage: (sceneId: String, imageFile: File) -> Unit = { _, _ -> },
+    onBindCharacterRefImage: suspend (characterId: String, imageFile: File) -> Unit = { _, _ -> },
+    onBindSceneRefImage: suspend (sceneId: String, imageFile: File) -> Unit = { _, _ -> },
     onAuditionCharacterVoice: (String) -> Unit = {},
     characterAppearanceIndex: Map<String, Pair<List<Int>, Int>> = emptyMap(),
     unusedProjectAssets: UnusedProjectAssets? = null,
@@ -672,35 +664,18 @@ private fun CharacterAssetsTab(
             scope.launch {
                 isCopyingRefImage = true
                 try {
-                    val copied = withContext(Dispatchers.IO) {
+                    val ext = withContext(Dispatchers.IO) {
                         val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-                        val ext = when {
+                        when {
                             mime.contains("png") -> "png"
                             mime.contains("webp") -> "webp"
                             else -> "jpg"
                         }
-                        val prefix = if (target.first) "char_ref" else "scene_ref"
-                        val dest = File(context.cacheDir, "${prefix}_${target.second}_${System.currentTimeMillis()}.$ext")
-                        val ok = runCatching {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                dest.outputStream().use { out -> input.copyTo(out) }
-                            } != null
-                        }.getOrDefault(false)
-                        if (ok && dest.exists() && dest.length() > 0L) {
-                            dest
-                        } else {
-                            runCatching { dest.delete() }
-                            null
-                        }
                     }
-                    if (copied != null) {
-                        if (target.first) {
-                            onBindCharacterRefImage(target.second, copied)
-                        } else {
-                            onBindSceneRefImage(target.second, copied)
-                        }
-                    } else {
-                        onStatusMessage("读取相册参考图失败")
+                    val prefix = if (target.first) "char_ref" else "scene_ref"
+                    cacheStudioMedia(context, uri, prefix, ".$ext", StudioMediaLimit.IMAGE).useStagedMedia { copied ->
+                        if (target.first) onBindCharacterRefImage(target.second, copied)
+                        else onBindSceneRefImage(target.second, copied)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -720,31 +695,17 @@ private fun CharacterAssetsTab(
             scope.launch {
                 isCopyingVoice = true
                 try {
-                    val copied = withContext(Dispatchers.IO) {
+                    val ext = withContext(Dispatchers.IO) {
                         val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-                        val ext = when {
+                        when {
                             mime.contains("wav") -> "wav"
                             mime.contains("mp3") || mime.contains("mpeg") -> "mp3"
                             mime.contains("ogg") -> "ogg"
                             else -> "m4a"
                         }
-                        val dest = File(context.cacheDir, "voice_ref_${targetCharId}_${System.currentTimeMillis()}.$ext")
-                        val ok = runCatching {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                dest.outputStream().use { out -> input.copyTo(out) }
-                            } != null
-                        }.getOrDefault(false)
-                        if (ok && dest.exists() && dest.length() > 0L) {
-                            dest
-                        } else {
-                            runCatching { dest.delete() }
-                            null
-                        }
                     }
-                    if (copied != null) {
-                        onBindCharacterVoiceRef(targetCharId, copied)
-                    } else {
-                        onStatusMessage("读取本地参考干声失败")
+                    cacheStudioMedia(context, uri, "voice_ref_", ".$ext", StudioMediaLimit.AUDIO).useStagedMedia {
+                        onBindCharacterVoiceRef(targetCharId, it)
                     }
                 } catch (e: CancellationException) {
                     throw e

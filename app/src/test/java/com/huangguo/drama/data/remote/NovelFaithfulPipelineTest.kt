@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.domain.model.CameraMovement
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
@@ -13,6 +14,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -80,7 +82,9 @@ class NovelFaithfulPipelineTest {
         server = MockWebServer()
         server.start()
         support = HttpAdapterSupport(OkHttpClient())
-        generator = LlmScriptGenerator(support)
+        generator = LlmScriptGenerator(support).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
         tempDir = Files.createTempDirectory("novel_faithful_pipeline_test").toFile()
     }
 
@@ -156,6 +160,39 @@ class NovelFaithfulPipelineTest {
         forbiddenCliches.forEach { cliche ->
             assertFalse("Unexpected short-drama cliche found: $cliche", allText.contains(cliche))
         }
+    }
+
+    @Test
+    fun `budget pause reuses validated chunks after reopening and clears completed checkpoint`() = runTest {
+        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
+        val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
+        fun response(name: String): MockResponse {
+            val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
+            return MockResponse().setBody("""{"choices":[{"message":{"content":${JsonPrimitive(payload)}}}]}""")
+        }
+        server.enqueue(response("甲"))
+        server.enqueue(response("乙"))
+        server.enqueue(response("丙"))
+        var budgetChecks = 0
+        suspend fun adapt(engine: LlmScriptGenerator) = withContext(ScriptRequestBudget(tempDir) { _, _, _, send ->
+            if (++budgetChecks == 2) throw BudgetExceededException("pause")
+            send()
+        }) {
+            engine.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "旧雨", text, budgetGate = { _, _ -> })
+        }
+        assertTrue(runCatching { adapt(generator) }.exceptionOrNull() is BudgetExceededException)
+        assertEquals(1, server.requestCount)
+        val checkpoint = File(tempDir, "script_resume").listFiles()!!.single()
+        assertFalse(checkpoint.readText().contains("private-key"))
+        val result = adapt(LlmScriptGenerator(support))
+        assertEquals(3, budgetChecks)
+        assertEquals(2, server.requestCount)
+        assertEquals(listOf("画面甲", "画面乙"), result.shots.map { it.visualPrompt })
+        assertEquals(listOf(1, 2), result.shots.map { it.shotIndex })
+        server.takeRequest()
+        val second = server.takeRequest().body.readUtf8()
+        assertTrue(second.contains("记忆甲") && second.contains("林掌柜") && second.contains("河堤"))
+        assertFalse(checkpoint.exists())
     }
 
     @Test

@@ -331,7 +331,9 @@ class AiCreationAndPreflightAuditTest {
 
     @Test
     fun `llm script generator falls back cleanly on truncated JSON and plain text responses`() = runTest {
-        val generator = LlmScriptGenerator(support)
+        val generator = LlmScriptGenerator(support).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
         val llmConfig = LlmModelConfig(
             baseUrl = server.url("/v1").toString(),
             modelName = "deepseek-chat",
@@ -378,7 +380,9 @@ class AiCreationAndPreflightAuditTest {
 
     @Test
     fun `llm script generator extracts uppercase JSON markdown fence and prose with bracket tag`() = runTest {
-        val generator = LlmScriptGenerator(support)
+        val generator = LlmScriptGenerator(support).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
         val llmConfig = LlmModelConfig(
             baseUrl = server.url("/v1").toString(),
             modelName = "deepseek-chat",
@@ -508,7 +512,9 @@ class AiCreationAndPreflightAuditTest {
 
     @Test
     fun `generateNextEpisodeContinuation falls back safely on remote error and guards negative episode number`() = runTest {
-        val generator = LlmScriptGenerator(support)
+        val generator = LlmScriptGenerator(support).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
         val project = sampleProject()
         server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
 
@@ -533,7 +539,9 @@ class AiCreationAndPreflightAuditTest {
 
     @Test
     fun `llm script generator propagates CancellationException on slow remote call`() = runBlocking {
-        val generator = LlmScriptGenerator(support)
+        val generator = LlmScriptGenerator(support).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)

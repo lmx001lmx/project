@@ -41,6 +41,7 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -149,7 +150,8 @@ class AudioFirstAndArchiveV2IntegrationTest {
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = context,
+            roomDatabase = db
         )
     }
 
@@ -287,9 +289,37 @@ class AudioFirstAndArchiveV2IntegrationTest {
         assertNotNull("Expected remapped cost ledger entry for imported shot", importedShotLedger)
         assertEquals(3.6, importedShotLedger!!.amountCny, 0.001)
         assertEquals(3.6, repo.getProjectActualCostCny(importedProject.id), 0.001)
+        val secondCopy = repo.importPortableProjectArchive(archiveZip).getOrThrow()
+        assertEquals(3.6, repo.getProjectActualCostCny(secondCopy.id), 0.001)
+        assertEquals(13.5, repo.summarizeActualCostLedger().totalAmountCny, 0.001)
+        assertEquals(2, repo.readActualCostLedgerEntries().count { it.historicalCopy })
 
         // Verify 6: Last active episode ID remapped
         assertEquals(importedEp2.id, repo.getLastActiveEpisodeId(importedProject.id))
+    }
+
+    @Test
+    fun interruptedImport_cleansUncommittedFilesAndReplaysCommittedLedgerOnce() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("重启恢复", DramaGenre.DOMINEERING_CEO, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val abandoned = "a".repeat(32)
+        val committed = "b".repeat(32)
+        val orphanAssets = File(testRootDir, "portable_assets_$abandoned").apply { mkdirs() }
+        File(orphanAssets, "clip.mp4").writeText("unfinished")
+        val journals = File(testRootDir, "portable_imports").apply { mkdirs() }
+        File(journals, "$abandoned.json").writeText("{}")
+        val record = PortableImportJournal(projectId = project.id, ledger = listOf(
+            """{"id":"payment","timestamp":1,"shotId":"s","providerId":"p","providerName":"p","modelName":"m","action":"submit","durationSeconds":5,"amountCny":1.5}"""
+        ))
+        repeat(2) {
+            val journal = File(journals, "$committed.json")
+            journal.writeText(repo.repoJson.encodeToString(PortableImportJournal.serializer(), record))
+            repo.recoverPortableImports()
+            assertFalse(journal.exists())
+        }
+        assertFalse(orphanAssets.exists())
+        assertEquals(1, repo.readActualCostLedgerEntries().size)
+        assertEquals(1.5, repo.getProjectActualCostCny(project.id), 0.001)
     }
 
     @Test

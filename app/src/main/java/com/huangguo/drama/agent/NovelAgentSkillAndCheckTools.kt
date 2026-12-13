@@ -1,7 +1,14 @@
 package com.huangguo.drama.agent
 
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.MediaGenerationPlan
+import com.huangguo.drama.data.applyRegenerationPrompt
+import com.huangguo.drama.data.generateShotKeyframeImpl
+import com.huangguo.drama.data.hasActiveVideoWork
+import com.huangguo.drama.data.withCommittedShot
+import com.huangguo.drama.domain.hasPendingRemoteTask
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -145,11 +152,11 @@ class RepositoryShotMediaRegenerator(
         forceNewSubmit: Boolean
     ): ShotRegenerationOutcome {
         return try {
-            onBeforeGenerate?.invoke()
             val normalizedPrompt = promptOverride?.trim().orEmpty()
-            var promptApplied = false
-
-            val targetShot = findShot(projectId = projectId, shotId = shotId)
+            val plan = currentCoroutineContext()[MediaGenerationPlan]
+            val targetShot = if (plan == null) findShot(projectId, shotId) else plan.shots.singleOrNull {
+                it.id == shotId && it.projectId == projectId
+            }
             if (targetShot == null) {
                 return ShotRegenerationOutcome(
                     succeeded = false,
@@ -159,15 +166,26 @@ class RepositoryShotMediaRegenerator(
                 )
             }
 
-            if (normalizedPrompt.isNotEmpty()) {
-                // 提交的是读取时的旧快照：按字段合并，避免回退后台刚写入的媒体与任务状态
-                repository.saveShotEditableFields(targetShot.copy(visualPrompt = normalizedPrompt))
-                promptApplied = true
+            val video = mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO
+            require(video || mediaType == NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE) { "不支持的 media_type：$mediaType" }
+            val resumeOnly = video && !forceNewSubmit && normalizedPrompt.isEmpty() && targetShot.hasPendingRemoteTask()
+            if (repository.isShotLocked(targetShot.id) || (!resumeOnly && targetShot.hasActiveVideoWork())) {
+                return ShotRegenerationOutcome(
+                    succeeded = false,
+                    shotId = shotId,
+                    mediaType = mediaType,
+                    errorMessage = "分镜已锁定或已有云端任务，暂不能重绘"
+                )
             }
+
+            onBeforeGenerate?.invoke()
+            plan?.verifyInputs?.invoke()
+            val promptApplied = normalizedPrompt.isNotEmpty()
+            val expected = if (promptApplied) repository.applyRegenerationPrompt(targetShot, normalizedPrompt) else targetShot
 
             when (mediaType) {
                 NovelAgentSkillAndCheckTools.MEDIA_TYPE_IMAGE -> {
-                    val result = repository.generateShotKeyframe(shotId)
+                    val result = withCommittedShot(targetShot, expected) { repository.generateShotKeyframeImpl(shotId, expected) }
                     val updated = result.getOrElse { err ->
                         if (err is CancellationException) throw err
                         val msg = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
@@ -196,10 +214,9 @@ class RepositoryShotMediaRegenerator(
                 }
 
                 NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO -> {
-                    val result = repository.generateShotVideo(
-                        shotId = shotId,
-                        forceNewSubmit = forceNewSubmit
-                    )
+                    val result = withCommittedShot(targetShot, expected) {
+                        repository.generateShotVideo(shotId, forceNewSubmit, expected)
+                    }
                     val updated = result.getOrElse { err ->
                         if (err is CancellationException) throw err
                         val msg = err.message.orEmpty().ifBlank { err.javaClass.simpleName }

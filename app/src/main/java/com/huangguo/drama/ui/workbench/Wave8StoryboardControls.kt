@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.data.isOriginalFor
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoProviderType
@@ -311,7 +312,7 @@ fun hasPreLipSyncBackupForShot(
     if (lipSyncPath.isEmpty()) return false
 
     val hasBackupTake = takes.any { take ->
-        take.shotId == shot.id &&
+        take.isOriginalFor(shot) &&
             take.localVideoPath.trim().let { path ->
                 path.isNotEmpty() && path != lipSyncPath
             }

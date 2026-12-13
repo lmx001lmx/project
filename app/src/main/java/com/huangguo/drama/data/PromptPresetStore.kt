@@ -51,7 +51,6 @@ data class PromptPreset(
 class PromptPresetStore(private val baseDir: File) {
 
     private val storageFile: File = File(baseDir, PRESETS_FILE_NAME)
-    private val lock = Any()
 
     /**
      * 列出全部预设（内置预设在前，自定义预设在后）。
@@ -408,6 +407,8 @@ class PromptPresetStore(private val baseDir: File) {
     }
 
     companion object {
+        // Separate workbench instances can edit the same presets file from IO threads.
+        private val lock = Any()
         const val PRESETS_FILE_NAME = "prompt_presets.json"
 
         private val CLAUSE_SPLIT_REGEX = Regex("[,，。;；\n]+")

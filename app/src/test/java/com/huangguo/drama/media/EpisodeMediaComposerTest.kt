@@ -184,6 +184,55 @@ class EpisodeMediaComposerTest {
     }
 
     @Test
+    fun mergedCustomEffectsSumSamplesKeepLongestTailAndCleanTemporaryFiles() {
+        val directory = Files.createTempDirectory("merged_effects").toFile()
+        try {
+            fun wave(name: String, frames: Int, amplitude: Short): File {
+                val samples = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(frames) { samples.putShort(amplitude) }
+                return File(directory, name).also { EpisodeAudioMixPipeline.writePcm16MonoWav(it, 16000, samples.array()) }
+            }
+            val short = wave("short.wav", 1600, 1000)
+            val long = wave("long.wav", 3200, 2000)
+            val cue = "${short.absolutePath} + ${long.absolutePath}"
+            val output = File(directory, "out.wav")
+            assertEquals(output, renderMergedEffects(cue, output))
+            val mixed = ByteBuffer.wrap(output.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(3000, mixed.getShort(44).toInt())
+            assertEquals(2000, mixed.getShort(44 + 3199 * 2).toInt())
+            assertEquals(200L, GainAndFadeAudioProcessor.readWavDurationMs(output))
+            val segment = ShotRenderSegment(videoFile = File(directory, "source.mp4"), sfxCue = cue)
+            val fingerprint = RenderFingerprintCache.computeFingerprint(listOf(segment))
+            val timestamp = short.lastModified()
+            wave("short.wav", 1600, 1200)
+            assertTrue(short.setLastModified(timestamp))
+            assertFalse(fingerprint == RenderFingerprintCache.computeFingerprint(listOf(segment)))
+            assertTrue(runCatching { renderMergedEffects(cue, output) { throw kotlinx.coroutines.CancellationException() } }
+                .exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertEquals(setOf(short, long, output), directory.listFiles()!!.toSet())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun soundEffectOverlayKeepsVideoOriginalAudioTrack() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val composer = EpisodeMediaComposer(context)
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "sfx_overlay_").toFile()
+        try {
+            val sfx = File(directory, "custom.wav").apply { composer.writeSilenceWav(this, 300L) }
+            val segment = ShotRenderSegment(videoFile = File(directory, "source.mp4"), sfxCue = sfx.absolutePath)
+            val videoItem = composer.buildShotVideoItem(segment, 2_000L, 0L, 2_000L)
+            assertFalse("SFX overlays must retain the source dialogue/audio", videoItem.removeAudio)
+            assertTrue(segment.hasSoundEffect())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     @androidx.annotation.OptIn(UnstableApi::class)
     fun replacementVoiceoverPreservesNextShotsOriginalAudioAndKeepsBothTracksAligned() {
         val context = ApplicationProvider.getApplicationContext<Context>()

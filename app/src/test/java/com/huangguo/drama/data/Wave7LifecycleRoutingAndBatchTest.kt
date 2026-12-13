@@ -671,7 +671,7 @@ class Wave7LifecycleRoutingAndBatchTest {
                 index = 1,
                 localVideoPath = lipSyncedVideo.absolutePath,
                 lipSyncedVideoPath = lipSyncedVideo.absolutePath
-            ).toEntity()
+            ).copy(remoteVideoUrl = "https://cdn.example.com/orig.mp4").toEntity()
         )
         dao.upsertShotTake(
             ShotTakeEntity(
@@ -724,8 +724,17 @@ class Wave7LifecycleRoutingAndBatchTest {
 
         val activeShotFile = File(shotsDir, "active_shot.mp4").apply { writeBytes(ByteArray(100) { 7 }) }
         val orphanShotFile = File(shotsDir, "orphan_shot.mp4").apply { writeBytes(ByteArray(200) { 8 }) }
-        val tempFile = File(exportsDir, ".export_partial.tmp").apply { writeBytes(ByteArray(50) { 9 }) }
+        val tempFile = File(exportsDir, ".export_partial.tmp").apply {
+            writeBytes(ByteArray(50) { 9 })
+            assertTrue(setLastModified(System.currentTimeMillis() - 3_600_000L))
+        }
+        val activeTemp = File(shotsDir, ".tmp_render.mp4").apply { writeText("writing") }
+        val delivery = File(exportsDir, "long_film.mp4").apply { writeText("delivery") }
         val cacheFile = File(theaterCacheDir, "stale_preview.mp4").apply { writeBytes(ByteArray(300) { 6 }) }
+        listOf(orphanShotFile, cacheFile, delivery).forEach {
+            assertTrue(it.setLastModified(System.currentTimeMillis() - 3_600_000L))
+        }
+        val activeDownload = File(shotsDir, "shot_downloading.mp4").apply { writeText("pending") }
         val sidecarFile = File(deviceRoot, "project_lifecycle.json").apply { writeText("{}", Charsets.UTF_8) }
 
         dao.upsertProject(project.toEntity())
@@ -761,6 +770,9 @@ class Wave7LifecycleRoutingAndBatchTest {
         assertTrue(sidecarFile.exists())
         assertFalse(orphanShotFile.exists())
         assertFalse(tempFile.exists())
+        assertEquals("writing", activeTemp.readText())
+        assertEquals("pending", activeDownload.readText())
+        assertEquals("delivery", delivery.readText())
         assertFalse(cacheFile.exists())
     }
 }

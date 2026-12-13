@@ -152,7 +152,8 @@ class FinalClosureRepositoryTest {
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = context,
+            roomDatabase = db
         )
     }
 

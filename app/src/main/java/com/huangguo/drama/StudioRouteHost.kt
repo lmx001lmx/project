@@ -32,6 +32,11 @@ import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.ui.workbench.Wave8StudioModalHost
 import com.huangguo.drama.ui.workbench.buildStudioWave8Actions
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.EpisodeFinishingOptions
+import com.huangguo.drama.data.updateEpisodeTransitions
+import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
+import com.huangguo.drama.domain.hasPendingRemoteTask
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.data.ContinuityCategory
 import com.huangguo.drama.data.ContinuityEntry
 import com.huangguo.drama.data.ContinuityStateStore
@@ -68,6 +73,7 @@ import com.huangguo.drama.data.repairEpisodeFidelityDialogues
 import com.huangguo.drama.data.resolveBestCoverBackdrop
 import com.huangguo.drama.data.lintEpisodePrompts
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.media.AssStyleConfig
 import com.huangguo.drama.media.CoverAspectPreset
 import com.huangguo.drama.media.DramaCoverPosterGenerator
@@ -85,6 +91,8 @@ import com.huangguo.drama.data.UnusedProjectAssets
 import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.LipSyncModelConfig
+import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
@@ -119,8 +127,16 @@ internal fun StudioRouteContent(
     onSpeakDialogue: (String) -> Unit,
     onGoToModelHub: () -> Unit,
     onOpenTheater: () -> Unit,
-    onRenderingActiveChanged: (Boolean) -> Unit
+    onRenderingActiveChanged: (Boolean) -> Unit,
+    onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
 ) {
+    fun launchEdit(action: suspend () -> Unit) {
+        scope.launch {
+            runCatchingCancellable { action() }.onFailure { error ->
+                Toast.makeText(context, error.message ?: "更改未保存，请重试", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     val project by repository.observeProject(projectId).collectAsState(initial = null)
     val chars by repository.observeCharacters(projectId).collectAsState(initial = emptyList())
     val scenes by repository.observeScenes(projectId).collectAsState(initial = emptyList())
@@ -155,6 +171,8 @@ internal fun StudioRouteContent(
     }
     val studioLlmConfig by repository.llmConfigFlow.collectAsState(initial = LlmModelConfig())
     val studioImageConfig by repository.imageConfigFlow.collectAsState(initial = ImageModelConfig())
+    val studioTtsConfig by repository.ttsConfigFlow.collectAsState(initial = TtsModelConfig())
+    val studioLipSyncConfig by repository.lipSyncConfigFlow.collectAsState(initial = LipSyncModelConfig())
     var initialEpisodeId by remember(projectId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(projectId) {
@@ -180,7 +198,8 @@ internal fun StudioRouteContent(
         onDispose { onRenderingActiveChanged(false) }
     }
 
-    LaunchedEffect(projectId, showProducerDashboard, producerDashboardRefreshTick) {
+    val ledgerVersion by BudgetLedgerCoordinator.ledgerChanges.collectAsState()
+    LaunchedEffect(projectId, showProducerDashboard, producerDashboardRefreshTick, eps, shots, chars, ledgerVersion) {
         if (showProducerDashboard && projectId.isNotBlank()) {
             isProducerDashboardLoading = true
             producerDashboardError = null
@@ -198,39 +217,45 @@ internal fun StudioRouteContent(
         }
     }
 
-    LaunchedEffect(projectId, showWave8GlobalSearch, shots.size) {
+    LaunchedEffect(projectId, showWave8GlobalSearch) {
         if (projectId.isNotBlank()) {
             reviewNotesByShotId = runCatchingCancellable {
-                repository.getShotReviewNotesForProject(projectId).groupBy { it.shotId }
+                withContext(Dispatchers.IO) { repository.getShotReviewNotesForProject(projectId).groupBy { it.shotId } }
             }.getOrElse { emptyMap() }
         }
     }
 
-    LaunchedEffect(projectId, eps.size, shots.size, chars.size, scenes.size) {
+    LaunchedEffect(projectId, ledgerVersion) {
         if (projectId.isNotBlank()) {
-            bookRemainingCost = runCatchingCancellable {
-                repository.estimateBookRemainingCost(projectId)
-            }.getOrNull()
             projectActualCostCny = runCatchingCancellable {
-                repository.getProjectActualCostCny(projectId)
+                withContext(Dispatchers.IO) { repository.getProjectActualCostCny(projectId) }
+            }.getOrNull()
+        }
+    }
+    LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting, videoConfigs,
+        studioImageConfig, studioTtsConfig, studioLipSyncConfig, studioLlmConfig) {
+        if (projectId.isNotBlank()) {
+            kotlinx.coroutines.delay(150) // Coalesce the progress updates of a running batch.
+            bookRemainingCost = runCatchingCancellable {
+                withContext(Dispatchers.IO) { repository.estimateBookRemainingCost(projectId) }
             }.getOrNull()
             longFormReadinessItems = runCatchingCancellable {
-                repository.checkProjectLongFormReadiness(projectId)
+                withContext(Dispatchers.IO) { repository.checkProjectLongFormReadiness(projectId) }
             }.getOrElse { emptyList() }
             lockedShotIds = runCatchingCancellable {
-                repository.getLockedShotIds()
+                withContext(Dispatchers.IO) { repository.getLockedShotIds() }
             }.getOrElse { emptySet() }
             availableDiskSpaceBytes = runCatchingCancellable {
-                repository.checkAvailableDiskSpaceBytes()
+                withContext(Dispatchers.IO) { repository.checkAvailableDiskSpaceBytes() }
             }.getOrDefault(-1L)
             characterAppearanceIndex = runCatchingCancellable {
-                repository.buildCharacterAppearanceIndex(projectId)
+                withContext(Dispatchers.IO) { repository.buildCharacterAppearanceIndex(projectId) }
             }.getOrElse { emptyMap() }
             unusedProjectAssets = runCatchingCancellable {
-                repository.findUnusedProjectAssets(projectId)
+                withContext(Dispatchers.IO) { repository.findUnusedProjectAssets(projectId) }
             }.getOrNull()
             projectGlossary = runCatchingCancellable {
-                repository.getProjectGlossary(projectId)
+                withContext(Dispatchers.IO) { repository.getProjectGlossary(projectId) }
             }.getOrNull()
         }
     }
@@ -250,6 +275,7 @@ internal fun StudioRouteContent(
         var finishingSubtitleConfig by remember(projectId) { mutableStateOf(SubtitleBurnInConfig()) }
         var finishingTransitionPreset by remember(projectId) { mutableStateOf(TransitionDurationPreset.STANDARD) }
         var finishingWatermarkConfig by remember(projectId) { mutableStateOf(WatermarkConfig()) }
+        fun finishingOptions() = EpisodeFinishingOptions(finishingSubtitleConfig, finishingTransitionPreset, finishingWatermarkConfig)
         var finishingCoverAspect by remember(projectId) {
             mutableStateOf(CoverAspectPreset.fromRatio(activeProj.aspectRatio))
         }
@@ -268,11 +294,13 @@ internal fun StudioRouteContent(
             }
         }
 
-        LaunchedEffect(projectId, eps.size, shots.size, chars.size, wave3RefreshTick) {
-            val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
-            val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
-            val entries = cStore.listEntries(projectId)
-            val warnings = cStore.detectContinuityWarnings(projectId, epEntities)
+        LaunchedEffect(projectId, eps, wave3RefreshTick) {
+            val (entries, warnings, presets) = withContext(Dispatchers.IO) {
+                val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
+                val epEntities = eps.sortedBy { it.episodeNumber }.map { it.toEntity() }
+                Triple(cStore.listEntries(projectId), cStore.detectContinuityWarnings(projectId, epEntities),
+                    repository.presetStore(context.filesDir).listAllPresets())
+            }
             wave3ContinuityWarningCount = warnings.size
             wave3ContinuityWarningSummary = warnings.firstOrNull()?.let { "${it.title}：${it.detail}" }.orEmpty()
             wave3ContinuityItems = entries.map { entry ->
@@ -287,8 +315,7 @@ internal fun StudioRouteContent(
                     warningMessage = warnings.firstOrNull { w -> w.detail.contains(entry.subjectName) }?.detail.orEmpty()
                 )
             }
-            val pStore = repository.presetStore(context.filesDir)
-            wave3PromptPresets = pStore.listAllPresets().map { p ->
+            wave3PromptPresets = presets.map { p ->
                 PromptPresetUiItem(
                     id = p.id,
                     name = p.name,
@@ -298,13 +325,17 @@ internal fun StudioRouteContent(
                     isBuiltIn = p.isBuiltIn
                 )
             }
+        }
+        LaunchedEffect(projectId, eps, shots, chars, wave3RefreshTick) {
+            kotlinx.coroutines.delay(150)
             wave3CharAnalyticsSummary = runCatchingCancellable {
-                repository.analyzeProjectCharacterRelations(projectId).summaryText
+                withContext(Dispatchers.IO) { repository.analyzeProjectCharacterRelations(projectId).summaryText }
             }.getOrDefault("")
         }
         val episodeProgressById by repository
             .observeProjectEpisodeProgress(activeProj.id)
             .collectAsState(initial = emptyMap())
+        val assetPreview = unusedProjectAssets
         ProjectStudioScreen(
             project = activeProj,
             characters = chars,
@@ -315,47 +346,63 @@ internal fun StudioRouteContent(
             onGenerateScript = { premise, epCount, shotsPerEp ->
                 repository.generateScriptAndStoryboard(projectId, premise, epCount, shotsPerEp)
             },
-            onSaveCharacter = { ch -> scope.launch { repository.saveCharacter(ch) } },
-            onDeleteCharacter = { chId -> scope.launch { repository.deleteCharacter(chId) } },
-            onSaveShot = { shot ->
-                val epId = shot.episodeId
-                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                val afterShots = beforeShots.map { if (it.id == shot.id) shot else it }
-                if (epId.isNotBlank() && beforeShots.isNotEmpty() && beforeShots != afterShots) {
-                    undoRedoManager.recordEdit(
-                        episodeId = epId,
-                        label = "编辑分镜 #${shot.shotIndex}",
-                        beforeShots = beforeShots,
-                        afterShots = afterShots
-                    )
+            onSaveCharacter = { ch -> launchEdit { repository.saveCharacter(ch) } },
+            onDeleteCharacter = { chId -> launchEdit { repository.deleteCharacter(chId) } },
+            onCreateShot = { draft ->
+                runCatchingCancellable {
+                    val (before, created, after) = repository.captureShotEdit(draft.episodeId) {
+                        repository.createStoryboardShot(draft).getOrThrow()
+                    }
+                    undoRedoManager.recordEdit(draft.episodeId, "新增分镜 #${created.shotIndex}", before, after)
                     undoStateVersion++
+                    created
                 }
-                // 编辑弹窗提交的是打开时的旧快照：按字段合并，避免回退后台刚写入的媒体与任务状态
-                scope.launch { repository.saveShotEditableFields(shot) }
             },
-            onDeleteShot = { shotId ->
-                val target = shots.firstOrNull { it.id == shotId }
-                if (target != null) {
-                    val epId = target.episodeId
-                    val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                    val afterShots = beforeShots.filterNot { it.id == shotId }
-                    if (epId.isNotBlank() && beforeShots != afterShots) {
+            onSaveShot = { shot ->
+                // 编辑弹窗提交的是打开时的旧快照：按字段合并，避免回退后台刚写入的媒体与任务状态
+                launchEdit {
+                    val epId = shot.episodeId
+                    require(epId.isNotBlank()) { "章节不存在" }
+                    val (beforeShots, savedShot, afterShots) = repository.captureShotEdit(epId) {
+                        repository.saveShotEditableFields(shot)
+                    }
+                    checkNotNull(savedShot) { "分镜已删除或归属已变更" }
+                    if (beforeShots != afterShots) {
                         undoRedoManager.recordEdit(
                             episodeId = epId,
-                            label = "删除分镜 #${target.shotIndex}",
+                            label = "编辑分镜 #${savedShot.shotIndex}",
                             beforeShots = beforeShots,
                             afterShots = afterShots
                         )
                         undoStateVersion++
                     }
                 }
-                scope.launch { repository.deleteShot(shotId) }
             },
-            onGenerateShotVideo = { shotId -> repository.generateShotVideo(shotId) },
+            onDeleteShot = { shotId ->
+                val target = shots.firstOrNull { it.id == shotId }
+                launchEdit {
+                    repository.deleteShot(shotId)
+                    if (target != null && target.episodeId.isNotBlank()) {
+                        // Deletion removes Takes and local media; it cannot be safely
+                        // represented by the in-memory storyboard snapshot history.
+                        undoRedoManager.clearEpisode(target.episodeId)
+                        undoStateVersion++
+                    }
+                }
+            },
+            onGenerateShotVideo = { shotId ->
+                val target = shots.firstOrNull { it.id == shotId }
+                if (target == null) Result.failure(IllegalStateException("分镜已删除"))
+                else repository.generateShotVideo(
+                    shotId, forceNewSubmit = target.status == ShotStatus.COMPLETED && !target.hasPendingRemoteTask(),
+                    expected = target
+                )
+            },
             onBatchGenerateEpisode = { epId -> repository.generateAllShotsInEpisode(epId) },
             onAssembleEpisode = { epId, burnSubtitles, bgmFile, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
+                    finishing = finishingOptions(),
                     exportToGallery = true,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
@@ -371,8 +418,8 @@ internal fun StudioRouteContent(
             onOpenTheater = onOpenTheater,
             scenes = scenes,
             takes = takes,
-            onSaveScene = { sc -> scope.launch { repository.saveScene(sc) } },
-            onDeleteScene = { scId -> scope.launch { repository.deleteScene(scId) } },
+            onSaveScene = { sc -> launchEdit { repository.saveScene(sc) } },
+            onDeleteScene = { scId -> launchEdit { repository.deleteScene(scId) } },
             onGenerateKeyframe = { shotId -> repository.generateShotKeyframe(shotId) },
             onExtractPrevTailFrame = { shotId -> repository.extractPreviousTailFrameToShot(shotId) },
             onGenerateShotAudio = { shotId -> repository.generateShotAudio(shotId) },
@@ -381,7 +428,7 @@ internal fun StudioRouteContent(
             onAutoProduceEpisode = { epId, onProg ->
                 repository.produceEpisodeAuto(episodeId = epId, onProgress = onProg)
             },
-            onSelectShotTake = { shotId, take -> scope.launch { repository.selectShotTake(shotId, take) } },
+            onSelectShotTake = { shotId, take -> launchEdit { repository.selectShotTake(shotId, take) } },
             onEnqueueBackgroundBatch = { epId ->
                 BatchGenerationScheduler.enqueueEpisode(context, epId, policy = backgroundPolicy)
             },
@@ -399,6 +446,7 @@ internal fun StudioRouteContent(
             onAssembleEpisodeWithBgmVolume = { epId, burnSubtitles, bgmFile, bgmVolume, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
+                    finishing = finishingOptions(),
                     exportToGallery = true,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
@@ -410,6 +458,7 @@ internal fun StudioRouteContent(
             onAssembleEpisodeWithOptions = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, filmColorGrade ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
+                    finishing = finishingOptions(),
                     exportToGallery = true,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
@@ -420,20 +469,9 @@ internal fun StudioRouteContent(
                 )
             },
             onReorderShot = { epId, shotId, moveUp ->
-                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                repository.reorderShot(epId, shotId, moveUp).also { res ->
-                    if (res && beforeShots.isNotEmpty()) {
-                        val afterShots = runCatchingCancellable { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                        if (beforeShots != afterShots) {
-                            undoRedoManager.recordEdit(
-                                episodeId = epId,
-                                label = if (moveUp) "上移分镜" else "下移分镜",
-                                beforeShots = beforeShots,
-                                afterShots = afterShots
-                            )
-                            undoStateVersion++
-                        }
-                    }
+                repository.reorderShot(epId, shotId, moveUp) { step ->
+                    undoRedoManager.recordEdit(step)
+                    undoStateVersion++
                 }
             },
             onGenerateBuiltInBgm = { epId, preset ->
@@ -461,7 +499,7 @@ internal fun StudioRouteContent(
                 repository.updateEpisodeSubtitleStyle(epId, styleId)
             },
             onUpdateEpisodeBgmPath = { epId, bgmPath ->
-                repository.updateEpisodeBgmPath(epId, bgmPath)
+                checkNotNull(repository.updateEpisodeBgmPath(epId, bgmPath)) { "剧集不存在，无法保存配乐" }
             },
             onLoadEpisodeBgmPath = { epId -> repository.getEpisodeBgmPath(epId) },
             onGenerateNextEpisode = { projId ->
@@ -493,15 +531,16 @@ internal fun StudioRouteContent(
             onUpdateShotLastFrame = { shotId, lastFrameUrl ->
                 repository.updateShotLastFrame(shotId, lastFrameUrl)
             },
-            onEnqueueBackgroundProduction = { epId ->
+            onEnqueueProductionWithOptions = { epId, lipSync ->
                 BatchGenerationScheduler.enqueueAutoProduceEpisode(
                     context = context,
                     episodeId = epId,
+                    enableAutoLipSync = lipSync,
                     policy = backgroundPolicy
                 )
             },
-            onEstimateEpisodeCost = { epId ->
-                repository.estimateEpisodeProductionCost(epId)
+            onEstimateEpisodeWithOptions = { epId, lipSync ->
+                withContext(Dispatchers.IO) { repository.estimateEpisodeProductionCost(epId, lipSync) }
             },
             onExportProjectBackup = { projId ->
                 repository.exportProjectBackupJson(projId)
@@ -515,7 +554,7 @@ internal fun StudioRouteContent(
                 }
             },
             onUpdateProjectSettings = { projId, aspectRatio, narratorVoiceId, storyBibleNotes ->
-                scope.launch {
+                launchEdit {
                     repository.updateProjectProductionSettings(
                         projId,
                         aspectRatio,
@@ -607,12 +646,11 @@ internal fun StudioRouteContent(
                     policy = backgroundPolicy
                 )
             },
-            onPreviewNarratorVoice = { sampleText, _ ->
-                onSpeakDialogue(sampleText)
-            },
+            onPreviewNarratorVoice = onPreviewNarratorVoice,
             onAssembleEpisodeFull = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
+                    finishing = finishingOptions(),
                     exportToGallery = true,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
@@ -634,10 +672,14 @@ internal fun StudioRouteContent(
                 locked
             },
             onSplitEpisodeInHalf = { epId ->
-                repository.splitEpisodeInHalf(epId)
+                repository.splitEpisodeInHalf(epId).also { result ->
+                    if (result.isSuccess) undoRedoManager.clearEpisode(epId)
+                }
             },
             onMergeEpisodeWithNext = { epId ->
-                repository.mergeEpisodeWithNext(epId)
+                repository.mergeEpisodeWithNext(epId).also { result ->
+                    if (result.isSuccess) undoRedoManager.clearEpisode(epId)
+                }
             },
             onMergeCharacters = { projId, sourceCharacterId, targetCharacterId ->
                 repository.mergeCharacters(
@@ -677,31 +719,19 @@ internal fun StudioRouteContent(
             },
             availableDiskSpaceBytes = availableDiskSpaceBytes,
             characterAppearanceIndex = characterAppearanceIndex,
-            unusedProjectAssets = unusedProjectAssets,
+            unusedProjectAssets = assetPreview,
             onCleanupUnusedAssets = { projId ->
-                repository.cleanupUnusedProjectAssets(projId).also {
+                if (assetPreview == null) Result.failure(IllegalStateException("请先刷新待清理资产"))
+                else repository.cleanupUnusedProjectAssets(projId, assetPreview).also {
                     unusedProjectAssets = runCatchingCancellable {
                         repository.findUnusedProjectAssets(projId)
                     }.getOrNull()
                 }
             },
             onDuplicateShot = { shotId ->
-                val srcShot = shots.firstOrNull { it.id == shotId }
-                val epId = srcShot?.episodeId.orEmpty()
-                val beforeShots = if (epId.isNotBlank()) shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex } else emptyList()
-                repository.duplicateStoryboardShot(shotId).also { res ->
-                    if (res.isSuccess && epId.isNotBlank()) {
-                        val afterShots = runCatchingCancellable { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                        if (beforeShots != afterShots) {
-                            undoRedoManager.recordEdit(
-                                episodeId = epId,
-                                label = "克隆分镜 #${srcShot?.shotIndex ?: 0}",
-                                beforeShots = beforeShots,
-                                afterShots = afterShots
-                            )
-                            undoStateVersion++
-                        }
-                    }
+                repository.duplicateStoryboardShot(shotId) { step ->
+                    undoRedoManager.recordEdit(step)
+                    undoStateVersion++
                 }
             },
             onBindLocalShotVideo = { shotId, videoFile ->
@@ -735,7 +765,7 @@ internal fun StudioRouteContent(
             onSaveProjectGlossary = { projId, config ->
                 repository.saveProjectGlossary(projId, config)
                 projectGlossary = runCatchingCancellable {
-                    repository.getProjectGlossary(projId)
+                    withContext(Dispatchers.IO) { repository.getProjectGlossary(projId) }
                 }.getOrNull()
             },
             onInspectAudioVideoSync = { epId ->
@@ -768,6 +798,7 @@ internal fun StudioRouteContent(
             onAssembleEpisodePro = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
+                    finishing = finishingOptions(),
                     exportToGallery = true,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
@@ -794,6 +825,7 @@ internal fun StudioRouteContent(
             onAssembleEpisodeWithCache = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged, onProgress ->
                 repository.assembleEpisodeVideo(
                     episodeId = epId,
+                    finishing = finishingOptions(),
                     exportToGallery = true,
                     burnSubtitles = burnSubtitles,
                     bgmFile = bgmFile,
@@ -865,14 +897,7 @@ internal fun StudioRouteContent(
                 )
             },
             onUpdateEpisodeDefaultTransition = { epId, transitionType ->
-                val episodeShots = runCatchingCancellable {
-                    repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex }
-                }.getOrElse {
-                    shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                }
-                episodeShots.forEach { shot ->
-                    repository.updateShotSfxAndTransition(shot.id, shot.sfxCue, transitionType)
-                }
+                repository.updateEpisodeTransitions(projectId, epId, transitionType)
             },
             onGenerateCoverPosterWithAspect = { epId, preset ->
                 finishingCoverAspect = preset
@@ -1141,18 +1166,20 @@ internal fun buildStudioWave3Actions(
         continuityWarningSummary = wave3ContinuityWarningSummary,
         onAddContinuityState = { projId, epId, catUi, subject, desc ->
             try {
-                val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: 1
+                val epIdx = eps.firstOrNull { it.id == epId }?.episodeNumber ?: error("章节不存在")
                 val mappedCat = mapContinuityCategoryFromUi(catUi)
-                repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).upsertEntry(
-                    ContinuityEntry(
-                        id = "cont_${System.currentTimeMillis()}",
-                        projectId = projId,
-                        category = mappedCat,
-                        subjectName = subject.trim(),
-                        description = desc.trim(),
-                        startEpisodeIndex = epIdx
+                withContext(Dispatchers.IO) {
+                    repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).upsertEntry(
+                        ContinuityEntry(
+                            id = "cont_${java.util.UUID.randomUUID()}",
+                            projectId = projId,
+                            category = mappedCat,
+                            subjectName = subject.trim(),
+                            description = desc.trim(),
+                            startEpisodeIndex = epIdx
+                        )
                     )
-                )
+                }
                 onWave3Refresh()
                 Result.success(Unit)
             } catch (e: CancellationException) {
@@ -1163,7 +1190,9 @@ internal fun buildStudioWave3Actions(
         },
         onDeleteContinuityState = { stateId ->
             try {
-                repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).deleteEntry(projectId, stateId)
+                withContext(Dispatchers.IO) {
+                    repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR)).deleteEntry(projectId, stateId)
+                }
                 onWave3Refresh()
                 Result.success(Unit)
             } catch (e: CancellationException) {
@@ -1174,18 +1203,20 @@ internal fun buildStudioWave3Actions(
         },
         onAutoExtractContinuity = { projId, epId ->
             try {
-                val ep = eps.firstOrNull { it.id == epId }
-                val rawText = ep?.sourceNovelText?.ifBlank { ep.synopsis }.orEmpty()
-                val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
-                val candidates = cStore.extractRuleBasedCandidates(
-                    projectId = projId,
-                    episodeIndex = ep?.episodeNumber ?: 1,
-                    chapterText = rawText,
-                    characterNames = chars.map { it.name }
-                )
-                candidates.forEach { cStore.upsertEntry(it) }
+                val ep = eps.firstOrNull { it.id == epId } ?: error("章节不存在")
+                val count = withContext(Dispatchers.IO) {
+                    val cStore = repository.continuityStore(File(context.filesDir, ContinuityStateStore.DEFAULT_SUBDIR))
+                    val candidates = cStore.extractRuleBasedCandidates(
+                        projectId = projId,
+                        episodeIndex = ep.episodeNumber,
+                        chapterText = ep.sourceNovelText.ifBlank { ep.synopsis },
+                        characterNames = chars.map { it.name }
+                    )
+                    cStore.upsertEntriesBatch(candidates)
+                    candidates.size
+                }
                 onWave3Refresh()
-                Result.success(candidates.size)
+                Result.success(count)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1198,7 +1229,7 @@ internal fun buildStudioWave3Actions(
                 val shot = shots.firstOrNull { it.id == shotId }
                     ?: error("未找到指定分镜")
                 val pStore = repository.presetStore(context.filesDir)
-                val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
+                val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) } ?: PromptPreset(
                     id = presetUi.id,
                     name = presetUi.name,
                     category = PresetCategory.CUSTOM,
@@ -1211,10 +1242,11 @@ internal fun buildStudioWave3Actions(
                 if (isLocked) {
                     error("该分镜已定稿锁定，请先解锁后再套用预设")
                 }
-                val beforeShots = shots.filter { it.episodeId == shot.episodeId }.sortedBy { it.shotIndex }
                 val updated = pStore.applyPresetToShot(shot, preset, isLocked = false)
-                repository.saveShotEditableFields(updated)
-                val afterShots = beforeShots.map { if (it.id == updated.id) updated else it }
+                val (beforeShots, saved, afterShots) = repository.captureShotEdit(shot.episodeId) {
+                    check(repository.dao.getShot(shot.id)?.toDomain() == shot) { "分镜已变化，请刷新后再套用预设" }
+                    repository.saveShotEditableFields(updated) ?: error("分镜已删除，无法保存预设")
+                }
                 if (beforeShots != afterShots) {
                     undoRedoManager.recordEdit(
                         episodeId = shot.episodeId,
@@ -1224,7 +1256,7 @@ internal fun buildStudioWave3Actions(
                     )
                     onUndoStateBump()
                 }
-                Result.success(updated)
+                Result.success(saved)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1234,7 +1266,7 @@ internal fun buildStudioWave3Actions(
         onApplyPresetToEpisode = { epId, presetUi ->
             try {
                 val pStore = repository.presetStore(context.filesDir)
-                val preset = pStore.getPresetById(presetUi.id) ?: PromptPreset(
+                val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) } ?: PromptPreset(
                     id = presetUi.id,
                     name = presetUi.name,
                     category = PresetCategory.CUSTOM,
@@ -1243,19 +1275,9 @@ internal fun buildStudioWave3Actions(
                     colorGradeSpec = "",
                     promptSuffix = presetUi.promptSnippet
                 )
-                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset)
-                if (count > 0) {
-                    val afterShots = runCatchingCancellable { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                    if (beforeShots != afterShots) {
-                        undoRedoManager.recordEdit(
-                            episodeId = epId,
-                            label = "全集套用预设「${preset.name}」",
-                            beforeShots = beforeShots,
-                            afterShots = afterShots
-                        )
-                        onUndoStateBump()
-                    }
+                val count = repository.applyPromptPresetToEpisodeShots(projectId, epId, preset) { step ->
+                    undoRedoManager.recordEdit(step)
+                    onUndoStateBump()
                 }
                 Result.success(count)
             } catch (e: CancellationException) {
@@ -1266,9 +1288,8 @@ internal fun buildStudioWave3Actions(
         },
         onSaveCustomPresetFromShot = { _, name, _, snippet ->
             try {
-                val saved = repository.presetStore(context.filesDir).saveCustomPreset(
-                    PromptPreset(
-                        id = "custom_${System.currentTimeMillis()}",
+                val preset = PromptPreset(
+                        id = "custom_${java.util.UUID.randomUUID()}",
                         name = name.trim(),
                         category = PresetCategory.CUSTOM,
                         lensSpec = "自定义",
@@ -1277,7 +1298,7 @@ internal fun buildStudioWave3Actions(
                         promptSuffix = snippet.trim(),
                         isBuiltIn = false
                     )
-                )
+                val saved = withContext(Dispatchers.IO) { repository.presetStore(context.filesDir).saveCustomPreset(preset) }
                 onWave3Refresh()
                 Result.success(
                     PromptPresetUiItem(
@@ -1297,7 +1318,7 @@ internal fun buildStudioWave3Actions(
         },
         onDeleteCustomPreset = { presetId ->
             try {
-                val deleted = repository.presetStore(context.filesDir).deleteCustomPreset(presetId)
+                val deleted = withContext(Dispatchers.IO) { repository.presetStore(context.filesDir).deleteCustomPreset(presetId) }
                 if (deleted) onWave3Refresh()
                 Result.success(deleted)
             } catch (e: CancellationException) {
@@ -1364,7 +1385,7 @@ internal fun buildStudioWave3Actions(
             }
         },
         onGeneratePublishPack = { projId, epId ->
-            try {
+            runCatchingCancellable { withContext(Dispatchers.IO) {
                 val exportDir = File(context.filesDir, "exports/publish_${epId}").apply { mkdirs() }
                 val ep = eps.firstOrNull { it.id == epId }
                 val videoFile = ep?.exportedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
@@ -1377,14 +1398,11 @@ internal fun buildStudioWave3Actions(
                     videoFile = videoFile,
                     coverFile = coverFile,
                     subtitleFiles = subtitleFiles,
-                    outputRootDir = exportDir
+                    outputRootDir = exportDir,
+                    episodeId = epId
                 )
-                Result.success(res.zipFile ?: res.packageDir)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+                res.zipFile ?: res.packageDir
+            } }
         },
         onExportStoryboardPdf = { epId ->
             try {
@@ -1458,14 +1476,25 @@ internal fun buildStudioWave3Actions(
         nextRedoLabel = undoRedoState.nextRedoLabel,
         onUndoShotEdit = { epId ->
             try {
-                val undone = undoRedoManager.undo(epId)
-                if (undone == null) {
+                val step = undoRedoManager.peekUndo(epId)
+                if (step == null) {
                     Result.failure(IllegalStateException("当前无可撤销的分镜编辑"))
                 } else {
-                    val (step, _) = undone
-                    repository.replaceEpisodeShotsAtomically(epId, step.beforeShots)
-                    onUndoStateBump()
-                    Result.success("已撤销：${step.label}")
+                    val current = repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex }
+                    if (current != step.afterShots) {
+                        undoRedoManager.clearEpisode(epId)
+                        Result.failure(IllegalStateException("章节或分镜已发生其他变化，旧撤销记录已清除"))
+                    } else {
+                        repository.replaceEpisodeShotsAtomically(epId, step.beforeShots, expectedShots = step.afterShots)
+                        val saved = repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex }
+                        if (saved != step.beforeShots || undoRedoManager.commitUndo(epId, step) == null) {
+                            undoRedoManager.clearEpisode(epId)
+                            Result.failure(IllegalStateException("撤销结果与数据库保存内容不一致，旧历史已清除"))
+                        } else {
+                            onUndoStateBump()
+                            Result.success("已撤销：${step.label}")
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1475,14 +1504,25 @@ internal fun buildStudioWave3Actions(
         },
         onRedoShotEdit = { epId ->
             try {
-                val redone = undoRedoManager.redo(epId)
-                if (redone == null) {
+                val step = undoRedoManager.peekRedo(epId)
+                if (step == null) {
                     Result.failure(IllegalStateException("当前无可重做的分镜编辑"))
                 } else {
-                    val (step, _) = redone
-                    repository.replaceEpisodeShotsAtomically(epId, step.afterShots)
-                    onUndoStateBump()
-                    Result.success("已重做：${step.label}")
+                    val current = repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex }
+                    if (current != step.beforeShots) {
+                        undoRedoManager.clearEpisode(epId)
+                        Result.failure(IllegalStateException("章节或分镜已发生其他变化，旧重做记录已清除"))
+                    } else {
+                        repository.replaceEpisodeShotsAtomically(epId, step.afterShots, expectedShots = step.beforeShots)
+                        val saved = repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex }
+                        if (saved != step.afterShots || undoRedoManager.commitRedo(epId, step) == null) {
+                            undoRedoManager.clearEpisode(epId)
+                            Result.failure(IllegalStateException("重做结果与数据库保存内容不一致，旧历史已清除"))
+                        } else {
+                            onUndoStateBump()
+                            Result.success("已重做：${step.label}")
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1508,19 +1548,9 @@ internal fun buildStudioWave3Actions(
         },
         onAutoSanitizePrompts = { epId ->
             try {
-                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                val count = repository.autoSanitizeEpisodePrompts(projectId, epId)
-                if (count > 0) {
-                    val afterShots = runCatchingCancellable { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                    if (beforeShots != afterShots) {
-                        undoRedoManager.recordEdit(
-                            episodeId = epId,
-                            label = "一键过审改写（$count 镜）",
-                            beforeShots = beforeShots,
-                            afterShots = afterShots
-                        )
-                        onUndoStateBump()
-                    }
+                val count = repository.autoSanitizeEpisodePrompts(projectId, epId) { step ->
+                    undoRedoManager.recordEdit(step)
+                    onUndoStateBump()
                 }
                 val updatedSummary = repository.lintEpisodePrompts(epId)
                 onUpdatePromptLint(updatedSummary.summaryText, updatedSummary.riskyShotCount, updatedSummary.highRiskCount)
@@ -1544,19 +1574,9 @@ internal fun buildStudioWave3Actions(
         },
         onAutoOptimizePacing = { epId ->
             try {
-                val beforeShots = shots.filter { it.episodeId == epId }.sortedBy { it.shotIndex }
-                val opt = repository.autoOptimizeEpisodePacing(projectId, epId)
-                if (opt.modifiedCount > 0) {
-                    val afterShots = runCatchingCancellable { repository.observeEpisodeShots(epId).first().sortedBy { it.shotIndex } }.getOrElse { beforeShots }
-                    if (beforeShots != afterShots) {
-                        undoRedoManager.recordEdit(
-                            episodeId = epId,
-                            label = "一键节奏优化（${opt.modifiedCount} 镜）",
-                            beforeShots = beforeShots,
-                            afterShots = afterShots
-                        )
-                        onUndoStateBump()
-                    }
+                val opt = repository.autoOptimizeEpisodePacing(projectId, epId) { step ->
+                    undoRedoManager.recordEdit(step)
+                    onUndoStateBump()
                 }
                 val updatedReport = repository.analyzeEpisodePacing(epId)
                 onUpdatePacing(updatedReport.rhythmScore, updatedReport.summaryText)

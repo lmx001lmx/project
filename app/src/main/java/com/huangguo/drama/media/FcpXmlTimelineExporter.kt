@@ -2,7 +2,6 @@ package com.huangguo.drama.media
 
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.DramaProjectEntity
@@ -14,8 +13,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -421,7 +419,7 @@ class FcpXmlTimelineExporter(
             useFormat: Boolean,
             sourceFile: File? = null
         ): ResourceAsset {
-            val minAssetFrames = fps.toLong()
+            val minAssetFrames = if (hasAudio && !hasVideo) 1L else fps.toLong()
             val normalizedDurationFrames = durationFrames.coerceAtLeast(minAssetFrames)
             val existing = assetByKey[dedupKey]
             if (existing != null) {
@@ -453,6 +451,7 @@ class FcpXmlTimelineExporter(
         var timelineCursorMs = 0L
         var timelineCursorFrames = 0L
         var totalShotCount = 0
+        var totalBgmSegments = 0L
         var totalMarkerCount = 0
         var missingMediaCount = 0
 
@@ -646,7 +645,7 @@ class FcpXmlTimelineExporter(
                         val voiceDurationMs = if (shot.audioDurationMs > 0L) {
                             shot.audioDurationMs
                         } else {
-                            resolveWavDurationMs(voiceFile, effectiveDurationMs)
+                            probeAudioDurationMs(voiceFile, effectiveDurationMs)
                         }
                         val voiceDurationFrames = msToFrames(voiceDurationMs, fps).coerceAtLeast(1L)
                         val voiceAsset = registerAsset(
@@ -684,16 +683,13 @@ class FcpXmlTimelineExporter(
 
                 // SFX 音效轨 (lane="3", audioRole="effects")
                 if (options.includeBgmAndSfxTracks) {
-                    val sfxFileAndLabel = resolveOrSynthesizeSfx(
-                        shot = shot,
-                        mediaDir = companionMediaDir
-                    )
+                    val sfxFileAndLabel = resolveOrSynthesizeSfx(shot, companionMediaDir)
                     if (sfxFileAndLabel != null) {
                         val (sfxFile, sfxName) = sfxFileAndLabel
-                        val sfxDurationMs = resolveWavDurationMs(
-                            wavFile = sfxFile,
+                        val sfxDurationMs = probeAudioDurationMs(
+                            audioFile = sfxFile,
                             fallbackMs = minOf(effectiveDurationMs, 1000L)
-                        ).coerceAtLeast(MIN_TRIM_DURATION_MS)
+                        )
                         val sfxDurationFrames = msToFrames(sfxDurationMs, fps).coerceAtLeast(1L)
                         val sfxAsset = registerAsset(
                             dedupKey = "sfx:${resolveCanonicalKey(sfxFile)}",
@@ -739,6 +735,11 @@ class FcpXmlTimelineExporter(
                     val (bgmFile, bgmLabel) = resolvedBgm
                     val probedBgmDurationMs = probeAudioDurationMs(bgmFile, chapterDurationMs)
                     val bgmAssetDurationFrames = msToFrames(probedBgmDurationMs, fps).coerceAtLeast(1L)
+                    val requiredSegments = (chapterDurationFrames - 1L) / bgmAssetDurationFrames + 1L
+                    require(requiredSegments <= MAX_BGM_SEGMENTS - totalBgmSegments) {
+                        "配乐过短，循环片段超过 $MAX_BGM_SEGMENTS 个，请使用更长的配乐"
+                    }
+                    totalBgmSegments += requiredSegments
                     val bgmAsset = registerAsset(
                         dedupKey = "bgm:${resolveCanonicalKey(bgmFile)}",
                         name = bgmLabel,
@@ -1008,6 +1009,14 @@ class FcpXmlTimelineExporter(
             }
         }
 
+        // 合镜的多个音效从同一时刻播放，与成片、剪映复用相同的混音逻辑。
+        if (soundEffectParts(rawCue).size > 1) {
+            mediaDir.mkdirs()
+            val key = UUID.nameUUIDFromBytes(rawCue.toByteArray(Charsets.UTF_8))
+            val mixed = renderMergedEffects(rawCue, File(mediaDir, "sfx_mix_$key.wav")) ?: return null
+            return mixed to "SFX_复合音效"
+        }
+
         val cue = SfxCueType.fromId(
             rawCue.ifBlank {
                 BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
@@ -1135,45 +1144,8 @@ class FcpXmlTimelineExporter(
         }
     }
 
-    private fun probeAudioDurationMs(audioFile: File, fallbackMs: Long): Long {
-        val wavDurationMs = resolveWavDurationMs(audioFile, -1L)
-        if (wavDurationMs > 0L) return wavDurationMs
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(audioFile.absolutePath)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()
-                ?.takeIf { it > 0L }
-                ?: fallbackMs
-        } catch (_: Throwable) {
-            fallbackMs
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }
-
-    private fun resolveWavDurationMs(wavFile: File, fallbackMs: Long): Long {
-        return runCatching {
-            if (wavFile.length() < 44L) return@runCatching fallbackMs
-            val header = ByteArray(44)
-            FileInputStream(wavFile).use { input ->
-                if (input.read(header) < 44) return@runCatching fallbackMs
-            }
-            if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
-                String(header, 8, 4, Charsets.US_ASCII) != "WAVE"
-            ) {
-                return@runCatching fallbackMs
-            }
-            val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-            val byteRate = buf.getInt(28).toLong()
-            val dataSize = buf.getInt(40).toLong()
-            if (byteRate <= 0L || dataSize <= 0L) {
-                fallbackMs
-            } else {
-                (dataSize * 1000L) / byteRate
-            }
-        }.getOrDefault(fallbackMs)
-    }
+    private fun probeAudioDurationMs(audioFile: File, fallbackMs: Long): Long =
+        probeTimelineAudioDurationUs(audioFile)?.let { (it / 1000L).coerceAtLeast(1L) } ?: fallbackMs
 
     private fun resolveExistingFile(vararg paths: String): File? {
         for (path in paths) {
@@ -1271,6 +1243,7 @@ class FcpXmlTimelineExporter(
     }
 
     companion object {
+        private const val MAX_BGM_SEGMENTS = 10_000L
         private const val MIN_TRIM_DURATION_MS = 200L
         private const val LANE_DIALOGUE = 1
         private const val LANE_BGM = 2

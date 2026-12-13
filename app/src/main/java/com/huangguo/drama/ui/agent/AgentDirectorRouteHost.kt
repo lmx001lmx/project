@@ -147,7 +147,10 @@ fun AgentDirectorRouteHost(
         },
         onDeleteProject = { projectId ->
             scope.launch {
-                repository.deleteProject(projectId)
+                runCatchingCancellable { repository.deleteProject(projectId) }.onFailure {
+                    Toast.makeText(context, it.message ?: "项目删除失败", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
                 if (activeProjectId == projectId) {
                     agentCore.createNewSession(projectId = "", projectTitle = "")
                 }

@@ -154,7 +154,7 @@ internal fun BookBudgetAndReadinessCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "本项目实际已花费（账本）",
+                    text = "项目入账费用（含费率估算）",
                     color = HuangguoColors.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -255,6 +255,7 @@ internal fun BookBudgetAndReadinessCard(
 internal fun NovelImportAndSettingsCard(
     project: DramaProject,
     episodes: List<Episode>,
+    unadaptedEpisodeIds: List<String>,
     currentEp: Episode?,
     activeAspectRatio: VideoAspectRatio,
     isGenerating: Boolean,
@@ -411,11 +412,11 @@ internal fun NovelImportAndSettingsCard(
             }
             OutlinedButton(
                 onClick = { onBatchAdaptChaptersFaithfully(faithfulTargetShots) },
-                enabled = episodes.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile,
+                enabled = unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !isGenerating && !isImportingNovel && !isImportingNovelFile,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (episodes.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully) {
+                    color = if (unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully) {
                         HuangguoColors.MangoGold
                     } else {
                         HuangguoColors.BorderSubtle
@@ -438,11 +439,12 @@ internal fun NovelImportAndSettingsCard(
             }
             if (onEnqueueBackgroundBatchAdapt != null) {
                 ChipButton(
-                    label = "后台队列批量拆解",
+                    label = "后台拆解未拆章节（${unadaptedEpisodeIds.size}）",
                     selected = false,
-                    enabled = episodes.isNotEmpty() && !isGenerating && !isImportingNovel && !isImportingNovelFile
+                    enabled = unadaptedEpisodeIds.isNotEmpty() && !isBatchAdaptingFaithfully && !isAdaptingFaithfully &&
+                        !isGenerating && !isImportingNovel && !isImportingNovelFile
                 ) {
-                    onEnqueueBackgroundBatchAdapt(episodes.map { it.id }, faithfulTargetShots)
+                    if (unadaptedEpisodeIds.isNotEmpty()) onEnqueueBackgroundBatchAdapt(unadaptedEpisodeIds, faithfulTargetShots)
                 }
             }
             if (onImportStoryboardMarkdown != null) {
@@ -1206,7 +1208,7 @@ internal fun AudioFirstChapterSplitCard(
                         text = "清除",
                         color = HuangguoColors.TextMuted,
                         fontSize = 11.sp,
-                        modifier = Modifier.clickable { onClearAudioFirstFile() }
+                        modifier = Modifier.clickable(enabled = !isImportingAudioFirst && !isCopyingAudioFirst) { onClearAudioFirstFile() }
                     )
                 }
             }
@@ -1406,6 +1408,7 @@ internal fun ProjectStyleTemplateEntryCard(
 @Composable
 internal fun EpisodeBatchManagePanel(
     episodes: List<Episode>,
+    unadaptedEpisodeIds: List<String>,
     selectedDeleteEpIds: Set<String>,
     onToggleSelectEpisode: (String) -> Unit,
     isBatchDeletingEpisodes: Boolean,
@@ -1439,7 +1442,7 @@ internal fun EpisodeBatchManagePanel(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "勾选需要删除的章节（已选 ${selectedDeleteEpIds.size}/${episodes.size} 章）",
+            text = "勾选要拆解或删除的章节（已选 ${selectedDeleteEpIds.size}/${episodes.size} 章）",
             color = HuangguoColors.TextSecondary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
@@ -1466,14 +1469,16 @@ internal fun EpisodeBatchManagePanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onEnqueueBackgroundBatchAdapt != null) {
+                val ids = unadaptedEpisodeIds.filter { it in selectedDeleteEpIds }
                 ChipButton(
-                    label = "后台队列批量拆解",
-                    selected = selectedDeleteEpIds.isNotEmpty(),
-                    enabled = selectedDeleteEpIds.isNotEmpty() && !isBatchDeletingEpisodes
+                    label = "后台拆解未拆章节（${ids.size}）",
+                    selected = ids.isNotEmpty(),
+                    enabled = ids.isNotEmpty() && !isBatchDeletingEpisodes
                 ) {
-                    val ids = selectedDeleteEpIds.toList()
-                    onClearSelection()
-                    onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
+                    if (ids.isNotEmpty()) {
+                        onClearSelection()
+                        onEnqueueBackgroundBatchAdapt(ids, faithfulTargetShots)
+                    }
                 }
             }
             ChipButton(

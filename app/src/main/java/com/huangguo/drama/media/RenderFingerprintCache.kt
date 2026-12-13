@@ -30,7 +30,7 @@ import java.security.MessageDigest
 object RenderFingerprintCache {
 
     const val FINGERPRINT_FILE_NAME: String = ".render_fingerprint.json"
-    const val RENDER_PIPELINE_VERSION: Int = 2
+    const val RENDER_PIPELINE_VERSION: Int = 4
     const val MAX_CACHE_ENTRIES: Int = 64
     const val CACHE_TTL_MS: Long = 30L * 24L * 60L * 60L * 1000L
 
@@ -115,6 +115,15 @@ object RenderFingerprintCache {
             hasher.field("$prefix.durationMs", segment.durationMs.toString())
             hasher.field("$prefix.audioDurationMs", segment.audioDurationMs.toString())
             hasher.field("$prefix.sfxCue", segment.sfxCue)
+            soundEffectParts(segment.sfxCue).forEachIndexed { partIndex, part ->
+                val file = File(part)
+                if (file.isAbsolute) {
+                    val key = "$prefix.sfxFile[$partIndex]"
+                    hasher.fileField(key, file)
+                    // A replacement WAV may retain both the original size and modification time.
+                    if (file.isFile) hasher.contentField(key, file)
+                }
+            }
             hasher.field("$prefix.transitionType", segment.transitionType)
             hasher.field("$prefix.trimStartMs", segment.trimStartMs.toString())
             hasher.field("$prefix.trimEndMs", segment.trimEndMs.toString())
@@ -490,6 +499,19 @@ object RenderFingerprintCache {
             field("$name.exists", exists.toString())
             field("$name.length", length.toString())
             field("$name.mtime", mtime.toString())
+        }
+
+        fun contentField(name: String, file: File) {
+            val content = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    content.update(buffer, 0, count)
+                }
+            }
+            field("$name.sha256", content.digest().joinToString("") { "%02x".format(it) })
         }
 
         private fun updateLengthPrefixed(text: String) {

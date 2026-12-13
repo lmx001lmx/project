@@ -75,6 +75,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -104,14 +105,14 @@ internal fun ProjectStudioStoryboardTabHost(
     onUploadLocalImage: suspend (File) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onAutoProduceEpisode: suspend (episodeId: String, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary> = { _, _ -> Result.failure(UnsupportedOperationException()) },
     onSelectShotTake: (String, ShotTake) -> Unit = { _, _ -> },
-    onEnqueueBackgroundBatch: (String) -> Unit = {},
+    onEnqueueBackgroundBatch: suspend (String) -> Unit = {},
     onAutoProduceEpisodeWithOptions: (suspend (episodeId: String, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<AutoProductionSummary>)? = null,
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onUpdateShotSfxTransition: suspend (shotId: String, sfxCue: String, transitionType: String) -> Unit = { _, _, _ -> },
     onUpdateShotTimeline: suspend (shotId: String, trimStartMs: Long, trimEndMs: Long, audioOffsetMs: Long) -> Unit = { _, _, _, _ -> },
     onAutoProduceAllEpisodes: suspend (projectId: String, burnSubtitles: Boolean, enableAutoLipSync: Boolean, onProgress: (AutoProductionProgress) -> Unit) -> Result<MultiEpisodeProductionReport> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置全剧多集连产")) },
     onUpdateShotLastFrame: suspend (shotId: String, lastFrameUrl: String) -> Unit = { _, _ -> },
-    onEnqueueBackgroundProduction: (episodeId: String) -> String = { "" },
+    onEnqueueBackgroundProduction: suspend (episodeId: String) -> String = { "" },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
     onInsertStoryboardShot: (suspend (episodeId: String, afterShotNumber: Int?, narration: String, dialogue: String, visualPrompt: String) -> Result<StoryboardShot>)? = null,
@@ -134,15 +135,51 @@ internal fun ProjectStudioStoryboardTabHost(
     selectEpisode: (String) -> Unit,
     wave8Actions: StudioWave8Actions = StudioWave8Actions.noop(),
     highlightShotId: String? = null,
-    onConsumedHighlightShot: () -> Unit = {}
+    onConsumedHighlightShot: () -> Unit = {},
+    onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
+    onEstimateEpisodeWithOptions: (suspend (String, Boolean) -> ProductionCostEstimate)? = null,
+    onEnqueueProductionWithOptions: (suspend (String, Boolean) -> String)? = null,
+    estimateConfigKey: Any = Unit,
+    projectVideoOverride: String = "",
+    projectModelOverride: String = ""
 ) {
+    var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
+    val episodeShots = remember(allShots, selectedEpisodeId) {
+        allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex }
+    }
+    val estimateInputs = remember(episodeShots, selectedEpisodeId, enableAutoLipSync, estimateConfigKey, videoConfigs) { Any() }
+    var estimate by remember(estimateInputs) { mutableStateOf<ProductionCostEstimate?>(null) }
+    var estimating by remember(estimateInputs) { mutableStateOf(false) }
+    LaunchedEffect(estimateInputs, estimating) {
+        if (!estimating) return@LaunchedEffect
+        try {
+            val result = onEstimateEpisodeWithOptions?.invoke(selectedEpisodeId, enableAutoLipSync)
+                ?: checkNotNull(onEstimateEpisodeCost)(selectedEpisodeId)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            estimate = result
+            val costLabel = formatProductionCostCny(result.estimatedCostCny)
+            val durationLabel = formatEstimatedDuration(result.estimatedDurationSeconds)
+            session.statusBanner = "出片成本预估完成（${result.providerLabel}）：$costLabel · 预计 $durationLabel"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            session.statusBanner = "出片成本预估失败：${e.message}"
+        } finally {
+            estimating = false
+        }
+    }
     StoryboardPipelineTab(
+        enableAutoLipSync = enableAutoLipSync,
+        onToggleAutoLipSync = { enableAutoLipSync = !enableAutoLipSync },
+        onCreateShot = onCreateShot,
+        projectVideoOverride = projectVideoOverride,
+        projectModelOverride = projectModelOverride,
         project = project,
         episodes = episodes,
         selectedEpisodeId = selectedEpisodeId,
         onSelectEpisode = selectEpisode,
         episodeProgressById = episodeProgressById,
-        shots = allShots.filter { it.episodeId == selectedEpisodeId }.sortedBy { it.shotIndex },
+        shots = episodeShots,
         characters = characters,
         videoConfigs = videoConfigs,
         busyShotActions = session.busyShotActions,
@@ -296,8 +333,14 @@ internal fun ProjectStudioStoryboardTabHost(
                         }
                         session.statusBanner = res.fold(
                             onSuccess = { s ->
-                                "一键全自动制片完成：成片 ${s.videosSucceeded}/${s.totalShots} 镜，配音 ${s.audioGenerated} 镜" +
-                                    if (!s.exportedVideoPath.isNullOrBlank()) "，已导出单集MP4！" else ""
+                                val progress = "视频 ${s.videosSucceeded}/${s.totalShots} 镜，配音 ${s.audioGenerated} 镜"
+                                if (s.totalShots > 0 && s.videosSucceeded == s.totalShots && s.videosFailed == 0 &&
+                                    !s.exportedVideoPath.isNullOrBlank()) {
+                                    "一键全自动制片完成：$progress，已导出单集 MP4"
+                                } else {
+                                    "制片尚未完成：$progress，失败 ${s.videosFailed} 镜，未交付完整 MP4" +
+                                        s.notes.lastOrNull()?.let { "。$it" }.orEmpty()
+                                }
                             },
                             onFailure = { "全自动制片失败：${it.message}" }
                         )
@@ -312,15 +355,15 @@ internal fun ProjectStudioStoryboardTabHost(
             }
         },
         onEnqueueBackgroundBatch = { epId ->
-            onEnqueueBackgroundBatch(epId)
-            session.statusBanner = "已加入 WorkManager 后台队列，切后台/锁屏也能继续出片！"
+            scope.enqueueStudioWork(session) {
+                onEnqueueBackgroundBatch(epId)
+                "已加入后台分镜生成队列"
+            }
         },
         onEnqueueBackgroundProduction = { epId ->
-            val workId = onEnqueueBackgroundProduction(epId)
-            session.statusBanner = if (workId.isNotBlank()) {
-                "已加入后台制片队列（任务ID：$workId），切后台/锁屏不中断！"
-            } else {
-                "已加入后台制片队列，切后台/锁屏不中断！"
+            scope.enqueueStudioWork(session) {
+                val workId = onEnqueueProductionWithOptions?.invoke(epId, enableAutoLipSync) ?: onEnqueueBackgroundProduction(epId)
+                if (workId.isNotBlank()) "已加入后台制片队列（任务ID：$workId）" else "未配置后台制片队列"
             }
         },
         onUpdateShotLastFrame = { shotId, lastFrameUrl ->
@@ -392,8 +435,8 @@ internal fun ProjectStudioStoryboardTabHost(
                 }
             }
         },
-        isEstimatingCost = session.isEstimatingCost,
-        productionCostEstimate = session.productionCostByEpisode[selectedEpisodeId],
+        isEstimatingCost = estimating,
+        productionCostEstimate = estimate,
         onRetryFailed = { epId ->
             val retrier = onRetryFailedShots
             if (retrier != null && !session.isBatchGenerating) {
@@ -419,28 +462,11 @@ internal fun ProjectStudioStoryboardTabHost(
                 }
             }
         },
-        onEstimateEpisodeCost = { epId ->
-            val estimator = onEstimateEpisodeCost
-            if (estimator == null) {
+        onEstimateEpisodeCost = {
+            if (onEstimateEpisodeCost == null && onEstimateEpisodeWithOptions == null) {
                 session.statusBanner = "未配置出片成本预估服务"
-            } else if (!session.isEstimatingCost) {
-                scope.launch {
-                    session.isEstimatingCost = true
-                    session.statusBanner = "正在核算本集出片成本与预计耗时..."
-                    try {
-                        val estimate = estimator(epId)
-                        session.productionCostByEpisode = session.productionCostByEpisode + (epId to estimate)
-                        val costLabel = formatProductionCostCny(estimate.estimatedCostCny)
-                        val durationLabel = formatEstimatedDuration(estimate.estimatedDurationSeconds)
-                        session.statusBanner = "出片成本预估完成（${estimate.providerLabel}）：$costLabel · 预计 $durationLabel"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "出片成本预估失败：${e.message}"
-                    } finally {
-                        session.isEstimatingCost = false
-                    }
-                }
+            } else {
+                estimating = true
             }
         },
         isAutoProducingAll = session.isAutoProducingAll,
@@ -455,10 +481,16 @@ internal fun ProjectStudioStoryboardTabHost(
                                 session.statusBanner = "[${prog.currentStep}/${prog.totalSteps}] ${prog.stage}"
                             }
                         }
-                        val res = onAutoProduceAllEpisodes(project.id, true, false, progressCb)
+                        val res = onAutoProduceAllEpisodes(project.id, true, enableAutoLipSync, progressCb)
                         session.statusBanner = res.fold(
                             onSuccess = { report ->
-                                "全剧多集连产完成：成功 ${report.succeededEpisodes}/${report.totalEpisodes} 集，成片 ${report.totalShotsSucceeded} 镜"
+                                if (report.totalEpisodes > 0 && report.succeededEpisodes == report.totalEpisodes &&
+                                    report.failedEpisodes == 0 && report.totalVideosFailed == 0) {
+                                    "全剧多集连产完成：成功 ${report.succeededEpisodes}/${report.totalEpisodes} 集，成片 ${report.totalShotsSucceeded} 镜"
+                                } else {
+                                    "全剧连产尚未完成：已交付 ${report.succeededEpisodes}/${report.totalEpisodes} 集" +
+                                        report.notes.lastOrNull()?.let { "。$it" }.orEmpty()
+                                }
                             },
                             onFailure = { "全剧多集连产失败：${it.message}" }
                         )
@@ -586,12 +618,10 @@ internal fun ProjectStudioStoryboardTabHost(
         onBindLocalShotVideo = { shotId, videoFile ->
             val binder = onBindLocalShotVideo
             if (binder == null) {
-                runCatching { videoFile.delete() }
                 session.statusBanner = "当前环境暂未接入本地视频导入服务"
             } else {
                 val lockKey = "local_video:$shotId"
                 if (lockKey !in session.busyShotActions) {
-                    scope.launch {
                         session.busyShotActions = session.busyShotActions + lockKey
                         session.statusBanner = "正在导入本地视频到分镜..."
                         try {
@@ -607,7 +637,6 @@ internal fun ProjectStudioStoryboardTabHost(
                         } finally {
                             session.busyShotActions = session.busyShotActions - lockKey
                         }
-                    }
                 }
             }
         },
@@ -1216,6 +1245,8 @@ internal fun ProjectStudioStoryboardTabHost(
 
 @Composable
 private fun StoryboardPipelineTab(
+    enableAutoLipSync: Boolean,
+    onToggleAutoLipSync: () -> Unit,
     project: DramaProject,
     episodes: List<Episode>,
     selectedEpisodeId: String,
@@ -1259,7 +1290,7 @@ private fun StoryboardPipelineTab(
     lockedShotIds: Set<String> = emptySet(),
     onToggleShotLocked: (shotId: String) -> Unit = {},
     onDuplicateShot: (shotId: String) -> Unit = {},
-    onBindLocalShotVideo: (shotId: String, videoFile: File) -> Unit = { _, _ -> },
+    onBindLocalShotVideo: suspend (shotId: String, videoFile: File) -> Unit = { _, _ -> },
     onApplyPrevShotLastFrame: (shotId: String) -> Unit = {},
     onListShotTakes: (shotId: String) -> List<ShotTakeRecord> = { emptyList() },
     onRestoreShotTake: (shotId: String, takePath: String) -> Unit = { _, _ -> },
@@ -1317,14 +1348,18 @@ private fun StoryboardPipelineTab(
     onSpeakDialogue: (String) -> Unit,
     wave8Actions: StudioWave8Actions = StudioWave8Actions.noop(),
     highlightShotId: String? = null,
-    onConsumedHighlightShot: () -> Unit = {}
+    onConsumedHighlightShot: () -> Unit = {},
+    onCreateShot: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null,
+    projectVideoOverride: String = "",
+    projectModelOverride: String = ""
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
     var showSourceNovelText by remember(selectedEpisodeId) { mutableStateOf(false) }
     var editingShot by remember(selectedEpisodeId) { mutableStateOf<StoryboardShot?>(null) }
+    var newShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var creatingShot by remember(selectedEpisodeId) { mutableStateOf(false) }
     var editingLastFrameShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var lastFrameUrlDraft by remember(selectedEpisodeId) { mutableStateOf("") }
-    var enableAutoLipSync by remember(selectedEpisodeId) { mutableStateOf(false) }
     var showInsertShotPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
     var newShotVisualPrompt by remember(selectedEpisodeId) { mutableStateOf("") }
     var newShotNarration by remember(selectedEpisodeId) { mutableStateOf("") }
@@ -1344,26 +1379,20 @@ private fun StoryboardPipelineTab(
         if (uri != null && !targetShotId.isNullOrBlank()) {
             scope.launch {
                 wave8Busy = true
-                var tempFile: File? = null
                 try {
-                    val copiedFile = withContext(Dispatchers.IO) {
-                        val ext = inferAudioExtensionFromMimeType(context.contentResolver.getType(uri))
-                        val out = File(context.cacheDir, "shot_audio_${System.currentTimeMillis()}$ext")
-                        tempFile = out
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            out.outputStream().use { output -> input.copyTo(output) }
-                        }
-                        out
+                    val ext = withContext(Dispatchers.IO) {
+                        inferAudioExtensionFromMimeType(context.contentResolver.getType(uri))
                     }
-                    wave8Actions.onImportShotAudio(targetShotId, copiedFile)
-                        .onSuccess { onStatusMessage("已为该分镜导入自定义音频") }
-                        .onFailure { onStatusMessage("导入音频失败：${it.message ?: "未知错误"}") }
+                    cacheStudioMedia(context, uri, "shot_audio_", ext, StudioMediaLimit.AUDIO).useStagedMedia { copied ->
+                        wave8Actions.onImportShotAudio(targetShotId, copied)
+                            .onSuccess { onStatusMessage("已为该分镜导入自定义音频") }
+                            .onFailure { onStatusMessage("导入音频失败：${it.message ?: "未知错误"}") }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     onStatusMessage("导入音频失败：${e.message ?: "未知错误"}")
                 } finally {
-                    runCatching { tempFile?.delete() }
                     wave8Busy = false
                 }
             }
@@ -1506,24 +1535,8 @@ private fun StoryboardPipelineTab(
             scope.launch {
                 isCopyingShotVideo = true
                 try {
-                    val copied = withContext(Dispatchers.IO) {
-                        val dest = File(context.cacheDir, "local_shot_${targetShotId}_${System.currentTimeMillis()}.mp4")
-                        val ok = runCatching {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                dest.outputStream().use { out -> input.copyTo(out) }
-                            } != null
-                        }.getOrDefault(false)
-                        if (ok && dest.exists() && dest.length() > 0L) {
-                            dest
-                        } else {
-                            runCatching { dest.delete() }
-                            null
-                        }
-                    }
-                    if (copied != null) {
-                        onBindLocalShotVideo(targetShotId, copied)
-                    } else {
-                        onStatusMessage("读取本地视频文件失败")
+                    cacheStudioMedia(context, uri, "local_shot_", ".mp4", StudioMediaLimit.VIDEO).useStagedMedia {
+                        onBindLocalShotVideo(targetShotId, it)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -1722,7 +1735,7 @@ private fun StoryboardPipelineTab(
                                 .clickable {
                                     val nextIndex = (shots.maxOfOrNull { it.shotIndex } ?: 0) + 1
                                     editingShot = StoryboardShot(
-                                        id = "shot_${UUID.randomUUID().toString().take(8)}",
+                                        id = "shot_${UUID.randomUUID()}",
                                         episodeId = selectedEpisodeId,
                                         projectId = project.id,
                                         shotIndex = nextIndex,
@@ -1730,6 +1743,7 @@ private fun StoryboardPipelineTab(
                                         dialogue = "",
                                         providerId = project.defaultProviderId
                                     )
+                                    newShotId = editingShot?.id
                                 }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1798,7 +1812,6 @@ private fun StoryboardPipelineTab(
                         EpisodeCostEstimateCard(
                             episodeId = currentEp.id,
                             shots = shots,
-                            defaultProviderId = project.defaultProviderId,
                             enableAutoLipSync = enableAutoLipSync,
                             isEstimatingCost = isEstimatingCost,
                             productionCostEstimate = productionCostEstimate,
@@ -1858,7 +1871,7 @@ private fun StoryboardPipelineTab(
                             label = if (enableAutoLipSync) "自动对口型：开" else "自动对口型：关",
                             selected = enableAutoLipSync,
                             enabled = !isBatchGenerating
-                        ) { enableAutoLipSync = !enableAutoLipSync }
+                        ) { onToggleAutoLipSync() }
                         if (enableAutoLipSync) {
                             Text(
                                 text = "自动为近景/特写台词镜触发口型同步",
@@ -1882,6 +1895,8 @@ private fun StoryboardPipelineTab(
                         shots = shots,
                         filteredShots = filteredShots,
                         videoConfigs = videoConfigs,
+                        projectVideoOverride = projectVideoOverride,
+                        projectModelOverride = projectModelOverride,
                         lockedShotIds = lockedShotIds,
                         selectedPresetShotId = selectedPresetShotId,
                         canUndo = canUndo,
@@ -1959,6 +1974,8 @@ private fun StoryboardPipelineTab(
             itemsIndexed(filteredShots, key = { _, it -> it.id }) { _, shot ->
                 val fullIndex = shots.indexOfFirst { it.id == shot.id }
                 StoryboardShotCard(
+                    projectVideoOverride = projectVideoOverride,
+                    projectModelOverride = projectModelOverride,
                     shot = shot,
                     shots = shots,
                     fullIndex = fullIndex,
@@ -2048,7 +2065,7 @@ private fun StoryboardPipelineTab(
                     onSaveShot = onSaveShot,
                     onDeleteShot = onDeleteShot,
                     onGenerateShot = onGenerateShot,
-                    onEditShot = { editingShot = it },
+                    onEditShot = { newShotId = null; editingShot = it },
                     onGenerateKeyframe = onGenerateKeyframe,
                     onExtractPrevTailFrame = onExtractPrevTailFrame,
                     onGenerateShotAudio = onGenerateShotAudio,
@@ -2103,10 +2120,27 @@ private fun StoryboardPipelineTab(
                 characters = characters,
                 scenes = scenes,
                 onUploadLocalImage = onUploadLocalImage,
-                onDismiss = { editingShot = null },
+                onDismiss = { if (!creatingShot) editingShot = null },
                 onSave = { updated ->
-                    onSaveShot(updated)
-                    editingShot = null
+                    if (newShotId != target.id || onCreateShot == null) {
+                        onSaveShot(updated)
+                        editingShot = null
+                    } else if (!creatingShot) {
+                        creatingShot = true
+                        scope.launch {
+                            try {
+                                onCreateShot(updated).fold(
+                                    onSuccess = {
+                                        editingShot = null
+                                        onStatusMessage("已新增分镜 #${it.shotIndex}")
+                                    },
+                                    onFailure = { onStatusMessage("新增失败：${it.message}") }
+                                )
+                            } finally {
+                                creatingShot = false
+                            }
+                        }
+                    }
                 }
             )
         }

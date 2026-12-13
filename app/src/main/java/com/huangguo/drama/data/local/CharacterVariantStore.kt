@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.local
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -131,10 +132,97 @@ class CharacterVariantStore(private val rootDir: File) {
 
         val file = storeFileFor(normalizedProjectId)
         return ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            val existing = readVariantsLocked(file)
+            checkPendingEdit(normalizedProjectId, normalizedId, normalizedCharacterId)
+            val existing = readChecked(file, normalizedProjectId)
             val updated = sortVariants(existing.filterNot { it.id == normalizedId } + normalizedVariant)
             writeVariantsAtomicallyLocked(file, normalizedProjectId, updated)
             updated
+        }
+    }
+
+    internal fun variantsForMutation(projectId: String): List<CharacterVisualVariant> {
+        val file = storeFileFor(projectId)
+        return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            check(Files.notExists(pendingFile(projectId).toPath())) { "角色变体迁移尚未恢复" }
+            readChecked(file, projectId)
+        }
+    }
+
+    private fun readChecked(file: File, projectId: String): List<CharacterVisualVariant> {
+        if (Files.notExists(file.toPath())) return emptyList()
+        val payload = json.decodeFromString(CharacterVariantFilePayload.serializer(), file.readText())
+        return checkedVariants(payload, projectId)
+    }
+
+    private fun checkedVariants(payload: CharacterVariantFilePayload, projectId: String): List<CharacterVisualVariant> {
+        val ids = hashSetOf<String>()
+        check(payload.version == SCHEMA_VERSION && projectId.isNotBlank() && payload.projectId == projectId &&
+            payload.variants.all { it.projectId == projectId && it.characterId.isNotBlank() && it.id.isNotBlank() && ids.add(it.id) }) {
+            "角色变体文件归属、编号或版本异常"
+        }
+        return payload.variants
+    }
+
+    private fun checkPendingEdit(projectId: String, id: String, characterId: String? = null) {
+        val pending = pendingFile(projectId)
+        if (Files.notExists(pending.toPath())) return
+        val originals = readChecked(pending, projectId)
+        val source = originals.map { it.characterId }.distinct().single()
+        check(source != characterId && originals.none { it.id == id }) { "角色变体迁移尚未恢复，暂不能修改该变体" }
+    }
+
+    private fun pendingFile(projectId: String) = File(storeDir, "${storeFileFor(projectId).name}.pending")
+
+    // The Room deletion of the source character is the commit marker. Keep just the affected
+    // records so that recovery never overwrites other variants in the same project.
+    internal fun stageCharacterRewrite(projectId: String, source: String, target: String?) {
+        val file = storeFileFor(projectId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val pending = pendingFile(projectId)
+            check(Files.notExists(pending.toPath())) { "上次角色变体迁移尚未恢复" }
+            val variants = variantsForMutation(projectId)
+            val originals = variants.filter { it.characterId == source }
+            if (originals.isEmpty()) return@withCanonicalPathLock
+            writeVariantsAtomicallyLocked(pending, projectId, originals)
+            val updated = variants.mapNotNull { variant ->
+                if (variant.characterId != source) variant else target?.let { variant.copy(characterId = it) }
+            }
+            writeVariantsAtomicallyLocked(file, projectId, sortVariants(updated))
+        }
+    }
+
+    internal suspend fun recoverRewrites(projectId: String? = null, sourceExists: suspend (String, String) -> Boolean) {
+        val files = if (projectId == null) storeDir.listFiles { file ->
+            file.name.startsWith(FILE_PREFIX) && file.name.endsWith("$FILE_SUFFIX.pending")
+        }.orEmpty().toList() else listOf(pendingFile(projectId))
+        for (pending in files) {
+            if (Files.notExists(pending.toPath())) continue
+            try {
+                recoverRewrite(pending, projectId, sourceExists)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                if (projectId != null) throw e
+                android.util.Log.w("CharacterVariants", "保留无法恢复的迁移记录 ${pending.name}", e)
+            }
+        }
+    }
+
+    private suspend fun recoverRewrite(pending: File, projectId: String?, sourceExists: suspend (String, String) -> Boolean) {
+        val payload = json.decodeFromString(CharacterVariantFilePayload.serializer(), pending.readText())
+        val originals = checkedVariants(payload, projectId ?: payload.projectId)
+        val source = originals.map { it.characterId }.distinct().single()
+        check(pending == pendingFile(payload.projectId))
+        val rollback = sourceExists(payload.projectId, source)
+        val file = storeFileFor(payload.projectId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val current = readChecked(file, payload.projectId)
+            if (rollback) {
+                val ids = originals.mapTo(hashSetOf()) { it.id }
+                val retained = current.filterNot { it.id in ids }
+                writeVariantsAtomicallyLocked(file, payload.projectId, sortVariants(retained + originals))
+            }
+            Files.deleteIfExists(pending.toPath())
         }
     }
 
@@ -146,7 +234,8 @@ class CharacterVariantStore(private val rootDir: File) {
         }
         val file = storeFileFor(normalizedProjectId)
         return ProjectSidecarRegistry.withCanonicalPathLock(file) {
-            val existing = readVariantsLocked(file)
+            checkPendingEdit(normalizedProjectId, normalizedVariantId)
+            val existing = readChecked(file, normalizedProjectId)
             val remaining = sortVariants(existing.filterNot { it.id == normalizedVariantId })
             if (remaining.size != existing.size) {
                 writeVariantsAtomicallyLocked(file, normalizedProjectId, remaining)

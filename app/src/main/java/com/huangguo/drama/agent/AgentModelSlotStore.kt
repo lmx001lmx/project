@@ -58,7 +58,6 @@ class AgentModelSlotStore(
     }
 ) {
     private val ioMutex = Mutex()
-    private val costSyncMutex = Mutex()
     // Legacy governance is shared by all agent sessions. Do not overlap paid operations.
     internal val mediaOperationMutex = Mutex()
     private val registryFile: File = File(filesDir, REGISTRY_FILE_NAME)
@@ -605,13 +604,7 @@ class AgentModelSlotStore(
     }
 
     /**
-     * 计算应同步到底层 [com.huangguo.drama.data.local.CostGovernanceConfig.hardStopEnabled] 的有效值。
-     *
-     * 策略说明：
-     * - 当 Agent 侧关闭 `pauseOnBudgetLimit` 或 `budgetCapCny <= 0.0` 时，必须返回 `false` 允许放行，
-     *   避免底层硬停与 Agent 审批策略冲突。
-     * - [bypassBudgetHardStop] 仅用于调用方显式要求同步为关闭的场景；
-     *   Agent 的一次性审批放行走 [withBudgetHardStopBypassed] 的调用上下文，不再改写这里的全局值。
+     * 历史策略换算，仅为兼容旧调用保留。槽位同步不再写入全局预算。
      */
     fun resolveLegacyHardStopEnabled(
         policy: AgentApprovalPolicy = _approvalPolicyState.value,
@@ -625,12 +618,7 @@ class AgentModelSlotStore(
     }
 
     /**
-     * 在 Agent 侧用户一次性审批通过预算超限后执行受保护代码块。
-     *
-     * 放行只绑定本次调用上下文（[BudgetHardStopBypass] 协程上下文元素）：
-     * - 不再改写共享且持久化的 `CostGovernanceConfig.hardStopEnabled`；
-     * - 并发的其他项目、后台 Worker 不受影响；
-     * - 进程被杀也不会把“硬停已关闭”留在磁盘上。
+     * 兼容旧调用的审批标记。仓库始终独立检查项目与月度硬限额。
      *
      * @param secureConfigStore 保留参数以兼容现有调用方；放行不再写入该存储。
      */
@@ -651,22 +639,20 @@ class AgentModelSlotStore(
     }
 
     /**
-     * 将当前 6 槽位模型配置与预算治理策略同步回 [SecureConfigStore]。
+     * 将当前 6 槽位模型配置同步回 [SecureConfigStore]。
      *
      * 密钥隔离策略：
      * - 严禁盲目使用旧配置密钥回填新供应商或新 `baseUrl`。
      * - 仅当新旧配置的 `provider` 与归一化后的 `baseUrl` 完全一致，且用户未显式清空该 alias 时才保留旧密钥；
      *   否则当槽位密钥为空时必须明确写回 `""`。
      *
-     * @param bypassBudgetHardStop 为 `true` 时把底层 `hardStopEnabled` 同步为 `false`。
-     *   仅供调用方显式要求关闭全局硬停时使用；Agent 的一次性审批放行不再走这条路径。
+     * @param bypassBudgetHardStop 仅兼容旧调用。任何值都不影响全局预算。
      */
     suspend fun syncBackToLegacyConfig(
         secureConfigStore: SecureConfigStore,
         bypassBudgetHardStop: Boolean
     ) {
         val registry = _registryState.value
-        val policy = _approvalPolicyState.value.sanitized()
 
         val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
             ?: registry.profileFor(AgentModelSlot.DIRECTOR)
@@ -776,32 +762,8 @@ class AgentModelSlotStore(
             )
         }
 
-        syncCostGovernanceToLegacy(
-            secureConfigStore = secureConfigStore,
-            policy = policy,
-            bypassBudgetHardStop = bypassBudgetHardStop
-        )
-    }
-
-    private suspend fun syncCostGovernanceToLegacy(
-        secureConfigStore: SecureConfigStore,
-        policy: AgentApprovalPolicy,
-        bypassBudgetHardStop: Boolean
-    ) = costSyncMutex.withLock {
-        val existingCost = secureConfigStore.getCostGovernanceConfig().sanitized()
-        val desiredCap = policy.sanitized().budgetCapCny
-        val desiredHardStop = resolveLegacyHardStopEnabled(
-            policy = policy,
-            bypassBudgetHardStop = bypassBudgetHardStop
-        )
-        if (existingCost.projectBudgetCapCny != desiredCap || existingCost.hardStopEnabled != desiredHardStop) {
-            secureConfigStore.saveCostGovernanceConfig(
-                existingCost.copy(
-                    projectBudgetCapCny = desiredCap,
-                    hardStopEnabled = desiredHardStop
-                ).sanitized()
-            )
-        }
+        // Agent approval policy is scoped to agent calls. It must not rewrite the
+        // application's shared project/month budget or its hard-stop setting.
     }
 
     private fun resolveLegacySyncApiKey(

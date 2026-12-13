@@ -1,10 +1,13 @@
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package com.huangguo.drama.data
 
+import com.huangguo.drama.media.soundEffectParts
+
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
@@ -275,6 +278,7 @@ object ProjectBackupManager {
         val characterIdMap: Map<String, String>,
         val episodeIdMap: Map<String, String>,
         val shotIdMap: Map<String, String>,
+        val takeIdMap: Map<String, String>,
         val sceneIdMap: Map<String, String> = emptyMap()
     )
 
@@ -522,8 +526,10 @@ object ProjectBackupManager {
                     localAudioPath = packLocalAsset(shot.localAudioPath, "shot_audio_$shotTag"),
                     localVideoPath = packLocalAsset(shot.localVideoPath, "shot_video_$shotTag"),
                     keyframeLocalPath = packLocalAsset(shot.keyframeLocalPath, "shot_keyframe_$shotTag"),
+                    firstFrameUrl = packLocalAsset(shot.firstFrameUrl, "shot_first_$shotTag"),
+                    lastFrameUrl = packLocalAsset(shot.lastFrameUrl, "shot_last_$shotTag"),
                     lipSyncedVideoPath = packLocalAsset(shot.lipSyncedVideoPath, "shot_lipsync_$shotTag"),
-                    sfxCue = packLocalAsset(shot.sfxCue, "shot_sfx_$shotTag"),
+                    sfxCue = soundEffectParts(shot.sfxCue).joinToString(" + ") { packLocalAsset(it, "shot_sfx_$shotTag") },
                     narration = shot.narration
                 )
             }
@@ -687,7 +693,9 @@ object ProjectBackupManager {
             val rawStyleControls = sidecar.styleControlsJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawStyleControls != null) {
                 styleControlsEntryPath = ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY
-                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY] = rawStyleControls
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_STYLE_CONTROLS_ENTRY] = rewriteMoodboardPath(rawStyleControls) {
+                    packLocalAsset(it, "project_moodboard")
+                }
             }
 
             // 14. Character voice speeds JSON (character_voice_speeds.json)
@@ -701,7 +709,8 @@ object ProjectBackupManager {
             val rawEpisodeSnapshots = sidecar.episodeSnapshotsJson?.trim()?.takeIf { it.isNotEmpty() }
             if (rawEpisodeSnapshots != null) {
                 episodeSnapshotsEntryPath = ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY
-                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY] = rawEpisodeSnapshots
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_EPISODE_SNAPSHOTS_ENTRY] =
+                    rewriteSnapshotMediaPaths(rawEpisodeSnapshots, ::packLocalAsset)
             }
 
             // 16. Project model routing JSON (model_routing.json)
@@ -784,7 +793,10 @@ object ProjectBackupManager {
             characters = rewrittenCharacters,
             scenes = rewrittenScenes,
             episodes = episodes.sortedBy { it.episodeNumber }.map { episode ->
-                episode.copy(sourceNovelText = episode.sourceNovelText)
+                episode.copy(
+                    exportedVideoPath = packLocalAsset(episode.exportedVideoPath, "episode_video_${sanitizeFileSegment(episode.id)}"),
+                    sourceNovelText = episode.sourceNovelText
+                )
             },
             shots = rewrittenShots,
             takes = rewrittenTakes
@@ -1119,13 +1131,8 @@ object ProjectBackupManager {
             if (!normalized.startsWith(ARCHIVE_ASSETS_PREFIX)) {
                 return rawPath
             }
-            extractedAssets[normalized]?.let { return it }
-            val candidate = resolveSafeSubFile(normalized, targetRootCanonical, rootPathWithSep)
-            return if (candidate != null && candidate.exists() && candidate.isFile) {
-                candidate.absolutePath
-            } else {
-                rawPath
-            }
+            return extractedAssets[normalized]?.takeIf { File(it).length() > 0L }
+                ?: throw IOException("工程包引用的素材缺失或为空：$normalized")
         }
 
         fun resolveExtractedSidecarFile(rawEntryPath: String?): File? {
@@ -1156,20 +1163,26 @@ object ProjectBackupManager {
                     referenceImageUrl = restoreAssetPath(scene.referenceImageUrl)
                 )
             },
+            episodes = parsedPayload.episodes.map { episode ->
+                episode.copy(exportedVideoPath = restoreAssetPath(episode.exportedVideoPath))
+            },
             shots = parsedPayload.shots.map { shot ->
                 shot.copy(
                     localAudioPath = restoreAssetPath(shot.localAudioPath),
                     localVideoPath = restoreAssetPath(shot.localVideoPath),
                     keyframeLocalPath = restoreAssetPath(shot.keyframeLocalPath),
+                    firstFrameUrl = restoreAssetPath(shot.firstFrameUrl),
+                    lastFrameUrl = restoreAssetPath(shot.lastFrameUrl),
                     lipSyncedVideoPath = restoreAssetPath(shot.lipSyncedVideoPath),
-                    sfxCue = restoreAssetPath(shot.sfxCue)
+                    sfxCue = soundEffectParts(shot.sfxCue).joinToString(" + ", transform = ::restoreAssetPath)
                 )
             },
             takes = parsedPayload.takes.map { take ->
                 val restoredTakePath = restoreAssetPath(take.localVideoPath).let { candidate ->
                     val norm = candidate.trim().replace('\\', '/')
                     if (norm.startsWith(ARCHIVE_SIDECAR_PREFIX)) {
-                        resolveExtractedSidecarFile(norm)?.absolutePath ?: candidate
+                        resolveExtractedSidecarFile(norm)?.takeIf { it.length() > 0L }?.absolutePath
+                            ?: throw IOException("工程包引用的镜头版本缺失或为空：$norm")
                     } else {
                         candidate
                     }
@@ -1183,8 +1196,18 @@ object ProjectBackupManager {
         val restoredSidecar = if (parsedSidecarManifest == null) {
             SidecarRestorePayload(archiveVersion = effectiveArchiveVersion)
         } else {
-            val introFile = resolveExtractedSidecarFile(parsedSidecarManifest.introVideoEntryPath)
-            val outroFile = resolveExtractedSidecarFile(parsedSidecarManifest.outroVideoEntryPath)
+            fun requiredMedia(path: String): File = resolveExtractedSidecarFile(path)?.takeIf { it.length() > 0L }
+                ?: throw IOException("工程包声明的媒体缺失或为空：$path")
+            val introFile = parsedSidecarManifest.introVideoEntryPath?.takeIf { it.isNotBlank() }?.let(::requiredMedia)
+            val outroFile = parsedSidecarManifest.outroVideoEntryPath?.takeIf { it.isNotBlank() }?.let(::requiredMedia)
+            listOfNotNull(parsedSidecarManifest.glossaryEntryPath, parsedSidecarManifest.costLedgerEntryPath,
+                parsedSidecarManifest.reviewNotesEntry, parsedSidecarManifest.continuityStateEntryPath,
+                parsedSidecarManifest.promptPresetsEntryPath, parsedSidecarManifest.continuityLedgerEntryPath,
+                parsedSidecarManifest.styleControlsEntryPath, parsedSidecarManifest.characterVoiceSpeedsEntryPath,
+                parsedSidecarManifest.episodeSnapshotsEntryPath).filter { it.isNotBlank() }.forEach { raw ->
+                val path = raw.trim().replace('\\', '/')
+                if (extractedSidecarTexts[path].isNullOrBlank()) requiredMedia(path)
+            }
 
             val glossaryEntry = parsedSidecarManifest.glossaryEntryPath
                 ?.trim()
@@ -1211,14 +1234,14 @@ object ProjectBackupManager {
             val restoredEpisodeBgmFiles = LinkedHashMap<String, File>()
             for ((oldEpisodeId, entryPath) in parsedSidecarManifest.episodeBgmEntries) {
                 val newEpisodeId = remapResult.episodeIdMap[oldEpisodeId.trim()] ?: continue
-                val file = resolveExtractedSidecarFile(entryPath) ?: continue
+                val file = requiredMedia(entryPath)
                 restoredEpisodeBgmFiles[newEpisodeId] = file
             }
 
             val restoredShotTakeFiles = LinkedHashMap<String, List<File>>()
             for ((oldShotId, entryPaths) in parsedSidecarManifest.shotTakeEntries) {
                 val newShotId = remapResult.shotIdMap[oldShotId.trim()] ?: continue
-                val files = entryPaths.mapNotNull { entryPath -> resolveExtractedSidecarFile(entryPath) }
+                val files = entryPaths.map(::requiredMedia)
                 if (files.isNotEmpty()) {
                     restoredShotTakeFiles[newShotId] = files
                 }
@@ -1280,7 +1303,7 @@ object ProjectBackupManager {
                     validateAndNormalizeZipEntryName(normalizedEntryPath, targetRootCanonical, rootPathWithSep)
                 }
                 val newCharacterId = remapResult.characterIdMap[oldCharacterId.trim()] ?: continue
-                val file = resolveExtractedSidecarFile(normalizedEntryPath) ?: continue
+                val file = requiredMedia(normalizedEntryPath)
                 restoredCharacterTurnaroundFiles[newCharacterId] = file
             }
 
@@ -1356,7 +1379,7 @@ object ProjectBackupManager {
                 validateAndNormalizeZipEntryName(entryKey, targetRootCanonical, rootPathWithSep)
                 extractedSidecarTexts[entryKey]
                     ?: resolveExtractedSidecarFile(entryKey)?.let { readFileUtf8Bounded(it) }
-            }?.trim()?.takeIf { it.isNotEmpty() }
+            }?.trim()?.takeIf { it.isNotEmpty() }?.let { rewriteMoodboardPath(it, ::restoreAssetPath) }
 
             val characterVoiceSpeedsEntryPath = parsedSidecarManifest.characterVoiceSpeedsEntryPath
                 ?.trim()
@@ -1385,6 +1408,8 @@ object ProjectBackupManager {
                 extractedSidecarTexts[entryKey]
                     ?: resolveExtractedSidecarFile(entryKey)?.let { readFileUtf8Bounded(it) }
             }
+            // A variant may be bound to a shot that exists only in a rollback snapshot.
+            val snapshotShotIds = remapResult.shotIdMap.toMutableMap()
             val restoredEpisodeSnapshotsJson = rawEpisodeSnapshotsText?.let { rawText ->
                 remapEpisodeSnapshotsJson(
                     rawSnapshotsJson = rawText,
@@ -1392,8 +1417,10 @@ object ProjectBackupManager {
                     newProjectId = remapResult.newProjectId,
                     characterIdMap = remapResult.characterIdMap,
                     episodeIdMap = remapResult.episodeIdMap,
-                    shotIdMap = remapResult.shotIdMap,
-                    sceneIdMap = remapResult.sceneIdMap
+                    shotIdMap = snapshotShotIds,
+                    takeIdMap = remapResult.takeIdMap.toMutableMap(),
+                    sceneIdMap = remapResult.sceneIdMap,
+                    restoreAsset = ::restoreAssetPath
                 )
             }
 
@@ -1403,8 +1430,8 @@ object ProjectBackupManager {
                     val normalized = trimmed.replace('\\', '/')
                     if (normalized.startsWith(ARCHIVE_SIDECAR_PREFIX)) {
                         validateAndNormalizeZipEntryName(normalized, targetRootCanonical, rootPathWithSep)
-                        return extractedSidecarTexts[normalized]
-                            ?: resolveExtractedSidecarFile(normalized)?.let { readFileUtf8Bounded(it) }
+                        return extractedSidecarTexts[normalized]?.takeIf { it.isNotBlank() }
+                            ?: readFileUtf8Bounded(requiredMedia(normalized))
                     }
                     return trimmed
                 }
@@ -1447,7 +1474,7 @@ object ProjectBackupManager {
                     newProjectId = remapResult.newProjectId,
                     characterIdMap = remapResult.characterIdMap,
                     episodeIdMap = remapResult.episodeIdMap,
-                    shotIdMap = remapResult.shotIdMap,
+                    shotIdMap = snapshotShotIds,
                     restoreAsset = { path -> restoreAssetPath(path) }
                 )
             }
@@ -1566,6 +1593,28 @@ object ProjectBackupManager {
     fun remapIdentifiers(payload: ProjectBackupPayload): RemappedProjectBackup =
         remapIdentifiersInternal(payload).bundle
 
+    /** 任务归原工程所有；包括快照在内的副本不得恢复轮询或下载原任务。 */
+    private fun StoryboardShot.detachSourceTask(): StoryboardShot {
+        val pending = hasActiveVideoWork()
+        return copy(
+            status = if (pending) ShotStatus.DRAFT else status,
+            progressPercent = if (pending) 0 else progressPercent,
+            errorMessage = if (pending) "" else errorMessage,
+            remoteTaskId = "",
+            remotePollEndpoint = "",
+            remoteVideoUrl = if (status == ShotStatus.COMPLETED) remoteVideoUrl else ""
+        )
+    }
+
+    // 版本切换和原声恢复会根据前缀区分口型前后的素材。只替换身份，不丢失版本类型。
+    private fun MutableMap<String, String>.remapTakeId(id: String): String = getOrPut(id) {
+        when {
+            id.startsWith("take_pre_lipsync_") -> newId("take_pre_lipsync")
+            id.startsWith("take_lipsync_") -> newId("take_lipsync")
+            else -> newId("take")
+        }
+    }
+
     private fun remapIdentifiersInternal(payload: ProjectBackupPayload): IdentifierRemapResult {
         val now = System.currentTimeMillis()
         val oldProjectId = payload.project.id
@@ -1611,21 +1660,22 @@ object ProjectBackupManager {
             } else {
                 sceneIdMap[shot.sceneId].orEmpty()
             }
-            shot.copy(
+            shot.detachSourceTask().copy(
                 id = mappedShotId,
                 projectId = newProjectId,
                 episodeId = mappedEpisodeId,
                 characterIds = mappedCharacterIds,
                 sceneId = mappedSceneId,
                 narration = shot.narration,
-                updatedAt = now
+                updatedAt = shot.updatedAt
             )
         }
 
+        val takeIdMap = LinkedHashMap<String, String>(payload.takes.size)
         val remappedTakes = payload.takes.mapNotNull { take ->
             val mappedShotId = shotIdMap[take.shotId] ?: return@mapNotNull null
             take.copy(
-                id = newId("take"),
+                id = takeIdMap.remapTakeId(take.id),
                 shotId = mappedShotId,
                 projectId = newProjectId
             )
@@ -1658,8 +1708,15 @@ object ProjectBackupManager {
             characterIdMap = characterIdMap,
             episodeIdMap = episodeIdMap,
             shotIdMap = shotIdMap,
+            takeIdMap = takeIdMap,
             sceneIdMap = sceneIdMap
         )
+    }
+
+    private fun rewriteMoodboardPath(raw: String, rewrite: (String) -> String): String {
+        val obj = backupJson.parseToJsonElement(raw) as? JsonObject ?: error("工程包风格设置格式无效")
+        val path = (obj["moodboardLocalPath"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return raw
+        return JsonObject(obj + ("moodboardLocalPath" to JsonPrimitive(rewrite(path)))).toString()
     }
 
     private fun rewriteGlossaryForExport(
@@ -1749,7 +1806,10 @@ object ProjectBackupManager {
         }
         val obj = element as? JsonObject ?: return trimmed
         val remapped = buildJsonObject {
+            val originalId = (obj["id"] as? JsonPrimitive)?.content.orEmpty()
+            put("id", JsonPrimitive(originalId.ifBlank { legacyLedgerId(obj) }))
             for ((key, value) in obj) {
+                if (key in setOf("id", "historicalCopy", "reservationId", "operationId")) continue
                 val primitive = value as? JsonPrimitive
                 val strVal = if (primitive != null && primitive.isString) primitive.content else null
                 val updated = when (key) {
@@ -1784,17 +1844,10 @@ object ProjectBackupManager {
     ): String? {
         val trimmed = rawReviewNotesJson.trim()
         if (trimmed.isEmpty()) return null
-        val element = try {
-            backupJson.parseToJsonElement(trimmed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return null
-        }
-        val array = element as? JsonArray ?: return null
+        val array = backupJson.parseToJsonElement(trimmed) as? JsonArray ?: error("工程包分镜批注格式无效")
         val remappedItems = ArrayList<JsonObject>(array.size)
         for (item in array) {
-            val obj = item as? JsonObject ?: continue
+            val obj = item as? JsonObject ?: error("工程包分镜批注格式无效")
             val oldShotId = (obj["shotId"] as? JsonPrimitive)
                 ?.takeIf { it.isString }
                 ?.content
@@ -1908,15 +1961,8 @@ object ProjectBackupManager {
         episodeIdMap: Map<String, String>,
         shotIdMap: Map<String, String>
     ): String? {
-        val trimmed = rawContinuityJson.trim()
-        if (trimmed.isEmpty()) return null
-        val element = try {
-            backupJson.parseToJsonElement(trimmed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return trimmed
-        }
+        ContinuityStateStore.parseArchiveEntries(rawContinuityJson, oldProjectId)
+        val element = backupJson.parseToJsonElement(rawContinuityJson)
         val remapped = remapJsonElementIds(
             element = element,
             oldProjectId = oldProjectId,
@@ -1937,15 +1983,8 @@ object ProjectBackupManager {
         episodeIdMap: Map<String, String>,
         shotIdMap: Map<String, String>
     ): String? {
-        val trimmed = rawLedgerJson.trim()
-        if (trimmed.isEmpty()) return null
-        val element = try {
-            backupJson.parseToJsonElement(trimmed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return trimmed
-        }
+        ContinuityStateStore.parseArchiveEntries(rawLedgerJson, oldProjectId)
+        val element = backupJson.parseToJsonElement(rawLedgerJson)
         val remapped = remapJsonElementIds(
             element = element,
             oldProjectId = oldProjectId,
@@ -1991,8 +2030,10 @@ object ProjectBackupManager {
         newProjectId: String,
         characterIdMap: Map<String, String>,
         episodeIdMap: Map<String, String>,
-        shotIdMap: Map<String, String>,
-        sceneIdMap: Map<String, String> = emptyMap()
+        shotIdMap: MutableMap<String, String>,
+        takeIdMap: MutableMap<String, String>,
+        sceneIdMap: Map<String, String> = emptyMap(),
+        restoreAsset: (String) -> String = { it }
     ): String? {
         val trimmed = rawSnapshotsJson.trim()
         if (trimmed.isEmpty()) return null
@@ -2003,69 +2044,86 @@ object ProjectBackupManager {
         } catch (_: Throwable) {
             return trimmed
         }
-        val remappedBase = remapJsonElementIds(
-            element = element,
-            oldProjectId = oldProjectId,
-            newProjectId = newProjectId,
-            characterIdMap = characterIdMap,
-            episodeIdMap = episodeIdMap,
-            shotIdMap = shotIdMap,
-            remapMapKeys = true,
-            sceneIdMap = sceneIdMap
-        )
-        val fallbackShotIds = LinkedHashMap<String, String>()
-        fun remapSnapshotObject(snapshotObj: JsonObject): JsonObject = buildJsonObject {
-            for ((key, value) in snapshotObj) {
-                when (key) {
-                    "id" -> put(key, JsonPrimitive(newId("snap")))
-                    "shots" -> {
-                        val arr = value as? JsonArray
-                        if (arr != null) {
-                            put(
-                                key,
-                                JsonArray(arr.map { shotElem ->
-                                    val shotObj = shotElem as? JsonObject ?: return@map shotElem
-                                    buildJsonObject {
-                                        for ((shotKey, shotVal) in shotObj) {
-                                            if (shotKey == "id") {
-                                                val p = shotVal as? JsonPrimitive
-                                                val oldShotId = if (p != null && p.isString) p.content.trim() else ""
-                                                val mappedShotId = if (oldShotId.isNotEmpty()) {
-                                                    shotIdMap[oldShotId]
-                                                        ?: fallbackShotIds.getOrPut(oldShotId) { newId("shot") }
-                                                } else {
-                                                    newId("shot")
-                                                }
-                                                put(shotKey, JsonPrimitive(mappedShotId))
-                                            } else {
-                                                put(shotKey, shotVal)
-                                            }
-                                        }
-                                    }
-                                })
-                            )
-                        } else {
-                            put(key, value)
-                        }
-                    }
-                    else -> put(key, value)
+        val snapshots = if (element is JsonArray) element else listOf(element)
+        val remapped = snapshots.map { raw ->
+            val snapshot = backupJson.decodeFromJsonElement(EpisodeSnapshot.serializer(), raw)
+            require(snapshot.projectId == oldProjectId && snapshot.hasValidTakes()) { "快照或镜头版本归属不符" }
+            val episodeId = requireNotNull(episodeIdMap[snapshot.episodeId]) { "快照章节不存在" }
+            // 先分配历史镜头 ID；快照里的版本可能已不在当前分镜和 Takes 表中。
+            val shots = snapshot.shots.map { record ->
+                require(record.id.isNotBlank() && record.projectId == oldProjectId && record.episodeId == snapshot.episodeId) {
+                    "快照镜头不属于当前章节"
+                }
+                val shot = record.toStoryboardShot().detachSourceTask()
+                SnapshotShotRecord.fromShot(shot.copy(
+                    id = shotIdMap.getOrPut(shot.id) { newId("shot") },
+                    projectId = newProjectId,
+                    episodeId = episodeId,
+                    characterIds = shot.characterIds.map { characterIdMap[it] ?: it },
+                    sceneId = sceneIdMap[shot.sceneId] ?: shot.sceneId,
+                    sfxCue = soundEffectParts(shot.sfxCue).joinToString(" + ", transform = restoreAsset),
+                    firstFrameUrl = restoreAsset(shot.firstFrameUrl),
+                    lastFrameUrl = restoreAsset(shot.lastFrameUrl),
+                    localVideoPath = restoreAsset(shot.localVideoPath),
+                    keyframeLocalPath = restoreAsset(shot.keyframeLocalPath),
+                    localAudioPath = restoreAsset(shot.localAudioPath),
+                    lipSyncedVideoPath = restoreAsset(shot.lipSyncedVideoPath)
+                ))
+            }
+            val takes = snapshot.takes?.map { take ->
+                take.copy(
+                    id = takeIdMap.remapTakeId(take.id),
+                    projectId = newProjectId,
+                    shotId = shotIdMap.getValue(take.shotId),
+                    localVideoPath = restoreAsset(take.localVideoPath)
+                )
+            }
+            snapshot.copy(id = newId("snap"), projectId = newProjectId, episodeId = episodeId, shots = shots, takes = takes)
+        }
+        return EpisodeSnapshotStore.encodeSnapshotsJson(remapped)
+    }
+
+    private fun rewriteSnapshotMediaPaths(
+        rawSnapshotsJson: String,
+        packAsset: (String, String) -> String
+    ): String {
+        val element = runCatching { backupJson.parseToJsonElement(rawSnapshotsJson) }.getOrNull() ?: return rawSnapshotsJson
+        fun rewriteSnapshot(snapshot: JsonElement): JsonElement {
+            val obj = snapshot as? JsonObject ?: return snapshot
+            return buildJsonObject {
+                for ((key, value) in obj) {
+                    if ((key == "shots" || key == "takes") && value is JsonArray) {
+                        put(key, JsonArray(value.map { shot ->
+                            val shotObj = shot as? JsonObject ?: return@map shot
+                            val id = (shotObj["id"] as? JsonPrimitive)?.content.orEmpty()
+                            buildJsonObject {
+                                for ((shotKey, shotValue) in shotObj) {
+                                    if (shotKey == "sfxCue" && shotValue is JsonPrimitive && shotValue.isString) {
+                                        put(shotKey, JsonPrimitive(soundEffectParts(shotValue.content).joinToString(" + ") {
+                                            packAsset(it, "snapshot_${sanitizeFileSegment(id)}_sfx")
+                                        }))
+                                    } else if (shotKey in SNAPSHOT_MEDIA_PATH_KEYS && shotValue is JsonPrimitive && shotValue.isString) {
+                                        put(shotKey, JsonPrimitive(packAsset(shotValue.content, "snapshot_${sanitizeFileSegment(id)}_$shotKey")))
+                                    } else put(shotKey, shotValue)
+                                }
+                            }
+                        }))
+                    } else put(key, value)
                 }
             }
         }
-        val finalRemapped = when (remappedBase) {
-            is JsonArray -> JsonArray(remappedBase.map { item ->
-                val obj = item as? JsonObject
-                if (obj != null && obj.containsKey("shots")) remapSnapshotObject(obj) else item
-            })
-            is JsonObject -> if (remappedBase.containsKey("shots")) {
-                remapSnapshotObject(remappedBase)
-            } else {
-                remappedBase
-            }
-            else -> remappedBase
+        val rewritten = when (element) {
+            is JsonArray -> JsonArray(element.map(::rewriteSnapshot))
+            is JsonObject -> rewriteSnapshot(element)
+            else -> element
         }
-        return backupJson.encodeToString(JsonElement.serializer(), finalRemapped)
+        return backupJson.encodeToString(JsonElement.serializer(), rewritten)
     }
+
+    private val SNAPSHOT_MEDIA_PATH_KEYS = setOf(
+        "firstFrameUrl", "lastFrameUrl", "localVideoPath", "keyframeLocalPath",
+        "localAudioPath", "lipSyncedVideoPath"
+    )
 
     private fun remapProjectScopedSidecarJson(
         rawJson: String,

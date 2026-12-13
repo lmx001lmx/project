@@ -10,6 +10,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -220,6 +221,7 @@ class PortableArchiveBudgetGuardAndCrashLogTest {
                         visualPrompt = "镜头画面",
                         dialogue = "",
                         localVideoPath = videoFile.absolutePath,
+                        status = ShotStatus.COMPLETED,
                         firstFrameUrl = "https://example.com/frame.png"
                     )
                 )
@@ -233,7 +235,8 @@ class PortableArchiveBudgetGuardAndCrashLogTest {
             estimatedCostPerEpisodeCny = 6.0
         )
 
-        assertEquals(listOf("ep_1"), executedEpisodes)
+        // Load once when planning and once when validating the final render inputs.
+        assertEquals(listOf("ep_1", "ep_1"), executedEpisodes)
         assertEquals(3, report.totalEpisodes)
         assertEquals(1, report.succeededEpisodes)
         assertEquals(0, report.failedEpisodes)
@@ -267,6 +270,7 @@ class PortableArchiveBudgetGuardAndCrashLogTest {
             keyframeLocalPath = lockedFrame.absolutePath,
             localAudioPath = lockedAudio.absolutePath,
             localVideoPath = lockedVideo.absolutePath,
+            status = ShotStatus.COMPLETED,
             audioDurationMs = 7000L
         )
         val unlockedShot = StoryboardShot(

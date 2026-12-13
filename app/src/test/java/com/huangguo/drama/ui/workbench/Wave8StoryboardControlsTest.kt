@@ -223,6 +223,8 @@ class Wave8StoryboardControlsTest {
         assertFalse(canSplitShot("  "))
 
         assertTrue(hasPreLipSyncBackupForShot(shotWithBackupTake, takes))
+        assertFalse(hasPreLipSyncBackupForShot(shotWithBackupTake, listOf(takes.single().copy(remoteVideoUrl = "other"))))
+        assertFalse(hasPreLipSyncBackupForShot(shotWithBackupTake, listOf(takes.single().copy(id = "old", note = ""))))
         assertFalse(hasPreLipSyncBackupForShot(shotWithBackupTake, emptyList()))
         assertTrue(hasPreLipSyncBackupForShot(shotWithOriginalLocal, emptyList()))
         assertFalse(hasPreLipSyncBackupForShot(shotWithoutLipSync, takes))

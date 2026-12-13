@@ -18,6 +18,214 @@ import java.nio.file.Files
 class Wave13BatchWorkerEdgeCasesTest {
 
     @Test
+    fun onlyTheEnqueuedCheckpointCanBeResumedAndALaterPauseWins() {
+        val root = Files.createTempDirectory("resume_version").toFile()
+        try {
+            val store = WorkerCheckpointStore(root)
+            val name = "auto_produce_project_p"
+            store.save(WorkerCheckpoint(name, BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+                projectId = "p", episodeIds = listOf("a", "b"), completedEpisodeIds = listOf("a"),
+                paused = true, maxBudgetCny = 4.0, accumulatedCostCny = 4.0, lastStage = "预算熔断"))
+            val original = checkNotNull(store.load(name))
+            assertNull(store.confirmResume(name, original.updatedAtMs - 1, 8.0))
+            assertEquals(original, store.load(name))
+            val resumed = checkNotNull(store.confirmResume(name, original.updatedAtMs, 8.0))
+            assertFalse(resumed.paused)
+            assertEquals(8.0, resumed.maxBudgetCny, 0.0)
+            assertEquals(listOf("b"), resumed.remainingEpisodeIds())
+            val paused = checkNotNull(store.markPaused(name))
+            assertNull(store.confirmResume(name, original.updatedAtMs, 8.0))
+            assertEquals(paused, store.load(name))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun onlyTheOwningRequestCanContinueOrCleanUpACheckpoint() {
+        val root = Files.createTempDirectory("request_owner").toFile()
+        try {
+            val scheduler = WorkerCheckpointStore(root)
+            val first = WorkerCheckpointStore(root, workerId = "first")
+            val next = WorkerCheckpointStore(root, workerId = "next")
+            val name = "auto_produce_project_p"
+            val start = checkNotNull(first.update(name) {
+                WorkerCheckpoint(name, BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT, projectId = "p", paused = true)
+            })
+            val resumed = checkNotNull(next.confirmResume(name, start.updatedAtMs, 7.0))
+            assertEquals(resumed, scheduler.confirmResume(name, start.updatedAtMs, 7.0, "next"))
+            val progress = next.update(name) { it!!.copy(progressPercent = 25) }
+            assertEquals(progress, next.confirmResume(name, start.updatedAtMs, 7.0))
+            assertNull(first.confirmResume(name, start.updatedAtMs, 7.0))
+            assertNull(next.confirmResume(name, start.updatedAtMs, 9.0))
+            assertTrue(runCatching { first.update(name) { it!!.copy(progressPercent = 90) } }.isFailure)
+            assertFalse(first.deleteIfNotPaused(name))
+            assertEquals(progress, scheduler.load(name))
+            val paused = scheduler.markPaused(name)
+            assertNull(next.confirmResume(name, start.updatedAtMs, 7.0))
+            assertFalse(next.deleteIfNotPaused(name))
+            assertEquals(paused, scheduler.load(name))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atBudgetCapResumeAndAssemblyCompleteBeforeTheNextPaidChapterPauses() = runTest {
+        val root = Files.createTempDirectory("batch_resume_free").toFile()
+        try {
+            val store = WorkerCheckpointStore(root)
+            val name = "auto_produce_project_free"
+            val ids = listOf("done", "poll", "assemble", "paid")
+            store.save(WorkerCheckpoint(name, BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+                projectId = "p", episodeIds = ids, completedEpisodeIds = listOf("done"), accumulatedCostCny = 4.0))
+            val executed = mutableListOf<String>()
+            val result = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
+                projectId = "p", episodeIds = ids, maxBudgetCny = 4.0, checkpointStore = store, workName = name,
+                readBatchCostCny = { 4.0 },
+                estimateEpisodeCostCny = { id, _ -> if (id == "paid") 0.01 else 0.0 },
+                produceEpisode = { id, _, _, _ ->
+                    executed += id
+                    Result.success(AutoProductionSummary(totalShots = 1, audioGenerated = 0, keyframesReady = 0,
+                        videosSucceeded = 1, videosFailed = 0, exportedVideoPath = "/tmp/$id.mp4"))
+                }
+            ) as ListenableWorker.Result.Success
+            assertEquals(BatchGenerationWorker.STAGE_PAUSED, result.outputData.getString(BatchGenerationWorker.KEY_STAGE))
+            assertEquals(listOf("poll", "assemble"), executed)
+            val saved = checkNotNull(store.load(name))
+            assertEquals(ids.take(3), saved.completedEpisodeIds)
+            assertEquals(4.0, saved.accumulatedCostCny, 0.0)
+            assertTrue(saved.paused)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun migratedCheckpointKeepsItsOriginalBalanceAcrossRepeatedInterruptions() = runTest {
+        val root = Files.createTempDirectory("batch_cost_migration").toFile()
+        try {
+            val store = WorkerCheckpointStore(root)
+            val name = "auto_produce_project_legacy"
+            val ids = listOf("done", "partial")
+            store.save(WorkerCheckpoint(name, BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+                projectId = "legacy", episodeIds = ids, completedEpisodeIds = listOf("done"), accumulatedCostCny = 4.0))
+            var ledger = 0.0
+            val calls = mutableListOf<String>()
+            suspend fun attempt() = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
+                projectId = "legacy", episodeIds = ids, maxBudgetCny = 6.0, checkpointStore = store, workName = name,
+                readBatchCostCny = { assertEquals("batch:$name", it); ledger },
+                produceEpisode = { id, _, _, _ ->
+                    calls += id
+                    ledger += 1.0
+                    throw kotlinx.coroutines.CancellationException("interrupted after settlement")
+                }
+            )
+            repeat(2) {
+                assertTrue(runCatching { attempt() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+                assertEquals(4.0, store.load(name)!!.carriedCostCny!!, 0.0)
+            }
+            val result = attempt() as ListenableWorker.Result.Success
+            assertEquals(BatchGenerationWorker.STAGE_PAUSED, result.outputData.getString(BatchGenerationWorker.KEY_STAGE))
+            assertEquals(listOf("partial", "partial"), calls)
+            assertEquals(6.0, store.load(name)!!.accumulatedCostCny, 0.0)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingCorruptOrUnrelatedManifestCannotRestoreAsWholeProject() {
+        val root = Files.createTempDirectory("batch_scope").toFile()
+        try {
+            val spec = BackgroundJobSpec(BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT, projectId = "p",
+                batchId = "a".repeat(32), episodeIds = listOf("first", "last"))
+            val other = spec.copy(batchId = "b".repeat(32))
+            val file = WorkerPayloadManifestStore(root).writeEpisodeIds(other.workName, listOf("other"))
+            val tags = spec.toTags(file.absolutePath)
+            assertNull(BackgroundJobSpec.fromTags(tags))
+            file.writeText("{")
+            assertNull(BackgroundJobSpec.fromTags(tags))
+            assertTrue(file.delete())
+            assertNull(BackgroundJobSpec.fromTags(tags))
+            assertNull(BackgroundJobSpec.fromTags(tags.filterNot { it.startsWith(BackgroundJobSpec.TAG_PREFIX_EPISODES_MANIFEST) }))
+            assertNull(BackgroundJobSpec.fromTags(spec.toTags() + "${BackgroundJobSpec.TAG_PREFIX_BUDGET}NaN"))
+            val store = WorkerCheckpointStore(root)
+            val wrongBatch = store.save(WorkerCheckpoint(spec.workName, spec.mode, projectId = "p"))
+            wrongBatch.writeText(wrongBatch.readText().replace(spec.workName, other.workName))
+            assertNull(store.load(spec.workName))
+            assertTrue(runCatching { store.update(spec.workName) { WorkerCheckpoint(spec.workName, spec.mode) } }.isFailure)
+            assertTrue(wrongBatch.readText().contains(other.workName))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedBatchRestartsOnlyItsOriginalSelectionAndRejectsRewrittenManifest() = runTest {
+        val root = Files.createTempDirectory("batch_restart").toFile()
+        try {
+            val available = (1..120).map { "ep_$it" }
+            val selected = available.take(101)
+            val spec = BackgroundJobSpec(BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT, projectId = "p",
+                batchId = "a".repeat(32), episodeIds = selected)
+            val manifestStore = WorkerPayloadManifestStore(File(root, "manifests"))
+            val (data, manifest) = BatchGenerationScheduler.buildInputDataAndManifestRef(spec, manifestStore = manifestStore)
+            val file = File(checkNotNull(manifest))
+            val tags = spec.toTags(manifest)
+            val checkpoints = File(root, "checkpoints")
+            val failedId = selected[1]
+            val calls = mutableListOf<String>()
+            suspend fun execute(fail: Boolean): ListenableWorker.Result {
+                val restored = checkNotNull(BackgroundJobSpec.fromTags(tags))
+                val store = WorkerCheckpointStore(checkpoints)
+                val ids = BatchGenerationWorker.resolveEpisodeIds(data)
+                assertEquals(restored.episodeIds, ids)
+                val scope = BatchGenerationWorker.resolveProjectScope("p", spec.mode, ids, store.load(spec.workName)) { available }
+                return BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
+                    projectId = "p", episodeIds = checkNotNull(scope), runAttemptCount = 0, checkpointStore = store,
+                    workName = spec.workName, manifestPath = manifest, produceEpisode = { id, _, _, _ ->
+                        calls += id
+                        val partial = fail && id == failedId
+                        Result.success(AutoProductionSummary(2, 0, 2, if (partial) 1 else 2,
+                            if (partial) 1 else 0, "/tmp/$id.mp4"))
+                    })
+            }
+            assertTrue(execute(true) is ListenableWorker.Result.Failure)
+            assertEquals(selected, calls)
+            val original = file.readText()
+            file.writeText(original.replace("\"ep_1\"", "\"ep_120\""))
+            assertNull(BackgroundJobSpec.fromTags(tags))
+            assertFalse(BackgroundJobSpec.matchesScope(tags, BatchGenerationWorker.resolveEpisodeIds(data)))
+            file.writeText(original)
+            calls.clear()
+            assertTrue(execute(false) is ListenableWorker.Result.Success)
+            assertEquals(listOf(failedId), calls)
+            assertFalse(file.exists())
+            assertNull(BackgroundJobSpec.fromTags(tags))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun projectScopeNeverWidensWhenAnEpisodeIsMissingOrTheProjectReadFails() = runTest {
+        for (mode in listOf(BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+            BatchGenerationWorker.MODE_MERGE_LONG_FILM, BatchGenerationWorker.MODE_BATCH_ADAPT_CHAPTERS)) {
+            val saved = WorkerCheckpoint("work", mode, projectId = "p", episodeIds = listOf("A", "B"))
+            val available = listOf("A", "B", "C")
+            assertEquals(saved.episodeIds, BatchGenerationWorker.resolveProjectScope("p", mode, emptyList(), saved) { available })
+            assertNull(BatchGenerationWorker.resolveProjectScope("p", mode, listOf("A", "C"), saved) { available })
+            assertNull(BatchGenerationWorker.resolveProjectScope("p", mode, emptyList(), saved) { listOf("B", "C") })
+            assertNull(BatchGenerationWorker.resolveProjectScope("p", mode, emptyList(), null) { emptyList() })
+            val failure = runCatching {
+                BatchGenerationWorker.resolveProjectScope("p", mode, listOf("B"), saved) { error("读取失败") }
+            }
+            assertEquals("读取失败", failure.exceptionOrNull()?.message)
+        }
+    }
+
+    @Test
     fun workerCheckpoint_legacyJsonWithoutTransientFailureCount_defaultsToZero() {
         val legacyJson = """
             {
@@ -147,6 +355,11 @@ class Wave13BatchWorkerEdgeCasesTest {
             val first = runOnce(0)
             assertTrue("第一次全失败应允许重试", first is ListenableWorker.Result.Retry)
             assertEquals(1, store.load(workName)?.transientFailureCount)
+            assertEquals(
+                "逐章失败原因应保存在断点中，便于恢复后定位",
+                "transient failure for ep_1",
+                store.load(workName)?.failedEpisodeMessages?.get("ep_1")
+            )
 
             val second = runOnce(1)
             assertTrue("第二次全失败仍应重试", second is ListenableWorker.Result.Retry)

@@ -13,7 +13,7 @@ import kotlinx.serialization.json.put
 
 class DashScopeWanxAdapter(
     private val support: HttpAdapterSupport
-) : VideoModelAdapter {
+) : HttpVideoModelAdapter {
 
     override val providerType = VideoProviderType.WANX
 

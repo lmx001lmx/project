@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.huangguo.drama.copyBounded
 import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.ProjectBackupSummary
 import com.huangguo.drama.data.ReviewIssueTag
@@ -60,6 +62,8 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.SubtitleStylePreset
 import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.data.EpisodeAssemblyOptions
+import com.huangguo.drama.data.EpisodeFinishingOptions
 import com.huangguo.drama.media.BgmMoodPreset
 import com.huangguo.drama.media.CoverAspectPreset
 import com.huangguo.drama.media.EpisodeQaReport
@@ -78,9 +82,40 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.Reader
+
+private const val MAX_ASSEMBLE_BGM_BYTES = 256L * 1024 * 1024
+
+// 草稿还会进入 rememberSaveable；读取与粘贴共用上限，禁止截断后回填半份时间轴。
+internal const val MAX_ASSEMBLE_SRT_CHARS = 128 * 1024
+private const val SRT_TOO_LARGE = "SRT 超过 $MAX_ASSEMBLE_SRT_CHARS 字符，请按集拆分后导入"
+
+internal fun readAssembleSrt(reader: Reader): String {
+    val text = StringBuilder()
+    val buffer = CharArray(4096)
+    while (true) {
+        val read = reader.read(buffer, 0, minOf(buffer.size, MAX_ASSEMBLE_SRT_CHARS + 1 - text.length))
+        if (read == -1) break
+        require(read > 0) { "读取 SRT 文件失败" }
+        require(text.length + read <= MAX_ASSEMBLE_SRT_CHARS) { SRT_TOO_LARGE }
+        text.append(buffer, 0, read)
+    }
+    return text.toString().removePrefix("\uFEFF")
+}
+
+private enum class AssemblyRequest { EXPORT, BACKGROUND }
+
+private fun readableClip(path: String): Boolean = File(path).let { it.isFile && it.canRead() && it.length() > 0L }
+
+internal fun missingVoiceoverIndexes(shots: List<StoryboardShot>): List<Int> = shots.mapNotNull { shot ->
+    if ((shot.dialogue.isNotBlank() || shot.narration.isNotBlank()) &&
+        (shot.localAudioPath.isBlank() || !readableClip(shot.localAudioPath))
+    ) shot.shotIndex else null
+}
 
 internal data class AssembleMediaReadinessSnapshot(
     val readyClipShotIds: Set<String> = emptySet(),
@@ -96,14 +131,14 @@ internal data class AssembleExportArtifactsSnapshot(
 
 internal fun computeAssembleMediaReadiness(
     shots: List<StoryboardShot>,
-    fileExists: (String) -> Boolean = { path -> File(path).exists() }
+    fileExists: (String) -> Boolean = ::readableClip
 ): AssembleMediaReadinessSnapshot {
     val readyIds = LinkedHashSet<String>()
     var audioCount = 0
     for (shot in shots) {
         if (shot.status == ShotStatus.COMPLETED &&
-            shot.localVideoPath.isNotBlank() &&
-            fileExists(shot.localVideoPath)
+            ((shot.lipSyncedVideoPath.isNotBlank() && fileExists(shot.lipSyncedVideoPath)) ||
+                (shot.localVideoPath.isNotBlank() && fileExists(shot.localVideoPath)))
         ) {
             readyIds.add(shot.id)
         }
@@ -194,6 +229,8 @@ internal fun ProjectStudioAssembleTabHost(
     onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
     onFinishingConfigChanged: ((subtitleBurnInConfig: SubtitleBurnInConfig, transitionDurationPreset: TransitionDurationPreset, watermarkConfig: WatermarkConfig, coverAspectPreset: CoverAspectPreset) -> Unit)? = null,
     finishingState: AssembleFinishingUiState? = null,
+    onRenderEpisode: (suspend (String, Boolean, EpisodeAssemblyOptions, File?, (Int) -> Unit) -> Result<String>)? = null,
+    onQueueEpisodeRender: ((String, Boolean, EpisodeAssemblyOptions) -> Unit)? = null,
     onFinishingStateChange: ((AssembleFinishingUiState) -> Unit)? = null
 ) {
     val clipboardManager = LocalClipboardManager.current
@@ -279,17 +316,20 @@ internal fun ProjectStudioAssembleTabHost(
             } else if (!session.isExportingLongFilmToGallery) {
                 scope.launch {
                     session.isExportingLongFilmToGallery = true
-                    session.statusBanner = "正在保存长片到系统相册..."
+                    session.statusBanner = "正在保存长片..."
                     try {
                         val res = galleryExporter(videoPath, displayTitle)
                         session.statusBanner = res.fold(
-                            onSuccess = { saved -> "已保存长片到系统相册：$saved" },
-                            onFailure = { err -> "保存长片到相册失败：${err.message ?: "未知错误"}" }
+                            onSuccess = { saved ->
+                                if (saved.startsWith("content://")) "长片已保存到系统相册"
+                                else "长片已保存至 $saved"
+                            },
+                            onFailure = { err -> "保存长片失败：${err.message ?: "未知错误"}" }
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        session.statusBanner = "保存长片到相册失败：${e.message ?: "未知错误"}"
+                        session.statusBanner = "保存长片失败：${e.message ?: "未知错误"}"
                     } finally {
                         session.isExportingLongFilmToGallery = false
                     }
@@ -439,8 +479,15 @@ internal fun ProjectStudioAssembleTabHost(
             session.exportJobTracker.cancelActive()
             session.statusBanner = "正在取消导出任务..."
         },
-        onAssemble = { epId, burnSubtitles, bgmFile, bgmVolume, includeCliffhangerEndCard, includeChapterTitleCard, filmColorGrade, watermarkText, qualityPreset, reuseCachedIfUnchanged ->
+        onAssemble = { epId, burnSubtitles, bgmFile, options ->
             if (!session.isAssembling && !session.isMergingLongFilm) {
+                val bgmVolume = options.bgmVolume
+                val includeCliffhangerEndCard = options.includeCliffhangerEndCard
+                val includeChapterTitleCard = options.includeChapterTitleCard
+                val filmColorGrade = options.filmColorGrade
+                val watermarkText = options.finishing.watermark.text
+                val qualityPreset = options.qualityPreset
+                val reuseCachedIfUnchanged = options.reuseCachedIfUnchanged
                 val exportJob = scope.launch {
                     session.isAssembling = true
                     onRenderingActiveChanged?.invoke(true)
@@ -450,6 +497,7 @@ internal fun ProjectStudioAssembleTabHost(
                             scope.launch { session.mergeProgress = pct }
                         }
                         val res = when {
+                            onRenderEpisode != null -> onRenderEpisode(epId, burnSubtitles, options, bgmFile, progressCb)
                             onAssembleEpisodeWithCache != null -> {
                                 onAssembleEpisodeWithCache(
                                     epId,
@@ -509,7 +557,10 @@ internal fun ProjectStudioAssembleTabHost(
                             }
                         }
                         session.statusBanner = res.fold(
-                            onSuccess = { "单集多轨 MP4（音画+字幕）已合成并保存到 Movies/HuangguoDrama！" },
+                            onSuccess = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "单集多轨 MP4 已合成并保存到系统相册"
+                                else "单集多轨 MP4 已合成并保存到应用专属影片目录"
+                            },
                             onFailure = { "合成失败：${it.message}" }
                         )
                     } catch (e: CancellationException) {
@@ -1311,7 +1362,7 @@ internal fun ProjectStudioAssembleTabHost(
         lastWave8ExportFile = session.lastWave8ExportFile,
         lastWave8ExportLabel = session.lastWave8ExportLabel,
         onExportFcpXmlPackageZip = onExportFcpXmlPackageZip,
-        onEnqueueBackgroundAssemble = onEnqueueBackgroundAssemble,
+        onEnqueueBackgroundAssemble = onQueueEpisodeRender ?: { _, _, _ -> onEnqueueBackgroundAssemble() },
         onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
         onBatchAssembleAndArchiveEpisodes = onBatchAssembleAndArchiveEpisodes,
         onUpdateEpisodeDefaultTransition = onUpdateEpisodeDefaultTransition?.let { updater ->
@@ -1402,13 +1453,7 @@ private fun AssembleAndPublishTab(
         episodeId: String,
         burnSubtitles: Boolean,
         bgmFile: File?,
-        bgmVolume: Float,
-        includeCliffhangerEndCard: Boolean,
-        includeChapterTitleCard: Boolean,
-        filmColorGrade: FilmColorGrade,
-        watermarkText: String,
-        qualityPreset: ExportQualityPreset,
-        reuseCachedIfUnchanged: Boolean
+        options: EpisodeAssemblyOptions
     ) -> Unit,
     onExportSrt: (episodeId: String) -> Unit,
     onExportJianying: (episodeId: String) -> Unit,
@@ -1469,7 +1514,7 @@ private fun AssembleAndPublishTab(
     lastWave8ExportFile: File? = null,
     lastWave8ExportLabel: String = "",
     onExportFcpXmlPackageZip: () -> Unit = {},
-    onEnqueueBackgroundAssemble: () -> Unit = {},
+    onEnqueueBackgroundAssemble: (String, Boolean, EpisodeAssemblyOptions) -> Unit,
     onEnqueueBackgroundMergeLongFilm: (List<String>) -> Unit = {},
     onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
     onUpdateEpisodeDefaultTransition: ((episodeId: String, transitionType: String) -> Unit)? = null,
@@ -1488,7 +1533,7 @@ private fun AssembleAndPublishTab(
     val exportedEpisodeIds = exportedEpisodes.map { it.id }
     var excludedMergeIds by remember(projectTitle) { mutableStateOf(emptySet<String>()) }
     val selectedMergeIds = exportedEpisodeIds.filterNot { it in excludedMergeIds }
-    var mediaReadiness by remember(currentEp?.id) { mutableStateOf(AssembleMediaReadinessSnapshot()) }
+    var mediaReadiness by remember(currentEp?.id, shots) { mutableStateOf(AssembleMediaReadinessSnapshot()) }
     LaunchedEffect(currentEp?.id, shots) {
         mediaReadiness = withContext(Dispatchers.IO) {
             computeAssembleMediaReadiness(shots)
@@ -1536,6 +1581,10 @@ private fun AssembleAndPublishTab(
     val customCoverSubtitle = finishingState.customCoverSubtitle
     val customCoverBadge = finishingState.customCoverBadge
     var selectedBgmFile by remember(currentEp?.id) { mutableStateOf<File?>(null) }
+    var loadingBgm by remember(currentEp?.id) { mutableStateOf(true) }
+    var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
+    var isGeneratingBgm by remember(currentEp?.id) { mutableStateOf(false) }
+    val bgmBusy = loadingBgm || isCopyingBgm || isGeneratingBgm
     val selectedBgmPreset = finishingState.selectedBgmPreset
     val bgmVolume = finishingState.bgmVolume
     var selectedTimelineShotId by remember(currentEp?.id) { mutableStateOf(shots.firstOrNull()?.id) }
@@ -1548,17 +1597,51 @@ private fun AssembleAndPublishTab(
     val episodeDefaultTransition = finishingState.episodeDefaultTransition
     val watermarkCorner = finishingState.watermarkCorner
     val selectedCoverAspect = finishingState.selectedCoverAspect
+    var assemblyRequest by remember(currentEp?.id, shots) { mutableStateOf<AssemblyRequest?>(null) }
+    var missingVoiceovers by remember(currentEp?.id, shots) { mutableStateOf(emptyList<Int>()) }
+    fun startAssembly(request: AssemblyRequest, allowOriginal: Boolean = false) {
+        assemblyRequest = null
+        missingVoiceovers = emptyList()
+        if (currentEp == null) return
+        val options = EpisodeAssemblyOptions(
+            finishing = EpisodeFinishingOptions(subtitleBurnInConfig.normalized(), selectedTransitionPreset,
+                WatermarkConfig(watermarkText.trim(), watermarkCorner, finishingState.watermarkOpacity)),
+            bgmVolume = bgmVolume, includeCliffhangerEndCard = enableSuspenseEndCard,
+            includeChapterTitleCard = enableChapterTitleCard, filmColorGrade = selectedColorGrade,
+            qualityPreset = selectedQualityPreset, reuseCachedIfUnchanged = reuseCachedIfUnchanged,
+            requireVoiceover = !allowOriginal, expectedBgmPath = selectedBgmFile?.absolutePath.orEmpty()
+        )
+        when (request) {
+            AssemblyRequest.BACKGROUND -> onEnqueueBackgroundAssemble(currentEp.id, burnSubtitles, options)
+            AssemblyRequest.EXPORT -> onAssemble(currentEp.id, burnSubtitles, selectedBgmFile, options)
+        }
+    }
+    // 点击时重新检查文件，避免预览加载后配音已被删除；切集或分镜变化会取消此次请求。
+    LaunchedEffect(currentEp?.id, shots, assemblyRequest) {
+        val request = assemblyRequest ?: return@LaunchedEffect
+        val missing = withContext(Dispatchers.IO) { missingVoiceoverIndexes(shots) }
+        if (missing.isEmpty()) startAssembly(request) else missingVoiceovers = missing
+    }
+    val pendingRequest = assemblyRequest
+    if (pendingRequest != null && missingVoiceovers.isNotEmpty()) {
+        MissingVoiceoverDialog(
+            indexes = missingVoiceovers,
+            onDismiss = { assemblyRequest = null; missingVoiceovers = emptyList() },
+            onKeepOriginal = { startAssembly(pendingRequest, allowOriginal = true) }
+        )
+    }
     LaunchedEffect(
         subtitleBurnInConfig,
         selectedTransitionPreset,
         watermarkText,
         watermarkCorner,
+        finishingState.watermarkOpacity,
         selectedCoverAspect
     ) {
         onFinishingConfigChanged?.invoke(
             subtitleBurnInConfig.normalized(),
             selectedTransitionPreset,
-            WatermarkConfig(text = watermarkText.trim(), corner = watermarkCorner),
+            WatermarkConfig(text = watermarkText.trim(), corner = watermarkCorner, opacity = finishingState.watermarkOpacity),
             selectedCoverAspect
         )
     }
@@ -1597,14 +1680,16 @@ private fun AssembleAndPublishTab(
                     ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
             }.getOrNull()
         }
+        loadingBgm = false
     }
-    var isCopyingBgm by remember(currentEp?.id) { mutableStateOf(false) }
-    var isGeneratingBgm by remember(currentEp?.id) { mutableStateOf(false) }
     val latestFinishingState by rememberUpdatedState(finishingState)
+    val latestEpisodeId by rememberUpdatedState(currentEp?.id)
     val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && !isCopyingBgm) {
+        if (uri != null && !bgmBusy && currentEp != null) {
+            val episodeId = currentEp.id
             scope.launch {
                 isCopyingBgm = true
+                var unclaimed: File? = null
                 try {
                     val copied = withContext(Dispatchers.IO) {
                         val bgmDir = File(context.filesDir, "episode_bgm")
@@ -1622,41 +1707,30 @@ private fun AssembleAndPublishTab(
                             }
                         }.getOrNull()
                         val extension = resolveBgmExtension(displayName, context.contentResolver.getType(uri))
-                        val dest = File(bgmDir, "bgm_${currentEp?.id}_${System.currentTimeMillis()}.$extension")
-                        val ok = runCatching {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                dest.outputStream().use { out -> input.copyTo(out) }
-                            } != null
-                        }.getOrDefault(false)
-                        if (ok && dest.exists() && dest.length() > 0L) {
-                            dest
-                        } else {
-                            runCatching { dest.delete() }
-                            null
-                        }
+                        val safeId = episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                        val dest = File.createTempFile("bgm_${safeId}_", ".$extension", bgmDir)
+                        unclaimed = dest
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { out -> copyBounded(input, out, MAX_ASSEMBLE_BGM_BYTES) }
+                        } ?: error("无法打开配乐文件")
+                        dest
                     }
-                    if (copied != null) {
+                    if (episodeId != latestEpisodeId) return@launch
+                    onUpdateEpisodeBgmPath(episodeId, copied.absolutePath)
+                    unclaimed = null
+                    if (episodeId == latestEpisodeId) {
                         selectedBgmFile = copied
                         onFinishingStateChange(latestFinishingState.copy(selectedBgmPreset = null))
-                        val episodeId = currentEp?.id
-                        if (!episodeId.isNullOrBlank()) {
-                            try {
-                                onUpdateEpisodeBgmPath(episodeId, copied.absolutePath)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                onStatusMessage("本地配乐已导入，但保存章节选择失败：${e.message}")
-                            }
-                        }
                         onStatusMessage("已导入本地配乐：${copied.name}（支持人声闪避）")
-                    } else {
-                        onStatusMessage("读取本地 BGM 失败")
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     onStatusMessage("读取本地 BGM 失败：${e.message}")
                 } finally {
+                    unclaimed?.let { file ->
+                        withContext(NonCancellable + Dispatchers.IO) { runCatching { file.delete() } }
+                    }
                     isCopyingBgm = false
                 }
             }
@@ -1665,12 +1739,19 @@ private fun AssembleAndPublishTab(
 
     val srtFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            val episodeId = currentEp?.id
             scope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    }.getOrNull()
+                val text = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use(::readAssembleSrt)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onStatusMessage(e.message ?: "读取 SRT 文件失败")
+                    return@launch
                 }
+                if (episodeId != latestEpisodeId) return@launch
                 if (!text.isNullOrBlank()) {
                     onFinishingStateChange(latestFinishingState.copy(importSrtDraft = text, showImportSrtPanel = true))
                     onStatusMessage("已读取 SRT 文件（${text.length} 字符），点击「确认导入精修 SRT」回填分镜")
@@ -1893,7 +1974,7 @@ private fun AssembleAndPublishTab(
                                 else -> "选本地BGM"
                             },
                             selected = selectedBgmFile != null,
-                            enabled = !isCopyingBgm
+                            enabled = !bgmBusy && assemblyRequest == null
                         ) { bgmPicker.launch(arrayOf("audio/*")) }
                         ChipButton(
                             label = if (isExportingSrt) "导出SRT中..." else "导出 SRT 字幕",
@@ -2037,7 +2118,10 @@ private fun AssembleAndPublishTab(
                         showImportSrtPanel = showImportSrtPanel,
                         onToggleImportSrtPanel = { onFinishingStateChange(finishingState.copy(showImportSrtPanel = !showImportSrtPanel)) },
                         importSrtDraft = importSrtDraft,
-                        onImportSrtDraftChange = { onFinishingStateChange(finishingState.copy(importSrtDraft = it)) },
+                        onImportSrtDraftChange = { text ->
+                            if (text.length > MAX_ASSEMBLE_SRT_CHARS) onStatusMessage(SRT_TOO_LARGE)
+                            else onFinishingStateChange(finishingState.copy(importSrtDraft = text))
+                        },
                         isImportingEditedSrt = isImportingEditedSrt,
                         onPickSrtFile = { srtFilePicker.launch(arrayOf("application/x-subrip", "text/plain", "*/*")) },
                         onConfirmImportSrt = { epId, content ->
@@ -2070,12 +2154,14 @@ private fun AssembleAndPublishTab(
                         selectedBgmFile = selectedBgmFile,
                         selectedBgmPreset = selectedBgmPreset,
                         bgmVolume = bgmVolume,
-                        isCopyingBgm = isCopyingBgm,
+                        isCopyingBgm = isCopyingBgm || loadingBgm || assemblyRequest != null,
                         isGeneratingBgm = isGeneratingBgm,
                         onGeneratingBgmChange = { isGeneratingBgm = it },
                         onBgmSelected = { file, preset ->
-                            selectedBgmFile = file
-                            onFinishingStateChange(finishingState.copy(selectedBgmPreset = preset))
+                            if (currentEp.id == latestEpisodeId) {
+                                selectedBgmFile = file
+                                onFinishingStateChange(latestFinishingState.copy(selectedBgmPreset = preset))
+                            }
                         },
                         onBgmVolumeChange = { onFinishingStateChange(finishingState.copy(bgmVolume = it)) },
                         onGenerateBuiltInBgm = onGenerateBuiltInBgm,
@@ -2168,21 +2254,8 @@ private fun AssembleAndPublishTab(
 
                     MangoGradientButton(
                         text = if (isMerging) "合成导出中..." else "合成导出 MP4",
-                        enabled = readyClips.isNotEmpty() && !isMerging,
-                        onClick = {
-                            onAssemble(
-                                currentEp.id,
-                                burnSubtitles,
-                                selectedBgmFile,
-                                bgmVolume,
-                                enableSuspenseEndCard,
-                                enableChapterTitleCard,
-                                selectedColorGrade,
-                                watermarkText.trim(),
-                                selectedQualityPreset,
-                                reuseCachedIfUnchanged
-                            )
-                        },
+                        enabled = readyClips.isNotEmpty() && !isMerging && !bgmBusy && assemblyRequest == null,
+                        onClick = { assemblyRequest = AssemblyRequest.EXPORT },
                         icon = {
                             Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         },
@@ -2252,6 +2325,8 @@ private fun AssembleAndPublishTab(
                     onUpdateEpisodeDefaultTransition = onUpdateEpisodeDefaultTransition,
                     watermarkCorner = watermarkCorner,
                     onWatermarkCornerChange = { onFinishingStateChange(finishingState.copy(watermarkCorner = it)) },
+                    watermarkOpacity = finishingState.watermarkOpacity,
+                    onWatermarkOpacityChange = { onFinishingStateChange(finishingState.copy(watermarkOpacity = it)) },
                     selectedCoverAspect = selectedCoverAspect,
                     onCoverAspectChange = { onFinishingStateChange(finishingState.copy(selectedCoverAspect = it)) },
                     onGenerateCoverPosterWithAspect = onGenerateCoverPosterWithAspect,
@@ -2263,7 +2338,10 @@ private fun AssembleAndPublishTab(
                     lastWave8ExportFile = lastWave8ExportFile,
                     lastWave8ExportLabel = lastWave8ExportLabel,
                     onExportFcpXmlPackageZip = onExportFcpXmlPackageZip,
-                    onEnqueueBackgroundAssemble = onEnqueueBackgroundAssemble,
+                    onEnqueueBackgroundAssemble = {
+                        if (bgmBusy) onStatusMessage("配乐正在加载或保存，请稍后再试")
+                        else if (assemblyRequest == null) assemblyRequest = AssemblyRequest.BACKGROUND
+                    },
                     selectedMergeIds = selectedMergeIds,
                     onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
                     showBatchArchiveDialog = showBatchArchiveDialog,

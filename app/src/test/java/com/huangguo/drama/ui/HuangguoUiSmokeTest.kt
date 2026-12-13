@@ -69,6 +69,13 @@ class HuangguoUiSmokeTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    private fun answerMissingVoiceoverPrompt(continueWithOriginal: Boolean = true) {
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("使用原声继续").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(if (continueWithOriginal) "使用原声继续" else "取消").performClick()
+    }
+
     private fun scrollLazyListToText(text: String, substring: Boolean = false) {
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
@@ -494,6 +501,11 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("浓郁 45%").performClick()
             scrollLazyListToText("合成导出 MP4")
             composeRule.onNodeWithText("合成导出 MP4").performClick()
+            answerMissingVoiceoverPrompt(continueWithOriginal = false)
+            composeRule.waitForIdle()
+            assertTrue(capturedBgmVolume == null)
+            composeRule.onNodeWithText("合成导出 MP4").performClick()
+            answerMissingVoiceoverPrompt()
             composeRule.waitForIdle()
             assertEquals(0.45f, capturedBgmVolume ?: 0f, 0.001f)
         } finally {
@@ -1170,6 +1182,7 @@ class HuangguoUiSmokeTest {
         var shotsState by mutableStateOf(listOf(shot1, shot2))
         var novelSplitCall: Triple<String, String, Int>? = null
         var bgProdEpId: String? = null
+        var backgroundLipSync = false
         var extractTailShotId: String? = null
         var lastFrameUpdateCall: Pair<String, String>? = null
 
@@ -1198,8 +1211,9 @@ class HuangguoUiSmokeTest {
                         novelSplitCall = Triple(projId, novelText, epCount)
                         Result.success(listOf(ep1))
                     },
-                    onEnqueueBackgroundProduction = { epId ->
+                    onEnqueueProductionWithOptions = { epId, lipSync ->
                         bgProdEpId = epId
+                        backgroundLipSync = lipSync
                         "work_bg_123"
                     },
                     onExtractPrevTailFrame = { shotId ->
@@ -1234,9 +1248,11 @@ class HuangguoUiSmokeTest {
 
         // 2. 分镜出片 Tab：后台挂起制片 + 第 2 镜衔接上一镜尾帧 + 锁定尾帧
         composeRule.onNodeWithText("分镜出片").performClick()
+        composeRule.onNodeWithText("自动对口型：关").performClick()
         composeRule.onNodeWithText("后台挂起制片").performClick()
         composeRule.waitForIdle()
         assertEquals(ep1.id, bgProdEpId)
+        assertEquals(true, backgroundLipSync)
         composeRule.onNodeWithText("已加入后台制片队列", substring = true).assertIsDisplayed()
 
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).onFirst().performScrollToNode(hasText("衔接上一镜尾帧"))
@@ -1363,6 +1379,7 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("轻柔 20%").performClick()
             scrollLazyListToText("合成导出 MP4")
             composeRule.onNodeWithText("合成导出 MP4").performClick()
+            answerMissingVoiceoverPrompt()
             composeRule.waitForIdle()
 
             assertFalse(legacyAssembleCalled)
@@ -1409,6 +1426,7 @@ class HuangguoUiSmokeTest {
             dialogue = "证据都在这里。"
         )
         var estimatedEpisodeId: String? = null
+        var estimatedLipSync: Boolean? = null
         var exportedBackupProjectId: String? = null
 
         composeRule.setContent {
@@ -1432,8 +1450,9 @@ class HuangguoUiSmokeTest {
                     onSpeakDialogue = {},
                     onGoToModelHub = {},
                     onOpenTheater = {},
-                    onEstimateEpisodeCost = { epId ->
+                    onEstimateEpisodeWithOptions = { epId, lipSync ->
                         estimatedEpisodeId = epId
+                        estimatedLipSync = lipSync
                         ProductionCostEstimate(
                             episodeCount = 1,
                             shotCount = 2,
@@ -1470,11 +1489,15 @@ class HuangguoUiSmokeTest {
         }
 
         // 1. 分镜出片 Tab：触发「预估出片成本」并验证费用、耗时与明细展示
+        composeRule.onNodeWithText("自动对口型：关").performClick()
         composeRule.onNodeWithText("预估出片成本").performClick()
         composeRule.waitForIdle()
         assertEquals(ep.id, estimatedEpisodeId)
+        assertEquals(true, estimatedLipSync)
         composeRule.onNodeWithText("Seedance 2.0 · 预估费用 ¥12.50 · 预计耗时 1分35秒").assertIsDisplayed()
         composeRule.onNodeWithText("• 视频生成 2镜：¥10.00").assertIsDisplayed()
+        composeRule.onNodeWithText("自动对口型：开").performClick()
+        composeRule.onNodeWithText("• 视频生成 2镜：¥10.00").assertDoesNotExist()
 
         // 2. 合成发布 Tab：渲染「可视化多轨时间轴」并滚动触发「导出项目工程备份 (.json)」
         composeRule.onNodeWithText("合成发布").performClick()
@@ -1671,6 +1694,7 @@ class HuangguoUiSmokeTest {
 
             scrollLazyListToText("合成导出 MP4")
             composeRule.onNodeWithText("合成导出 MP4").performClick()
+            answerMissingVoiceoverPrompt()
             composeRule.waitForIdle()
             assertEquals(false, capturedReuseCache)
         } finally {

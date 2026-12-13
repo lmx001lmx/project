@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -88,7 +89,6 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.continuityStore
 import com.huangguo.drama.data.exportActualCostLedgerCsv
 import com.huangguo.drama.data.ProjectTemplateManager
-import com.huangguo.drama.data.StoryboardUndoRedoManager
 import com.huangguo.drama.data.createProjectFromStyleTemplate
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.media.ExportDeliveryHelper
@@ -122,6 +122,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -166,6 +167,11 @@ class MainActivity : ComponentActivity() {
                     agentModelSlotStore = app.agentModelSlotStore,
                     agentSkillStore = app.agentSkillStore,
                     onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
+                    onPreviewNarratorVoice = { text, voiceId ->
+                        val profile = app.repository.cloudTtsService?.resolveLocalAndroidTtsProfile(voiceId)
+                        val message = app.ttsHelper.previewNarratorVoice(text, voiceId, profile)
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    },
                     pendingExternalUri = pendingExternalUri,
                     onExternalUriConsumed = { consumedUri ->
                         pendingExternalUri = resolvePendingExternalUriAfterConsumed(
@@ -263,6 +269,7 @@ internal enum class TopTab(val route: String, val label: String, val icon: Image
 }
 
 private const val ROUTE_AGENT_DIRECTOR = "agent_director"
+private const val MAX_ENCRYPTED_CONFIG_BYTES = 8L * 1024 * 1024
 private val TOP_TAB_ROUTES: Set<String> = TopTab.entries.map { it.route }.toSet()
 
 internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): String {
@@ -337,8 +344,10 @@ private fun WorkInfo.toQueueTaskItem(
         ?.removePrefix("batch_ep_")
         ?.removePrefix("auto_produce_")
         ?: id.toString().take(8)
-    val stage = progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
-    val defaultProgress = if (state == WorkInfo.State.SUCCEEDED) 100 else 0
+    val stage = outputData.getString(BatchGenerationWorker.KEY_STAGE) ?: progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
+    val paused = stage == BatchGenerationWorker.STAGE_PAUSED
+    val defaultProgress = outputData.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT,
+        if (state == WorkInfo.State.SUCCEEDED && !paused) 100 else 0)
     val percent = progress.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT, defaultProgress).coerceIn(0, 100)
     val isRunning = state == WorkInfo.State.RUNNING ||
         state == WorkInfo.State.ENQUEUED ||
@@ -355,7 +364,7 @@ private fun WorkInfo.toQueueTaskItem(
     val stateLabel = when (state) {
         WorkInfo.State.ENQUEUED -> "排队等待中"
         WorkInfo.State.RUNNING -> if (stage.isNotBlank()) "执行中 · $stage" else "执行中"
-        WorkInfo.State.SUCCEEDED -> "已完成"
+        WorkInfo.State.SUCCEEDED -> if (paused) "已暂停" else "已完成"
         WorkInfo.State.FAILED -> "执行失败"
         WorkInfo.State.BLOCKED -> "等待依赖"
         WorkInfo.State.CANCELLED -> "已取消"
@@ -403,7 +412,8 @@ fun HuangguoRootApp(
     onRenderingActiveChanged: (Boolean) -> Unit = {},
     agentCore: NovelAgentCore? = null,
     agentModelSlotStore: AgentModelSlotStore? = null,
-    agentSkillStore: AgentSkillStore? = null
+    agentSkillStore: AgentSkillStore? = null,
+    onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -469,7 +479,10 @@ fun HuangguoRootApp(
     var externalImportBanner by remember { mutableStateOf<String?>(null) }
     var backgroundNotice by remember { mutableStateOf<String?>(null) }
     val projectProgressMap by repository.observeAllProjectEpisodeProgress().collectAsState(initial = emptyMap())
-    val undoRedoManager = remember { StoryboardUndoRedoManager() }
+    suspend fun deleteProjectOrNotify(id: String): Boolean =
+        runCatchingCancellable { repository.deleteProject(id) }.onFailure { error ->
+            Toast.makeText(context, "删除项目失败：${error.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show()
+        }.isSuccess
     var selectedPublishPlatform by remember { mutableStateOf(PublishPlatformPreset.BILIBILI_1080P) }
     var templateRefreshTick by remember { mutableIntStateOf(0) }
     var availableStyleTemplates by remember {
@@ -638,7 +651,7 @@ fun HuangguoRootApp(
                         }
                     },
                     onDeleteProject = { id ->
-                        scope.launch { repository.deleteProject(id) }
+                        scope.launch { deleteProjectOrNotify(id) }
                     },
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
                     onImportProjectBackup = { backupFile ->
@@ -789,7 +802,7 @@ fun HuangguoRootApp(
                     },
                     onPurgeTrashedProject = { projectId ->
                         scope.launch {
-                            runCatchingCancellable { repository.deleteProject(projectId) }
+                            if (!deleteProjectOrNotify(projectId)) return@launch
                             val updated = withContext(Dispatchers.IO) {
                                 runCatchingCancellable {
                                     val store = repository.projectLifecycleStore(context.filesDir)
@@ -832,15 +845,38 @@ fun HuangguoRootApp(
                         runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrElse { emptyList() }
                     }
                 }
+                fun requeue(tasks: List<WorkInfo>) {
+                    scope.launch {
+                        val results = withContext(Dispatchers.IO) {
+                            tasks.map { task ->
+                                runCatchingCancellable {
+                                    BatchGenerationScheduler.requeue(context, task, backgroundPolicy)
+                                }
+                            }
+                        }
+                        val count = results.count { it.isSuccess }
+                        val failure = results.firstNotNullOfOrNull { it.exceptionOrNull()?.message }
+                        backgroundNotice = when {
+                            tasks.isEmpty() -> "未找到可重新入队的任务"
+                            count < tasks.size -> "已重新入队 $count 个任务，${tasks.size - count} 个未入队。${failure.orEmpty()}"
+                            else -> "已重新入队 $count 个任务，网络限制仍然生效"
+                        }
+                    }
+                }
                 GenerationQueueScreen(
                     activeTasks = queueTasks,
                     taskLogs = taskLogs,
                     projects = projects,
                     onCancelTask = { taskId ->
-                        runCatchingCancellable {
-                            batchWorkInfos.firstOrNull { it.id.toString() == taskId }?.let {
-                                BatchGenerationScheduler.cancel(context, it)
+                        scope.launch {
+                            val result = runCatchingCancellable {
+                                val task = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
+                                task != null && BatchGenerationScheduler.cancel(context, task)
                             }
+                            backgroundNotice = result.fold(
+                                { if (it) "后台任务已取消" else "任务状态已变化，请刷新队列" },
+                                { "取消失败：${it.message.orEmpty()}" }
+                            )
                         }
                     },
                     onOpenProject = { projectId ->
@@ -848,26 +884,24 @@ fun HuangguoRootApp(
                     },
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
                     onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
-                    onPruneCompletedWork = { repository.pruneCompletedGenerationWork() },
-                    onCancelAllWork = { repository.cancelAllGenerationWork() },
-                    onRetryAllFailed = {
-                        val failedWorks = batchWorkInfos.filter { it.state == WorkInfo.State.FAILED }
-                        var requeuedCount = 0
-                        failedWorks.forEach { workInfo ->
-                            val workName = BatchGenerationScheduler.runNowIgnoringPowerLimits(
-                                context = context,
-                                tags = workInfo.tags,
-                                policy = backgroundPolicy
-                            )
-                            if (workName != null) {
-                                requeuedCount++
+                    onPruneCompletedWork = {
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatchingCancellable { repository.pruneCompletedGenerationWork() }
                             }
+                            backgroundNotice = if (result.isSuccess) "已完成队列清理" else
+                                "队列清理失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
                         }
-                        backgroundNotice = if (requeuedCount == 0) {
-                            "当前没有可重跑的失败后台任务"
-                        } else {
-                            "已重新入队 $requeuedCount 个失败后台任务"
+                    },
+                    onCancelAllWork = {
+                        scope.launch {
+                            backgroundNotice = runCatchingCancellable { repository.cancelAllGenerationWork() }.fold(
+                                { "已取消 $it 个后台任务" }, { it.message ?: "取消后台任务失败" }
+                            )
                         }
+                    },
+                    onRetryAllFailed = {
+                        requeue(batchWorkInfos.filter { it.state == WorkInfo.State.FAILED })
                     },
                     onExportCostLedgerCsv = {
                         val ledgerFile = File(context.filesDir, "actual_cost_ledger.jsonl")
@@ -876,38 +910,10 @@ fun HuangguoRootApp(
                         repository.exportActualCostLedgerCsv(ledgerFile, outCsv).absolutePath
                     },
                     onRunNowTask = { taskId ->
-                        val workInfo = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
-                        if (workInfo == null) {
-                            backgroundNotice = "未找到该后台任务，可能已被系统回收"
-                        } else {
-                            val workName = BatchGenerationScheduler.runNowIgnoringPowerLimits(
-                                context = context,
-                                tags = workInfo.tags,
-                                policy = backgroundPolicy
-                            )
-                            backgroundNotice = if (workName == null) {
-                                "无法还原该任务参数，请重新发起后台出片"
-                            } else {
-                                "已忽略充电与电量限制重新排队（网络策略仍然生效）"
-                            }
-                        }
+                        requeue(batchWorkInfos.filter { it.id.toString() == taskId && it.state == WorkInfo.State.ENQUEUED })
                     },
                     onRetryTask = { taskId ->
-                        val workInfo = batchWorkInfos.firstOrNull { it.id.toString() == taskId }
-                        if (workInfo == null) {
-                            backgroundNotice = "未找到该失败任务，可能已被系统回收"
-                        } else {
-                            val workName = BatchGenerationScheduler.runNowIgnoringPowerLimits(
-                                context = context,
-                                tags = workInfo.tags,
-                                policy = backgroundPolicy
-                            )
-                            backgroundNotice = if (workName == null) {
-                                "无法还原该任务参数，请重新发起后台任务"
-                            } else {
-                                "已重新入队后台任务：$workName"
-                            }
-                        }
+                        requeue(batchWorkInfos.filter { it.id.toString() == taskId && it.state == WorkInfo.State.FAILED })
                     },
                     pausedCheckpoints = checkpointItems,
                     onPauseActiveBatch = { targetKey ->
@@ -920,43 +926,69 @@ fun HuangguoRootApp(
                         val resolvedWorkName = fallbackSpec?.workName?.ifBlank { targetKey } ?: targetKey
                         scope.launch {
                             val updated = withContext(Dispatchers.IO) {
-                                runCatchingCancellable {
+                                val pauseResult = runCatchingCancellable {
                                     BatchGenerationScheduler.pauseWork(
                                         context = context,
                                         workName = resolvedWorkName,
                                         fallbackSpec = fallbackSpec
                                     )
                                 }
-                                runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+                                pauseResult to runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
                             }
-                            if (updated != null) checkpointItems = updated
-                            backgroundNotice = "已暂停后台任务并保存断点：$resolvedWorkName"
+                            updated.second?.let { checkpointItems = it }
+                            backgroundNotice = if (updated.first.getOrNull() != null) {
+                                "已暂停后台任务并保存断点：$resolvedWorkName"
+                            } else {
+                                "暂停任务失败：断点未能保存（$resolvedWorkName）"
+                            }
                         }
                     },
                     onResumeCheckpoint = { item ->
                         scope.launch {
-                            val updated = withContext(Dispatchers.IO) {
-                                runCatchingCancellable {
+                            val resumeResult = withContext(Dispatchers.IO) {
+                                val workName = runCatchingCancellable {
                                     BatchGenerationScheduler.resumeWork(
                                         context = context,
                                         workName = item.workName,
-                                        policy = backgroundPolicy
+                                        policy = backgroundPolicy,
+                                        maxBudgetCnyOverride = item.budgetOverride
                                     )
                                 }
-                                runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+                                workName to runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
                             }
-                            if (updated != null) checkpointItems = updated
-                            backgroundNotice = "已从断点恢复后台任务：${item.workName}"
+                            resumeResult.second?.let { checkpointItems = it }
+                            backgroundNotice = when {
+                                resumeResult.first.isFailure -> {
+                                    "恢复任务时出错：${resumeResult.first.exceptionOrNull()?.message ?: "未知错误"}"
+                                }
+                                resumeResult.first.getOrNull() == null -> {
+                                    "任务未恢复：预算已用完或断点不存在，请提高该任务预算后再恢复"
+                                }
+                                else -> {
+                                    "已从断点恢复后台任务：${resumeResult.first.getOrNull()}"
+                                }
+                            }
                         }
                     },
                     onDiscardCheckpoint = { workName ->
-                        scope.launch {
-                            val updated = withContext(Dispatchers.IO) {
-                                runCatchingCancellable { discardWorkerCheckpoint(context, workName) }
-                                runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+                        val hasActiveWork = batchWorkInfos.any { info ->
+                            !info.state.isFinished &&
+                                BackgroundJobSpec.fromTags(info.tags)?.workName == workName
+                        }
+                        if (hasActiveWork) {
+                            backgroundNotice = "任务仍在运行，不能清理它的断点或章节清单：$workName"
+                        } else {
+                            scope.launch {
+                                val updated = withContext(Dispatchers.IO) {
+                                    runCatchingCancellable {
+                                        discardWorkerCheckpoint(context, workName)
+                                        loadWorkerCheckpointUiItems(context)
+                                    }
+                                }
+                                updated.onSuccess { checkpointItems = it }
+                                backgroundNotice = if (updated.isSuccess) "已丢弃后台断点：$workName" else
+                                    "断点清理失败：${updated.exceptionOrNull()?.message ?: "未知错误"}"
                             }
-                            if (updated != null) checkpointItems = updated
-                            backgroundNotice = "已丢弃后台断点：$workName"
                         }
                     }
                 )
@@ -973,13 +1005,14 @@ fun HuangguoRootApp(
                     scope = scope,
                     videoConfigs = videoConfigs,
                     backgroundPolicy = backgroundPolicy,
-                    undoRedoManager = undoRedoManager,
+                    undoRedoManager = repository.undoRedoManager,
                     availableStyleTemplates = availableStyleTemplates,
                     selectedPublishPlatform = selectedPublishPlatform,
                     onSelectPublishPlatform = { selectedPublishPlatform = it },
                     onTemplateRefresh = { templateRefreshTick++ },
                     onBack = { navController.popBackStack() },
                     onSpeakDialogue = onSpeakDialogue,
+                    onPreviewNarratorVoice = onPreviewNarratorVoice,
                     onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
                     onOpenTheater = { navigateTopTab(TopTab.WORKBENCH.route) },
                     onRenderingActiveChanged = onRenderingActiveChanged
@@ -1022,9 +1055,11 @@ fun HuangguoRootApp(
                         val result = try {
                             withContext(Dispatchers.IO) {
                                 runCatchingCancellable {
-                                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                        ?: throw IllegalStateException("无法读取所选的 .hgcfg 备份文件")
-                                    require(bytes.isNotEmpty()) { "所选 .hgcfg 备份文件为空" }
+                                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                                        val output = ByteArrayOutputStream()
+                                        copyBounded(input, output, MAX_ENCRYPTED_CONFIG_BYTES)
+                                        output.toByteArray()
+                                    } ?: error("无法读取所选的 .hgcfg 备份文件")
                                     wave8ConfigStore.importEncryptedConfigBytes(bytes, String(heldPassphrase)).getOrThrow()
                                 }
                             }
@@ -1077,6 +1112,7 @@ fun HuangguoRootApp(
                     }.getOrElse { emptyList() }
                 }
                 ModelHubAndProfileScreen(
+                    ledgerRepository = repository,
                     videoConfigs = videoConfigs,
                     activeDefaultProviderId = activeProviderId,
                     llmConfig = llmConfig,

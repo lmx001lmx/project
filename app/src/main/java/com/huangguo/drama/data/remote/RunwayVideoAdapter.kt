@@ -12,7 +12,7 @@ import kotlinx.serialization.json.put
 
 class RunwayVideoAdapter(
     private val support: HttpAdapterSupport
-) : VideoModelAdapter {
+) : HttpVideoModelAdapter {
 
     override val providerType = VideoProviderType.RUNWAY
 

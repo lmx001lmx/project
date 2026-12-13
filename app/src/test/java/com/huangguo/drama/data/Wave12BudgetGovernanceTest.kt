@@ -4,6 +4,13 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.AgentLlmMessage
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.AgentTransportExhaustedException
+import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.RepositoryShotMediaRegenerator
+import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -15,6 +22,7 @@ import com.huangguo.drama.data.remote.CloudTtsService
 import com.huangguo.drama.data.remote.ConnectionTestResult
 import com.huangguo.drama.data.remote.HttpAdapterSupport
 import com.huangguo.drama.data.remote.ImageGenerationService
+import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LipSyncService
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.ProviderCircuitBreaker
@@ -25,6 +33,7 @@ import com.huangguo.drama.data.remote.VideoGenerationCoordinator
 import com.huangguo.drama.data.remote.VideoModelAdapter
 import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.model.CameraMovement
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -55,6 +64,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -148,14 +160,116 @@ class Wave12BudgetGovernanceTest {
             theaterCacheDir = theaterCacheDir,
             exportsDir = exportsDir,
             imageService = ImageGenerationService(httpSupport, keyframesDir),
+            imageHostUploader = ImageHostUploader(okHttpClient),
             cloudTtsService = CloudTtsService(okHttpClient, audioDir),
             lipSyncService = LipSyncService(httpSupport, shotsDir),
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = context,
+            roomDatabase = db
         )
         return repository to coordinator
+    }
+
+    @Test
+    fun ledgerAllowsNestedChecksButDoesNotLendOwnershipToChildJobs() = runTest {
+        val (repo) = buildFixture("ledger_owner")
+        val coordinator = BudgetLedgerCoordinator
+        coordinator.withLedgerLock {
+            assertEquals(0.0, repo.batchCostCny("parent"), 0.0)
+            val child = kotlinx.coroutines.coroutineScope {
+                async { runCatching { coordinator.reserveBudget(repo.costLedgerFile, "p", 1.0, "child") {} } }.await()
+            }
+            assertTrue(child.exceptionOrNull() is IllegalStateException)
+        }
+        assertTrue(coordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+    }
+
+    @Test
+    fun agentOperationCapIncludesUnsettledCallsEvenWithoutGlobalHardStop() = runTest {
+        val (repo) = buildFixture("operation_cap")
+        val operation = OperationCosts(maxCostCny = 1.0)
+        var sent = 0
+        withContext(operation) {
+            val pending = BudgetLedgerCoordinator.reserveBudget(repo.costLedgerFile, "p", 0.6, "pending") {}
+            BudgetLedgerCoordinator.beginDispatch(pending)
+            repo.withModelCallBudget("p", 0.4, "SCRIPT", "mock") { sent++ }
+            val refused = runCatching { repo.withModelCallBudget("p", 0.01, "SCRIPT", "mock") { sent++ } }
+            assertTrue(refused.exceptionOrNull() is BudgetExceededException)
+            assertEquals(1, sent)
+            assertEquals(0.4, operation.amountCny(), 0.00001)
+            assertEquals(1.0, repo.batchCostCny(operation.id), 0.00001)
+        }
+    }
+
+    @Test
+    fun agentRechecksProjectFundsWhenAPreviouslyPricedToolStarts() = runTest {
+        val (repo) = buildFixture("approval_race")
+        val priced = OperationCosts(maxCostCny = 1.0, projectCapCny = 1.0)
+        val other = BudgetLedgerCoordinator.reserveBudget(repo.costLedgerFile, "p", 0.6, "other") {}
+        BudgetLedgerCoordinator.beginDispatch(other)
+        var sends = 0
+        withContext(priced) {
+            val blocked = runCatching { repo.withModelCallBudget("p", 0.41, "VISION", "mock") { sends++ } }
+            assertTrue(blocked.exceptionOrNull() is BudgetExceededException)
+            repo.withModelCallBudget("p", 0.4, "VISION", "mock") { sends++ }
+        }
+        assertEquals(1, sends)
+        assertEquals(1.0, repo.projectBudgetUsageCny("p"), 0.00001)
+        assertEquals(0.4, repo.batchCostCny(priced.id), 0.00001)
+    }
+
+    @Test
+    fun recoveryReleasesOnlyUnsentOrSettledRequestsAndCountsOutstandingBalanceOnce() = runTest {
+        val (repo) = buildFixture("reservation_recovery")
+        val ledger = repo.costLedgerFile
+        val coordinator = BudgetLedgerCoordinator
+        val operation = OperationCosts("batch:recover")
+        suspend fun previousRequest(sent: Boolean) = withContext(operation) {
+            val reservation = coordinator.reserveBudget(ledger, "project", 2.0, "tts") {}
+                .copy(processId = "previous", dispatchStarted = sent)
+            File("${reservation.ledgerKey}.reservations", "${reservation.id}.json")
+                .writeText(Json.encodeToString(reservation))
+            reservation
+        }
+        previousRequest(false)
+        val settled = previousRequest(true)
+        val partial = previousRequest(true)
+        val current = coordinator.reserveBudget(ledger, "project", 1.0, "current") {}
+        val entries = listOf(settled.id to 2.0, partial.id to 0.75).map { (id, amount) ->
+            ActualCostLedgerEntry(id, 1L, "s", "tts", "tts", "model", "TTS_SYNTHESIS", 1, amount,
+                projectId = "project", reservationId = id, operationId = operation.id)
+        }
+        ledger.writeText(entries.joinToString("\n") { Json.encodeToString(it) })
+        repeat(2) {
+            val pending = coordinator.reconcile(ledger, entries).single()
+            assertEquals(partial.id, pending.id)
+            assertEquals(1.25, pending.amountCny, 0.0001)
+            assertEquals(setOf(partial.id, current.id), coordinator.pendingReservations(ledger).map { it.id }.toSet())
+            assertEquals(4.0, repo.batchCostCny(operation.id), 0.0001)
+            assertEquals(5.0, repo.projectBudgetUsageCny("project"), 0.0001)
+            assertEquals(2.75, repo.getProjectActualCostCny("project"), 0.0001)
+            assertEquals(0.0, repo.projectBudgetUsageCny("other"), 0.0)
+        }
+    }
+
+    @Test
+    fun resumedBatchRejectsOverrunBeforeDispatchAndIgnoresOtherBatches() = runTest {
+        val (repo) = buildFixture("batch_isolation")
+        val sent = mutableListOf<String>()
+        suspend fun submit(id: String, amount: Double) = withContext(OperationCosts(id) + BatchCostLimit(id, 1.0)) {
+            repo.withModelCallBudget("same_project", amount, "SCRIPT", "mock") { sent += id }
+        }
+        submit("first", 0.8)
+        submit("second", 1.0)
+        val rejected = runCatching { submit("first", 0.21) }
+        assertTrue(rejected.exceptionOrNull() is BudgetExceededException)
+        submit("first", 0.2)
+        assertEquals(listOf("first", "second", "first"), sent)
+        assertEquals(1.0, repo.batchCostCny("first"), 0.0001)
+        assertEquals(1.0, repo.batchCostCny("second"), 0.0001)
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
     }
 
     private suspend fun insertMediaShot(projectId: String, remoteVideoUrl: String = ""): StoryboardShot {
@@ -217,6 +331,49 @@ class Wave12BudgetGovernanceTest {
             resultPath -> resultResponse
             else -> MockResponse().setResponseCode(404)
         }
+    }
+
+    @Test
+    fun regenerationCannotOverwriteAnEditOrTaskAcceptedWhileWaiting() = runTest {
+        val (repo) = buildFixture("regeneration_race")
+        val original = insertMediaShot("regeneration_race")
+        for (changed in listOf(original.copy(visualPrompt = "other editor"),
+            original.copy(status = ShotStatus.SUBMITTING),
+            original.copy(status = ShotStatus.POLLING, providerId = VideoProviderType.KLING.id, remoteTaskId = "accepted"))) {
+            repo.dao.upsertShot(original.toEntity())
+            val regenerator = RepositoryShotMediaRegenerator(repo) { repo.dao.upsertShot(changed.toEntity()) }
+            val result = regenerator.regenerateShotMedia(original.projectId, original.id, "image", "overwrite", true)
+            assertFalse(result.succeeded)
+            assertFalse(result.promptApplied)
+            assertEquals(changed.toEntity(), repo.dao.getShot(original.id))
+        }
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+    }
+
+    @Test
+    fun samePriceShotOrModelChangeStopsBeforeDispatchAndReleasesPreparedReservation() = runTest {
+        val (repo) = buildFixture("planned_media")
+        val shot = insertMediaShot("planned_media")
+        val image = repo.resolveImageConfigForProject(shot.projectId)
+        val plan = MediaGenerationPlan(listOf(shot), image = image) {}
+        withContext(plan) {
+            repo.dao.upsertShot(shot.copy(visualPrompt = "changed at same timestamp").toEntity())
+            assertTrue(repo.generateShotKeyframe(shot.id).exceptionOrNull()?.message.orEmpty().contains("重新核价"))
+            assertTrue(runCatching { repo.generateAllShotsInEpisode(shot.episodeId) }.isFailure)
+            repo.dao.upsertShot(shot.toEntity())
+            repo.configStore.saveImageConfig(image.copy(modelName = "same-cost-model"))
+            assertTrue(repo.generateShotKeyframe(shot.id).exceptionOrNull()?.message.orEmpty().contains("生图模型"))
+        }
+        var sent = false
+        val refused = runCatching {
+            repo.withMediaBudgetReservation(shot.projectId, 0.15, "test", beforeDispatch = {
+                error("model changed")
+            }) { sent = true }
+        }
+        assertTrue(refused.isFailure)
+        assertFalse(sent)
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+        assertTrue(repo.readActualCostLedgerEntries().isEmpty())
     }
 
     @Test
@@ -337,6 +494,310 @@ class Wave12BudgetGovernanceTest {
     }
 
     @Test
+    fun lateTurnaroundCannotOverwritePreviousSheetAfterCharacterEdit() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("turnaround_edit")
+            val shot = insertMediaShot("turnaround_project")
+            val character = CharacterAsset("turnaround", shot.projectId, "Lin", "Lead", "Short hair", "Plain shirt")
+            repo.saveCharacter(character)
+            val original = repo.turnaroundFileFor(character.id).apply { parentFile!!.mkdirs(); writeText("original") }
+            configureMockImage(repo.configStore, server)
+            val paused = PausedMediaResponse("/v1/images/generations", MockResponse().setBody(
+                """{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1sAAAAASUVORK5CYII="}]}"""
+            ))
+            server.dispatcher = paused
+            withTimeout(15_000L) {
+                val result = async { repo.generateCharacterTurnaroundSheet(shot.projectId, character.id) }
+                try {
+                    paused.requestReceived.await()
+                    repo.saveCharacter(character.copy(appearancePrompt = "Long hair"))
+                } finally {
+                    paused.sendResponse.countDown()
+                }
+                assertTrue(result.await().isFailure)
+            }
+            assertEquals("original", original.readText())
+            assertEquals(listOf(original), repo.characterTurnaroundsDir.listFiles()!!.toList())
+            assertEquals("Long hair", repo.dao.getCharacter(character.id)?.appearancePrompt)
+            assertEquals(1, repo.readActualCostLedgerEntries().size)
+        }
+    }
+
+    @Test
+    fun `in flight model calls block replay and reconciliation until settlement ends`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val paused = PausedMediaResponse("/chat", MockResponse().setResponseCode(502))
+            server.dispatcher = paused
+            val (repo) = buildFixture("in_flight_model")
+            val http = HttpAdapterSupport(OkHttpClient())
+            suspend fun submit() = repo.withModelCallBudget("p", 0.1, "SCRIPT", "m", accepted = { it.isSuccessful }) {
+                http.postJson(server.url("/chat").toString(), """{"prompt":"private text"}""", mapOf("Authorization" to "Bearer secret"))
+            }
+            withTimeout(15_000L) {
+                val first = async { submit() }
+                try {
+                    paused.requestReceived.await()
+                    val active = BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).single()
+                    assertTrue(active.requestFingerprint.matches(Regex("[0-9a-f]{64}")))
+                    assertTrue(repo.pendingModelCharges().isEmpty())
+                    assertTrue(repo.reconcileModelCharge(active.id, false).isFailure)
+                    assertTrue(runCatching { submit() }.exceptionOrNull() is BudgetExceededException)
+                    assertEquals(1, server.requestCount)
+                } finally {
+                    paused.sendResponse.countDown()
+                }
+                assertEquals(502, first.await().code)
+            }
+            val pending = repo.pendingModelCharges().single()
+            assertTrue(pending.awaitingReconciliation)
+            assertTrue(repo.reconcileModelCharge(pending.id, charged = false).isSuccess)
+            assertEquals(0.0, repo.projectBudgetUsageCny("p"), 0.00001)
+            // Simulate a crash after receipt fsync but before journal deletion.
+            File("${pending.ledgerKey}.reservations", "${pending.id}.json").writeText(Json.encodeToString(pending))
+            assertTrue(repo.reconcileModelCharge(pending.id, charged = true).isFailure)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+            assertEquals("MODEL_CONFIRMED_UNCHARGED", repo.readActualCostLedgerEntries().single().action)
+        }
+    }
+
+    @Test
+    fun `reconciliation settles only the remainder of non video reservations and preserves operation`() = runTest {
+        val (repo) = buildFixture("model_remainder")
+        val ledger = repo.costLedgerFile
+        val video = BudgetLedgerCoordinator.reserveBudget(ledger, "p", 5.0, "视频生成", videoShotId = "s") {}
+        BudgetLedgerCoordinator.beginDispatch(video)
+        assertTrue(repo.reconcileModelCharge(video.id, charged = false).isFailure)
+        val item = withContext(OperationCosts("op")) {
+            BudgetLedgerCoordinator.reserveBudget(ledger, "p", 0.50, "SCRIPT") {}
+        }
+        BudgetLedgerCoordinator.beginDispatch(item)
+        BudgetLedgerCoordinator.markAwaitingReconciliation(item)
+        val partial = ActualCostLedgerEntry(id = "part", timestamp = item.createdAtMs, projectId = "p", shotId = "",
+            providerId = "llm", providerName = "LLM", modelName = "m", action = "MODEL_REQUEST", durationSeconds = 0,
+            amountCny = 0.20, reservationId = item.id, operationId = "op")
+        assertTrue(repo.actualCostLedger.appendWithStatus(partial))
+        assertTrue(repo.actualCostLedger.appendWithStatus(partial.copy(id = "copy", historicalCopy = true, operationId = "")))
+        assertTrue(runCatching { repo.clearActualCostLedger() }.isFailure)
+        assertEquals(0.30, repo.pendingModelCharges().single().amountCny, 0.00001)
+        assertTrue(repo.reconcileModelCharge(item.id, charged = true).isSuccess)
+        assertTrue(repo.reconcileModelCharge(item.id, charged = true).isFailure)
+        assertEquals(0.50, repo.batchCostCny("op"), 0.00001)
+        assertEquals(video.id, BudgetLedgerCoordinator.pendingReservations(ledger).single().id)
+    }
+
+    @Test
+    fun `director retries explicit throttling once and holds ambiguous responses without replay`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("director_billing")
+            val profile = AgentModelProfile(id = "test", name = "Test", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+                baseUrl = server.url("/v1").toString(), modelName = "test-model", apiKeyAlias = "test")
+            val client = NovelAgentClient(maxRetries = 1, baseRetryDelayMs = 1L)
+            suspend fun plan() = repo.withModelCallBudget("p", 0.02, "DIRECTOR", profile.modelName) {
+                client.completeWithTools(profile, "test-key", listOf(AgentLlmMessage("user", "hello")), emptyList())
+            }
+            server.enqueue(MockResponse().setResponseCode(429))
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"ok"}}]}"""))
+            assertEquals("ok", plan().content)
+            assertEquals(2, server.requestCount)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+            server.enqueue(MockResponse().setResponseCode(502))
+            server.enqueue(MockResponse().setBody("broken success"))
+            server.enqueue(MockResponse().setResponseCode(401))
+            assertTrue(runCatching { plan() }.isFailure)
+            assertEquals(3, server.requestCount)
+            assertTrue(runCatching { plan() }.exceptionOrNull() is BudgetExceededException)
+            assertEquals(3, server.requestCount)
+            val first = repo.pendingModelCharges().single()
+            assertTrue(repo.reconcileModelCharge(first.id, charged = true).isSuccess)
+            assertTrue(runCatching { plan() }.exceptionOrNull() is AgentTransportExhaustedException)
+            assertEquals(4, server.requestCount)
+            assertEquals(1, BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).size)
+            assertEquals(0.04, repo.getProjectActualCostCny("p"), 0.00001)
+            assertEquals(0.06, repo.projectBudgetUsageCny("p"), 0.00001)
+            assertTrue(repo.reconcileModelCharge(repo.pendingModelCharges().single().id, charged = true).isSuccess)
+            // The queued 401 rejects the original POST and releases just that reservation.
+            assertTrue(runCatching { plan() }.isFailure)
+            assertEquals(5, server.requestCount)
+            assertEquals(0.06, repo.projectBudgetUsageCny("p"), 0.00001)
+            server.enqueue(MockResponse().setResponseCode(303).addHeader("Location", "/status"))
+            server.enqueue(MockResponse().setResponseCode(429))
+            server.enqueue(MockResponse().setResponseCode(401))
+            assertTrue(runCatching { plan() }.exceptionOrNull() is AgentTransportExhaustedException)
+            assertEquals(7, server.requestCount)
+            assertEquals(0.08, repo.projectBudgetUsageCny("p"), 0.00001)
+        }
+    }
+
+    @Test
+    fun `image rejection releases the reservation but a forbidden result download retains it`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("image_rejection")
+            val shot = insertMediaShot("image_rejection")
+            configureMockImage(repo.configStore, server)
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(repo.generateShotKeyframe(shot.id).isFailure)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+
+            server.enqueue(MockResponse().setBody("""{"data":[{"url":"${server.url("/image.png")}"}]}"""))
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(repo.generateShotKeyframe(shot.id).isFailure)
+            assertEquals(3, server.requestCount)
+            val pending = BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).single()
+            assertTrue(pending.dispatchStarted)
+            assertEquals(0.15, pending.amountCny, 0.00001)
+            assertTrue(repo.readActualCostLedgerEntries().isEmpty())
+        }
+    }
+
+    @Test
+    fun `new hosting URL for the same local audio cannot replay an unresolved lip sync`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("lip_identity")
+            val audio = File(testRootDir, "voice.wav").apply { writeText("first") }
+            val shot = insertMediaShot("lip_identity", server.url("/input.mp4").toString())
+                .copy(localAudioPath = audio.absolutePath)
+            repo.dao.upsertShot(shot.toEntity())
+            repo.configStore.saveLipSyncConfig(LipSyncModelConfig(providerType = LipSyncProviderType.FAL_LATENTSYNC,
+                baseUrl = server.url("/").toString(), apiKey = "test-lip"))
+            suspend fun submit(hostedName: String): Result<StoryboardShot> {
+                repo.configStore.saveAudioHostConfig(AudioHostConfig(enabled = true,
+                    publicUrlOverride = "https://media.example.test/$hostedName.wav"))
+                return repo.applyLipSyncToShot(shot.id)
+            }
+            server.enqueue(MockResponse().setResponseCode(502))
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(submit("old").isFailure)
+            assertEquals(1, server.requestCount)
+            assertTrue(submit("new").exceptionOrNull() is BudgetExceededException)
+            assertEquals(1, server.requestCount)
+            audio.writeText("other")
+            assertTrue(submit("changed").isFailure)
+            assertEquals(2, server.requestCount)
+            assertEquals(1, repo.pendingModelCharges().size)
+        }
+    }
+
+    @Test
+    fun `missing lip sync status after acceptance keeps its batch reservation`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("lip_poll")
+            val shot = insertMediaShot("lip_poll", server.url("/input.mp4").toString())
+            repo.configStore.saveLipSyncConfig(LipSyncModelConfig(providerType = LipSyncProviderType.FAL_LATENTSYNC,
+                baseUrl = server.url("/").toString(), apiKey = "test-lip"))
+            server.enqueue(MockResponse().setBody("""{"request_id":"accepted"}"""))
+            server.enqueue(MockResponse().setResponseCode(404))
+            val operation = OperationCosts()
+            withContext(operation) {
+                assertTrue(repo.applyLipSyncToShot(shot.id, server.url("/voice.wav").toString()).isFailure)
+            }
+            assertEquals(2, server.requestCount)
+            assertEquals("POST", server.takeRequest().method)
+            assertEquals("GET", server.takeRequest().method)
+            assertEquals(0.65, repo.batchCostCny(operation.id), 0.00001)
+            assertEquals(0.65, repo.projectBudgetUsageCny(shot.projectId), 0.00001)
+            assertEquals(0.0, repo.getProjectActualCostCny(shot.projectId), 0.0)
+        }
+    }
+
+    @Test
+    fun `multi turn retry reuses settled narration at the cap and reserves only the next spoken line`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("speech_resume")
+            val shot = insertMediaShot("speech_resume").copy(dialogue = "Hello")
+            db.dramaDao().upsertShot(shot.toEntity())
+            repo.configStore.saveTtsConfig(TtsModelConfig(providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
+                baseUrl = server.url("/api/v1").toString(), apiKey = "test-speech"))
+            repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig(projectBudgetCapCny = 0.05, hardStopEnabled = true))
+            server.enqueue(MockResponse().setHeader("Content-Type", "audio/mpeg").setBody("ID3_mock_audio"))
+            server.enqueue(MockResponse().setResponseCode(502))
+            assertTrue(repo.generateShotAudio(shot.id).exceptionOrNull() is BudgetExceededException)
+            assertEquals(1, server.requestCount)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+            repo.configStore.saveCostGovernanceConfig(CostGovernanceConfig(projectBudgetCapCny = 0.0505, hardStopEnabled = true))
+            assertTrue(repo.generateShotAudio(shot.id).isFailure)
+            assertEquals(2, server.requestCount)
+            assertTrue(server.takeRequest().body.readUtf8().contains(shot.narration))
+            assertTrue(server.takeRequest().body.readUtf8().contains(shot.dialogue))
+            assertEquals(0.05, repo.readActualCostLedgerEntries().single().amountCny, 0.00001)
+            assertEquals(0.0005, BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).single().amountCny, 0.00001)
+            assertEquals(shot.toEntity(), db.dramaDao().getShot(shot.id))
+        }
+    }
+
+    @Test
+    fun `CosyVoice retries a rejected emotion once and charges only the accepted POST`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("speech_compat")
+            val shot = insertMediaShot("speech_compat")
+            repo.configStore.saveTtsConfig(TtsModelConfig(providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
+                baseUrl = server.url("/api/v1").toString(), apiKey = "test-speech"))
+            server.enqueue(MockResponse().setResponseCode(400))
+            server.enqueue(MockResponse().setHeader("Content-Type", "audio/mpeg")
+                .setBody(Buffer().writeUtf8("ID3").write(ByteArray(256))))
+            repo.generateShotAudio(shot.id).getOrThrow()
+            assertEquals(2, server.requestCount)
+            assertTrue(server.takeRequest().body.readUtf8().contains("\"emotion\""))
+            assertFalse(server.takeRequest().body.readUtf8().contains("\"emotion\""))
+            assertEquals(0.05, repo.readActualCostLedgerEntries().single().amountCny, 0.00001)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+        }
+    }
+
+    @Test
+    fun `ambiguous compatibility fallback blocks the original speech request without a new reservation`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("speech_ambiguous")
+            val shot = insertMediaShot("speech_ambiguous")
+            repo.configStore.saveTtsConfig(TtsModelConfig(providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
+                baseUrl = server.url("/api/v1").toString(), apiKey = "test-speech"))
+            server.enqueue(MockResponse().setResponseCode(400))
+            server.enqueue(MockResponse().setResponseCode(502))
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertTrue(repo.generateShotAudio(shot.id).isFailure)
+            val item = repo.pendingModelCharges().single()
+            assertTrue(item.requestFingerprint.isNotBlank() && item.attemptFingerprint != item.requestFingerprint)
+            val (reopened) = buildFixture("speech_ambiguous")
+            assertTrue(reopened.generateShotAudio(shot.id).exceptionOrNull() is BudgetExceededException)
+            assertEquals(2, server.requestCount)
+            assertEquals(item.id, BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).single().id)
+            assertTrue(reopened.reconcileModelCharge(item.id, charged = false).isSuccess)
+            assertTrue(reopened.generateShotAudio(shot.id).isFailure)
+            assertEquals(3, server.requestCount)
+            assertTrue(BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).isEmpty())
+        }
+    }
+
+    @Test
+    fun `CosyVoice download 400 never resubmits accepted speech without emotion`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val (repo) = buildFixture("speech_download")
+            val shot = insertMediaShot("speech_download")
+            repo.configStore.saveTtsConfig(TtsModelConfig(providerType = TtsProviderType.DASHSCOPE_COSYVOICE,
+                baseUrl = server.url("/api/v1").toString(), apiKey = "test-speech"))
+            server.enqueue(MockResponse().setBody("""{"output":{"audio":{"url":"${server.url("/audio.mp3")}"}}}"""))
+            server.enqueue(MockResponse().setResponseCode(400))
+            server.enqueue(MockResponse().setResponseCode(422))
+            assertTrue(repo.generateShotAudio(shot.id).isFailure)
+            assertEquals(2, server.requestCount)
+            assertEquals("POST", server.takeRequest().method)
+            assertEquals("GET", server.takeRequest().method)
+            val pending = BudgetLedgerCoordinator.pendingReservations(repo.costLedgerFile).single()
+            assertEquals(0.05, pending.amountCny, 0.00001)
+        }
+    }
+
+    @Test
     fun `accepted lip sync retains a durable charge when the ledger append fails`() = runBlocking {
         MockWebServer().use { server ->
             server.start()
@@ -441,38 +902,37 @@ class Wave12BudgetGovernanceTest {
     }
 
     @Test
-    fun `an approved agent budget bypass is isolated from projects outside the approval context`() = runBlocking {
+    fun `agent approval cannot override either independent hard cap`() = runBlocking {
         val (repository) = buildFixture("isolated_approval")
         val slots = AgentModelSlotStore(File(testRootDir, "agent"))
         val governance = CostGovernanceConfig(monthlyBudgetCapCny = 0.10, hardStopEnabled = true)
         repository.configStore.saveCostGovernanceConfig(governance)
-        val approvalEntered = CompletableDeferred<Unit>()
-        val finishApproval = CompletableDeferred<Unit>()
-
-        withTimeout(15_000L) {
-            val approved = async {
-                slots.withBudgetHardStopBypassed(repository.configStore) {
-                    repository.assertWithinBudget("approved", 0.15, "Approved media")
-                    approvalEntered.complete(Unit)
-                    finishApproval.await()
-                }
+        val approved = runCatching {
+            slots.withBudgetHardStopBypassed(repository.configStore) {
+                repository.assertWithinBudget("approved", 0.15, "Approved media")
             }
-            try {
-                approvalEntered.await()
-                assertEquals(governance, SecureConfigStore(context).getCostGovernanceConfig())
-                val unrelated = async(Dispatchers.Default) {
-                    runCatching { repository.assertWithinBudget("unrelated", 0.15, "Concurrent media") }
-                }.await()
-                assertTrue(unrelated.exceptionOrNull() is BudgetExceededException)
-            } finally {
-                finishApproval.complete(Unit)
-            }
-            approved.await()
         }
+        assertTrue("Agent approval must not bypass the independent monthly cap", approved.exceptionOrNull() is BudgetExceededException)
 
         val later = runCatching { repository.assertWithinBudget("approved", 0.15, "Later media") }
         assertTrue(later.exceptionOrNull() is BudgetExceededException)
         assertEquals(governance, SecureConfigStore(context).getCostGovernanceConfig())
+
+        val projectOnly = repository.configStore.getCostGovernanceConfig().copy(
+            monthlyBudgetCapCny = 0.0,
+            projectBudgetCapCny = 0.10,
+            hardStopEnabled = true
+        )
+        repository.configStore.saveCostGovernanceConfig(projectOnly)
+        val overProject = runCatching {
+            slots.withBudgetHardStopBypassed(repository.configStore) {
+                repository.assertWithinBudget("approved", 0.09, "Within project cap")
+                repository.assertWithinBudget("approved", 0.15, "Approved project cap")
+            }
+        }
+        assertTrue(overProject.exceptionOrNull() is BudgetExceededException)
+        val unrelated = runCatching { repository.assertWithinBudget("unrelated", 0.15, "Unapproved project cap") }
+        assertTrue(unrelated.exceptionOrNull() is BudgetExceededException)
     }
 
     @Test

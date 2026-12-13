@@ -165,10 +165,11 @@ class Wave7ComposerReframeAndCacheTest {
         // 4. RENDER_PIPELINE_VERSION 参与指纹计算，版本升级必产生不同指纹
         val segFile = File(cacheDir, "shot_v.mp4").apply { writeBytes(ByteArray(64) { 1 }) }
         val segs = listOf(ShotRenderSegment(videoFile = segFile))
-        val fpV1 = RenderFingerprintCache.computeFingerprint(segments = segs, pipelineVersion = 1)
-        val fpV2 = RenderFingerprintCache.computeFingerprint(segments = segs, pipelineVersion = 2)
-        assertNotEquals(fpV1, fpV2)
-        assertEquals(RenderFingerprintCache.computeFingerprint(segments = segs), fpV2)
+        val version = RenderFingerprintCache.RENDER_PIPELINE_VERSION
+        val previous = RenderFingerprintCache.computeFingerprint(segments = segs, pipelineVersion = version - 1)
+        val current = RenderFingerprintCache.computeFingerprint(segments = segs, pipelineVersion = version)
+        assertNotEquals(previous, current)
+        assertEquals(RenderFingerprintCache.computeFingerprint(segments = segs), current)
     }
 
     @Test

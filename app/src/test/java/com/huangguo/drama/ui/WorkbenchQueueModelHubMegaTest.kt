@@ -187,7 +187,7 @@ class WorkbenchQueueModelHubMegaTest {
         composeRule.onNodeWithText("清理已完成").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(1, pruneCount)
-        composeRule.onNodeWithText("已清理已完成任务记录").assertIsDisplayed()
+        composeRule.onNodeWithText("已清理已完成任务记录").assertDoesNotExist()
 
         composeRule.onNodeWithText("全部取消").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("确认取消全部后台生成任务？").assertIsDisplayed()
@@ -198,7 +198,7 @@ class WorkbenchQueueModelHubMegaTest {
         composeRule.onNodeWithText("确认全部取消").performClick()
         composeRule.waitForIdle()
         assertEquals(1, cancelAllCount)
-        composeRule.onNodeWithText("已取消全部后台生成任务").assertIsDisplayed()
+        composeRule.onNodeWithText("已取消全部后台生成任务").assertDoesNotExist()
     }
 
     @Test

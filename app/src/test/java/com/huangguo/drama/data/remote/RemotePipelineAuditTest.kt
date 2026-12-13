@@ -81,8 +81,8 @@ class RemotePipelineAuditTest {
     @Test
     fun `director handles failed and empty retry without NPE and skips assembly`() = runTest {
         val director = AutoEpisodeDirector()
-        val shot1 = sampleShot(id = "s1", shotIndex = 1)
-        val shot2 = sampleShot(id = "s2", shotIndex = 2)
+        val shot1 = sampleShot(id = "s1", shotIndex = 1, dialogue = "")
+        val shot2 = sampleShot(id = "s2", shotIndex = 2, dialogue = "")
         val videoAttempts = mutableListOf<Pair<String, Boolean>>()
         var assembleCalled = false
 
@@ -108,7 +108,7 @@ class RemotePipelineAuditTest {
         )
 
         assertEquals(
-            listOf("s1" to false, "s1" to true, "s2" to false, "s2" to true),
+            listOf("s1" to false, "s2" to false, "s2" to true),
             videoAttempts
         )
         assertFalse(assembleCalled)
@@ -148,7 +148,7 @@ class RemotePipelineAuditTest {
                 extractPrevTailFrame = { Result.failure(IllegalStateException("unused")) },
                 generateVideo = { _, forceNewSubmit ->
                     if (!forceNewSubmit) {
-                        Result.failure(RuntimeException("initial QC fail"))
+                        Result.success(sampleShot(id = "c_retry", dialogue = "", localVideoPath = "failed-qc.mp4"))
                     } else {
                         Result.failure(CancellationException("cancel in retry"))
                     }

@@ -17,6 +17,131 @@ import java.nio.file.Files
 
 class AutoEpisodeDirectorTest {
 
+    @Test
+    fun newlyAdaptedShotsAreRepricedBeforeAnyMediaGeneration() = runTest {
+        var shots = emptyList<StoryboardShot>()
+        val events = mutableListOf<String>()
+        val result = runCatching {
+            AutoEpisodeDirector().produceEpisodeEndToEnd(
+                episodeId = "ep_1", loadShots = { shots },
+                adaptChapterFaithfully = {
+                    events += "adapt"
+                    shots = listOf(createShot("first", 1), createShot("second", 2))
+                    Result.success(shots)
+                },
+                checkEpisodePlan = {
+                    events += "price:${shots.size}"
+                    throw BudgetExceededException("超出批次预算")
+                },
+                generateAudio = { error("unexpected audio") }, generateKeyframe = { error("unexpected image") },
+                extractPrevTailFrame = { error("unexpected frame") }, generateVideo = { _, _ -> error("unexpected video") },
+                assembleEpisode = { _, _, _, _ -> error("unexpected delivery") }
+            )
+        }
+        assertTrue(result.exceptionOrNull() is BudgetExceededException)
+        assertEquals(listOf("adapt", "price:2"), events)
+    }
+
+    @Test
+    fun coordinatorQualityRetryIsNotRepeatedAndOnlyAnUnchangedReusedClipCanBeReplaced() = runTest {
+        val original = createShot("quality", 1, dialogue = "").copy(status = ShotStatus.COMPLETED,
+            firstFrameUrl = "https://media.example.test/key.png", localVideoPath = "/old.mp4")
+        val replacements = mutableListOf<StoryboardShot>()
+        val director = AutoEpisodeDirector { rejected ->
+            replacements += rejected
+            Result.success(rejected.copy(localVideoPath = "/replacement.mp4"))
+        }
+        suspend fun inspect(returned: StoryboardShot) = director.produceEpisodeEndToEnd(
+            shots = listOf(original), generateAudio = { error("unexpected voice") },
+            generateKeyframe = { error("unexpected image") }, extractPrevTailFrame = { error("unexpected tail") },
+            generateVideo = { _, force -> check(!force); Result.success(returned) },
+            isVideoValid = { it == "/replacement.mp4" }, assembleEpisode = { Result.success("/episode.mp4") }
+        )
+        assertEquals(1, inspect(original.copy(localVideoPath = "/new.mp4")).videosFailed)
+        assertEquals(1, inspect(original.copy(dialogue = "edited")).videosFailed)
+        assertTrue(replacements.isEmpty())
+        assertEquals(1, inspect(original).videosSucceeded)
+        assertEquals(listOf(original), replacements)
+    }
+
+    @Test
+    fun pendingVideoIsResumedWithoutInvalidatingItForLongerAudio() = runTest {
+        val shot = createShot("accepted", 1).copy(providerId = VideoProviderType.KLING.id,
+            status = ShotStatus.POLLING, remoteTaskId = "job", audioDurationMs = 8300,
+            localAudioPath = createReadableAudioFile("accepted"))
+        val events = mutableListOf<String>()
+        val report = AutoEpisodeDirector().produceEpisodeEndToEnd(
+            shots = listOf(shot), generateAudio = { error("unexpected audio") },
+            updateShotDuration = { _, _ -> events += "resize" },
+            generateKeyframe = { events += "image"; Result.success(shot) },
+            extractPrevTailFrame = { error("unexpected tail frame") },
+            generateVideo = { _, force ->
+                events += if (force) "submit" else "resume"
+                Result.success(shot.copy(status = ShotStatus.COMPLETED, localVideoPath = "/mock.mp4"))
+            },
+            isVideoValid = { it == "/mock.mp4" }, assembleEpisode = { Result.success("/episode.mp4") }
+        )
+        assertEquals(listOf("resume"), events)
+        assertEquals(1, report.videosSucceeded)
+    }
+
+    @Test
+    fun acceptedVideoIsFinishedBeforeMissingVoiceAndIsNeverResubmitted() = runTest {
+        val pending = createShot("accepted_speech", 1).copy(providerId = VideoProviderType.KLING.id,
+            status = ShotStatus.POLLING, remoteTaskId = "job")
+        val completed = pending.copy(status = ShotStatus.COMPLETED, localVideoPath = "/accepted.mp4")
+        val events = mutableListOf<String>()
+        val report = AutoEpisodeDirector().produceEpisodeEndToEnd(
+            shots = listOf(pending),
+            generateVideo = { _, force ->
+                events += if (force) "submit" else "resume"
+                Result.success(completed)
+            },
+            generateAudio = {
+                events += "voice"
+                Result.success(completed.copy(localAudioPath = createReadableAudioFile("after_resume"), audioDurationMs = 8300))
+            },
+            updateShotDuration = { _, _ -> events += "resize" },
+            generateKeyframe = { error("unexpected image") }, extractPrevTailFrame = { error("unexpected tail") },
+            isVideoValid = { it == "/accepted.mp4" },
+            assembleEpisode = { events += "assemble"; Result.success("/episode.mp4") }
+        )
+        assertEquals(listOf("resume", "voice", "assemble"), events)
+        assertEquals(1, report.audioGenerated)
+        assertEquals(1, report.videosSucceeded)
+        assertEquals(0, report.videosFailed)
+    }
+
+    @Test
+    fun requiredVoiceoverFailurePreventsVideoAndEpisodeDelivery() = runTest {
+        val shot = createShot("voice_required", 1, dialogue = "不可丢失的对白")
+        var videoCalls = 0
+        var assemblyCalls = 0
+        val report = AutoEpisodeDirector().produceEpisodeEndToEnd(
+            shots = listOf(shot),
+            generateAudio = { Result.failure(IllegalStateException("TTS unavailable")) },
+            generateKeyframe = { Result.success(itShot(shot, keyframe = "/unused.png")) },
+            extractPrevTailFrame = { Result.failure(IllegalStateException("unused")) },
+            generateVideo = { _, _ -> videoCalls++; Result.success(shot) },
+            assembleEpisode = { assemblyCalls++; Result.success("/unused.mp4") }
+        )
+
+        assertEquals(0, videoCalls)
+        assertEquals(0, assemblyCalls)
+        assertEquals(1, report.videosFailed)
+        assertNull(report.exportedVideoPath)
+        assertTrue(report.notes.any { it.contains("必需配音失败") && it.contains("TTS unavailable") })
+    }
+
+    private fun itShot(shot: StoryboardShot, keyframe: String): StoryboardShot =
+        shot.copy(keyframeLocalPath = keyframe)
+
+    private fun createReadableAudioFile(id: String): String =
+        Files.createTempFile("director_${id}_", ".wav").toFile().apply {
+            writeBytes(byteArrayOf(1))
+            deleteOnExit()
+        }.absolutePath
+
     private fun createShot(
         id: String,
         shotIndex: Int,
@@ -61,7 +186,7 @@ class AutoEpisodeDirectorTest {
             shots = listOf(shot2, shot1),
             generateAudio = { shotId ->
                 audioCalls.add(shotId)
-                val updated = stateMap.getValue(shotId).copy(localAudioPath = "/mock/$shotId.wav")
+                val updated = stateMap.getValue(shotId).copy(localAudioPath = createReadableAudioFile(shotId))
                 stateMap[shotId] = updated
                 Result.success(updated)
             },
@@ -104,7 +229,7 @@ class AutoEpisodeDirectorTest {
         assertEquals(listOf("shot_1"), keyframeCalls)
         assertEquals(listOf("shot_2"), tailFrameCalls)
 
-        // Verify shot_2 failed initial QC and triggered retry with forceNewSubmit = true
+        // Only a returned file that fails the director's own quality gate warrants a new render.
         assertEquals(
             listOf(
                 "shot_1" to false,
@@ -150,7 +275,7 @@ class AutoEpisodeDirectorTest {
             shots = listOf(shot1, shot2),
             generateAudio = { shotId ->
                 audioCalls.add(shotId)
-                val updated = stateMap.getValue(shotId).copy(localAudioPath = "/mock/$shotId.wav")
+                val updated = stateMap.getValue(shotId).copy(localAudioPath = createReadableAudioFile(shotId))
                 stateMap[shotId] = updated
                 Result.success(updated)
             },
@@ -195,7 +320,7 @@ class AutoEpisodeDirectorTest {
 
         val summary = director.produceEpisodeEndToEnd(
             shots = listOf(shot1),
-            generateAudio = { Result.success(shot1.copy(localAudioPath = "/mock/a.wav")) },
+            generateAudio = { Result.success(shot1.copy(localAudioPath = createReadableAudioFile("a"))) },
             generateKeyframe = { Result.success(shot1.copy(keyframeLocalPath = "/mock/k.png")) },
             extractPrevTailFrame = { Result.failure(UnsupportedOperationException()) },
             generateVideo = { shotId, forceNewSubmit ->
@@ -210,7 +335,7 @@ class AutoEpisodeDirectorTest {
             onProgress = { progressEvents.add(it) }
         )
 
-        assertEquals(listOf("shot_1" to false, "shot_1" to true), videoCalls)
+        assertEquals(listOf("shot_1" to false), videoCalls)
         assertFalse(assembleCalled)
         assertEquals(0, summary.videosSucceeded)
         assertEquals(1, summary.videosFailed)
@@ -271,7 +396,7 @@ class AutoEpisodeDirectorTest {
                     Result.success(shot2.copy(localVideoPath = "/mock/shot_2.mp4"))
                 }
             },
-            assembleEpisode = { Result.success("/mock/partial_ep.mp4") },
+            assembleEpisode = { throw AssertionError("部分镜头失败时不能合成完整成片") },
             isVideoValid = { it == "/mock/shot_2.mp4" }
         )
 
@@ -279,7 +404,7 @@ class AutoEpisodeDirectorTest {
         assertEquals(listOf("shot_1", "shot_2"), keyframeCalls)
         assertEquals(1, summary.videosSucceeded)
         assertEquals(1, summary.videosFailed)
-        assertEquals("/mock/partial_ep.mp4", summary.exportedVideoPath)
+        assertNull(summary.exportedVideoPath)
     }
 
     @Test
@@ -305,7 +430,7 @@ class AutoEpisodeDirectorTest {
                     else -> 4200L       // ceil -> 5s (<= 6s, should not shrink)
                 }
                 val updated = stateMap.getValue(id).copy(
-                    localAudioPath = "/mock/$id.wav",
+                    localAudioPath = createReadableAudioFile(id),
                     audioDurationMs = durationMs
                 )
                 stateMap[id] = updated
@@ -348,8 +473,10 @@ class AutoEpisodeDirectorTest {
             val shot1 = createShot(id = "shot_1", shotIndex = 1, dialogue = "近景特写台词", scale = ShotScale.CU)
             val shot2 = createShot(id = "shot_2", shotIndex = 2, dialogue = "全景大场面台词", scale = ShotScale.WS)
             val shot3 = createShot(id = "shot_3", shotIndex = 3, dialogue = "大特写对口型失败降级", scale = ShotScale.ECU)
-            val shot4 = createShot(id = "shot_4", shotIndex = 4, dialogue = "", scale = ShotScale.MS)
+            val shot4 = createShot(id = "shot_4", shotIndex = 4, dialogue = "混合对白", scale = ShotScale.MS)
+                .copy(narration = "画外旁白")
             val shot5 = createShot(id = "shot_5", shotIndex = 5, dialogue = "已对口型跳过", scale = ShotScale.MS).copy(
+                localAudioPath = makeValidFile("shot5.wav").absolutePath,
                 lipSyncedVideoPath = existingLipSyncedVideo.absolutePath,
                 localVideoPath = existingLipSyncedVideo.absolutePath
             )
@@ -370,7 +497,7 @@ class AutoEpisodeDirectorTest {
                 burnSubtitles = false,
                 bgmFile = bgmFile,
                 enableAutoLipSync = true,
-                loadShots = { listOf(shot1, shot2, shot3, shot4, shot5) },
+                loadShots = { stateMap.values.toList() },
                 generateAudio = { id ->
                     val audioFile = makeValidFile("$id.wav")
                     val updated = stateMap.getValue(id).copy(

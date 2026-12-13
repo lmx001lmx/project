@@ -1,6 +1,11 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.projectBudgetUsageCny
+import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.withModelCallBudget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -45,9 +50,11 @@ class NovelAgentCore(
     initialSession: AgentSessionState? = null,
     private val secureConfigStore: SecureConfigStore? = null,
     private val skillCatalogProvider: (() -> String)? = null,
-    private val contextCompactor: ((List<AgentChatMessage>, String) -> List<AgentChatMessage>)? = null
+    private val contextCompactor: ((List<AgentChatMessage>, String) -> List<AgentChatMessage>)? = null,
+    private val budgetRepository: DramaRepository? = null
 ) {
     private class PauseRequestedException : CancellationException("用户手动暂停了导演 Agent")
+    private class DirectorApprovalRequired(val spent: Double) : Exception()
 
     private data class QueuedUserMessage(
         val text: String,
@@ -75,6 +82,7 @@ class NovelAgentCore(
         var portraitProject: String? = null,
         var budgetScope: String? = null,
         var budgetTool: String? = null,
+        var budgetEstimatedCostCny: Double? = null,
         var storyboardEpisode: String? = null
     )
 
@@ -301,7 +309,8 @@ class NovelAgentCore(
             respondToApprovalLocked(
                 requestId = approvalId,
                 approved = approved,
-                userFeedback = feedback
+                userFeedback = feedback,
+                policyUpdated = true
             )
         }
     }
@@ -309,7 +318,8 @@ class NovelAgentCore(
     private suspend fun respondToApprovalLocked(
         requestId: String,
         approved: Boolean,
-        userFeedback: String
+        userFeedback: String,
+        policyUpdated: Boolean = false
     ) {
         val cleanFeedback = userFeedback.trim()
         val current = _sessionState.value
@@ -324,7 +334,7 @@ class NovelAgentCore(
             runGeneration.incrementAndGet()
         }
         try {
-            resumeApprovalLocked(runGen, current, pending, approved, cleanFeedback, owner)
+            resumeApprovalLocked(runGen, current, pending, approved, cleanFeedback, owner, policyUpdated)
         } finally {
             releaseQueue(owner)
         }
@@ -336,7 +346,8 @@ class NovelAgentCore(
         pending: AgentApprovalRequest,
         approved: Boolean,
         cleanFeedback: String,
-        owner: Any
+        owner: Any,
+        policyUpdated: Boolean
     ) {
         val updatedMessages = updateInvocationStatusInMessages(
             messages = current.messages,
@@ -349,7 +360,10 @@ class NovelAgentCore(
             }
         )
 
-        val decisionPrompt = buildApprovalDecisionPrompt(
+        val raisedBudget = approved && policyUpdated && pending.kind == ApprovalKind.BUDGET_LIMIT
+        val decisionPrompt = if (raisedBudget) {
+            "我已调整预算，请按新额度重新检查后继续。${cleanFeedback}"
+        } else buildApprovalDecisionPrompt(
             request = pending,
             approved = approved,
             feedback = cleanFeedback
@@ -370,6 +384,19 @@ class NovelAgentCore(
             )
         }
 
+        // Rejecting a budget request always stops locally, independent of UI text.
+        if (!approved && pending.kind == ApprovalKind.BUDGET_LIMIT) {
+            clearQueuedMessages()
+            updateAndPersistForGeneration(runGen) { state ->
+                state.copy(
+                    isRunning = false,
+                    activeStatusText = "已暂停执行（预算审批）",
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            return
+        }
+
         if (!isGenerationActive(runGen)) return
 
         if (!ensureDirectorConfiguredOrGuideUser()) {
@@ -378,7 +405,7 @@ class NovelAgentCore(
 
         if (!isGenerationActive(runGen)) return
 
-        val grant = if (approved) approvalGrant(pending, current) else ApprovalGrant()
+        val grant = if (approved && !raisedBudget) approvalGrant(pending, current) else ApprovalGrant()
         executeAgentLoopLocked(runGen, grant)
         processUserMessageQueueLocked(owner)
     }
@@ -590,18 +617,52 @@ class NovelAgentCore(
                             val llmMessages = buildLlmConversation(snapshot)
                             updateStatusOnlyForGeneration(runGen, "总控导演正在规划第 ${iteration + 1} 步...")
 
+                            val repo = budgetRepository
+                            val estimate = estimateModelRequestCny(llmMessages.sumOf { msg ->
+                                msg.content.orEmpty().length + msg.toolCalls.sumOf { it.argumentsJson.length }
+                            } + toolSpecs.sumOf { it.description.length + it.parametersSchemaJson.length })
                             val turnResult = try {
-                                llmBackend.completeWithTools(
-                                    profile = directorProfile,
-                                    apiKey = directorApiKey,
-                                    messages = llmMessages,
-                                    tools = toolSpecs
+                                val plan: suspend () -> AgentLlmTurnResult = {
+                                    llmBackend.completeWithTools(directorProfile, directorApiKey, llmMessages, toolSpecs)
+                                }
+                                if (repo == null) plan() else repo.withModelCallBudget(
+                                    snapshot.projectId, estimate, "DIRECTOR", directorProfile.modelName,
+                                    beforeReserve = {
+                                        val spent = maxOf(snapshot.spentCny, repo.projectBudgetUsageCny(snapshot.projectId))
+                                        if (RepositoryNovelToolExecutor.shouldTriggerBudgetGate(snapshot.approvalPolicy, spent, estimate)) {
+                                            throw DirectorApprovalRequired(spent)
+                                        }
+                                    },
+                                    request = plan
+                                ).also {
+                                    updateAndPersistForGeneration(runGen) { state ->
+                                        state.copy(spentCny = (state.spentCny + estimate).coerceAtMost(Double.MAX_VALUE))
+                                    }
+                                }
+                            } catch (err: DirectorApprovalRequired) {
+                                val approval = AgentApprovalRequest(
+                                    id = newMessageId(), kind = ApprovalKind.BUDGET_LIMIT,
+                                    title = "导演规划已达预算上限", description = "下一次导演请求预计 ¥${String.format(Locale.ROOT, "%.2f", estimate)}，请调整额度后继续。",
+                                    currentSpentCny = err.spent, estimatedCostCny = estimate,
+                                    budgetCapCny = snapshot.approvalPolicy.budgetCapCny
                                 )
+                                updateAndPersistForGeneration(runGen) { state ->
+                                    state.copy(isRunning = false, pendingApproval = approval,
+                                        activeStatusText = approval.title, updatedAtMs = System.currentTimeMillis())
+                                }
+                                return@launch
                             } catch (ce: CancellationException) {
                                 throw ce
+                            } catch (err: BudgetExceededException) {
+                                throw err
                             } catch (err: NonRetryableHttpException) {
                                 throw err
+                            } catch (err: AgentTransportExhaustedException) {
+                                throw err
                             } catch (err: Exception) {
+                                // A paid backend owns its retry policy. Local persistence errors after
+                                // a successful response must not dispatch the same director turn again.
+                                if (repo != null) throw err
                                 consecutiveFailures++
                                 lastFailureDetail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
                                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
@@ -698,6 +759,7 @@ class NovelAgentCore(
                                             approvedPortraitProjectId = grant.portraitProject,
                                             approvedBudgetEpisodeId = grant.budgetScope,
                                             approvedBudgetToolName = grant.budgetTool,
+                                            approvedBudgetEstimatedCostCny = grant.budgetEstimatedCostCny,
                                             approvedStoryboardEpisodeId = grant.storyboardEpisode,
                                             attachedNovelFilePath = currentState.attachedNovelFilePath,
                                             attachedNovelTitle = currentState.projectTitle,
@@ -705,6 +767,7 @@ class NovelAgentCore(
                                             onConsumeBudgetApproval = {
                                                 grant.budgetScope = null
                                                 grant.budgetTool = null
+                                                grant.budgetEstimatedCostCny = null
                                             },
                                             onConsumeStoryboardApproval = { grant.storyboardEpisode = null },
                                             onStatusUpdate = { status -> updateStatusOnlyForGeneration(runGen, status) }
@@ -1166,8 +1229,16 @@ class NovelAgentCore(
             ApprovalKind.BUDGET_LIMIT -> {
                 val tool = scope("tool_name") ?: state.messages.asSequence().flatMap { it.toolInvocations.asSequence() }
                     .firstOrNull { it.id == pending.toolInvocationId }?.toolName?.takeIf { it.isNotBlank() }
-                if (tool == null) ApprovalGrant()
-                else ApprovalGrant(budgetScope = scope("episode_id") ?: scope("project_id"), budgetTool = tool)
+                val amount = (meta?.get("estimated_cost_cny") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                val scopeId = scope("episode_id") ?: scope("project_id")
+                if (tool == null || scopeId == null || amount == null || !amount.isFinite() || amount <= 0.0 ||
+                    kotlin.math.abs(amount - pending.estimatedCostCny) > 0.000001
+                ) ApprovalGrant()
+                else ApprovalGrant(
+                    budgetScope = scopeId,
+                    budgetTool = tool,
+                    budgetEstimatedCostCny = amount
+                )
             }
             ApprovalKind.STORYBOARD_REVIEW -> ApprovalGrant(storyboardEpisode = scope("episode_id"))
         }

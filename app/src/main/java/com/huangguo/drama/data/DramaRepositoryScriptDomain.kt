@@ -39,6 +39,7 @@ import kotlin.math.ceil
 
 private val scriptDomainLogger: Logger = Logger.getLogger("DramaRepositoryScriptDomain")
 private val chapterFidelityReportCache = ConcurrentHashMap<String, NovelFidelityReport>()
+private val adaptingChapters = ConcurrentHashMap.newKeySet<Pair<DramaRepository, String>>()
 private val ASSET_PARENTHETICAL_SUFFIX_REGEX = Regex("""[（(][^）)]{1,12}[）)]$""")
 private val ASSET_SEPARATOR_REGEX = Regex("""[\s·•・\-—_]+""")
 
@@ -127,10 +128,7 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): 
 
     val episodeSummaries = dao.getEpisodeSummaries(episode.projectId)
         .sortedBy { it.episodeNumber }
-    val shiftedEpisodes = episodeSummaries
-        .filter { it.id != episode.id && it.episodeNumber > episode.episodeNumber }
-        .mapNotNull { summary -> dao.getEpisode(summary.id)?.toDomain() }
-        .map { it.copy(episodeNumber = it.episodeNumber + 1) }
+    val shiftedEpisodes = episodeSummaries.filter { it.id != episode.id && it.episodeNumber > episode.episodeNumber }
 
     val existingShots = dao.getEpisodeShots(episode.id)
         .map { it.toDomain() }
@@ -163,26 +161,24 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(episodeId: String): 
         }
     }
 
-    val toUpsert = buildList {
-        add(firstEpisode)
-        add(secondEpisode)
-        addAll(shiftedEpisodes)
-    }
-    val project = dao.getProject(episode.projectId)?.toDomain()
-    if (project != null) {
-        dao.saveGeneratedScriptAtomic(
-            episodes = toUpsert.map { it.toEntity() },
-            shots = migratedShots.map { it.toEntity() },
-            project = project.copy(updatedAt = now).toEntity()
-        )
-    } else {
-        runInRoomTransaction {
-            dao.upsertEpisodes(toUpsert.map { it.toEntity() })
-            if (migratedShots.isNotEmpty()) {
-                dao.upsertShots(migratedShots.map { it.toEntity() })
-            }
+    withScriptEditTransaction {
+        val project = dao.getProject(episode.projectId) ?: error("项目已删除")
+        check(dao.getEpisode(episode.id)?.toDomain() == episode &&
+            dao.getEpisodeSummaries(episode.projectId) == episodeSummaries &&
+            dao.getEpisodeShots(episode.id).map { it.toDomain() } == existingShots) { "拆章期间内容已修改，请重试" }
+        check(existingShots.none { it.projectId != project.id || isShotLocked(it.id) || scriptShotBusy(it) }) {
+            "章节中有锁定、生成中或归属异常的分镜，无法拆章"
         }
+        check(dao.getEpisode(secondEpisode.id) == null) { "新章节 ID 冲突，请重试" }
+        shiftedEpisodes.forEach { check(dao.renumberEpisode(episode.projectId, it.id, it.episodeNumber + 1) == 1) }
+        dao.saveGeneratedScriptAtomic(
+            episodes = listOf(firstEpisode.toEntity(), secondEpisode.toEntity()),
+            shots = migratedShots.map { it.toEntity() },
+            project = project.copy(updatedAt = now)
+        )
     }
+    shotReviewNoteStore.moveNotes(episode.id, secondEpisode.id,
+        migratedShots.filter { it.episodeId == secondEpisode.id }.mapTo(hashSetOf()) { it.id })
     firstEpisode to secondEpisode
 }
 
@@ -208,7 +204,11 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
         .joinToString("\n")
 
     var updatedMergedCurrent = current
-    runInRoomTransaction {
+    val movedIds = withScriptEditTransaction {
+        val project = dao.getProject(current.projectId) ?: error("项目已删除")
+        check(next.projectId == current.projectId) { "下一章归属已变更" }
+        check(dao.getEpisode(current.id)?.toDomain() == current && dao.getEpisode(next.id)?.toDomain() == next &&
+            dao.getEpisodeSummaries(current.projectId) == episodeSummaries) { "合章期间内容已修改，请重试" }
         val currentShots = dao.getEpisodeShots(current.id)
             .map { it.toDomain() }
             .sortedBy { it.shotIndex }
@@ -216,6 +216,9 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
             .map { it.toDomain() }
             .sortedBy { it.shotIndex }
         val now = System.currentTimeMillis()
+        check((currentShots + nextShots).none { it.projectId != current.projectId || isShotLocked(it.id) || scriptShotBusy(it) }) {
+            "章节中有锁定、生成中或归属异常的分镜，无法合章"
+        }
         val combinedShots = (currentShots + nextShots).mapIndexed { index, shot ->
             shot.copy(
                 episodeId = current.id,
@@ -242,22 +245,20 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(episodeId: String)
         val remainingSummaries = episodeSummaries
             .filter { it.id != next.id }
             .sortedBy { it.episodeNumber }
-        val toUpdate = mutableListOf<Episode>()
-        updatedMergedCurrent = mergedCurrent
         remainingSummaries.forEachIndexed { idx, summary ->
             val expectedNum = idx + 1
             if (summary.id == current.id) {
                 updatedMergedCurrent = mergedCurrent.copy(episodeNumber = expectedNum)
-                toUpdate.add(updatedMergedCurrent)
+                dao.upsertEpisode(updatedMergedCurrent.toEntity())
             } else if (summary.episodeNumber != expectedNum) {
-                dao.getEpisode(summary.id)?.toDomain()?.let { ep ->
-                    toUpdate.add(ep.copy(episodeNumber = expectedNum))
-                }
+                check(dao.renumberEpisode(current.projectId, summary.id, expectedNum) == 1)
             }
         }
 
-        dao.upsertEpisodes(toUpdate.map { it.toEntity() })
+        dao.upsertProject(project.copy(updatedAt = now))
+        nextShots.mapTo(hashSetOf()) { it.id }
     }
+    shotReviewNoteStore.moveNotes(next.id, current.id, movedIds)
     updatedMergedCurrent
 }
 
@@ -277,7 +278,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     val recentEpisodes = existingSummaries.takeLast(5).mapNotNull { dao.getEpisode(it.id)?.toDomain() }
     val memorySummary = PromptCompiler.buildStoryMemorySummary(recentEpisodes)
     val llmCfg = resolveLlmConfigForProject(projectId)
-    val rawResult = scriptGenerator.generateEpisodesAndShots(
+    val rawResult = withScriptBilling(projectId) { scriptGenerator.generateEpisodesAndShots(
         projectId = projectId,
         title = project.title,
         genre = project.genre,
@@ -289,7 +290,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         llmConfig = llmCfg,
         storyMemorySummary = memorySummary,
         budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    )
+    ) }
 
     val charNameToId = mutableMapOf<String, String>()
     chars.forEach { existing ->
@@ -368,17 +369,8 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         rawResult.episodes.map { it.copy(storyMemorySummary = memorySummary) }
     }
 
-    if (newCharactersToInsert.isNotEmpty()) {
-        dao.upsertCharacters(newCharactersToInsert.map { it.toEntity() })
-    }
-    if (newScenesToInsert.isNotEmpty()) {
-        newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
-    }
-    dao.saveGeneratedScriptAtomic(
-        episodes = normalizedEpisodes.map { it.toEntity() },
-        shots = normalizedShots.map { it.toEntity() },
-        project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
-    )
+    appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, chars, existingScenes,
+        newCharactersToInsert, newScenesToInsert, recentEpisodes)
     return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
 }
 
@@ -391,13 +383,12 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         .mapNotNull { dao.getEpisode(it.id)?.toDomain() }
     val characters = dao.getCharacters(projectId).map { it.toDomain() }
     val scenes = dao.getScenes(projectId).map { it.toDomain() }
-    val previousLastShot = previousEpisodes.lastOrNull()?.let { lastEp ->
-        dao.getEpisodeShots(lastEp.id)
-            .map { it.toDomain() }
-            .maxByOrNull { it.shotIndex }
+    val previousShots = previousEpisodes.lastOrNull()?.let { lastEp ->
+        dao.getEpisodeShots(lastEp.id).map { it.toDomain() }
     }
+    val previousLastShot = previousShots?.maxByOrNull { it.shotIndex }
     val llmCfg = resolveLlmConfigForProject(projectId)
-    val continuation = scriptGenerator.generateNextEpisodeContinuation(
+    val continuation = withScriptBilling(projectId) { scriptGenerator.generateNextEpisodeContinuation(
         config = llmCfg,
         project = project,
         previousEpisodes = previousEpisodes,
@@ -405,7 +396,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         scenes = scenes,
         previousLastShot = previousLastShot,
         budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    )
+    ) }
     val maxExistingNumber = episodeSummaries.maxOfOrNull { it.episodeNumber } ?: 0
     val rawEpisodes = listOf(continuation.episode)
     require(rawEpisodes.isNotEmpty()) { "续写失败：未生成新剧集" }
@@ -491,19 +482,8 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
             sceneId = remappedSceneId
         )
     }
-    runInRoomTransaction {
-        if (newCharactersToInsert.isNotEmpty()) {
-            dao.upsertCharacters(newCharactersToInsert.map { it.toEntity() })
-        }
-        if (newScenesToInsert.isNotEmpty()) {
-            newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
-        }
-        dao.saveGeneratedScriptAtomic(
-            episodes = normalizedEpisodes.map { it.toEntity() },
-            shots = normalizedShots.map { it.toEntity() },
-            project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
-        )
-    }
+    appendScript(project, episodeSummaries, normalizedEpisodes, normalizedShots, characters, scenes,
+        newCharactersToInsert, newScenesToInsert, previousEpisodes, previousShots)
     primaryNewEpisode
 }
 
@@ -521,7 +501,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     val safeTargetCount = targetEpisodeCount.coerceAtLeast(1)
 
     val llmCfg = resolveLlmConfigForProject(projectId)
-    val generatedResults = scriptGenerator.splitNovelIntoEpisodes(
+    val generatedResults = withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
         config = llmCfg,
         project = project,
         novelText = cleanNovel,
@@ -529,7 +509,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
         characters = existingChars,
         scenes = existingScenes,
         budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    )
+    ) }
     require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何剧集" }
 
     val charNameToId = mutableMapOf<String, String>()
@@ -621,17 +601,8 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
         }
     }
 
-    if (newCharactersToInsert.isNotEmpty()) {
-        dao.upsertCharacters(newCharactersToInsert.map { it.toEntity() })
-    }
-    if (newScenesToInsert.isNotEmpty()) {
-        newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
-    }
-    dao.saveGeneratedScriptAtomic(
-        episodes = normalizedEpisodes.map { it.toEntity() },
-        shots = normalizedShots.map { it.toEntity() },
-        project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
-    )
+    appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, existingChars, existingScenes,
+        newCharactersToInsert, newScenesToInsert)
     normalizedEpisodes
 }
 
@@ -662,11 +633,7 @@ internal suspend fun DramaRepository.importNovelBookImpl(
         )
     }
 
-    dao.saveGeneratedScriptAtomic(
-        episodes = newEpisodes.map { it.toEntity() },
-        shots = emptyList(),
-        project = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
-    )
+    appendScript(project, existingSummaries, newEpisodes)
     newEpisodes
 }
 
@@ -675,6 +642,7 @@ internal suspend fun DramaRepository.importNovelFileImpl(
     file: File
 ): Result<ParsedNovelBook> = runSuspendCatching {
     val book = withContext(Dispatchers.IO) {
+        require(file.length() <= NovelChapterParser.MAX_EPUB_TOTAL_BYTES) { "小说文件超过 50 MB 上限" }
         NovelChapterParser.parseFile(file)
     }
     importNovelBook(projectId, book).getOrThrow()
@@ -683,26 +651,57 @@ internal suspend fun DramaRepository.importNovelFileImpl(
 
 internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
     episodeId: String,
-    targetShotCount: Int
+    targetShotCount: Int,
+    revisionFeedback: String = "",
+    onlyIfEmpty: Boolean = false,
+    expectedProjectId: String? = null
 ): Result<List<StoryboardShot>> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
+    val claim = this to episodeId
+    check(adaptingChapters.add(claim)) { "本章正在拆解，请勿重复提交" }
+    try {
+        adaptClaimedChapter(episodeId, targetShotCount, revisionFeedback, onlyIfEmpty, expectedProjectId)
+    } finally {
+        adaptingChapters.remove(claim)
+    }
+}
+
+internal suspend fun DramaRepository.adaptChapterIfEmpty(episodeId: String): Result<List<StoryboardShot>> =
+    runSuspendCatching {
+        adaptImportedChapterFaithfullyImpl(episodeId, 0, onlyIfEmpty = true).getOrThrow()
+            .ifEmpty { dao.getEpisodeShots(episodeId).map { it.toDomain() } }
+    }
+
+private suspend fun DramaRepository.adaptClaimedChapter(
+    episodeId: String, targetShotCount: Int, revisionFeedback: String,
+    onlyIfEmpty: Boolean, expectedProjectId: String?
+): List<StoryboardShot> {
     val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("剧集不存在")
+    require(expectedProjectId == null || episode.projectId == expectedProjectId) { "章节归属已变化" }
+    val shotsAtStart = dao.getEpisodeShots(episode.id)
+    if (onlyIfEmpty && shotsAtStart.isNotEmpty()) return emptyList()
+    val originalShots = shotsAtStart.map { it.toDomain() }
+    require(originalShots.none { it.projectId != episode.projectId || isShotLocked(it.id) || scriptShotBusy(it) }) {
+        "章节包含已锁定、生成中或归属异常的分镜，请先检查后重试"
+    }
     val project = dao.getProject(episode.projectId)?.toDomain() ?: error("项目不存在")
     val existingChars = dao.getCharacters(project.id).map { it.toDomain() }
     val existingScenes = dao.getScenes(project.id).map { it.toDomain() }
 
     // Find the nearest preceding episode with a non-empty storyMemorySummary (CursorWindow-safe)
-    val precedingSummaries = dao.getEpisodeSummaries(project.id)
+    val summaries = dao.getEpisodeSummaries(project.id)
+    val precedingSummaries = summaries
         .filter { it.episodeNumber < episode.episodeNumber }
         .sortedByDescending { it.episodeNumber }
-    var previousSummary = ""
-    for (prevRow in precedingSummaries) {
-        val prevSummaryText = dao.getEpisode(prevRow.id)?.storyMemorySummary?.trim().orEmpty()
-        if (prevSummaryText.isNotBlank()) {
-            previousSummary = prevSummaryText
-            break
+    suspend fun previousMemory(): String {
+        for (prevRow in precedingSummaries) {
+            val previous = dao.getEpisode(prevRow.id) ?: error("前章已删除，请重试")
+            check(previous.projectId == project.id) { "前章归属已变更" }
+            if (previous.storyMemorySummary.isNotBlank()) return previous.storyMemorySummary.trim()
         }
+        return ""
     }
+    val previousSummary = previousMemory()
 
     // Inject ProjectArcStore & ContinuityStateStore context for cross-chapter consistency
     val arcContextBlock = runCatching {
@@ -733,9 +732,19 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
 
     val resolvedTargetShotCount = if (targetShotCount <= 0) 0 else targetShotCount.coerceIn(4, 120)
     val llmConfig = resolveLlmConfigForProject(project.id)
-    val bundle = scriptGenerator.adaptNovelChapterFaithfully(
+    // Resolving the preceding memory and project context can take time on long novels.
+    val beforeRequest = dao.getEpisodeShots(episode.id)
+    if (onlyIfEmpty && beforeRequest.isNotEmpty()) return emptyList()
+    check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
+        originalShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "章节或分镜已变更，已取消拆解" }
+    val bundle = withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
         config = llmConfig,
-        project = project,
+        project = if (revisionFeedback.isBlank()) project else project.copy(
+            storyBibleNotes = listOf(
+                project.storyBibleNotes.trim(),
+                "【第 ${episode.episodeNumber} 章分镜修订意见】${revisionFeedback.trim()}"
+            ).filter { it.isNotBlank() }.joinToString("\n")
+        ),
         chapterNumber = episode.episodeNumber,
         chapterTitle = episode.title,
         chapterText = chapterText,
@@ -746,7 +755,7 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
         budgetGate = { est, label -> assertWithinBudget(project.id, est, label) },
         arcContextBlock = arcContextBlock,
         continuityDirectiveBlock = continuityDirectiveBlock
-    )
+    ) }
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
     val charNameToId = mutableMapOf<String, String>()
@@ -837,48 +846,41 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
         .ifBlank { bundle.episode.storyMemorySummary.trim() }
         .ifBlank { chapterText.replace(Regex("\\s+"), " ").trim().takeLast(160) }
     val updatedEpisode = episode.copy(
+        exportedVideoPath = "", exportedAt = 0L,
         synopsis = bundle.episode.synopsis.trim().ifBlank { episode.synopsis },
         hookEnding = bundle.episode.hookEnding.trim().ifBlank { episode.hookEnding },
         storyMemorySummary = resolvedSummary
     )
 
-    if (finalNewCharacters.isNotEmpty()) {
-        dao.upsertCharacters(finalNewCharacters.map { it.toEntity() })
-        voiceCastResult?.decisions
-            ?.filter { !it.skipped }
-            ?.forEach { decision ->
-                runCatching {
-                    updateCharacterVoiceSpeed(decision.characterId, decision.assignedSpeed)
-                }
+    val committed = episodeShotMutationLock(episode.id).withLock {
+        withScriptEditTransaction {
+            val latestShots = dao.getEpisodeShots(episode.id)
+            check(dao.getEpisode(episode.id)?.projectId == project.id) { "章节已删除或归属已变更" }
+            if (onlyIfEmpty && latestShots.isNotEmpty()) return@withScriptEditTransaction false
+            checkScriptInputs(project, existingChars, existingScenes, summaries, listOf(episode))
+            val latestProject = dao.getProject(project.id) ?: error("项目已删除，取消提交改编结果")
+            check(previousMemory() == previousSummary && latestShots == shotsAtStart &&
+                originalShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "改编期间分镜或章节已变更，已取消提交" }
+            checkGeneratedShots(project.id, listOf(episode), normalizedShots, allCharactersAfterAdapt,
+                existingScenes + newScenesToInsert)
+            if (originalShots.isNotEmpty()) {
+                saveSnapshotWithTakes(project.id, episode.id, "改写前自动备份", originalShots)
             }
-    }
-    if (newScenesToInsert.isNotEmpty()) {
-        newScenesToInsert.forEach { dao.upsertScene(it.toEntity()) }
-    }
-    val existingShotsBeforeAdapt = dao.getEpisodeShots(episode.id)
-        .map { it.toDomain() }
-        .sortedBy { it.shotIndex }
-    if (existingShotsBeforeAdapt.isNotEmpty()) {
-        try {
-            episodeSnapshotStore.saveSnapshot(
-                projectId = project.id,
-                episodeId = episode.id,
-                label = "改写前自动备份",
-                shots = existingShotsBeforeAdapt
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
+            insertScriptAssets(project.id, finalNewCharacters, newScenesToInsert)
+            if (!onlyIfEmpty) {
+                dao.deleteTakesByEpisode(episode.id)
+                dao.deleteShotsByEpisode(episode.id)
+            }
+            dao.insertImportedShots(normalizedShots.map { it.toEntity() })
+            dao.upsertEpisode(updatedEpisode.toEntity())
+            dao.upsertProject(latestProject.copy(updatedAt = System.currentTimeMillis()))
+            true
         }
     }
-    runInRoomTransaction {
-        dao.deleteTakesByEpisode(episode.id)
-        dao.deleteShotsByEpisode(episode.id)
-        dao.saveGeneratedScriptAtomic(
-            episodes = listOf(updatedEpisode.toEntity()),
-            shots = normalizedShots.map { it.toEntity() },
-            project = project.copy(updatedAt = now).toEntity()
-        )
+    if (!committed) return emptyList()
+
+    voiceCastResult?.decisions?.filterNot { it.skipped }?.forEach { decision ->
+        runSuspendCatching { updateCharacterVoiceSpeed(decision.characterId, decision.assignedSpeed) }
     }
 
     // Auto-run NovelFidelityChecker after chapter adaptation and record result
@@ -942,7 +944,7 @@ internal suspend fun DramaRepository.adaptImportedChapterFaithfullyImpl(
     } catch (_: Exception) {
     }
 
-    normalizedShots
+    return normalizedShots
 }
 
 internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
@@ -955,22 +957,12 @@ internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
     dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
     val allSummaries = dao.getEpisodeSummaries(projectId)
         .sortedBy { it.episodeNumber }
-    require(allSummaries.isNotEmpty()) { "当前项目暂无章节，无法批量拆解" }
-
-    val targetEpisodes = if (episodeIds.isNotEmpty()) {
-        val summaryById = allSummaries.associateBy { it.id }
-        episodeIds.mapNotNull { summaryById[it] }
-            .distinctBy { it.id }
-            .sortedBy { it.episodeNumber }
-    } else {
-        val shotCountByEpId = dao.getProjectEpisodeProgress(projectId)
-            .associate { it.episodeId to it.totalShots }
-        val unadapted = allSummaries.filter { ep ->
-            (shotCountByEpId[ep.id] ?: 0) == 0
-        }
-        unadapted.ifEmpty { allSummaries }
+    val selection = episodeIds.toSet()
+    val populated = dao.getProjectEpisodeProgress(projectId).filter { it.totalShots > 0 }.mapTo(hashSetOf()) { it.episodeId }
+    val targetEpisodes = allSummaries.filter { ep ->
+        (selection.isEmpty() || ep.id in selection) && ep.id !in populated
     }
-    require(targetEpisodes.isNotEmpty()) { "未找到指定的可拆解章节" }
+    if (targetEpisodes.isEmpty()) return@runSuspendCatching 0
 
     val total = targetEpisodes.size
     var successCount = 0
@@ -980,21 +972,20 @@ internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
         currentCoroutineContext().ensureActive()
         val label = ep.title.trim().ifBlank { "第${ep.episodeNumber}章" }
         onProgress(index + 1, total, "正在忠实拆解（${index + 1}/$total）：$label")
-        val adaptResult = adaptImportedChapterFaithfully(ep.id, targetShotCount)
+        val adaptResult = adaptImportedChapterFaithfullyImpl(ep.id, targetShotCount,
+            onlyIfEmpty = true, expectedProjectId = projectId)
         val err = adaptResult.exceptionOrNull()
         if (err is CancellationException) {
             throw err
         }
         if (adaptResult.isSuccess) {
-            successCount++
+            if (adaptResult.getOrThrow().isNotEmpty()) successCount++
         } else {
             lastError = err
         }
     }
 
-    if (successCount == 0) {
-        throw (lastError ?: IllegalStateException("批量章节忠实拆解全部失败"))
-    }
+    if (successCount == 0) lastError?.let { throw it }
     successCount
 }
 
@@ -1025,16 +1016,14 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
     val existingScenes = dao.getScenes(projectId).map { it.toDomain() }
     val llmConfig = resolveLlmConfigForProject(projectId)
 
-    val bibleResult = scriptGenerator.extractStoryBible(
+    val bibleResult = withScriptBilling(projectId) { scriptGenerator.extractStoryBible(
         config = llmConfig,
         title = project.title,
         genre = project.genre,
         sampledNovelText = combinedText,
         budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
-    )
-    val bibleErr = bibleResult.exceptionOrNull()
-    if (bibleErr is CancellationException) throw bibleErr
-    val storyBibleText = bibleResult.getOrDefault("").trim()
+    ) }
+    val storyBibleText = bibleResult.getOrThrow().trim()
 
     val candidateChars = extractOfflineCharactersFromNovel(projectId, combinedText)
     val candidateScenes = extractOfflineScenesFromNovel(projectId, project.aspectRatio, combinedText)
@@ -1063,13 +1052,6 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
         }
     }
 
-    if (newCharacters.isNotEmpty()) {
-        dao.upsertCharacters(newCharacters.map { it.toEntity() })
-    }
-    if (newScenes.isNotEmpty()) {
-        newScenes.forEach { dao.upsertScene(it.toEntity()) }
-    }
-
     val extractedDigest = buildString {
         if (storyBibleText.isNotBlank()) {
             append(storyBibleText)
@@ -1091,12 +1073,12 @@ internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: S
             currentNotes.contains(extractedDigest) -> currentNotes
             else -> "$currentNotes\n\n$extractedDigest"
         }
-        dao.upsertProject(
-            project.copy(
-                storyBibleNotes = mergedNotes,
-                updatedAt = System.currentTimeMillis()
-            ).toEntity()
-        )
+        requireRoomTransaction {
+            checkScriptInputs(project, existingChars, existingScenes, episodeSummaries, episodes)
+            insertScriptAssets(project.id, newCharacters, newScenes)
+            val latest = checkNotNull(dao.getProject(projectId))
+            dao.upsertProject(latest.copy(storyBibleNotes = mergedNotes, updatedAt = System.currentTimeMillis()))
+        }
     }
 
     newCharacters.size to newScenes.size
@@ -1209,18 +1191,21 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
         )
     }
 
+    val characters = if (enrichPromptsWithLlm) dao.getCharacters(projectId).map { it.toDomain() } else null
+    val scenes = if (enrichPromptsWithLlm) dao.getScenes(projectId).map { it.toDomain() } else null
     val finalShots = if (enrichPromptsWithLlm) {
         tryEnrichAudioFirstShotPrompts(
             project = project,
             episodeNumber = nextEpisodeNumber,
             episodeTitle = resolvedTitle,
-            shots = splitResult.shots
+            shots = splitResult.shots,
+            characters = characters.orEmpty(),
+            scenes = scenes.orEmpty()
         )
     } else {
         splitResult.shots
     }
 
-    val now = System.currentTimeMillis()
     val episode = Episode(
         id = episodeId,
         projectId = project.id,
@@ -1233,11 +1218,7 @@ internal suspend fun DramaRepository.importAudioFirstChapterImpl(
         sourceNovelText = trimmedSubtitle
     )
 
-    dao.saveGeneratedScriptAtomic(
-        episodes = listOf(episode.toEntity()),
-        shots = finalShots.map { it.toEntity() },
-        project = project.copy(updatedAt = now).toEntity()
-    )
+    appendScript(project, existingSummaries, listOf(episode), finalShots, characters, scenes)
     episode
 }
 
@@ -1245,7 +1226,9 @@ internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
     project: DramaProject,
     episodeNumber: Int,
     episodeTitle: String,
-    shots: List<StoryboardShot>
+    shots: List<StoryboardShot>,
+    characters: List<CharacterAsset>,
+    scenes: List<SceneAsset>
 ): List<StoryboardShot> {
     return try {
         val llmConfig = configStore.llmConfigFlow.first()
@@ -1259,9 +1242,7 @@ internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
         if (scriptText.isBlank()) {
             return shots
         }
-        val characters = dao.getCharacters(project.id).map { it.toDomain() }
-        val scenes = dao.getScenes(project.id).map { it.toDomain() }
-        val bundle = scriptGenerator.adaptNovelChapterFaithfully(
+        val bundle = withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
             config = llmConfig,
             project = project,
             chapterNumber = episodeNumber,
@@ -1271,7 +1252,7 @@ internal suspend fun DramaRepository.tryEnrichAudioFirstShotPrompts(
             existingScenes = scenes,
             targetShotCount = shots.size.coerceIn(1, 120),
             budgetGate = { est, label -> assertWithinBudget(project.id, est, label) }
-        )
+        ) }
         val generatedPrompts = bundle.shots.map { it.visualPrompt.trim() }
         if (generatedPrompts.isEmpty()) {
             return shots
@@ -1667,26 +1648,22 @@ internal suspend fun DramaRepository.applyBatchReplaceShotsImpl(
         ignoreCase = ignoreCase
     )
     if (modifiedShots.isNotEmpty()) {
+        val originals = targetShots.groupBy { it.episodeId }
         val affectedEpisodeIds = modifiedShots.map { it.episodeId }.distinct()
-        for (epId in affectedEpisodeIds) {
-            val epShots = dao.getEpisodeShots(epId)
-                .map { it.toDomain() }
-                .sortedBy { it.shotIndex }
-            if (epShots.isNotEmpty()) {
-                try {
-                    episodeSnapshotStore.saveSnapshot(
-                        projectId = projectId,
-                        episodeId = epId,
-                        label = "批量替换前自动备份: $findText",
-                        shots = epShots
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+        lockedShotsMutex.withLock {
+            requireRoomTransaction {
+                check(modifiedShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "批量替换期间分镜已锁定或生成中，请重试" }
+                for (epId in affectedEpisodeIds) {
+                    val before = originals.getValue(epId).sortedBy { it.shotIndex }
+                    check(dao.getEpisode(epId)?.projectId == projectId &&
+                        dao.getEpisodeShots(epId).map { it.toDomain() } == before) { "批量替换期间章节已变更，请重试" }
+                    saveSnapshotWithTakes(projectId, epId, "批量替换前自动备份: $findText", before)
                 }
+                val beforeById = targetShots.associateBy { it.id }
+                dao.upsertShots(modifiedShots.map { it.invalidateChangedMedia(beforeById.getValue(it.id)).toEntity() })
+                affectedEpisodeIds.forEach { dao.invalidateEpisodeExport(it) }
             }
         }
-        dao.upsertShots(modifiedShots.map { it.toEntity() })
     }
     preview
 }
@@ -1697,6 +1674,7 @@ internal suspend fun DramaRepository.loadShotsForBatchReplace(
 ): List<StoryboardShot> {
     val cleanEpId = episodeId?.trim().orEmpty()
     return if (cleanEpId.isNotEmpty()) {
+        require(dao.getEpisode(cleanEpId)?.projectId == projectId) { "章节不存在或不属于指定项目" }
         dao.getEpisodeShots(cleanEpId)
             .map { it.toDomain() }
             .sortedBy { it.shotIndex }
@@ -1797,15 +1775,20 @@ internal suspend fun DramaRepository.saveEpisodeSnapshotImpl(
 ): Result<EpisodeSnapshot> = runSuspendCatching {
     require(projectId.isNotBlank()) { "项目 ID 不能为空" }
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
-    val shots = dao.getEpisodeShots(episodeId)
-        .map { it.toDomain() }
-        .sortedBy { it.shotIndex }
-    episodeSnapshotStore.saveSnapshot(
-        projectId = projectId,
-        episodeId = episodeId,
-        label = label,
-        shots = shots
-    )
+    requireRoomTransaction {
+        require(dao.getEpisode(episodeId)?.projectId == projectId) { "章节不存在或不属于指定项目" }
+        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
+        saveSnapshotWithTakes(projectId, episodeId, label, shots)
+    }
+}
+
+/** Call inside the transaction that read [shots], so selected Takes and video paths agree. */
+internal suspend fun DramaRepository.saveSnapshotWithTakes(
+    projectId: String, episodeId: String, label: String, shots: List<StoryboardShot>
+): EpisodeSnapshot {
+    val takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
+    return episodeSnapshotStore.saveSnapshot(projectId, episodeId, label, shots,
+        preserveHistory = true, takes = takes)
 }
 
 internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
@@ -1814,29 +1797,16 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
 ): Result<List<StoryboardShot>> = runSuspendCatching {
     require(episodeId.isNotBlank()) { "剧集 ID 不能为空" }
     require(snapshotId.isNotBlank()) { "快照 ID 不能为空" }
-    val restoredShots = episodeSnapshotStore.restoreShots(episodeId, snapshotId)
+    val snapshot = episodeSnapshotStore.getSnapshot(episodeId, snapshotId)
         ?: error("未找到指定的分镜快照")
+    require(snapshot.episodeId == episodeId && snapshot.shotCount == snapshot.shots.size &&
+        snapshot.shots.all { it.episodeId == episodeId && it.id.isNotBlank() } && snapshot.hasValidTakes()) {
+        "快照不完整或归属异常"
+    }
+    val restoredShots = snapshot.shots.map { it.toStoryboardShot() }
     val currentShots = dao.getEpisodeShots(episodeId)
         .map { it.toDomain() }
         .sortedBy { it.shotIndex }
-    require(currentShots.none { isShotLocked(it.id) } && restoredShots.none { isShotLocked(it.id) }) {
-        "章节中有已锁定分镜，请先解锁再恢复快照"
-    }
-    if (currentShots.isNotEmpty()) {
-        val resolvedProjectId = currentShots.first().projectId
-            .ifBlank { dao.getEpisode(episodeId)?.projectId.orEmpty() }
-        try {
-            episodeSnapshotStore.saveSnapshot(
-                projectId = resolvedProjectId,
-                episodeId = episodeId,
-                label = "回滚前自动备份",
-                shots = currentShots
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
-    }
     val now = System.currentTimeMillis()
     val normalized = withContext(Dispatchers.IO) {
         restoredShots
@@ -1846,13 +1816,17 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                 val validLipSynced = validateExistingMediaPath(shot.lipSyncedVideoPath)
                 val validKeyframe = validateExistingMediaPath(shot.keyframeLocalPath)
                 val validAudio = validateExistingMediaPath(shot.localAudioPath)
-                val missingVideo = validLocalVideo.isBlank() && validLipSynced.isBlank()
-                val nextStatus = if (shot.status == ShotStatus.COMPLETED && missingVideo) {
+                val remoteOnly = shot.localVideoPath.isBlank() && shot.lipSyncedVideoPath.isBlank() &&
+                    shot.remoteVideoUrl.isNotBlank()
+                val missingVideo = validLocalVideo.isBlank() && validLipSynced.isBlank() && !remoteOnly
+                // A historical queue state is not a live remote job and must never start polling.
+                val staleJob = shot.hasActiveVideoWork()
+                val nextStatus = if (staleJob || (shot.status == ShotStatus.COMPLETED && missingVideo)) {
                     ShotStatus.DRAFT
                 } else {
                     shot.status
                 }
-                val nextProgress = if (shot.status == ShotStatus.COMPLETED && missingVideo) {
+                val nextProgress = if (staleJob || (shot.status == ShotStatus.COMPLETED && missingVideo)) {
                     0
                 } else {
                     shot.progressPercent
@@ -1866,26 +1840,76 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
                     localAudioPath = validAudio,
                     audioDurationMs = if (validAudio.isBlank()) 0L else shot.audioDurationMs,
                     status = nextStatus,
+                    remoteTaskId = if (staleJob) "" else shot.remoteTaskId,
+                    remotePollEndpoint = if (staleJob) "" else shot.remotePollEndpoint,
                     progressPercent = nextProgress,
                     updatedAt = now
                 )
             }
     }
     val restoredIds = normalized.mapTo(hashSetOf()) { it.id }
-    runInRoomTransaction {
+    requireRoomTransaction {
+        val ownerProjectId = dao.getEpisode(episodeId)?.projectId ?: error("章节已删除")
+        check(dao.getEpisodeShots(episodeId).map { it.toDomain() } == currentShots &&
+            (currentShots + normalized).none { isShotLocked(it.id) || scriptShotBusy(it) }) { "分镜已修改、锁定或生成中，请重试" }
+        require(dao.getProject(ownerProjectId) != null && snapshot.projectId == ownerProjectId && restoredIds.size == normalized.size &&
+            normalized.all { it.projectId == ownerProjectId }) { "快照分镜归属异常" }
         // 全局归属校验必须在事务内完成：快照里的分镜 ID 若已被其他章节（或其他项目）占用，
         // 直接 upsert 会把别的章节的分镜行改写到本章节。冲突时整体拒绝恢复。
         val conflictingIds = normalized.mapNotNull { shot ->
             val owner = dao.getShot(shot.id)
-            owner?.takeIf { it.episodeId != episodeId }?.id
+            owner?.takeIf { it.episodeId != episodeId || it.projectId != ownerProjectId }?.id
         }
         require(conflictingIds.isEmpty()) {
             "快照中的分镜 ID 已被其他章节占用（${conflictingIds.joinToString("、")}），已拒绝恢复以避免跨章节数据串号"
         }
-        currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
-        if (normalized.isNotEmpty()) {
-            dao.upsertShots(normalized.map { it.toEntity() })
+        val currentTakes = currentShots.flatMap { dao.getShotTakes(it.id) }
+        val previousOwners = currentTakes.associateBy { it.id }
+        require(snapshot.takes.orEmpty().all { take ->
+            val existing = previousOwners[take.id]
+            existing == null || (existing.shotId == take.shotId && existing.projectId == ownerProjectId)
+        }) {
+            "快照中的版本已被其他分镜占用"
         }
+        if (currentShots.isNotEmpty()) {
+            episodeSnapshotStore.saveSnapshot(ownerProjectId, episodeId, "回滚前自动备份", currentShots,
+                preserveHistory = true, takes = currentTakes.map { it.toDomain() })
+        }
+        dao.invalidateEpisodeExport(episodeId)
+        currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
+        // Historical snapshots stay immutable. A deleted asset must not be resurrected as a dangling binding.
+        val characters = dao.getCharacters(ownerProjectId).mapTo(hashSetOf()) { it.id }
+        val scenes = dao.getScenes(ownerProjectId).mapTo(hashSetOf()) { it.id }
+        val restored = normalized.map { shot ->
+            shot.copy(characterIds = shot.characterIds.filter { it in characters },
+                sceneId = shot.sceneId.takeIf { it in scenes }.orEmpty())
+        }
+        if (restored.isNotEmpty()) dao.upsertShots(restored.map { it.toEntity() })
+        val takesByShot = snapshot.takes?.groupBy { it.shotId }
+        val currentByShot = currentTakes.groupBy { it.shotId }
+        for (shot in restored) {
+            val activePath = shot.lipSyncedVideoPath.ifBlank { shot.localVideoPath }
+            fun matchesPlayback(localPath: String, remoteUrl: String): Boolean = when {
+                activePath.isNotBlank() -> localPath.isNotBlank() && canonicalOrAbsolute(localPath) == canonicalOrAbsolute(activePath)
+                else -> shot.status == ShotStatus.COMPLETED && localPath.isBlank() &&
+                    remoteUrl.isNotBlank() && remoteUrl == shot.remoteVideoUrl
+            }
+            dao.clearSelectedTakes(shot.id)
+            if (takesByShot == null) {
+                // Legacy snapshots only have the playback path. Keep the pool and match that path.
+                currentByShot[shot.id].orEmpty().firstOrNull {
+                    matchesPlayback(it.localVideoPath, it.remoteVideoUrl)
+                }?.let { dao.markTakeSelected(it.id) }
+                continue
+            }
+            for (take in takesByShot[shot.id].orEmpty()) {
+                val path = validateExistingMediaPath(take.localVideoPath)
+                val record = take.copy(localVideoPath = path,
+                    isSelected = take.isSelected && matchesPlayback(path, take.remoteVideoUrl)).toEntity()
+                if (record.id in previousOwners) dao.upsertShotTake(record)
+                else dao.insertImportedTake(record) // ABORT on a foreign ID, rolling back the whole restore.
+            }
+        }
+        restored
     }
-    normalized
 }

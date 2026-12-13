@@ -1180,7 +1180,10 @@ internal object EpisodeSubtitleWatermarkRenderer {
         return bitmap
     }
 
-    internal fun renderWatermarkBitmap(watermarkText: String): Bitmap {
+    internal fun renderWatermarkBitmap(
+        watermarkText: String,
+        corner: WatermarkCorner = WatermarkCorner.BOTTOM_RIGHT
+    ): Bitmap {
         val canvasWidth = WATERMARK_CANVAS_WIDTH
         val canvasHeight = WATERMARK_CANVAS_HEIGHT
         val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
@@ -1229,8 +1232,11 @@ internal object EpisodeSubtitleWatermarkRenderer {
         val textHeight = fm.descent - fm.ascent
         val pillWidth = (textWidth + padH * 2f).coerceAtMost(canvasWidth - 8f)
         val pillHeight = (textHeight + padV * 2f).coerceAtMost(canvasHeight - 8f)
-        val pillRight = canvasWidth - 4f
-        val pillLeft = (pillRight - pillWidth).coerceAtLeast(4f)
+        val pillLeft = when (corner) {
+            WatermarkCorner.TOP_LEFT, WatermarkCorner.BOTTOM_LEFT -> 4f
+            WatermarkCorner.TOP_RIGHT, WatermarkCorner.BOTTOM_RIGHT -> (canvasWidth - 4f - pillWidth).coerceAtLeast(4f)
+        }
+        val pillRight = pillLeft + pillWidth
         val pillTop = (canvasHeight - pillHeight) / 2f
         val pillRect = RectF(pillLeft, pillTop, pillRight, pillTop + pillHeight)
         val pillRadius = pillHeight / 2f

@@ -14,7 +14,7 @@ import java.net.URLEncoder
 
 class MiniMaxHailuoAdapter(
     private val support: HttpAdapterSupport
-) : VideoModelAdapter {
+) : HttpVideoModelAdapter {
 
     override val providerType = VideoProviderType.HAILUO
 

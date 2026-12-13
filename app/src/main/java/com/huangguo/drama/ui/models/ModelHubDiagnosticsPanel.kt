@@ -19,9 +19,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +43,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.ActualCostLedgerSummary
+import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.pendingModelCharges
+import com.huangguo.drama.data.reconcileModelCharge
+import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
+import com.huangguo.drama.data.remote.BudgetReservation
+import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.LedgerGroupSummary
 import com.huangguo.drama.data.ModelCallStats
 import com.huangguo.drama.data.StorageUsageReport
@@ -1387,12 +1397,22 @@ internal fun ActualCostLedgerCard(
     onRefresh: (suspend () -> ActualCostLedgerSummary)?,
     onExportCsv: (suspend () -> Result<File>)?,
     onClear: (suspend () -> Int)?,
-    onNotice: (String) -> Unit
+    onNotice: (String) -> Unit,
+    repository: DramaRepository? = null
 ) {
     val scope = rememberCoroutineScope()
     var localSummary by remember(summary) { mutableStateOf(summary) }
     var isBusy by remember { mutableStateOf(false) }
     var isClearing by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val ledgerVersion by BudgetLedgerCoordinator.ledgerChanges.collectAsState()
+    if (repository != null) {
+        LaunchedEffect(repository, ledgerVersion) {
+            if (onRefresh != null) runCatchingCancellable { onRefresh() }
+                .onSuccess { localSummary = it }
+                .onFailure { onNotice("账本刷新失败：${it.message}") }
+        }
+    }
     val data = localSummary
 
     Column(
@@ -1410,7 +1430,7 @@ internal fun ActualCostLedgerCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "实际花费账本",
+                text = "入账费用（含费率估算）",
                 color = HuangguoColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
@@ -1429,6 +1449,7 @@ internal fun ActualCostLedgerCard(
                         scope.launch {
                             isBusy = true
                             try {
+                                refreshTick++
                                 localSummary = refresher()
                                 onNotice("账本已刷新")
                             } catch (e: CancellationException) {
@@ -1444,9 +1465,10 @@ internal fun ActualCostLedgerCard(
             )
         }
 
+        if (repository != null) PendingModelCharges(repository, ledgerVersion, refreshTick, onNotice)
         if (data == null || data.entryCount == 0) {
             Text(
-                text = "暂无实际花费记录。每次云端视频任务受理后都会自动写入账本。",
+                text = "暂无入账记录。最终扣费以服务商账单为准。",
                 color = HuangguoColors.TextMuted,
                 fontSize = 11.5.sp
             )
@@ -1581,6 +1603,65 @@ internal fun ActualCostLedgerCard(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun PendingModelCharges(
+    repository: DramaRepository, version: Long, refreshTick: Int, onNotice: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var charges by remember(repository) { mutableStateOf(emptyList<BudgetReservation>()) }
+    var selected by remember(repository) { mutableStateOf<Pair<BudgetReservation, Boolean>?>(null) }
+    var saving by remember(repository) { mutableStateOf(false) }
+    var loadError by remember(repository) { mutableStateOf<String?>(null) }
+    LaunchedEffect(repository, version, refreshTick) {
+        runCatchingCancellable { repository.pendingModelCharges() }
+            .onSuccess { charges = it; loadError = null }
+            .onFailure { charges = emptyList(); loadError = "待核销记录读取失败：${it.message}" }
+    }
+    loadError?.let { Text(it, color = HuangguoColors.ErrorInk, fontSize = 12.sp) }
+    if (charges.isNotEmpty()) {
+        var visibleCount by remember(repository) { mutableIntStateOf(10) }
+        Text("待核销的模型请求（${charges.size}）· 请先查验服务商账单", color = HuangguoColors.WarningInk, fontSize = 12.sp)
+        val date = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+        charges.take(visibleCount).forEach { item ->
+            Text("${item.label} · 预留 ¥${item.amountCny}\n${date.format(Date(item.createdAtMs))} · 项目 ${item.projectId}\n请求 ${item.id}",
+                color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            Row {
+                TextButton(enabled = !saving, onClick = { selected = item to true }) { Text("已扣费") }
+                TextButton(enabled = !saving, onClick = { selected = item to false }) { Text("未扣费") }
+            }
+        }
+        if (visibleCount < charges.size) {
+            TextButton(onClick = { visibleCount += 10 }) { Text("查看更多待核销请求（剩余 ${charges.size - visibleCount} 条）") }
+        }
+    }
+    selected?.let { (item, charged) ->
+        AlertDialog(
+            onDismissRequest = { if (!saving) selected = null },
+            title = { Text(if (charged) "按预留金额补记费用？" else "确认服务商未扣费？") },
+            text = {
+                val action = if (charged) "将按保留金额补账，不会再次调用模型。" else "将释放预留并允许重新提交该请求。"
+                Text("${item.label} · ¥${item.amountCny}\n请求 ${item.id}\n$action")
+            },
+            dismissButton = { TextButton(enabled = !saving, onClick = { selected = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = !saving, onClick = {
+                    saving = true
+                    scope.launch {
+                        try {
+                            runCatchingCancellable { repository.reconcileModelCharge(item.id, charged).getOrThrow() }
+                                .onSuccess { onNotice("已核销该笔预留") }
+                                .onFailure { onNotice("核销失败：${it.message}") }
+                        } finally {
+                            saving = false
+                            selected = null
+                        }
+                    }
+                }) { Text("确认核销") }
+            }
+        )
     }
 }
 

@@ -54,6 +54,7 @@ import com.huangguo.drama.data.ShotTakeRecord
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.hasPendingRemoteTask
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
@@ -170,12 +171,21 @@ internal fun StoryboardShotCard(
     onSpeakDialogue: (String) -> Unit,
     onCopyCompiledPrompt: (AnnotatedString, String) -> Unit,
     onStatusMessage: (String) -> Unit,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    projectVideoOverride: String = "",
+    projectModelOverride: String = ""
 ) {
-    val providerCfg = videoConfigs.firstOrNull { it.providerType.id == shot.providerId }
-    val providerBadge = providerCfg?.providerType?.shortBadge ?: shot.providerId
-    val isBusy = shot.status in listOf(ShotStatus.SUBMITTING, ShotStatus.POLLING, ShotStatus.DOWNLOADING) ||
-        "video:${shot.id}" in busyShotActions
+    val resume = shot.hasPendingRemoteTask()
+    val requestedProvider = if (resume) shot.providerId else projectVideoOverride.ifBlank { shot.providerId }.trim()
+    val config = videoConfigs.firstOrNull { it.providerType.id == requestedProvider }
+        ?: if (resume) null else videoConfigs.firstOrNull { it.providerType == VideoProviderType.LOCAL_DEMO }
+    val providerId = config?.providerType?.id ?: requestedProvider
+    val provider = VideoProviderType.entries.firstOrNull { it.id == providerId }
+    val providerBadge = provider?.shortBadge ?: providerId
+    val model = (if (resume) shot.modelName else projectModelOverride).ifBlank {
+        config?.modelName ?: provider?.defaultModel.orEmpty()
+    }
+    val isBusy = shot.status == ShotStatus.SUBMITTING || "video:${shot.id}" in busyShotActions
     val canMoveUp = fullIndex > 0
     val canMoveDown = fullIndex in 0 until shots.lastIndex
     val isShotLocked = shot.id in lockedShotIds
@@ -310,7 +320,7 @@ internal fun StoryboardShotCard(
             }
         }
 
-        if (isBusy) {
+        if (isBusy || resume) {
             LinearProgressIndicator(
                 progress = { (shot.progressPercent / 100f).coerceIn(0.05f, 1f) },
                 color = HuangguoColors.MangoGold,
@@ -378,12 +388,18 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Inline provider selector row
+        val routeLabel = when {
+            resume -> "续接原任务"
+            projectVideoOverride.isNotBlank() -> "项目指定供应商"
+            projectModelOverride.isNotBlank() -> "项目指定模型"
+            else -> "新任务首选"
+        }
+        Text("$routeLabel · $providerBadge · $model", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(VideoProviderType.entries, key = { it.id }) { p ->
-                val active = shot.providerId == p.id
+                val active = providerId == p.id
                 val cfg = videoConfigs.firstOrNull { it.providerType == p }
-                val ready = cfg?.isReadyForRemote() == true
+                val ready = p == VideoProviderType.LOCAL_DEMO || cfg?.isReadyForRemote() == true
                 Text(
                     text = if (ready) p.shortBadge else "${p.shortBadge}(未配Key)",
                     color = when {
@@ -396,7 +412,9 @@ internal fun StoryboardShotCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-                        .clickable { onSaveShot(shot.copy(providerId = p.id)) }
+                        .clickable(enabled = !isBusy && !resume && !isShotLocked && !active && projectVideoOverride.isBlank()) {
+                            onSaveShot(shot.copy(providerId = p.id))
+                        }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
@@ -1169,7 +1187,7 @@ private fun ShotAdvancedActionsAndDrawersSection(
     val isTakesExpanded = expandedTakesShotId == shot.id
     val shotHasBusyAction = busyShotActions.any { it.endsWith(":${shot.id}") }
     var takeRecords by remember(shot.id) { mutableStateOf<List<ShotTakeRecord>>(emptyList()) }
-    LaunchedEffect(isTakesExpanded, shot.id, shot.localVideoPath, takes.size, shotHasBusyAction) {
+    LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.localVideoPath, takes, shotHasBusyAction) {
         if (isTakesExpanded) {
             takeRecords = withContext(Dispatchers.IO) {
                 runCatching { onListShotTakes(shot.id) }.getOrElse { emptyList() }
@@ -1305,9 +1323,11 @@ private fun ShotAdvancedActionsAndDrawersSection(
     if (shotTakes.size > 1) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(shotTakes.withIndex().toList(), key = { it.value.id }) { (idx, take) ->
+                val current = take.isSelected && shot.status == ShotStatus.COMPLETED &&
+                    take.localVideoPath.isNotBlank() && take.localVideoPath == shot.localVideoPath
                 ChipButton(
-                    label = "版本#${shotTakes.size - idx}" + if (take.isSelected) "✓" else "",
-                    selected = take.isSelected
+                    label = "版本#${shotTakes.size - idx}" + if (current) "✓" else "",
+                    selected = current
                 ) { onSelectTake(shot.id, take) }
             }
         }
@@ -1340,7 +1360,7 @@ private fun ShotAdvancedActionsAndDrawersSection(
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (isBusy) HuangguoColors.SurfaceElevated else HuangguoColors.AccentSoftBg)
                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                .clickable(enabled = !isBusy) { onGenerateShot(shot.id) }
+                .clickable(enabled = !isBusy && shot.id !in lockedShotIds) { onGenerateShot(shot.id) }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
@@ -1353,7 +1373,12 @@ private fun ShotAdvancedActionsAndDrawersSection(
                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = if (hasVideo) "用 $providerBadge 重绘" else "用 $providerBadge 生成",
+                    text = when {
+                        shot.id in lockedShotIds -> "解锁后生成"
+                        shot.hasPendingRemoteTask() -> "续接 $providerBadge 任务"
+                        hasVideo -> "用 $providerBadge 重绘"
+                        else -> "用 $providerBadge 生成"
+                    },
                     color = HuangguoColors.MangoGold,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold

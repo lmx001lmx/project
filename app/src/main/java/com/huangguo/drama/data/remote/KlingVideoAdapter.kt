@@ -15,7 +15,7 @@ import javax.crypto.spec.SecretKeySpec
 
 class KlingVideoAdapter(
     private val support: HttpAdapterSupport
-) : VideoModelAdapter {
+) : HttpVideoModelAdapter {
 
     override val providerType = VideoProviderType.KLING
 

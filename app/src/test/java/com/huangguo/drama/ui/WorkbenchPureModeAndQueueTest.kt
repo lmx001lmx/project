@@ -1131,6 +1131,10 @@ class WorkbenchPureModeAndQueueTest {
             .onFirst()
             .performScrollToNode(hasText("合成导出 MP4"))
         composeRule.onNodeWithText("合成导出 MP4").assertIsDisplayed().performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasText("使用原声继续")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("使用原声继续").performClick()
         composeRule.waitForIdle()
         assertEquals(Triple(ep1.id, true, FilmColorGrade.NATURAL), assembleFullCapture)
     }

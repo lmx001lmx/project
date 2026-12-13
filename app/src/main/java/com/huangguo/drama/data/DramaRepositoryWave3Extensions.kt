@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.media.AssStyleConfig
 import com.huangguo.drama.media.AssSubtitleExporter
 import com.huangguo.drama.media.FcpXmlExportOptions
@@ -10,11 +11,13 @@ import com.huangguo.drama.media.PublishPackageGenerator
 import com.huangguo.drama.media.PublishPackageRequest
 import com.huangguo.drama.media.PublishPackageResult
 import com.huangguo.drama.media.PublishPlatformPreset
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Wave-3 仓库扩展协调层（方案 G-2）。
@@ -28,14 +31,17 @@ import java.io.File
  * - 跨集连续性台账 [ContinuityStateStore] 与导演预设库 [PromptPresetStore] 工厂入口
  */
 
-/**
- * 导出单集 FCPXML 1.10 工程文件，自动收集审片批注与单集 BGM 音轨。
- */
+private fun projectFcpOptions(aspectRatio: String): FcpXmlExportOptions {
+    val aspect = VideoAspectRatio.fromRatio(aspectRatio)
+    return FcpXmlExportOptions(width = aspect.width, height = aspect.height)
+}
+
+/** 导出单集 FCPXML 1.10 工程文件，自动收集审片批注与单集 BGM 音轨。 */
 suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
     projectId: String,
     episodeId: String,
     outputFile: File,
-    options: FcpXmlExportOptions = FcpXmlExportOptions()
+    options: FcpXmlExportOptions? = null
 ): FcpXmlExportResult {
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
@@ -60,7 +66,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
             shots = timeline.selectShots(shots).map { it.toEntity() },
             reviewNotes = reviewNotes,
             outputFile = outputFile,
-            options = options,
+            options = options ?: projectFcpOptions(project.aspectRatio),
             bgmFile = bgmFile,
             shotPlans = timeline.shotPlans,
             boundaries = timeline.boundaries
@@ -74,7 +80,7 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
 suspend fun DramaRepository.exportProjectFcpXmlBundle(
     projectId: String,
     outputFile: File,
-    options: FcpXmlExportOptions = FcpXmlExportOptions()
+    options: FcpXmlExportOptions? = null
 ): FcpXmlExportResult {
     val cleanProjectId = projectId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
@@ -112,7 +118,7 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
             episodesWithShots = episodesWithShots,
             reviewNotes = reviewNotes,
             outputFile = outputFile,
-            options = options,
+            options = options ?: projectFcpOptions(project.aspectRatio),
             bgmFilesByEpisodeId = bgmFilesByEpisodeId,
             shotPlans = timelines.values.flatMap { it.entries }.associateBy { it.shotId },
             boundariesByEpisode = timelines.mapValues { it.value.boundaries }
@@ -174,7 +180,8 @@ suspend fun DramaRepository.exportEpisodeAssSubtitles(
 suspend fun DramaRepository.applyPromptPresetToEpisodeShots(
     projectId: String,
     episodeId: String,
-    preset: PromptPreset
+    preset: PromptPreset,
+    onCommitted: (StoryboardEditStep) -> Unit = {}
 ): Int {
     val cleanProjectId = projectId.trim()
     val cleanEpisodeId = episodeId.trim()
@@ -184,6 +191,7 @@ suspend fun DramaRepository.applyPromptPresetToEpisodeShots(
     val shots = observeEpisodeShots(cleanEpisodeId).first()
         .sortedBy { it.shotIndex }
     if (shots.isEmpty()) return 0
+    require(dao.getEpisode(cleanEpisodeId)?.projectId == cleanProjectId) { "章节不属于当前项目" }
 
     val lockedShotIds = getLockedShotIds()
     val tmpDirPath = System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() } ?: "."
@@ -209,26 +217,14 @@ suspend fun DramaRepository.applyPromptPresetToEpisodeShots(
     if (modifiedShots.isEmpty()) return 0
 
     val presetLabel = preset.name.trim().ifEmpty { preset.id }
-    try {
-        saveEpisodeSnapshot(
-            projectId = cleanProjectId,
-            episodeId = cleanEpisodeId,
-            label = "应用预设前自动备份: $presetLabel"
-        )
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // 快照失败不阻断主流程
-    }
-
-    for (updatedShot in modifiedShots) {
-        saveShot(updatedShot)
-    }
+    val saved = commitAutomaticShotEdits(cleanProjectId, cleanEpisodeId, shots, modifiedShots, "应用预设前自动备份: $presetLabel")
+    onCommitted(StoryboardEditStep("全集套用预设「$presetLabel」", shots, saved))
     return modifiedShots.size
 }
 
 /**
- * 构建指定项目面向目标平台 [platform] 的多平台发行包（含元数据 JSON、发布文案、媒体拷贝及 ZIP 包）。
+ * 构建面向目标平台 [platform] 的发行包。传入 [episodeId] 时只交付该集当前版本；
+ * 省略时保留项目级文案、合集或可选媒体的归档接口。
  */
 suspend fun DramaRepository.buildProjectPublishPackage(
     projectId: String,
@@ -239,39 +235,56 @@ suspend fun DramaRepository.buildProjectPublishPackage(
     subtitleFiles: List<File> = emptyList(),
     includeAiDisclosure: Boolean = true,
     customTags: List<String> = emptyList(),
-    createZip: Boolean = true
+    createZip: Boolean = true,
+    episodeId: String? = null
 ): PublishPackageResult {
     val cleanProjectId = projectId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-
-    val project = observeProject(cleanProjectId).first()
-        ?: error("未找到指定项目: $cleanProjectId")
-    val episodes = observeEpisodes(cleanProjectId).first()
-        .sortedBy { it.episodeNumber }
-    val shotsByEpisode = observeProjectShots(cleanProjectId).first()
-        .groupBy { it.episodeId }
-        .mapValues { (_, list) ->
-            list.sortedBy { it.shotIndex }.map { it.toEntity() }
+    val target = episodeId?.trim()
+    require(target == null || target.isNotEmpty()) { "剧集 ID 不能为空" }
+    suspend fun snapshot() = runInRoomTransaction {
+        val project = dao.getProject(cleanProjectId) ?: error("未找到指定项目: $cleanProjectId")
+        val episodes = if (target == null) dao.getProjectEpisodes(cleanProjectId).sortedBy { it.episodeNumber } else {
+            val episode = dao.getEpisode(target) ?: error("未找到指定剧集: $target")
+            require(episode.projectId == cleanProjectId) { "剧集不属于当前项目" }
+            listOf(episode)
         }
-
-    val request = PublishPackageRequest(
-        project = project.toEntity(),
-        episodes = episodes.map { it.toEntity() },
-        shotsByEpisode = shotsByEpisode,
-        videoFile = videoFile,
-        coverFile = coverFile,
-        subtitleFiles = subtitleFiles,
-        platform = platform,
-        includeAiDisclosure = includeAiDisclosure,
-        customTags = customTags
-    )
+        val shots = if (target == null) dao.getProjectShots(cleanProjectId) else dao.getEpisodeShots(target)
+        PublishPackageRequest(
+            project = project,
+            episodes = episodes,
+            shotsByEpisode = shots.groupBy { it.episodeId }.mapValues { (_, list) -> list.sortedBy { it.shotIndex } },
+            videoFile = videoFile,
+            coverFile = coverFile,
+            subtitleFiles = subtitleFiles,
+            platform = platform,
+            includeAiDisclosure = includeAiDisclosure,
+            customTags = customTags,
+            episodeId = target
+        )
+    }
 
     return withContext(Dispatchers.IO) {
-        PublishPackageGenerator.generatePublishPackage(
-            request = request,
-            outputRootDir = outputRootDir,
-            createZip = createZip
-        )
+        val request = snapshot()
+        if (target == null) return@withContext PublishPackageGenerator.generatePublishPackage(request, outputRootDir, createZip)
+        val film = requireNotNull(videoFile) { "请先导出当前集成片" }
+        require(film.isFile && film.canRead() && film.length() > 0L) { "当前集成片缺失、为空或不可读，请重新导出" }
+        fun filmVersion() = Files.readAttributes(film.toPath(), BasicFileAttributes::class.java).let {
+            Triple(it.fileKey()?.toString(), it.size(), it.lastModifiedTime())
+        }
+        val before = filmVersion()
+        // 发行包可能很大。写包期间不持有数据库事务；完成时复核版本，失败只清理本次生成物。
+        Files.createDirectories(outputRootDir.toPath())
+        val delivery = Files.createTempDirectory(outputRootDir.toPath(), "delivery_").toFile()
+        try {
+            val result = PublishPackageGenerator.generatePublishPackage(request, delivery, createZip)
+            ensureActive()
+            check(snapshot() == request && filmVersion() == before) { "发行打包期间章节或成片已变化，请重新打包" }
+            result
+        } catch (failure: Throwable) {
+            delivery.deleteRecursively()
+            throw failure
+        }
     }
 }
 

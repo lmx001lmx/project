@@ -22,6 +22,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +79,10 @@ data class BatchCheckpointUiItem(
     val progressPercent: Int = 0,
     val lastStage: String = "",
     val paused: Boolean = true,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val accumulatedCostCny: Double = 0.0,
+    val budgetOverride: Double? = null,
+    val failedEpisodeMessages: Map<String, String> = emptyMap()
 )
 
 typealias BatchCheckpointSummary = BatchCheckpointUiItem
@@ -99,7 +105,9 @@ fun WorkerCheckpoint.toBatchCheckpointUiItem(title: String = ""): BatchCheckpoin
         progressPercent = progressPercent.coerceIn(0, 100),
         lastStage = lastStage,
         paused = paused,
-        updatedAtMs = updatedAtMs
+        updatedAtMs = updatedAtMs,
+        accumulatedCostCny = accumulatedCostCny,
+        failedEpisodeMessages = failedEpisodeMessages
     )
 }
 
@@ -277,6 +285,8 @@ fun GenerationQueueScreen(
     var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
     var queueNotice by remember { mutableStateOf<String?>(null) }
+    var budgetCheckpoint by remember { mutableStateOf<BatchCheckpointUiItem?>(null) }
+    var budgetInput by remember { mutableStateOf("") }
     var confirmCancelAll by remember(onCancelAllWork != null) { mutableStateOf(false) }
     if (confirmCancelAll && onCancelAllWork != null) {
         DestructiveActionDialog(
@@ -288,7 +298,7 @@ fun GenerationQueueScreen(
             onConfirm = {
                 confirmCancelAll = false
                 onCancelAllWork()
-                queueNotice = "已取消全部后台生成任务"
+                queueNotice = null
             }
         )
     }
@@ -449,7 +459,7 @@ fun GenerationQueueScreen(
                                 val prune = onPruneCompletedWork
                                 if (prune != null) {
                                     prune()
-                                    queueNotice = "已清理已完成任务记录"
+                                    queueNotice = null
                                 } else {
                                     queueNotice = "当前环境暂未接入队列清理服务"
                                 }
@@ -513,7 +523,7 @@ fun GenerationQueueScreen(
                                     val retryAll = onRetryAllFailed
                                     if (retryAll != null) {
                                         retryAll()
-                                        queueNotice = "已重新入队全部失败任务"
+                                        queueNotice = null
                                     } else {
                                         queueNotice = "当前环境暂未接入失败任务重跑服务"
                                     }
@@ -1028,6 +1038,9 @@ fun GenerationQueueScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        checkpoint.failedEpisodeMessages.forEach { (id, reason) ->
+                            Text("$id：$reason", color = HuangguoColors.TextSecondary, fontSize = 11.sp)
+                        }
                     }
 
                     LinearProgressIndicator(
@@ -1052,14 +1065,17 @@ fun GenerationQueueScreen(
                                 .background(HuangguoColors.AccentSoftBg)
                                 .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                 .clickable {
-                                    onResumeCheckpoint(checkpoint)
+                                    if (checkpoint.lastStage.contains("预算熔断")) {
+                                        budgetCheckpoint = checkpoint
+                                        budgetInput = ""
+                                    } else onResumeCheckpoint(checkpoint)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "继续执行",
+                                text = if (checkpoint.lastStage.contains("预算熔断")) "输入新预算" else "继续执行",
                                 color = HuangguoColors.MangoGold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -1269,6 +1285,34 @@ fun GenerationQueueScreen(
                 }
             }
         }
+    }
+
+    budgetCheckpoint?.let { checkpoint ->
+        AlertDialog(
+            onDismissRequest = { budgetCheckpoint = null },
+            title = { Text("提高任务预算") },
+            text = {
+                Column {
+                    Text("已累计支出 ¥${String.format(Locale.US, "%.2f", checkpoint.accumulatedCostCny)}，请输入高于该金额的新预算。")
+                    OutlinedTextField(
+                        value = budgetInput,
+                        onValueChange = { budgetInput = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("新预算（元）") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val budget = budgetInput.toDoubleOrNull()
+                    if (budget != null && budget.isFinite() && budget > checkpoint.accumulatedCostCny) {
+                        onResumeCheckpoint(checkpoint.copy(budgetOverride = budget))
+                        budgetCheckpoint = null
+                    } else queueNotice = "新预算必须高于已累计支出"
+                }) { Text("恢复任务") }
+            },
+            dismissButton = { TextButton(onClick = { budgetCheckpoint = null }) { Text("取消") } }
+        )
     }
 }
 

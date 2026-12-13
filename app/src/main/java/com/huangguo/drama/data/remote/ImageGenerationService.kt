@@ -25,7 +25,6 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -44,7 +43,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.util.Base64
 import kotlin.coroutines.coroutineContext
 
@@ -1512,27 +1510,9 @@ class ImageHostUploader(
         request: Request,
         onResponse: (okhttp3.Response, String) -> String
     ): String {
-        if (!coroutineContext.isActive) {
-            throw CancellationException("Upload cancelled")
-        }
-        val call = httpClient.newCall(request)
-        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                call.cancel()
-            }
-        }
-        return try {
-            call.execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                onResponse(resp, raw)
-            }
-        } catch (e: IOException) {
-            if (!coroutineContext.isActive) {
-                throw CancellationException("Upload cancelled", e)
-            }
-            throw e
-        } finally {
-            cancelHandle?.dispose()
+        return httpClient.newCall(request).readCancellable { resp ->
+            val raw = resp.body?.string().orEmpty()
+            onResponse(resp, raw)
         }
     }
 

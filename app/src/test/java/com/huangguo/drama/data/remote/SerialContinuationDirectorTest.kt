@@ -37,7 +37,9 @@ class SerialContinuationDirectorTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
+        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient())).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
         tempDir = Files.createTempDirectory("serial_director_test").toFile()
     }
 
@@ -315,7 +317,7 @@ class SerialContinuationDirectorTest {
                 if (epId == "ep_2") {
                     throw IllegalStateException("第2集分镜数据损坏")
                 }
-                ep1Shots
+                shotState.values.toList()
             },
             generateAudio = { shotId ->
                 val updated = shotState.getValue(shotId).copy(localAudioPath = validAudio1.absolutePath)

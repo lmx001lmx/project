@@ -8,6 +8,9 @@ import java.util.Locale
 /**
  * 账本维度聚合（按项目 / 章节 / 引擎）。
  */
+internal fun legacyLedgerId(obj: kotlinx.serialization.json.JsonObject): String =
+    "legacy_${java.util.UUID.nameUUIDFromBytes(obj.toString().toByteArray(Charsets.UTF_8))}"
+
 data class LedgerGroupSummary(
     val key: String,
     val label: String,
@@ -107,7 +110,10 @@ object ActualCostLedgerAnalyzer {
                 if (strict) throw error
                 null
             }
-            if (parsed != null) entries += parsed
+            if (parsed != null) {
+                if (strict) require(parsed.amountCny.isFinite() && parsed.amountCny >= 0.0) { "账本金额无效" }
+                entries += parsed
+            }
         }
         return entries
     }

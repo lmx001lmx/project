@@ -1,16 +1,19 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.media.soundEffectParts
+
 import android.content.Context
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.ShotStatus
-import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -74,12 +77,13 @@ suspend fun DramaRepository.splitStoryboardShot(
 
     val targetShot = findShotByIdWave7(cleanShotId)
         ?: error("未找到指定分镜: $cleanShotId")
-    require(!isShotLocked(targetShot.id)) { "已锁定的分镜不支持拆分，请先解锁" }
+    requireShotEditable(targetShot)
 
     val episodeShots = observeEpisodeShots(targetShot.episodeId).first()
         .sortedBy { it.shotIndex }
     val pos = episodeShots.indexOfFirst { it.id == targetShot.id }
     require(pos >= 0) { "指定分镜不在对应剧集列表中" }
+    check(episodeShots[pos] == targetShot) { "分镜已修改，请刷新后重试" }
 
     val (firstDialogue, secondDialogue) = splitTextByPunctuationOrMidpoint(targetShot.dialogue)
     val (firstNarration, secondNarration) = splitTextByPunctuationOrMidpoint(targetShot.narration)
@@ -146,7 +150,7 @@ suspend fun DramaRepository.splitStoryboardShot(
         }
     }
 
-    replaceEpisodeShotsAtomically(targetShot.episodeId, renumbered)
+    replaceEpisodeShotsAtomically(targetShot.episodeId, renumbered, episodeShots)
     val finalFirst = renumbered.first { it.id == firstShot.id }
     val finalSecond = renumbered.first { it.id == secondShot.id }
     finalFirst to finalSecond
@@ -173,6 +177,7 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
     require(shotA.episodeId == shotB.episodeId && shotA.projectId == shotB.projectId) {
         "仅支持合并同一剧集内的分镜"
     }
+    episodeShotMutationLock(shotA.episodeId).withLock {
 
     val episodeShots = observeEpisodeShots(shotA.episodeId).first()
         .sortedBy { it.shotIndex }
@@ -185,33 +190,15 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
     val earlier = if (idxA < idxB) episodeShots[idxA] else episodeShots[idxB]
     val later = if (idxA < idxB) episodeShots[idxB] else episodeShots[idxA]
 
-    val lockedIds = getLockedShotIds()
-    require(earlier.id !in lockedIds && later.id !in lockedIds) {
-        "已锁定的分镜不支持合并，请先解锁"
-    }
-
-    // 迁移后一分镜的审片批注至保留分镜（在删除 later 之前执行）
-    val notesToMigrate = getShotReviewNotesForEpisode(earlier.episodeId)
-        .filter { it.shotId == later.id }
-    for (note in notesToMigrate) {
-        val migrated = addShotReviewNote(
-            projectId = note.projectId,
-            episodeId = note.episodeId,
-            shotId = earlier.id,
-            tag = note.tag,
-            comment = note.comment
-        )
-        if (note.resolved) {
-            toggleShotReviewNoteResolved(migrated.id, true)
-        }
-        deleteShotReviewNote(note.id)
-    }
+    requireShotEditable(earlier)
+    requireShotEditable(later)
 
     val now = System.currentTimeMillis()
     val mergedShot = earlier.copy(
         dialogue = joinMergedText(earlier.dialogue, later.dialogue, separator = " "),
         narration = joinMergedText(earlier.narration, later.narration, separator = " "),
         visualPrompt = joinMergedText(earlier.visualPrompt, later.visualPrompt, separator = "；"),
+        keyframeLocalPath = "", firstFrameUrl = "", lastFrameUrl = "",
         emotionMood = earlier.emotionMood.ifBlank { later.emotionMood },
         sfxCue = joinMergedText(earlier.sfxCue, later.sfxCue, separator = " + "),
         characterIds = (earlier.characterIds + later.characterIds).distinct(),
@@ -233,8 +220,13 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
         updatedAt = now
     )
 
-    // 先通过 deleteShot 清理被合并分镜的 Take 与本地媒体文件，再原子重排剩余分镜
-    deleteShot(later.id)
+    val laterTakePaths = dao.getShotTakes(later.id).map { it.localVideoPath }
+    val laterMediaPaths = listOf(
+        later.localVideoPath,
+        later.keyframeLocalPath,
+        later.localAudioPath,
+        later.lipSyncedVideoPath
+    ) + laterTakePaths
 
     val remaining = episodeShots
         .filterNot { it.id == later.id }
@@ -248,8 +240,26 @@ suspend fun DramaRepository.mergeAdjacentStoryboardShots(
             }
         }
 
-    replaceEpisodeShotsAtomically(earlier.episodeId, remaining)
+    replaceEpisodeShotsAtomicallyLocked(earlier.episodeId, remaining, episodeShots)
+    shotReviewNoteStore.moveNotes(earlier.episodeId, earlier.episodeId, setOf(later.id), earlier.id)
+    // The database replacement (including Takes) commits before deleting media.
+    // Re-read references after the cascade so shared paths and snapshot-held paths survive.
+    val referencedAfterMerge = collectAllReferencedCanonicalPathsWave7()
+    val safeMediaPaths = laterMediaPaths.filter { path ->
+        path.isNotBlank() && canonicalOrAbsolute(path) !in referencedAfterMerge
+    }
+    val laterTakesDir = shotTakesDir(later.id)
+    val takesPrefix = canonicalOrAbsolute(laterTakesDir.absolutePath) + File.separator
+    val canDeleteTakesDir = referencedAfterMerge.none { path -> path.startsWith(takesPrefix) }
+    withContext(Dispatchers.IO) {
+        safeMediaPaths.asSequence().distinct().forEach { path ->
+            runCatching { File(path).delete() }
+        }
+        if (canDeleteTakesDir) runCatching { laterTakesDir.deleteRecursively() }
+    }
+    _readyVideoUris.update { it - safeMediaPaths }
     remaining.first { it.id == earlier.id }
+    }
 }
 
 /**
@@ -266,16 +276,12 @@ suspend fun DramaRepository.batchSetShotsLocked(
         .toList()
     if (cleanIds.isEmpty()) return 0
 
-    val currentLocked = getLockedShotIds()
-    var changedCount = 0
-    for (id in cleanIds) {
-        val isCurrentlyLocked = id in currentLocked
-        if (isCurrentlyLocked != locked) {
-            toggleShotLocked(id)
-            changedCount++
+    return changeShotLocks { current ->
+        cleanIds.count { id ->
+            if (!locked) current.remove(id)
+            else id !in current && !isVideoGenerating(id) && dao.getShot(id)?.toDomain()?.hasActiveVideoWork() != true && current.add(id)
         }
     }
-    return changedCount
 }
 
 /**
@@ -299,13 +305,12 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
         .toSet()
     if (targetIds.isEmpty()) return 0
 
-    val lockedIds = getLockedShotIds()
     return runInRoomTransaction {
-        val editableStatuses = setOf(ShotStatus.DRAFT, ShotStatus.COMPLETED, ShotStatus.FAILED)
+        val lockedIds = getLockedShotIds()
         val now = System.currentTimeMillis()
         val updates = dao.getEpisodeShots(cleanEpisodeId).mapNotNull { entity ->
             val shot = entity.toDomain()
-            if (shot.id !in targetIds || shot.id in lockedIds || shot.status !in editableStatuses ||
+            if (shot.id !in targetIds || shot.id in lockedIds || shot.hasActiveVideoWork() || isVideoGenerating(shot.id) ||
                 (shot.providerId == cleanProviderId && shot.modelName == cleanModelName)
             ) return@mapNotNull null
             shot.copy(providerId = cleanProviderId, modelName = cleanModelName, updatedAt = now).toEntity()
@@ -334,13 +339,20 @@ suspend fun DramaRepository.batchUpdateShotsDuration(
     if (targetIds.isEmpty()) return 0
 
     val clampedDuration = durationSeconds.coerceIn(1, 30)
-    val lockedIds = getLockedShotIds()
     return runInRoomTransaction {
+        val lockedIds = getLockedShotIds()
         val now = System.currentTimeMillis()
         val updates = dao.getEpisodeShots(cleanEpisodeId)
             .filter { it.id in targetIds && it.id !in lockedIds && it.durationSeconds != clampedDuration }
-            .map { it.copy(durationSeconds = clampedDuration, updatedAt = now) }
-        if (updates.isNotEmpty()) dao.upsertShots(updates)
+            .filterNot { isVideoGenerating(it.id) || it.toDomain().hasActiveVideoWork() }
+            .map { row ->
+                val shot = row.toDomain()
+                shot.copy(durationSeconds = clampedDuration, updatedAt = now).invalidateChangedMedia(shot).toEntity()
+            }
+        if (updates.isNotEmpty()) {
+            dao.upsertShots(updates)
+            dao.invalidateEpisodeExport(cleanEpisodeId)
+        }
         updates.size
     }
 }
@@ -361,36 +373,13 @@ suspend fun DramaRepository.batchDeleteShots(
         .toSet()
     if (targetIds.isEmpty()) return 0
 
-    val lockedIds = getLockedShotIds()
-    val shots = observeEpisodeShots(cleanEpisodeId).first()
-        .sortedBy { it.shotIndex }
-    val deletableIds = shots
-        .filter { it.id in targetIds && it.id !in lockedIds }
-        .map { it.id }
-    if (deletableIds.isEmpty()) return 0
-
-    for (id in deletableIds) {
-        deleteShot(id)
-    }
-
-    val remaining = observeEpisodeShots(cleanEpisodeId).first()
-        .sortedBy { it.shotIndex }
-    val now = System.currentTimeMillis()
-    val renumbered = remaining.mapIndexed { idx, shot ->
-        val expectedIndex = idx + 1
-        if (shot.shotIndex == expectedIndex) shot else shot.copy(shotIndex = expectedIndex, updatedAt = now)
-    }
-    if (renumbered != remaining) {
-        replaceEpisodeShotsAtomically(cleanEpisodeId, renumbered)
-    }
-    return deletableIds.size
+    return deleteEpisodeShotsAndMedia(cleanEpisodeId, targetIds, renumber = true)
 }
 
 /**
  * 将已应用对口型的分镜回滚至对口型前的原始视频。
  *
- * 优先查找 `applyLipSyncToShot` 自动备份的 `take_pre_lipsync_*`（或含「对口型前」备注的 Take），
- * 其次查找同分镜的其他历史 Take 与磁盘归档，最后清理 `lipSyncedVideoPath`。
+ * 仅接受分镜保留的独立原片或对应的口型前备份。其他历史版本由用户手动选片。
  */
 suspend fun DramaRepository.rollbackLipSyncToOriginal(
     shotId: String
@@ -398,78 +387,14 @@ suspend fun DramaRepository.rollbackLipSyncToOriginal(
     val cleanShotId = shotId.trim()
     require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
 
-    val (shot, takes) = findShotAndTakesWave7(cleanShotId)
-        ?: error("未找到指定分镜: $cleanShotId")
-    require(!isShotLocked(cleanShotId)) { "已锁定的分镜不能回滚对口型，请先解锁" }
-    val lipSyncPath = shot.lipSyncedVideoPath.trim()
-    require(lipSyncPath.isNotEmpty()) { "当前分镜尚未应用对口型，无需回滚" }
-
-    val lipSyncCanonical = canonicalOrAbsolute(lipSyncPath)
-
-    val preLipSyncTake = takes
-        .filter { take ->
-            val p = take.localVideoPath.trim()
-            p.isNotEmpty() &&
-                canonicalOrAbsolute(p) != lipSyncCanonical &&
-                isExistingNonEmptyFile(p)
+    lockedShotsMutex.withLock {
+        runInRoomTransaction {
+            val shot = dao.getShot(cleanShotId)?.toDomain() ?: error("未找到指定分镜: $cleanShotId")
+            requireShotEditable(shot)
+            require(shot.lipSyncedVideoPath.isNotBlank()) { "当前分镜尚未应用对口型，无需回滚" }
+            persistVoiceAndResetLipSync(shot, shot.localAudioPath, shot.audioDurationMs, requireOriginal = true)
         }
-        .sortedWith(
-            compareByDescending<ShotTake> {
-                it.id.startsWith("take_pre_lipsync_") || it.note.contains("对口型前")
-            }.thenByDescending { it.createdAt }
-        )
-        .firstOrNull()
-
-    val now = System.currentTimeMillis()
-    if (preLipSyncTake != null) {
-        selectShotTake(shot.id, preLipSyncTake)
-        val restored = shot.copy(
-            localVideoPath = preLipSyncTake.localVideoPath,
-            remoteVideoUrl = preLipSyncTake.remoteVideoUrl.ifBlank { shot.remoteVideoUrl },
-            lipSyncedVideoPath = "",
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            errorMessage = "",
-            updatedAt = now
-        )
-        saveShot(restored)
-        return@runWave7Catching restored
     }
-
-    val diskBackup = listShotTakes(shot.id)
-        .firstOrNull { rec ->
-            val p = rec.filePath.trim()
-            p.isNotEmpty() &&
-                canonicalOrAbsolute(p) != lipSyncCanonical &&
-                isExistingNonEmptyFile(p)
-        }
-
-    if (diskBackup != null) {
-        val restored = shot.copy(
-            localVideoPath = diskBackup.filePath,
-            lipSyncedVideoPath = "",
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            errorMessage = "",
-            updatedAt = now
-        )
-        saveShot(restored)
-        return@runWave7Catching restored
-    }
-
-    if (shot.localVideoPath.isNotBlank() &&
-        canonicalOrAbsolute(shot.localVideoPath) != lipSyncCanonical &&
-        isExistingNonEmptyFile(shot.localVideoPath)
-    ) {
-        val restored = shot.copy(
-            lipSyncedVideoPath = "",
-            updatedAt = now
-        )
-        saveShot(restored)
-        return@runWave7Catching restored
-    }
-
-    error("未找到对口型前的原始视频备份，无法回滚")
 }
 
 /**
@@ -498,18 +423,24 @@ suspend fun DramaRepository.inspectOrphanedStorage(
         var cacheCount = 0
         var cacheBytes = 0L
 
-        fun scanManagedMediaDir(dir: File?) {
+        fun scanManagedMediaDir(dir: File?, preserveNonTempFiles: Boolean = false) {
             if (dir == null || !dir.exists() || !dir.isDirectory) return
             dir.walkTopDown().forEach { file ->
                 if (!file.isFile) return@forEach
+                if (isRecentMediaFile(file)) return@forEach
                 val canonical = canonicalOrAbsolute(file.absolutePath)
-                if (!visited.add(canonical)) return@forEach
+                if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
+                val backupDir = exportsDir?.let { File(it, "backups") }
+                if (backupDir != null && isWithinDirectory(file, backupDir)) return@forEach
+                // Export directories contain user-facing deliverables (long films,
+                // subtitles, audio drama and editing projects) without Room rows.
+                if (preserveNonTempFiles && !isWave7TempFile(file)) return@forEach
                 val size = file.length().coerceAtLeast(0L)
                 if (isWave7TempFile(file)) {
                     tempCount++
                     tempBytes += size
                     orphanPaths += file.absolutePath
-                } else if (canonical !in referencedPaths) {
+                } else {
                     orphanMediaCount++
                     orphanMediaBytes += size
                     orphanPaths += file.absolutePath
@@ -519,14 +450,14 @@ suspend fun DramaRepository.inspectOrphanedStorage(
 
         scanManagedMediaDir(shotsDir)
         scanManagedMediaDir(keyframesDir)
-        scanManagedMediaDir(audioDir)
-        scanManagedMediaDir(exportsDir)
+        scanManagedMediaDir(audioDir, preserveNonTempFiles = true)
+        scanManagedMediaDir(exportsDir, preserveNonTempFiles = true)
 
         // 侧车根目录仅巡检 .tmp / .tmp_* 临时残留，严禁触碰正式 JSON/JSONL 侧车文件
         sidecarRootDir?.takeIf { it.exists() && it.isDirectory }?.listFiles()?.forEach { file ->
-            if (!file.isFile || !isWave7TempFile(file)) return@forEach
+            if (!file.isFile || !isWave7TempFile(file) || isRecentMediaFile(file)) return@forEach
             val canonical = canonicalOrAbsolute(file.absolutePath)
-            if (!visited.add(canonical)) return@forEach
+            if (!visited.add(canonical) || canonical in referencedPaths) return@forEach
             val size = file.length().coerceAtLeast(0L)
             tempCount++
             tempBytes += size
@@ -538,6 +469,7 @@ suspend fun DramaRepository.inspectOrphanedStorage(
                 if (dir == null || !dir.exists() || !dir.isDirectory) return
                 dir.walkTopDown().forEach { file ->
                     if (!file.isFile) return@forEach
+                    if (isRecentMediaFile(file)) return@forEach
                     val canonical = canonicalOrAbsolute(file.absolutePath)
                     if (!visited.add(canonical)) return@forEach
                     if (canonical in referencedPaths) return@forEach
@@ -592,6 +524,12 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
         )
     }
 
+    // The report is only a preview. Re-read durable references immediately before the
+    // deletion pass so a newly saved take, backup, or snapshot cannot be removed by a stale scan.
+    val latestReferences = collectAllReferencedCanonicalPathsWave7()
+    val exportsDir = readPrivateFileFieldWave7("exportsDir")
+    val audioDir = readPrivateFileFieldWave7("audioDir")
+    val backupDir = exportsDir?.let { File(it, "backups") }
     withContext(Dispatchers.IO) {
         var deletedCount = 0
         var freedBytes = 0L
@@ -600,7 +538,13 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
         for (rawPath in report.orphanedFilePaths) {
             currentCoroutineContext().ensureActive()
             val file = File(rawPath)
-            if (!file.exists()) continue
+            if (!file.exists() || isRecentMediaFile(file)) continue
+            if (canonicalOrAbsolute(file.absolutePath) in latestReferences) continue
+            if (backupDir != null && isWithinDirectory(file, backupDir)) continue
+            if (!isWave7TempFile(file) &&
+                ((exportsDir != null && isWithinDirectory(file, exportsDir)) ||
+                    (audioDir != null && isWithinDirectory(file, audioDir)))
+            ) continue
             val size = file.length().coerceAtLeast(0L)
             val deleted = runCatching { file.delete() }.getOrDefault(false)
             if (deleted) {
@@ -727,23 +671,9 @@ private suspend fun DramaRepository.findShotByIdWave7(shotId: String): Storyboar
     return null
 }
 
-private suspend fun DramaRepository.findShotAndTakesWave7(
-    shotId: String
-): Pair<StoryboardShot, List<ShotTake>>? {
-    val projects = projectsFlow.first()
-    for (project in projects) {
-        val shot = observeProjectShots(project.id).first()
-            .firstOrNull { it.id == shotId }
-        if (shot != null) {
-            val takes = observeProjectTakes(project.id).first()
-                .filter { it.shotId == shotId }
-            return shot to takes
-        }
-    }
-    return null
-}
-
-private suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(): Set<String> {
+internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
+    excludedShotId: String? = null
+): Set<String> {
     val referenced = HashSet<String>()
 
     fun recordIfLocal(rawPath: String?) {
@@ -755,25 +685,39 @@ private suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(): S
         ) {
             return
         }
-        referenced += canonicalOrAbsolute(trimmed)
+        referenced += canonicalOrAbsolute(trimmed.removePrefix("file://"))
+    }
+
+    fun recordShot(shot: StoryboardShot) {
+        recordIfLocal(shot.localVideoPath)
+        recordIfLocal(shot.lipSyncedVideoPath)
+        recordIfLocal(shot.keyframeLocalPath)
+        recordIfLocal(shot.localAudioPath)
+        recordIfLocal(shot.firstFrameUrl)
+        recordIfLocal(shot.lastFrameUrl)
+        soundEffectParts(shot.sfxCue).filter { it.startsWith('/') }.forEach(::recordIfLocal)
     }
 
     val projects = projectsFlow.first()
     for (project in projects) {
-        observeEpisodes(project.id).first().forEach { episode ->
+        val episodes = observeEpisodes(project.id).first()
+        episodes.forEach { episode ->
             recordIfLocal(episode.exportedVideoPath)
             recordIfLocal(getEpisodeBgmPath(episode.id))
         }
         observeProjectShots(project.id).first().forEach { shot ->
-            recordIfLocal(shot.localVideoPath)
-            recordIfLocal(shot.lipSyncedVideoPath)
-            recordIfLocal(shot.keyframeLocalPath)
-            recordIfLocal(shot.localAudioPath)
-            recordIfLocal(shot.firstFrameUrl)
-            recordIfLocal(shot.lastFrameUrl)
+            if (shot.id == excludedShotId) return@forEach
+            recordShot(shot)
         }
         observeProjectTakes(project.id).first().forEach { take ->
+            if (take.shotId == excludedShotId) return@forEach
             recordIfLocal(take.localVideoPath)
+        }
+        episodes.forEach { episode ->
+            episodeSnapshotStore.snapshotsForReferences(project.id, episode.id).forEach { snapshot ->
+                snapshot.takes.orEmpty().forEach { recordIfLocal(it.localVideoPath) }
+                snapshot.shots.forEach { recordShot(it.toStoryboardShot()) }
+            }
         }
         observeCharacters(project.id).first().forEach { character ->
             recordIfLocal(character.referenceImageUrl)
@@ -784,6 +728,9 @@ private suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(): S
             recordIfLocal(scene.localImagePath)
             recordIfLocal(scene.referenceImageUrl)
         }
+        characterVariantStores().flatMap { it.variantsForMutation(project.id) }.forEach {
+            recordIfLocal(it.localImagePath)
+        }
         val styleControls = getProjectStyleControls(project.id)
         recordIfLocal(styleControls.moodboardLocalPath)
         val glossary = getProjectGlossary(project.id)
@@ -792,10 +739,35 @@ private suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(): S
         recordIfLocal(findLatestProjectCoverFile(project.id)?.absolutePath)
     }
 
-    runWave7Catching { allTheaterEpisodesFlow.first() }.getOrDefault(emptyList()).forEach { ep ->
+    allTheaterEpisodesFlow.first().forEach { ep ->
         recordIfLocal(ep.videoUri)
     }
 
+    // JSON backups retain the source media paths so they can be restored later. Keep those
+    // assets live even if their project rows have since been removed from Room.
+    val backupDir = File(exportsDir, "backups")
+    backupDir.listFiles()
+        ?.filter { it.isFile && it.extension.equals("json", ignoreCase = true) }
+        .orEmpty()
+        .forEach { backupFile ->
+            runCatching { ProjectBackupManager.importProjectBackup(backupFile) }
+                .getOrNull()
+                ?.let { backup ->
+                    backup.episodes.forEach { recordIfLocal(it.exportedVideoPath) }
+                    backup.shots.forEach(::recordShot)
+                    backup.takes.forEach { recordIfLocal(it.localVideoPath) }
+                    backup.characters.forEach { character ->
+                        recordIfLocal(character.referenceImageUrl)
+                        recordIfLocal(character.voiceReferencePath)
+                    }
+                    backup.scenes.forEach { scene ->
+                        recordIfLocal(scene.localImagePath)
+                        recordIfLocal(scene.referenceImageUrl)
+                    }
+                }
+        }
+
+    undoRedoManager.referencedShots().forEach(::recordShot)
     return referenced
 }
 
@@ -813,15 +785,20 @@ private fun DramaRepository.readPrivateContextFieldWave7(): Context? =
         field.get(this) as? Context
     }.getOrNull()
 
-private fun canonicalOrAbsolute(path: String): String {
+internal fun canonicalOrAbsolute(path: String): String {
     val file = File(path.trim())
     return runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 }
 
-private fun isExistingNonEmptyFile(path: String): Boolean {
-    val file = File(path.trim())
-    return file.exists() && file.isFile && file.length() > 0L
+private fun isWithinDirectory(file: File, directory: File): Boolean {
+    val childPath = canonicalOrAbsolute(file.absolutePath)
+    val directoryPath = canonicalOrAbsolute(directory.absolutePath)
+    return childPath == directoryPath || childPath.startsWith(directoryPath + File.separator)
 }
+
+// Downloads may already have a final .mp4 name while the worker is still writing them.
+private fun isRecentMediaFile(file: File): Boolean =
+    System.currentTimeMillis() - file.lastModified() < COMPOSER_GAPS_STALE_THRESHOLD_MS
 
 private fun isWave7TempFile(file: File): Boolean =
     file.isFile && (

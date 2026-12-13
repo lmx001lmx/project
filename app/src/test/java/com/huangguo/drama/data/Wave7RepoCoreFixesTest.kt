@@ -358,7 +358,7 @@ class Wave7RepoCoreFixesTest {
     }
 
     @Test
-    fun `generateAllShotsInEpisode skips locked shots and archives previous takes via generateShotVideo`() = runTest {
+    fun `generateAllShotsInEpisode reports missing locked video and archives previous takes`() = runTest {
         val fx = buildFixture("gen_all")
         val project = fx.repository.createProject("批量生成", DramaGenre.GOD_OF_WAR, "梗概", "写实", VideoProviderType.LOCAL_DEMO.id)
         val ep = Episode(id = "ep_gen_1", projectId = project.id, episodeNumber = 1, title = "第一集", synopsis = "测试")
@@ -389,7 +389,7 @@ class Wave7RepoCoreFixesTest {
 
         val (ok, fail) = fx.repository.generateAllShotsInEpisode(ep.id, enableTailFrameChaining = true)
         assertEquals(1, ok)
-        assertEquals(0, fail)
+        assertEquals(1, fail)
 
         val s1After = db.dramaDao().getShot(s1.id)!!.toDomain()
         assertEquals(ShotStatus.DRAFT, s1After.status)

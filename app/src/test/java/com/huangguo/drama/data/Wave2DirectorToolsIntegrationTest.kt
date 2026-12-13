@@ -152,7 +152,8 @@ class Wave2DirectorToolsIntegrationTest {
             keyframesDir = keyframesDir,
             audioDir = audioDir,
             httpSupport = httpSupport,
-            appContext = context
+            appContext = context,
+            roomDatabase = db
         )
     }
 
@@ -395,6 +396,20 @@ class Wave2DirectorToolsIntegrationTest {
         // 5. Delete snapshot
         assertTrue(repo.deleteEpisodeSnapshot(f.ep1.id, snapV1.id))
         assertEquals(1, repo.listEpisodeSnapshots(f.ep1.id).size)
+    }
+
+    @Test
+    fun corruptHistoryInOneChapterStopsTheWholeReplacement() = runTest {
+        val repo = buildRepository("replace_broken")
+        val f = seedProjectFixture("proj_broken")
+        val history = File(repo.sidecarRootDir, "episode_snapshots/snapshot_${f.ep2.id}.json")
+        history.parentFile!!.mkdirs()
+        history.writeText("{")
+        val before = db.dramaDao().getProjectShots(f.project.id)
+        assertTrue(repo.applyBatchReplaceShots(f.project.id, null, "沈砚", "顾淮安").isFailure)
+        assertEquals(before, db.dramaDao().getProjectShots(f.project.id))
+        assertEquals("{", history.readText())
+        assertTrue(repo.applyBatchReplaceShots("other", f.ep1.id, "沈砚", "顾淮安").isFailure)
     }
 
     @Test

@@ -95,12 +95,10 @@ internal suspend fun executeProjectBackupImport(
     var tempFile: File? = null
     return try {
         val stagedFile = withContext(Dispatchers.IO) {
-            val file = File(context.cacheDir, "project_backup_import_${System.currentTimeMillis()}.json")
+            val file = File.createTempFile("project_backup_import_", ".json", context.cacheDir)
             tempFile = file
             val copied = context.contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output ->
-                    input.copyTo(output)
-                }
+                input.stageWorkbenchImport(file, "json")
                 true
             } ?: false
             if (copied && file.exists() && file.length() > 0L) file else null
@@ -134,12 +132,10 @@ internal suspend fun executePortableZipImport(
     var tempFile: File? = null
     return try {
         val stagedFile = withContext(Dispatchers.IO) {
-            val file = File(context.cacheDir, "portable_project_import_${System.currentTimeMillis()}.zip")
+            val file = File.createTempFile("portable_project_import_", ".zip", context.cacheDir)
             tempFile = file
             val copied = context.contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output ->
-                    input.copyTo(output)
-                }
+                input.stageWorkbenchImport(file, "zip")
                 true
             } ?: false
             if (copied && file.exists() && file.length() > 0L) file else null
@@ -183,12 +179,10 @@ internal suspend fun executeNovelFileImport(
                     Result.failure(IllegalStateException("当前环境暂未接入 .docx 小说导入服务"))
                 } else {
                     val stagedFile = withContext(Dispatchers.IO) {
-                        val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.docx")
+                        val cached = File.createTempFile("novel_import_", ".docx", context.cacheDir)
                         tempFile = cached
                         val copied = context.contentResolver.openInputStream(uri)?.use { input ->
-                            cached.outputStream().buffered().use { out ->
-                                input.copyTo(out)
-                            }
+                            input.stageWorkbenchImport(cached, "docx")
                             true
                         } ?: false
                         if (copied && cached.exists() && cached.length() > 0L) cached else null
@@ -215,7 +209,7 @@ internal suspend fun executeNovelFileImport(
                     Result.failure(IllegalStateException("当前环境暂未接入 .md 小说导入服务"))
                 } else {
                     val rawText = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        context.contentResolver.openInputStream(uri)?.use { it.readWorkbenchText() }
                     }.orEmpty()
                     if (rawText.isBlank()) {
                         Result.failure(IllegalStateException("所选 Markdown 文件为空"))
@@ -235,10 +229,10 @@ internal suspend fun executeNovelFileImport(
                     onImportNovelFileAsProject != null -> {
                         val resolvedExt = ext.ifBlank { "txt" }
                         val stagedFile = withContext(Dispatchers.IO) {
-                            val cached = File(context.cacheDir, "novel_import_${System.currentTimeMillis()}.$resolvedExt")
+                            val cached = File.createTempFile("novel_import_", ".$resolvedExt", context.cacheDir)
                             tempFile = cached
                             val copied = context.contentResolver.openInputStream(uri)?.use { input ->
-                                cached.outputStream().use { output -> input.copyTo(output) }
+                                input.stageWorkbenchImport(cached, resolvedExt)
                                 true
                             } ?: false
                             if (copied && cached.exists() && cached.length() > 0L) cached else null
@@ -257,7 +251,7 @@ internal suspend fun executeNovelFileImport(
                     }
                     ext != "epub" && onImportNovelMarkdown != null -> {
                         val rawText = withContext(Dispatchers.IO) {
-                            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            context.contentResolver.openInputStream(uri)?.use { it.readWorkbenchText() }
                         }.orEmpty()
                         if (rawText.isBlank()) {
                             Result.failure(IllegalStateException("所选小说文件为空"))

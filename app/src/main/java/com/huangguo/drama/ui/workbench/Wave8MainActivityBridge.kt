@@ -1,7 +1,11 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.withScriptBilling
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
+
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectModelRoutingConfig
@@ -18,6 +22,7 @@ import com.huangguo.drama.data.importCustomAudioForShot
 import com.huangguo.drama.data.mergeAdjacentStoryboardShots
 import com.huangguo.drama.data.projectModelRoutingStore
 import com.huangguo.drama.data.reframeEpisodeVideo
+import com.huangguo.drama.data.renderEpisode
 import com.huangguo.drama.data.reorderStoryboardShot
 import com.huangguo.drama.data.rollbackLipSyncToOriginal
 import com.huangguo.drama.data.splitStoryboardShot
@@ -119,6 +124,12 @@ internal fun buildStudioWave8Actions(
     onExportFcpXmlZip = { episodeId ->
         withContext(Dispatchers.IO) { repo.exportEpisodeFcpXmlZip(episodeId) }
     },
+    onRenderEpisode = { episodeId, burn, options, bgm, progress ->
+        repo.renderEpisode(episodeId, burn, options, bgm, progress)
+    },
+    onQueueEpisodeRender = { episodeId, burn, options ->
+        BatchGenerationScheduler.enqueueAssembleEpisode(context, episodeId, burn, backgroundPolicy, assembly = options)
+    },
     onEnqueueBackgroundAssemble = { episodeId, burnSubtitles ->
         BatchGenerationScheduler.enqueueAssembleEpisode(
             context = context,
@@ -173,12 +184,8 @@ internal fun loadWorkerCheckpointUiItems(context: Context): List<BatchCheckpoint
 /**
  * 删除指定后台任务的本地断点记录。
  */
-internal fun discardWorkerCheckpoint(context: Context, workName: String) {
-    val store = WorkerCheckpointStore(context)
-    runCatching {
-        if (store.delete(workName)) com.huangguo.drama.work.WorkerPayloadManifestStore(context).delete(workName)
-    }
-}
+internal suspend fun discardWorkerCheckpoint(context: Context, workName: String) =
+    BatchGenerationScheduler.discardCheckpoint(context, workName)
 
 /**
  * 统一承载 Wave-8 工作室三大弹窗：全剧全局搜索、单镜 AI 精修、单项目级模型路由覆写。
@@ -247,9 +254,16 @@ internal fun Wave8StudioModalHost(
             nextShot = epShots.getOrNull(idx + 1),
             characterNotes = characters.take(6).joinToString("；") { "${it.name}：${it.appearancePrompt.take(40)}" }
         )
+        val rewriter = remember { SingleShotAiRewriter() }
         SingleShotRewriteDialog(
             context = rewriteContext,
-            llmConfig = llmConfig,
+            onGenerateProposal = { preset, instruction ->
+                repo.withScriptBilling(project.id) {
+                    rewriter.rewriteShot(llmConfig, rewriteContext, preset, instruction) { amount, label ->
+                        repo.assertWithinBudget(project.id, amount, label)
+                    }
+                }
+            },
             onApplyProposal = { proposal: ShotRewriteProposal ->
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
@@ -257,7 +271,8 @@ internal fun Wave8StudioModalHost(
                             shotId = targetShot.id,
                             visualPrompt = proposal.visualPrompt,
                             cameraMovement = proposal.cameraMovement,
-                            dialogue = proposal.dialogue
+                            dialogue = proposal.dialogue,
+                            expectedShot = targetShot
                         )
                     }
                     result

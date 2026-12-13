@@ -79,8 +79,14 @@ class EpisodeVideoAssembler(private val context: Context) {
         outputFile: File,
         onProgress: (Int) -> Unit = {}
     ): File = withContext(Dispatchers.Main) {
-        val validFiles = shotFiles.filter { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
-        require(validFiles.isNotEmpty()) { "没有可用的分镜视频文件，请先生成至少一个镜头" }
+        require(shotFiles.isNotEmpty()) { "没有提供分镜视频文件，无法合片" }
+        val invalidFiles = shotFiles.withIndex().filter { (_, file) ->
+            !file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L
+        }
+        require(invalidFiles.isEmpty()) {
+            "合片输入包含无效分镜视频（${invalidFiles.joinToString { (index, file) -> "第${index + 1}段: ${file.absolutePath}" }}）；拒绝跳过计划镜头"
+        }
+        val validFiles = shotFiles
 
         outputFile.parentFile?.mkdirs()
         val targetDir = outputFile.parentFile ?: context.cacheDir
@@ -323,19 +329,20 @@ class EpisodeVideoAssembler(private val context: Context) {
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return@withContext sourceFile.absolutePath
+                ?: error("保存到相册失败：MediaStore 未能创建视频记录")
             try {
                 val outStream = resolver.openOutputStream(uri)
                 if (outStream == null) {
                     runCatching { resolver.delete(uri, null, null) }
-                    return@withContext sourceFile.absolutePath
+                    error("保存到相册失败：无法打开媒体库输出流（$uri）")
                 }
                 outStream.use { out ->
                     FileInputStream(sourceFile).use { input -> input.copyTo(out) }
                 }
                 values.clear()
                 values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                val updatedRows = resolver.update(uri, values, null, null)
+                check(updatedRows > 0) { "保存到相册失败：无法发布媒体库条目（$uri）" }
                 uri.toString()
             } catch (t: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }

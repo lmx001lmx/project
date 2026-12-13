@@ -39,12 +39,10 @@ import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.TakeCandidateInfo
 import com.huangguo.drama.data.TakeCleanupReport
 import com.huangguo.drama.data.TakeStorageCleaner
-import com.huangguo.drama.data.remote.AutoEpisodeDirector
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
-import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -187,23 +185,12 @@ internal fun QuickInsertShotPanel(
 internal fun EpisodeCostEstimateCard(
     episodeId: String,
     shots: List<StoryboardShot>,
-    defaultProviderId: String,
     enableAutoLipSync: Boolean,
     isEstimatingCost: Boolean,
     productionCostEstimate: ProductionCostEstimate?,
     onEstimateEpisodeCost: (episodeId: String) -> Unit
 ) {
-    val defaultProvider = remember(defaultProviderId) {
-        VideoProviderType.entries.firstOrNull { it.id == defaultProviderId }
-            ?: VideoProviderType.LOCAL_DEMO
-    }
-    val costEstimate = remember(shots, defaultProviderId, enableAutoLipSync) {
-        AutoEpisodeDirector.estimateEpisodeCost(
-            shots = shots,
-            videoProvider = defaultProvider,
-            enableLipSync = enableAutoLipSync
-        )
-    }
+    val duration = remember(shots) { shots.sumOf { it.durationSeconds.coerceAtLeast(0) } }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -223,14 +210,14 @@ internal fun EpisodeCostEstimateCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "预算预估：${costEstimate.shotCount}镜 / ${costEstimate.totalDurationSeconds}s · 约 ¥${String.format(Locale.US, "%.2f", costEstimate.estimatedCostCny)} · 预计 ${costEstimate.estimatedMinutes} 分钟",
+                    text = "预算预估：${shots.size}镜 / ${duration}s · ${if (enableAutoLipSync) "含对口型" else "不含对口型"}",
                     color = HuangguoColors.WarningInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                if (productionCostEstimate == null && costEstimate.breakdown.isNotBlank()) {
+                if (productionCostEstimate == null) {
                     Text(
-                        text = costEstimate.breakdown,
+                        text = "按当前模型和剩余制作任务核算费用",
                         color = HuangguoColors.TextMuted,
                         fontSize = 10.sp,
                         maxLines = 2,
@@ -285,6 +272,8 @@ internal fun AdvancedDirectorToolsDisclosureCard(
     shots: List<StoryboardShot>,
     filteredShots: List<StoryboardShot>,
     videoConfigs: List<VideoModelConfig>,
+    projectVideoOverride: String = "",
+    projectModelOverride: String = "",
     lockedShotIds: Set<String>,
     selectedPresetShotId: String?,
     canUndo: Boolean,
@@ -477,14 +466,17 @@ internal fun AdvancedDirectorToolsDisclosureCard(
                             },
                             onBatchChangeProvider = { ids, providerId ->
                                 scope.launch {
+                                    if (projectVideoOverride.isNotBlank()) {
+                                        onStatusMessage("项目已指定 $projectVideoOverride，请先在项目模型路由中修改供应商")
+                                        return@launch
+                                    }
                                     onWave8BusyChange(true)
                                     try {
-                                        val modelName = videoConfigs
-                                            .firstOrNull { it.providerType.id == providerId }
-                                            ?.modelName
-                                            .orEmpty()
+                                        val modelName = projectModelOverride.ifBlank {
+                                            videoConfigs.firstOrNull { it.providerType.id == providerId }?.modelName.orEmpty()
+                                        }
                                         wave8Actions.onBatchChangeProvider(selectedEpisodeId, ids, providerId, modelName)
-                                            .onSuccess { n -> onStatusMessage("已将 $n 个分镜切换至 $providerId") }
+                                            .onSuccess { n -> onStatusMessage("已更新 $n 个分镜的首选模型：$providerId · $modelName") }
                                             .onFailure { onStatusMessage("批量切换厂商失败：${it.message ?: "未知错误"}") }
                                     } finally {
                                         onWave8BusyChange(false)

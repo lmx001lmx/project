@@ -1,6 +1,10 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.hasPendingRemoteTask
+import com.huangguo.drama.domain.hasReadableVoiceover
+import com.huangguo.drama.domain.needsDialogueLipSync
+import com.huangguo.drama.domain.needsVoiceover
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CancellationException
@@ -56,7 +60,10 @@ data class ProductionCostEstimate(
 typealias AutoDirectorProgress = AutoProductionProgress
 typealias AutoDirectorReport = AutoProductionSummary
 
-class AutoEpisodeDirector {
+class AutoEpisodeDirector(
+    // Repository renders already include a quality retry. Only a reused clip can need a new render.
+    private val regenerateReusedVideo: (suspend (StoryboardShot) -> Result<StoryboardShot>)? = null
+) {
 
     suspend fun produceMultipleEpisodesEndToEnd(
         episodeIds: List<String>,
@@ -76,13 +83,15 @@ class AutoEpisodeDirector {
         adaptChapterFaithfully: (suspend (episodeId: String) -> Result<List<StoryboardShot>>)? = null,
         maxBudgetCny: Double = 0.0,
         estimatedCostPerEpisodeCny: Double = 0.0,
-        lockedShotIds: Set<String> = emptySet()
+        lockedShotIds: Set<String> = emptySet(),
+        checkEpisodePlan: suspend (String) -> Unit = {}
     ): MultiEpisodeProductionReport {
         val episodeResults = mutableListOf<EpisodeBatchItemResult>()
         val notes = mutableListOf<String>()
         var totalShotsSucceeded = 0
         var totalVideosFailed = 0
-        require(maxBudgetCny.isFinite() && estimatedCostPerEpisodeCny.isFinite()) { "预算与单集预估费用必须为有限数值" }
+        require(maxBudgetCny.isFinite() && maxBudgetCny >= 0 && estimatedCostPerEpisodeCny.isFinite() &&
+            estimatedCostPerEpisodeCny >= 0) { "预算与单集预估费用必须为非负有限数值" }
         val budget = maxBudgetCny.toBigDecimal()
         val perEpisode = estimatedCostPerEpisodeCny.coerceAtLeast(0.0).toBigDecimal()
 
@@ -110,6 +119,7 @@ class AutoEpisodeDirector {
                     videoQualityChecker = videoQualityChecker,
                     onProgress = { progress -> onProgress(episodeId, progress) },
                     adaptChapterFaithfully = adaptChapterFaithfully,
+                    checkEpisodePlan = checkEpisodePlan,
                     lockedShotIds = lockedShotIds
                 )
                 totalShotsSucceeded += summary.videosSucceeded
@@ -147,6 +157,7 @@ class AutoEpisodeDirector {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                if (isBudgetExceededError(e)) notes.add(e.message ?: "已触达预算上限")
                 EpisodeBatchItemResult(
                     episodeId = episodeId,
                     success = false,
@@ -192,7 +203,8 @@ class AutoEpisodeDirector {
         onProgress: (AutoDirectorProgress) -> Unit = {},
         adaptChapterFaithfully: (suspend (episodeId: String) -> Result<List<StoryboardShot>>)? = null,
         episodeSourceNovelText: String = "",
-        lockedShotIds: Set<String> = emptySet()
+        lockedShotIds: Set<String> = emptySet(),
+        checkEpisodePlan: suspend (String) -> Unit = {}
     ): AutoDirectorReport {
         var shots = loadShots(episodeId)
         if (shots.isEmpty() && adaptChapterFaithfully != null) {
@@ -203,16 +215,30 @@ class AutoEpisodeDirector {
                 "忠实拆解原著章节分镜"
             }
             onProgress(AutoProductionProgress(stageLabel, 0, 1))
-            val adaptedShots = safeCall { adaptChapterFaithfully(episodeId) }.getOrNull().orEmpty()
+            val adaptedShots = safeCall { adaptChapterFaithfully(episodeId) }.getOrThrow()
             shots = loadShots(episodeId).ifEmpty { adaptedShots }
         }
+        if (shots.isNotEmpty()) checkEpisodePlan(episodeId)
         return produceEpisodeEndToEnd(
             shots = shots,
             generateAudio = generateAudio,
             generateKeyframe = generateKeyframe,
             extractPrevTailFrame = extractPrevTailFrame,
             generateVideo = generateVideo,
-            assembleEpisode = { assembleEpisode(episodeId, burnSubtitles, bgmFile) { _ -> } },
+            assembleEpisode = {
+                val plannedIds = shots.sortedBy { it.shotIndex }.map { it.id }
+                val currentShots = loadShots(episodeId).sortedBy { it.shotIndex }
+                require(currentShots.map { it.id } == plannedIds) {
+                    "合成前分镜计划已变化，已停止交付，请重新检查完整性"
+                }
+                require(currentShots.all { shot ->
+                    val videoFile = File(shot.lipSyncedVideoPath.ifBlank { shot.localVideoPath })
+                    shot.status == ShotStatus.COMPLETED &&
+                        videoFile.isFile && videoFile.canRead() && videoFile.length() >= MIN_VALID_VIDEO_BYTES &&
+                        !shot.needsVoiceover()
+                }) { "计划分镜的视频或必需配音不完整，已停止交付" }
+                assembleEpisode(episodeId, burnSubtitles, bgmFile) { _ -> }
+            },
             isVideoValid = ::defaultIsVideoValid,
             videoQualityChecker = videoQualityChecker,
             onProgress = onProgress,
@@ -293,10 +319,13 @@ class AutoEpisodeDirector {
                     keyframesReady++
                 }
                 val lockedVideoPath = currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }
-                if (lockedVideoPath.isNotBlank() && evaluateVideo(lockedVideoPath).first) {
+                if (currentShot.status == ShotStatus.COMPLETED && evaluateVideo(lockedVideoPath).first &&
+                    !currentShot.needsVoiceover()) {
                     videosSucceeded++
                     prevShotHasValidVideo = true
                 } else {
+                    videosFailed++
+                    notes += "$shotLabel：锁定分镜缺少有效视频或必需配音，不能纳入完整成片"
                     prevShotHasValidVideo = false
                 }
                 continue
@@ -305,22 +334,50 @@ class AutoEpisodeDirector {
             // 1) Audio generation when dialogue or narration is present and no valid local audio exists
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：配音检查与生成", currentStep, totalSteps))
-            if ((currentShot.dialogue.isNotBlank() || currentShot.narration.isNotBlank()) && !hasValidLocalAudio(currentShot)) {
+            val resumingVideo = currentShot.hasPendingRemoteTask()
+            if (currentShot.needsVoiceover()) {
+                // Do not mutate a row owned by a remote video task. Finish it before adding voice.
+                if (resumingVideo) {
+                    val resumed = safeCall { generateVideo(currentShot.id, false) }
+                    val ready = resumed.getOrNull()
+                    if (ready == null || ready.status != ShotStatus.COMPLETED ||
+                        !evaluateVideo(ready.lipSyncedVideoPath.ifBlank { ready.localVideoPath }).first) {
+                        videosFailed++
+                        currentStep += 2
+                        prevShotHasValidVideo = false
+                        notes += "$shotLabel：视频续接失败（${resumed.exceptionOrNull()?.message ?: "视频未通过质检"}）"
+                        if (isBudgetExceededError(resumed.exceptionOrNull())) break
+                        continue
+                    }
+                    currentShot = ready
+                }
                 val audioResult = safeCall { generateAudio(currentShot.id) }
                 audioResult.getOrNull()?.let { updated ->
                     currentShot = updated
-                    if (updated.localAudioPath.isNotBlank()) {
+                    if (updated.hasReadableVoiceover()) {
                         audioGenerated++
                     }
+                }
+                if (!currentShot.hasReadableVoiceover()) {
+                    val reason = audioResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: "配音生成未返回可读取的音频文件"
+                    videosFailed++
+                    notes += "$shotLabel：必需配音失败（$reason），保留断点并跳过该镜头"
+                    currentStep += 2
+                    onProgress(AutoProductionProgress("$shotLabel：必需配音失败，跳过视频生成", currentStep, totalSteps))
+                    prevShotHasValidVideo = false
+                    if (isBudgetExceededError(audioResult.exceptionOrNull())) break
+                    continue
                 }
             }
 
             // 1.5) Align video duration to audio duration so dialogue is never truncated
-            if (currentShot.audioDurationMs > 0L && updateShotDuration != null) {
+            if (currentShot.audioDurationMs > 0L && updateShotDuration != null && !resumingVideo && !currentShot.hasPendingRemoteTask()) {
                 val recommendedSec = ceil(currentShot.audioDurationMs / 1000.0).toInt().coerceIn(5, 15)
                 if (recommendedSec > currentShot.durationSeconds) {
-                    safeUnitCall { updateShotDuration(currentShot.id, recommendedSec) }
-                    currentShot = currentShot.copy(durationSeconds = recommendedSec)
+                    updateShotDuration(currentShot.id, recommendedSec)
+                    currentShot = currentShot.copy(durationSeconds = recommendedSec, status = ShotStatus.DRAFT,
+                        localVideoPath = "", lipSyncedVideoPath = "")
                 }
             }
 
@@ -328,9 +385,11 @@ class AutoEpisodeDirector {
             currentCoroutineContext().ensureActive()
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：首帧图准备", currentStep, totalSteps))
+            val reusableVideo = currentShot.status == ShotStatus.COMPLETED &&
+                evaluateVideo(currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }).first
             if (hasValidKeyframe(currentShot)) {
                 keyframesReady++
-            } else {
+            } else if (!reusableVideo && !currentShot.hasPendingRemoteTask()) {
                 var keyframePrepared = false
                 if (index > 0 && prevShotHasValidVideo) {
                     val tailResult = safeCall { extractPrevTailFrame(currentShot.id) }
@@ -342,6 +401,11 @@ class AutoEpisodeDirector {
                 }
                 if (!keyframePrepared) {
                     val kfResult = safeCall { generateKeyframe(currentShot.id) }
+                    if (isBudgetExceededError(kfResult.exceptionOrNull())) {
+                        notes += "$shotLabel：首帧生成因预算暂停（${kfResult.exceptionOrNull()?.message.orEmpty()}）"
+                        videosFailed++
+                        break
+                    }
                     val kfShot = kfResult.getOrNull()
                     if (kfShot != null && hasKeyframeReference(kfShot)) {
                         currentShot = kfShot
@@ -358,8 +422,7 @@ class AutoEpisodeDirector {
             currentStep++
             onProgress(AutoProductionProgress("$shotLabel：视频生成与质检", currentStep, totalSteps))
             var shotVideoReady = false
-            val existingVideoPath = currentShot.lipSyncedVideoPath.ifBlank { currentShot.localVideoPath }
-            if (existingVideoPath.isNotBlank() && evaluateVideo(existingVideoPath).first) {
+            if (reusableVideo) {
                 videosSucceeded++
                 prevShotHasValidVideo = true
                 shotVideoReady = true
@@ -389,6 +452,12 @@ class AutoEpisodeDirector {
                     videosSucceeded++
                     prevShotHasValidVideo = true
                     shotVideoReady = true
+                } else if (firstShot == null || resumingVideo || (regenerateReusedVideo != null &&
+                        (firstShot != currentShot || firstShot.status != ShotStatus.COMPLETED))) {
+                    // The coordinator owns submission retries and preserves accepted remote tasks.
+                    videosFailed++
+                    prevShotHasValidVideo = false
+                    notes += "$shotLabel：视频生成失败（$firstReason）"
                 } else {
                     currentCoroutineContext().ensureActive()
                     val retryMsg = if (firstReason.isNotBlank()) {
@@ -399,7 +468,10 @@ class AutoEpisodeDirector {
                     onProgress(
                         AutoProductionProgress(retryMsg, currentStep, totalSteps)
                     )
-                    val retryAttempt = safeCall { generateVideo(currentShot.id, true) }
+                    // Only retry a returned file that independently failed the director's quality check.
+                    val retryAttempt = safeCall {
+                        regenerateReusedVideo?.invoke(firstShot) ?: generateVideo(currentShot.id, true)
+                    }
                     val retryError = retryAttempt.exceptionOrNull()
                     if (retryAttempt.isFailure && isBudgetExceededError(retryError)) {
                         val stopReason = retryError?.message?.takeIf { it.isNotBlank() }
@@ -436,6 +508,12 @@ class AutoEpisodeDirector {
                 currentCoroutineContext().ensureActive()
                 onProgress(AutoProductionProgress("$shotLabel：人物口型同步", currentStep, totalSteps))
                 val lipResult = safeCall { applyLipSync(currentShot.id) }
+                if (isBudgetExceededError(lipResult.exceptionOrNull())) {
+                    notes += "$shotLabel：口型同步因预算暂停（${lipResult.exceptionOrNull()?.message.orEmpty()}）"
+                    videosSucceeded--
+                    videosFailed++
+                    break
+                }
                 val syncedShot = lipResult.getOrNull()
                 if (syncedShot != null &&
                     syncedShot.lipSyncedVideoPath.isNotBlank() &&
@@ -447,15 +525,27 @@ class AutoEpisodeDirector {
             }
         }
 
-        // Assemble final episode if at least one shot produced a valid video
+        // A partial render must never be reported as a completed episode. Keep the
+        // generated shots available for resume, but require every planned shot.
         currentCoroutineContext().ensureActive()
-        val exportedVideoPath = if (videosSucceeded > 0) {
+        val allShotsReady = videosSucceeded == orderedShots.size && videosFailed == 0
+        val exportedVideoPath = if (allShotsReady && orderedShots.isNotEmpty()) {
             currentStep++
             onProgress(AutoProductionProgress("合成多轨带字幕单集 MP4", currentStep, totalSteps))
-            safeCall { assembleEpisode() }.getOrNull()?.takeIf { it.isNotBlank() }
+            val assemblyResult = safeCall { assembleEpisode() }
+            val path = assemblyResult.getOrNull()?.trim().orEmpty()
+            if (path.isBlank()) {
+                val reason = assemblyResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                    ?: "合片未返回成片路径"
+                notes += "完整成片合成失败：$reason"
+                onProgress(AutoProductionProgress("完整成片合成失败：$reason", currentStep, totalSteps))
+                null
+            } else {
+                path
+            }
         } else {
             currentStep++
-            onProgress(AutoProductionProgress("无可用分镜视频，跳过成片合成", currentStep, totalSteps))
+            onProgress(AutoProductionProgress("分镜未全部完成，保留断点并跳过完整成片合成", currentStep, totalSteps))
             null
         }
 
@@ -491,16 +581,8 @@ class AutoEpisodeDirector {
         return path.isNotBlank() && File(path).let { it.exists() && it.length() >= MIN_VALID_VIDEO_BYTES }
     }
 
-    private fun hasValidLocalAudio(shot: StoryboardShot): Boolean {
-        return shot.localAudioPath.isNotBlank() &&
-            File(shot.localAudioPath).let { it.exists() && it.length() > 0L }
-    }
-
     private fun isEligibleForLipSync(shot: StoryboardShot): Boolean {
-        return shot.dialogue.isNotBlank() &&
-            hasValidLocalAudio(shot) &&
-            shot.scale in LIP_SYNC_ELIGIBLE_SCALES &&
-            shot.lipSyncedVideoPath.isBlank()
+        return shot.needsDialogueLipSync() && shot.hasReadableVoiceover()
     }
 
     private fun hasValidKeyframe(shot: StoryboardShot): Boolean {
@@ -543,7 +625,6 @@ class AutoEpisodeDirector {
         private const val REMOTE_IMAGE_UNIT_PRICE_CNY = 0.15
         private const val REMOTE_TTS_UNIT_PRICE_CNY = 0.03
         private const val LIP_SYNC_UNIT_PRICE_CNY = 0.80
-        private val LIP_SYNC_ELIGIBLE_SCALES = setOf(ShotScale.ECU, ShotScale.CU, ShotScale.MS)
 
         fun estimateEpisodeCost(
             shots: List<StoryboardShot>,
@@ -576,8 +657,10 @@ class AutoEpisodeDirector {
 
             val videoCost = shotCount * videoUnitPrice
             val imageCost = if (hasRemoteImage) shotCount * REMOTE_IMAGE_UNIT_PRICE_CNY else 0.0
-            val ttsCost = if (hasRemoteTts) shotCount * REMOTE_TTS_UNIT_PRICE_CNY else 0.0
-            val lipSyncCost = if (enableLipSync) shotCount * LIP_SYNC_UNIT_PRICE_CNY else 0.0
+            val ttsCount = shots.count { it.needsVoiceover() }
+            val lipSyncCount = if (enableLipSync) shots.count { it.needsDialogueLipSync() } else 0
+            val ttsCost = if (hasRemoteTts) ttsCount * REMOTE_TTS_UNIT_PRICE_CNY else 0.0
+            val lipSyncCost = lipSyncCount * LIP_SYNC_UNIT_PRICE_CNY
             val totalCost = round((videoCost + imageCost + ttsCost + lipSyncCost) * 100.0) / 100.0
 
             val videoSecondsPerShot = when (videoProvider) {
@@ -588,7 +671,8 @@ class AutoEpisodeDirector {
             val imageSecondsPerShot = if (hasRemoteImage) 8.0 else 1.0
             val ttsSecondsPerShot = if (hasRemoteTts) 3.0 else 1.0
             val lipSyncSecondsPerShot = if (enableLipSync) 40.0 else 0.0
-            val totalSeconds = shotCount * (videoSecondsPerShot + imageSecondsPerShot + ttsSecondsPerShot + lipSyncSecondsPerShot)
+            val totalSeconds = shotCount * (videoSecondsPerShot + imageSecondsPerShot) +
+                ttsCount * ttsSecondsPerShot + lipSyncCount * lipSyncSecondsPerShot
             val estimatedMinutes = ceil(totalSeconds / 60.0).toInt().coerceAtLeast(1)
 
             val parts = mutableListOf<String>()

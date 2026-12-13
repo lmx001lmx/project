@@ -36,7 +36,7 @@ fun DramaRepository.projectArcStore(): ProjectArcStore {
  * 零 LLM 成本自动补绑原著忠实度漏绑角色：
  * 扫描当前章节所有未锁定分镜，若 `visualPrompt` / `dialogue` / `narration` 中出现
  * `analyzeEpisodeNovelFidelity(episodeId)` 检出的漏绑角色名，则仅更新 `characterIds` 并通过
- * `dao.upsertShots` 持久化，严格不触碰任何媒体资产字段。
+ * 事务校验后使依赖旧角色的媒体版本失效。
  *
  * @return 本次实际更新的分镜数量
  */
@@ -64,7 +64,7 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
     val now = System.currentTimeMillis()
     val updatedShots = mutableListOf<StoryboardShot>()
     for (shot in shots) {
-        if (isShotLocked(shot.id)) continue
+        if (isShotLocked(shot.id) || scriptShotBusy(shot)) continue
         val corpus = "${shot.visualPrompt}\n${shot.dialogue}\n${shot.narration}"
         val matchedIds = missingCharacters
             .asSequence()
@@ -84,15 +84,20 @@ suspend fun DramaRepository.autoBindMissingCharactersFromFidelity(
     }
 
     if (updatedShots.isNotEmpty()) {
-        dao.upsertShots(updatedShots.map { it.toEntity() })
+        withScriptEditTransaction {
+            check(dao.getEpisode(cleanEpisodeId)?.toDomain() == episode &&
+                dao.getCharacters(episode.projectId).map { it.toDomain() } == characters &&
+                dao.getEpisodeShots(cleanEpisodeId).map { it.toDomain() } == shots &&
+                updatedShots.none { isShotLocked(it.id) || scriptShotBusy(it) }) { "补绑期间分镜已变更，请重试" }
+            updatedShots.forEach { checkNotNull(saveShotEditableFields(it)) }
+        }
     }
     updatedShots.size
 }
 
 /**
  * 一键修复章节缺失的原著对白：
- * 先通过 `saveEpisodeSnapshot` 创建回滚快照，再调用 `LlmScriptGenerator.repairMissingFidelityDialogues`
- * 生成补丁（无 API Key 或远程异常时自动降级确定性补丁），跳过已锁定分镜并原子持久化。
+ * 生成补丁后核对输入版本，提交前备份原分镜及历史版本，跳过已锁定和生成中的分镜。
  *
  * @return 实际应用的补丁条数
  */
@@ -115,21 +120,12 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
     val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
     val scenes = dao.getScenes(episode.projectId).map { it.toDomain() }
     val lockedShotIds = existingShots
-        .filter { isShotLocked(it.id) }
+        .filter { isShotLocked(it.id) || scriptShotBusy(it) }
         .map { it.id }
         .toSet()
 
-    // 修复前先保存章节版本快照，支持一键回滚
-    runWave10Catching {
-        saveEpisodeSnapshot(
-            projectId = episode.projectId,
-            episodeId = cleanEpisodeId,
-            label = "原著对白修复前备份"
-        )
-    }
-
     val llmConfig = resolveLlmConfigForProject(episode.projectId)
-    val patches = scriptGenerator.repairMissingFidelityDialogues(
+    val patches = withScriptBilling(episode.projectId) { scriptGenerator.repairMissingFidelityDialogues(
         config = llmConfig,
         project = project,
         episode = episode,
@@ -139,21 +135,27 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
         scenes = scenes,
         lockedShotIds = lockedShotIds,
         budgetGate = { est, label -> assertWithinBudget(episode.projectId, est, label) }
-    )
+    ) }
     if (patches.isEmpty()) return@runWave10Catching 0
 
     var appliedCount = 0
     episodeShotMutationLock(cleanEpisodeId).withLock {
-        runInRoomTransaction {
+        withScriptEditTransaction {
+            checkScriptInputs(project, characters, scenes, sourceEpisodes = listOf(episode))
             // Re-read latest shots & lock state inside lock + transaction to eliminate TOCTOU races
             val latestShots = dao.getEpisodeShots(cleanEpisodeId)
                 .map { it.toDomain() }
                 .sortedBy { it.shotIndex }
+            check(latestShots == existingShots && latestShots.all { it.projectId == project.id }) {
+                "修复期间分镜已变更，请重新分析"
+            }
             val latestLockedShotIds = latestShots
-                .filter { isShotLocked(it.id) }
+                .filter { isShotLocked(it.id) || scriptShotBusy(it) }
                 .map { it.id }
                 .toSet()
 
+            check(latestLockedShotIds == lockedShotIds) { "分镜锁定或生成状态已变化，请重新分析" }
+            val validCharacters = characters.mapTo(hashSetOf()) { it.id }
             val working = latestShots.toMutableList()
             val existingNormalizedDialogues = working
                 .map { normalizeWave10DialogueForDedup(it.dialogue) }
@@ -163,6 +165,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
             val now = System.currentTimeMillis()
 
             for (patch in patches) {
+                require(validCharacters.containsAll(patch.characterIds)) { "对白修复引用了其他项目或不存在的角色" }
                 val cleanDialogue = patch.dialogue.trim()
                 if (cleanDialogue.isEmpty()) continue
                 val normalizedPatchDialogue = normalizeWave10DialogueForDedup(cleanDialogue)
@@ -181,7 +184,6 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                                 alreadyPresent -> target.dialogue
                                 else -> "${target.dialogue.trim()}\n$cleanDialogue"
                             }
-                            val dialogueChanged = mergedDialogue != target.dialogue
                             val mergedVisual = if (target.visualPrompt.isBlank() && patch.visualPrompt.isNotBlank()) {
                                 patch.visualPrompt.trim()
                             } else {
@@ -198,11 +200,8 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                                 visualPrompt = mergedVisual,
                                 narration = mergedNarration,
                                 characterIds = mergedCharacters,
-                                localAudioPath = if (dialogueChanged) "" else target.localAudioPath,
-                                audioDurationMs = if (dialogueChanged) 0L else target.audioDurationMs,
-                                lipSyncedVideoPath = if (dialogueChanged) "" else target.lipSyncedVideoPath,
                                 updatedAt = now
-                            )
+                            ).invalidateChangedMedia(target)
                             if (normalizedPatchDialogue.isNotEmpty()) {
                                 existingNormalizedDialogues.add(normalizedPatchDialogue)
                             }
@@ -267,7 +266,8 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
                     val targetIdx = idx + 1
                     if (shot.shotIndex == targetIdx) shot else shot.copy(shotIndex = targetIdx)
                 }
-                dao.upsertShots(renumbered.map { it.toEntity() })
+                saveSnapshotWithTakes(project.id, cleanEpisodeId, "原著对白修复前备份", existingShots)
+                replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, renumbered, existingShots)
             }
         }
     }
@@ -277,7 +277,7 @@ suspend fun DramaRepository.repairEpisodeFidelityDialogues(
 
 /**
  * 双向导入分镜脚本 Markdown（兼容新版 9 列与旧版 6 列）：
- * 导入前自动创建章节快照，按 `shotId` 锚点优先、`shotIndex` 回退对齐，严格保留媒体字段并跳过已锁定分镜，
+ * 导入前自动创建章节快照，按 `shotId` 锚点优先、`shotIndex` 回退对齐，按创作字段变化使媒体失效并跳过已锁定分镜，
  * 随后原子持久化。
  */
 suspend fun DramaRepository.importStoryboardScriptMarkdown(
@@ -310,12 +310,12 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
 
     // 章节锁协调结构编辑，Room 事务同时隔离后台生成的媒体写回与其他章节的 ID 变动。
     episodeShotMutationLock(cleanEpisodeId).withLock {
-        runInRoomTransaction {
-            require(dao.getEpisode(cleanEpisodeId)?.projectId == cleanProjectId) { "目标章节已被删除或移出项目" }
+        withScriptEditTransaction {
+            checkScriptInputs(project, characters, scenes, sourceEpisodes = listOf(episode))
             val existingShots = dao.getEpisodeShots(cleanEpisodeId)
                 .map { it.toDomain() }
                 .sortedBy { it.shotIndex }
-            val lockedShotIds = getLockedShotIds()
+            val lockedShotIds = getLockedShotIds() + existingShots.filter { scriptShotBusy(it) }.map { it.id }
             val foreignShotIds = dao.getAllShotProjectRefs()
                 .filter { it.episodeId != cleanEpisodeId }
                 .mapTo(hashSetOf()) { it.id }
@@ -336,18 +336,22 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
                 "Markdown 导入未产生任何有效分镜，已中止写入以保护现有分镜"
             }
 
-            if (preview.updatedShots != existingShots) {
-                saveEpisodeSnapshot(cleanProjectId, cleanEpisodeId, "Markdown脚本导入前备份")
-                replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, preview.updatedShots)
+            val byId = existingShots.associateBy { it.id }
+            val updated = preview.updatedShots.map { shot ->
+                byId[shot.id]?.let { shot.invalidateChangedMedia(it) } ?: shot
             }
-            preview
+            if (updated != existingShots) {
+                saveEpisodeSnapshot(cleanProjectId, cleanEpisodeId, "Markdown脚本导入前备份").getOrThrow()
+                replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, updated, existingShots)
+            }
+            preview.copy(updatedShots = updated)
         }
     }
 }
 
 /**
  * 按给定完整章节 ID 顺序重排项目章节，校验 ID 集合完全一致后重新连续编号 `episodeNumber = 1..N`
- * 并通过 `dao.upsertEpisodes` 持久化。
+ * 仅更新序号变动的章节，编号变化时由 DAO 使旧成片失效。
  */
 suspend fun DramaRepository.reorderEpisodes(
     projectId: String,
@@ -356,7 +360,7 @@ suspend fun DramaRepository.reorderEpisodes(
     val cleanProjectId = projectId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
 
-    val existingEpisodes = dao.getProjectEpisodes(cleanProjectId).map { it.toDomain() }
+    val existingEpisodes = dao.getEpisodeSummaries(cleanProjectId)
     val cleanOrderedIds = orderedEpisodeIds.map { it.trim() }
     require(cleanOrderedIds.size == existingEpisodes.size) {
         "重排章节数量不匹配: expected=${existingEpisodes.size}, actual=${cleanOrderedIds.size}"
@@ -370,11 +374,16 @@ suspend fun DramaRepository.reorderEpisodes(
         "重排章节列表包含未知章节 ID，与项目现有章节集合不一致"
     }
 
-    val renumbered = cleanOrderedIds.mapIndexed { idx, epId ->
-        episodeById.getValue(epId).copy(episodeNumber = idx + 1)
-    }
-    if (renumbered.isNotEmpty()) {
-        dao.upsertEpisodes(renumbered.map { it.toEntity() })
+    requireRoomTransaction {
+        check(dao.getEpisodeSummaries(cleanProjectId).map { it.id to it.episodeNumber } ==
+            existingEpisodes.map { it.id to it.episodeNumber }) {
+            "重排期间章节已变更，请刷新重试"
+        }
+        cleanOrderedIds.forEachIndexed { idx, epId ->
+            if (episodeById.getValue(epId).episodeNumber != idx + 1) {
+                check(dao.renumberEpisode(cleanProjectId, epId, idx + 1) == 1)
+            }
+        }
     }
 }
 
@@ -390,8 +399,7 @@ suspend fun DramaRepository.moveEpisode(
     val cleanProjectId = projectId.trim()
     require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
 
-    val orderedEpisodes = dao.getProjectEpisodes(cleanProjectId)
-        .map { it.toDomain() }
+    val orderedEpisodes = dao.getEpisodeSummaries(cleanProjectId)
         .sortedBy { it.episodeNumber }
     require(orderedEpisodes.isNotEmpty()) { "当前项目暂无可重排的章节" }
     require(fromIndex in orderedEpisodes.indices) {

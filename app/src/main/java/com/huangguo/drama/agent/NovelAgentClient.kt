@@ -2,7 +2,9 @@ package com.huangguo.drama.agent
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.data.remote.SecretRedactor
+import com.huangguo.drama.data.remote.forModelSubmissions
 import com.huangguo.drama.lanOnlyCleartext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +54,9 @@ class NonRetryableHttpException(
     val statusCode: Int,
     message: String
 ) : RuntimeException(message)
+
+/** The transport already used its retry allowance; do not start another outer retry loop. */
+internal class AgentTransportExhaustedException(message: String) : IOException(message)
 
 data class AgentLlmToolCall(
     val id: String,
@@ -115,7 +120,7 @@ interface AgentLlmBackend {
 
 /**
  * 多协议（OpenAI 兼容 / Anthropic Claude / Google Gemini）Function Calling + 多模态 Vision 质检客户端。
- * 内置 429 / 5xx 指数退避 + 抖动重试，4xx 不可重试错误快速失败，支持协程取消即时中断 HTTP 请求与响应体读取。
+ * 仅对 429 / 503 限流或过载退避重试。提交结果未知时保留预留，避免重复付费。
  */
 class NovelAgentClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
@@ -123,6 +128,7 @@ class NovelAgentClient(
     private val maxRetries: Int = 3,
     private val baseRetryDelayMs: Long = 800L
 ) : AgentLlmBackend {
+    private val submissionClient = httpClient.forModelSubmissions()
 
     internal data class EncodedVisionImage(
         val mimeType: String,
@@ -154,7 +160,12 @@ class NovelAgentClient(
             bodyJson = payload.toString(),
             timeoutSec = profile.timeoutSec
         )
-        return parseTurnResult(profile.providerKind, responseText)
+        return try {
+            parseTurnResult(profile.providerKind, responseText)
+        } catch (error: IOException) {
+            // A malformed success response can still be billable. Stop the outer director retry loop.
+            throw AgentTransportExhaustedException(error.message.orEmpty())
+        }
     }
 
     override suspend fun inspectImageWithVision(
@@ -743,20 +754,19 @@ class NovelAgentClient(
         timeoutSec: Int
     ): String = withContext(Dispatchers.IO) {
         val effectiveTimeout = timeoutSec.coerceIn(15, 600).toLong()
-        val client = if (httpClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
-            httpClient
+        val client = if (submissionClient.readTimeoutMillis.toLong() == effectiveTimeout * 1000L) {
+            submissionClient
         } else {
-            httpClient.newBuilder()
+            submissionClient.newBuilder()
                 .readTimeout(effectiveTimeout, TimeUnit.SECONDS)
                 .writeTimeout(effectiveTimeout, TimeUnit.SECONDS)
                 .callTimeout(effectiveTimeout + 30L, TimeUnit.SECONDS)
                 .build()
         }
 
-        var lastError: Throwable? = null
+        val submission = currentCoroutineContext()[ModelSubmission]
         val credentials = SecretRedactor.credentials(headers)
-        val totalAttempts = (maxRetries.coerceAtLeast(0)) + 1
-        for (attempt in 0 until totalAttempts) {
+        for (attempt in 0..maxRetries.coerceAtLeast(0)) {
             currentCoroutineContext().ensureActive()
             try {
                 val requestBuilder = Request.Builder()
@@ -769,12 +779,18 @@ class NovelAgentClient(
                     requestBuilder.header(key, value)
                 }
 
-                val response = client.newCall(requestBuilder.build()).awaitRawResponse()
+                val call = client.newCall(requestBuilder.build())
+                submission?.begin(call.request())
+                val response = call.awaitResponse { res ->
+                    if (res.request.method != "POST") throw IOException("模型请求被重定向为非提交请求，已停止重试")
+                    RawHttpResponse(res.code, res.isSuccessful, res.body?.string().orEmpty(), res.header("Retry-After"))
+                }
+                submission?.received(response.code)
                 if (response.isSuccessful) {
                     return@withContext response.body
                 }
 
-                val isRetryable = response.code == 429 || response.code in 500..599
+                val isRetryable = response.code == 429 || response.code == 503
                 val errorDetail = SecretRedactor.redactKnown(
                     extractApiErrorMessage(response.body).ifBlank { response.body }, *credentials
                 ).take(300)
@@ -786,11 +802,11 @@ class NovelAgentClient(
                     )
                 }
 
-                if (attempt < totalAttempts - 1) {
+                if (attempt < maxRetries) {
+                    submission?.prepareRetry()
                     val retryAfterSec = response.retryAfterHeader?.trim()?.toLongOrNull()
                     val delayMs = computeBackoffDelayMs(attempt, retryAfterSec)
                     delay(delayMs)
-                    lastError = IOException("LLM 请求限流/服务繁忙 (HTTP ${response.code}): $errorDetail")
                 } else {
                     throw IOException("LLM 请求失败 (HTTP ${response.code}): $errorDetail")
                 }
@@ -801,19 +817,10 @@ class NovelAgentClient(
             } catch (_: IllegalArgumentException) {
                 throw IllegalArgumentException("LLM 接口地址或鉴权头格式无效")
             } catch (ioe: IOException) {
-                lastError = IOException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
-                if (attempt < totalAttempts - 1 && ioe !is java.net.UnknownServiceException) {
-                    delay(computeBackoffDelayMs(attempt, retryAfterSeconds = null))
-                } else {
-                    throw lastError
-                }
+                throw AgentTransportExhaustedException(SecretRedactor.redactKnown(ioe.message.orEmpty(), *credentials))
             }
         }
-        throw lastError ?: IOException("LLM 请求失败")
-    }
-
-    private suspend fun Call.awaitRawResponse(): RawHttpResponse = awaitResponse { res ->
-        RawHttpResponse(res.code, res.isSuccessful, res.body?.string().orEmpty(), res.header("Retry-After"))
+        throw AgentTransportExhaustedException("LLM 请求重试次数已用尽")
     }
 
     // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.
@@ -878,7 +885,7 @@ class NovelAgentClient(
 
     private fun computeBackoffDelayMs(attempt: Int, retryAfterSeconds: Long?): Long {
         if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
-            return (retryAfterSeconds * 1000L).coerceAtMost(30_000L)
+            return retryAfterSeconds.coerceAtMost(30L) * 1000L
         }
         val exp = baseRetryDelayMs * 2.0.pow(attempt.toDouble()).toLong()
         val jitter = Random.nextLong(100L, 450L)

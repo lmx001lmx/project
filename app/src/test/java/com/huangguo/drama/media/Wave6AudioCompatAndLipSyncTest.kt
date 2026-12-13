@@ -185,6 +185,21 @@ class Wave6AudioCompatAndLipSyncTest {
     }
 
     @Test
+    fun requiredDialogueDoesNotReplaceAnExistingTrackWhenOneTurnCannotDecode() {
+        val first = createPcm16WavFile(File(tempDir, "first.wav"), sampleRate = 16_000, channels = 1, durationMs = 200)
+        val broken = File(tempDir, "lost.mp3").apply { writeText("ID3_CORRUPT_MP3_PAYLOAD") }
+        val previous = File(tempDir, "selected.wav").apply { writeText("previous take") }
+        val failure = runCatching {
+            GainAndFadeAudioProcessor.concatenateWavFilesWithSilence(
+                wavFiles = listOf(first, broken), outputFile = previous, requireAllSegments = true
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        assertEquals("previous take", previous.readText())
+        assertNoLeftoverTempFiles(tempDir)
+    }
+
+    @Test
     fun concatenateWavFilesWithSilence_mixedStereoAndSampleRates_producesUnifiedWav() {
         val stereoWav = createPcm16WavFile(File(tempDir, "stereo_44k.wav"), sampleRate = 44_100, channels = 2, durationMs = 100)
         val monoWav = createPcm16WavFile(File(tempDir, "mono_16k.wav"), sampleRate = 16_000, channels = 1, durationMs = 200)

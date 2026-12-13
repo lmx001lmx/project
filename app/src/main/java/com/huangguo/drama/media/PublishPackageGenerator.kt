@@ -138,8 +138,20 @@ data class PublishPackageRequest(
     val platform: PublishPlatformPreset,
     val includeAiDisclosure: Boolean = true,
     val customTags: List<String> = emptyList(),
-    val coverFilesByAspect: Map<String, File> = emptyMap()
+    val coverFilesByAspect: Map<String, File> = emptyMap(),
+    val episodeId: String? = null
 )
+
+/** 仅接受本集导出命名，防止 ep_1 误命中 ep_10、长片或其他项目的字幕。 */
+internal fun File.isEpisodeSubtitle(episodeId: String): Boolean {
+    if (!isFile || !canRead() || length() <= 0L || Files.isSymbolicLink(toPath())) return false
+    if (extension.lowercase(Locale.ROOT) !in setOf("srt", "ass", "vtt")) return false
+    val safeId = episodeId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    val stem = nameWithoutExtension
+    return !stem.startsWith("longfilm_") && listOf(episodeId, safeId).any { id ->
+        id.isNotBlank() && (stem == id || stem == "Huangguo_$id" || stem == "subtitles_$id")
+    }
+}
 
 /**
  * 多平台发行打包结果。
@@ -371,6 +383,35 @@ object PublishPackageGenerator {
         createZip: Boolean = true,
         coverFilesByAspect: Map<String, File> = emptyMap()
     ): PublishPackageResult {
+        val episodeId = request.episodeId
+        if (episodeId == null) return writePackage(request, outputRootDir, createZip, coverFilesByAspect)
+
+        val episode = request.episodes.singleOrNull()
+        require(episodeId.isNotBlank() && episode != null && episode.id == episodeId && episode.projectId == request.project.id) {
+            "单集发行包的章节与工程不匹配"
+        }
+        require(request.shotsByEpisode.keys.all { it == episodeId } && request.shotsByEpisode[episodeId].orEmpty().all {
+            it.projectId == episode.projectId && it.episodeId == episodeId && it.updatedAt <= episode.exportedAt
+        }) { "分镜或章节已变化，请重新导出当前集成片" }
+        val film = requireNotNull(request.videoFile) { "请先导出当前集成片" }
+        require(episode.exportedAt > 0L && episode.exportedVideoPath.isNotBlank() &&
+            File(episode.exportedVideoPath.trim().removePrefix("file://")).canonicalFile == film.canonicalFile
+        ) { "发行视频与当前集成片不一致，请重新导出成片" }
+        val report = VideoQualityInspector.inspectExportedEpisode(film, expectedMinDurationMs = 1L)
+        require(report.verified) { "当前集成片不可用：${report.summary}" }
+        val latestEdit = request.shotsByEpisode[episodeId].orEmpty().maxOfOrNull { it.updatedAt } ?: 0L
+        val scoped = request.copy(subtitleFiles = request.subtitleFiles.filter {
+            it.isEpisodeSubtitle(episodeId) && it.lastModified() >= latestEdit
+        })
+        return writePackage(scoped, outputRootDir, createZip, coverFilesByAspect)
+    }
+
+    private fun writePackage(
+        request: PublishPackageRequest,
+        outputRootDir: File,
+        createZip: Boolean,
+        coverFilesByAspect: Map<String, File>
+    ): PublishPackageResult {
         require(!outputRootDir.exists() || outputRootDir.isDirectory) {
             "Output root path must be a directory: ${outputRootDir.path}"
         }
@@ -379,7 +420,8 @@ object PublishPackageGenerator {
         }
 
         val slug = sanitizeFileSegment(request.project.title.ifBlank { request.project.id })
-        val packageDirName = "${slug}_${request.platform.id}_publish_pack"
+        val episodeSuffix = request.episodeId?.let { "_${sanitizeFileSegment(it)}" }.orEmpty()
+        val packageDirName = "${slug}${episodeSuffix}_${request.platform.id}_publish_pack"
         val packageDir = File(outputRootDir, packageDirName)
         if (!packageDir.exists() && !packageDir.mkdirs()) {
             throw IOException("Failed to create publish package directory: ${packageDir.path}")
@@ -395,7 +437,8 @@ object PublishPackageGenerator {
             "Publish directories must not be symbolic links"
         }
 
-        val videoFile = request.videoFile?.takeIf { it.isFile }
+        val videoFile = request.videoFile?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
+        require(request.episodeId == null || videoFile != null) { "打包期间当前集成片已丢失" }
         if (videoFile != null) {
             if (!createZip) {
                 val target = File(videoDir, videoFile.name)

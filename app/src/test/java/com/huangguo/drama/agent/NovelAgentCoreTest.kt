@@ -177,11 +177,7 @@ class NovelAgentCoreTest {
                 )
                 "generate_chapter_videos" -> {
                     val episodeId = "ep_1"
-                    val hasBudgetGrant = context.approvedBudgetEpisodeId != null &&
-                        (context.approvedBudgetEpisodeId == episodeId || context.approvedBudgetEpisodeId == "*")
-                    if (hasBudgetGrant) {
-                        context.onConsumeBudgetApproval()
-                    }
+                    val hasBudgetGrant = context.consumeBudgetApproval(episodeId, toolName, videoEstimatedCostCny)
                     val cap = context.approvalPolicy.budgetCapCny
                     val shouldBlock = !hasBudgetGrant &&
                         RepositoryNovelToolExecutor.shouldTriggerBudgetGate(
@@ -202,6 +198,7 @@ class NovelAgentCoreTest {
                                 put("project_id", context.projectId.ifBlank { "proj_snow_city" })
                                 put("episode_id", episodeId)
                                 put("tool_name", RepositoryNovelToolExecutor.TOOL_GENERATE_CHAPTER_VIDEOS)
+                                put("estimated_cost_cny", videoEstimatedCostCny)
                             }.toString()
                         )
                         AgentToolExecutionResult(
@@ -401,6 +398,24 @@ class NovelAgentCoreTest {
         assertNotNull(skippedToolMsg)
         assertEquals(NovelAgentCore.SKIPPED_PAUSED_FOR_APPROVAL_JSON, skippedToolMsg?.content)
         assertFalse(skippedToolMsg?.content == "{}")
+    }
+
+    @Test
+    fun lostResponseDoesNotTriggerAnotherDirectorPost() = runTest {
+        val attempts = AtomicInteger(0)
+        val http = OkHttpClient.Builder().addInterceptor {
+            attempts.incrementAndGet()
+            throw java.io.IOException("response lost")
+        }.build()
+        val profile = AgentModelProfile(id = "lost", name = "Test", providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.example.com/v1", modelName = "test-model", apiKeyAlias = "test")
+        val failure = runCatching {
+            NovelAgentClient(httpClient = http, maxRetries = 3, baseRetryDelayMs = 1L).completeWithTools(
+                profile, "test-key", listOf(AgentLlmMessage("user", "hi")), emptyList()
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is AgentTransportExhaustedException)
+        assertEquals(1, attempts.get())
     }
 
     @Test
@@ -614,6 +629,26 @@ class NovelAgentCoreTest {
         assertNotNull(reloaded)
         assertEquals(finalState.latestPreviewVideoPath, reloaded?.latestPreviewVideoPath)
         assertEquals(finalState.messages.size, reloaded?.messages?.size)
+    }
+
+    @Test
+    fun rejectingBudgetDoesNotCallDirectorOrRunToolsEvenWithoutFeedback() = runTest {
+        val filesDir = tempFolder.newFolder("budget_reject")
+        val slots = setupSlotStoreWithDirectorKey(filesDir)
+        val llm = ScriptedLlmBackend(ArrayDeque())
+        val executor = FakeNovelToolExecutor()
+        val core = NovelAgentCore(
+            slots, AgentSessionStore(filesDir), llm, executor, StandardTestDispatcher(testScheduler),
+            initialSession = AgentSessionState(
+                sessionId = "budget_reject",
+                pendingApproval = AgentApprovalRequest("budget", ApprovalKind.BUDGET_LIMIT, "预算不足", "预计超限")
+            )
+        )
+        core.respondToApproval("budget", approved = false)
+        assertTrue(llm.recordedMessages.isEmpty())
+        assertTrue(executor.executedTools.isEmpty())
+        assertFalse(core.sessionState.value.isRunning)
+        assertNull(core.sessionState.value.pendingApproval)
     }
 
     @Test

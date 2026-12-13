@@ -29,7 +29,9 @@ class NovelMultiEpisodeSplitTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient()))
+        generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient())).apply {
+            defaultBudgetGate = { _, _ -> }
+        }
     }
 
     @After

@@ -44,6 +44,10 @@ class StoryboardUndoRedoManager(
     private val lock = Any()
     private val histories = HashMap<String, EpisodeHistory>()
 
+    fun recordEdit(step: StoryboardEditStep): UndoRedoState = recordEdit(
+        (step.afterShots.firstOrNull() ?: step.beforeShots.first()).episodeId, step.label, step.beforeShots, step.afterShots
+    )
+
     fun recordEdit(
         episodeId: String,
         label: String,
@@ -84,6 +88,30 @@ class StoryboardUndoRedoManager(
         step to buildStateLocked(episodeId)
     }
 
+    fun peekUndo(episodeId: String): StoryboardEditStep? = synchronized(lock) {
+        histories[episodeId]?.undoStack?.lastOrNull()
+    }
+
+    fun peekRedo(episodeId: String): StoryboardEditStep? = synchronized(lock) {
+        histories[episodeId]?.redoStack?.lastOrNull()
+    }
+
+    fun commitUndo(episodeId: String, step: StoryboardEditStep): UndoRedoState? = synchronized(lock) {
+        val history = histories[episodeId] ?: return@synchronized null
+        if (history.undoStack.lastOrNull() != step) return@synchronized null
+        history.undoStack.removeLast()
+        history.redoStack.addLast(step)
+        buildStateLocked(episodeId)
+    }
+
+    fun commitRedo(episodeId: String, step: StoryboardEditStep): UndoRedoState? = synchronized(lock) {
+        val history = histories[episodeId] ?: return@synchronized null
+        if (history.redoStack.lastOrNull() != step) return@synchronized null
+        history.redoStack.removeLast()
+        history.undoStack.addLast(step)
+        buildStateLocked(episodeId)
+    }
+
     fun redo(episodeId: String): Pair<StoryboardEditStep, UndoRedoState>? = synchronized(lock) {
         val history = histories[episodeId] ?: return@synchronized null
         if (history.redoStack.isEmpty()) {
@@ -97,6 +125,12 @@ class StoryboardUndoRedoManager(
 
     fun getState(episodeId: String): UndoRedoState = synchronized(lock) {
         buildStateLocked(episodeId)
+    }
+
+    /** Snapshot the immutable lists under the lock; traversing files must not block UI edits. */
+    internal fun referencedShots(): Sequence<StoryboardShot> {
+        val steps = synchronized(lock) { histories.values.flatMap { it.undoStack + it.redoStack } }
+        return steps.asSequence().flatMap { it.beforeShots.asSequence() + it.afterShots.asSequence() }.distinct()
     }
 
     fun clearEpisode(episodeId: String) = synchronized(lock) {

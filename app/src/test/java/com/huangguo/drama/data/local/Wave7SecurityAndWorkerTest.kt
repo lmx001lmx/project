@@ -8,6 +8,7 @@ import androidx.work.Data
 import androidx.work.ListenableWorker
 import com.huangguo.drama.HuangguoApp
 import com.huangguo.drama.data.DiagnosticBundleExporter
+import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.VideoModelConfig
@@ -95,6 +96,39 @@ class Wave7SecurityAndWorkerTest {
         assertFalse(PassphraseConfigCrypto.isEncryptedContainer("NOT_A_VALID_HEADER_000000000000000000000000000000000000".toByteArray()))
         assertTrue(PassphraseConfigCrypto.decrypt("plain-text".toByteArray(), passphrase).isFailure)
         assertTrue(PassphraseConfigCrypto.decrypt(encrypted1, "   ").isFailure)
+    }
+
+    @Test
+    fun `paid gate distinguishes absent or disabled policy from corruption and key reset`() = runTest {
+        val cipher = object : SecretCipher {
+            var overrideText: String? = null
+            override fun encrypt(plainText: String) = plainText
+            override fun decrypt(cipherText: String) = overrideText ?: cipherText
+        }
+        val store = SecureConfigStore(context, cipher)
+        store.clearAllForTest()
+        try {
+            assertEquals(CostGovernanceConfig(), store.requireCostGovernanceConfig())
+            val policy = CostGovernanceConfig(projectBudgetCapCny = 10.0, hardStopEnabled = true)
+            store.saveCostGovernanceConfig(policy)
+            assertEquals(policy, store.requireCostGovernanceConfig())
+            for (bad in listOf("{", "{}", """{"hardStopEnabled":false}""", " ", "")) {
+                cipher.overrideText = bad
+                assertTrue(runCatching { store.requireCostGovernanceConfig() }.exceptionOrNull() is BudgetExceededException)
+                assertFalse(store.getConfigHealthState().isHealthy)
+                assertTrue(runCatching { store.exportSanitizedConfigJson() }.isFailure)
+            }
+            assertEquals(1, store.resetCorruptedEncryptedConfigs())
+            cipher.overrideText = null
+            val reopened = SecureConfigStore(context, cipher)
+            assertTrue(reopened.importConfigJson("""{"costGovernanceConfig":{}}""").isFailure)
+            assertTrue(runCatching { reopened.requireCostGovernanceConfig() }.exceptionOrNull() is BudgetExceededException)
+            reopened.saveCostGovernanceConfig(CostGovernanceConfig(hardStopEnabled = false))
+            assertEquals(CostGovernanceConfig(), store.requireCostGovernanceConfig())
+            assertTrue(store.getConfigHealthState().isHealthy)
+        } finally {
+            store.clearAllForTest()
+        }
     }
 
     @Test

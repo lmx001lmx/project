@@ -2,8 +2,17 @@ package com.huangguo.drama.work
 
 import androidx.work.Data
 import androidx.work.workDataOf
+import com.huangguo.drama.data.EpisodeAssemblyOptions
+import com.huangguo.drama.data.EpisodeFinishingOptions
+import com.huangguo.drama.media.ExportQualityPreset
+import com.huangguo.drama.media.FilmColorGrade
+import com.huangguo.drama.media.SubtitleBurnInConfig
+import com.huangguo.drama.media.TransitionDurationPreset
+import com.huangguo.drama.media.WatermarkConfig
+import com.huangguo.drama.media.WatermarkCorner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,6 +30,36 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class Wave12BatchWorkerReliabilityTest {
+
+    @Test
+    fun episodeRenderOptionsSurviveQueueRebuildAndTimeoutCheckpoint() = runTest {
+        val dir = Files.createTempDirectory("episode_render").toFile()
+        try {
+            val options = EpisodeAssemblyOptions(
+                finishing = EpisodeFinishingOptions(SubtitleBurnInConfig(fontScale = 1.2f),
+                    TransitionDurationPreset.CINEMATIC, WatermarkConfig("样片", WatermarkCorner.TOP_LEFT, 0.3f)),
+                bgmVolume = 0.4f, includeChapterTitleCard = true, includeCliffhangerEndCard = true,
+                filmColorGrade = FilmColorGrade.COLD_NOIR, qualityPreset = ExportQualityPreset.DRAFT_720P,
+                reuseCachedIfUnchanged = true, requireVoiceover = true, expectedBgmPath = "/music/雨巷.wav"
+            )
+            val spec = BackgroundJobSpec(BatchGenerationWorker.MODE_ASSEMBLE_EPISODE, episodeId = "ep",
+                burnSubtitles = false, assembly = options)
+            assertEquals(spec, BackgroundJobSpec.fromTags(spec.toTags()))
+            val (input, _) = BatchGenerationScheduler.buildInputDataAndManifestRef(spec,
+                manifestStore = WorkerPayloadManifestStore(dir))
+            val queued = Json.decodeFromString<EpisodeAssemblyOptions>(checkNotNull(input.getString(BatchGenerationWorker.KEY_ASSEMBLY)))
+            val checkpoints = WorkerCheckpointStore(dir)
+            BatchGenerationWorker.executeAssembleEpisodeWork(
+                episodeId = spec.episodeId, burnSubtitles = input.getBoolean(BatchGenerationWorker.KEY_BURN_SUBTITLES, true),
+                runAttemptCount = 0, startedAtMs = 0, nowProvider = { 100L }, safeTimeoutMs = 50L,
+                checkpointStore = checkpoints, assembly = queued,
+                assembler = { _, _, _ -> error("Timeout must checkpoint before rendering") }
+            )
+            assertEquals(spec, checkpoints.load(spec.workName)?.toJobSpec())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun large600ChapterBatch_offloadsToManifestStaysUnder10KbAndRoundTripsCleanly() {

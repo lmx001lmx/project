@@ -136,6 +136,21 @@ class ShotReviewNoteStore(private val storageFile: File) {
         }
     }
 
+    /** One atomic sidecar rewrite, preserving annotation identity, timing and resolution history. */
+    internal suspend fun moveNotes(
+        fromEpisodeId: String, toEpisodeId: String, shotIds: Set<String>, mergedShotId: String? = null
+    ) = withContext(Dispatchers.IO) {
+        if (shotIds.isEmpty()) return@withContext
+        withLock {
+            val existing = readNotesLocked()
+            val moved = existing.map { note ->
+                if (note.episodeId != fromEpisodeId || note.shotId !in shotIds) note
+                else note.copy(episodeId = toEpisodeId, shotId = mergedShotId ?: note.shotId)
+            }
+            if (moved != existing) writeNotesAtomicallyLocked(moved)
+        }
+    }
+
     suspend fun toggleResolved(noteId: String, resolved: Boolean): ShotReviewNote? = withContext(Dispatchers.IO) {
         withLock {
             val existing = readNotesLocked()
@@ -191,11 +206,13 @@ class ShotReviewNoteStore(private val storageFile: File) {
         }
     }
 
-    suspend fun deleteNotesForShot(shotId: String) {
+    suspend fun deleteNotesForShot(shotId: String) = deleteNotesForShots(setOf(shotId))
+
+    internal suspend fun deleteNotesForShots(shotIds: Set<String>) {
         withContext(Dispatchers.IO) {
             withLock {
                 val existing = readNotesLocked()
-                val nextList = existing.filterNot { it.shotId == shotId }
+                val nextList = existing.filterNot { it.shotId in shotIds }
                 if (nextList.size != existing.size) {
                     writeNotesAtomicallyLocked(nextList)
                 }

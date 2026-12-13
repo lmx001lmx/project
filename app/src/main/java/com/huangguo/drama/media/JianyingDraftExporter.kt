@@ -18,8 +18,6 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -181,48 +179,10 @@ class JianyingDraftExporter {
                 audioMaterials, audioSegments
             )?.let { exportedMediaNames += it }
 
-            val cue = SfxCueType.fromId(
-                shot.sfxCue.ifBlank {
-                    BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
-                }
-            )
-            if (cue != SfxCueType.NONE) {
-                val sfxFileName = "sfx_${index + 1}_$uniqueShotKey.wav"
-                val destSfx = File(mediaDir, sfxFileName)
-                val generatedSfx = BuiltInSfxSynthesizer.generateSfxWav(cue, destSfx)
-                if (generatedSfx != null && generatedSfx.exists() && generatedSfx.length() > 0L) {
-                    exportedMediaNames += sfxFileName
-                    val sfxDurationUs = resolveWavDurationUs(
-                        wavFile = generatedSfx,
-                        fallbackUs = minOf(effectiveShotDurationUs, 1_000_000L)
-                    )
-                    val sfxMaterialId = "sfx_$uniqueShotKey"
-                    audioMaterials += buildJsonObject {
-                        put("id", sfxMaterialId)
-                        put("type", "sound")
-                        put("name", sfxFileName)
-                        put("path", "media/$sfxFileName")
-                        put("duration", sfxDurationUs)
-                        put("cue", cue.id)
-                    }
-                    val sfxMixSpec = sfxMixSpecs[shot.id]
-                    val sfxOffsetUs = ((sfxMixSpec?.sfxOffsetMs ?: 0L).coerceAtLeast(0L) * 1000L)
-                        .coerceAtMost((effectiveShotDurationUs - 1L).coerceAtLeast(0L))
-                    val sfxStartUs = (segmentStartUs + sfxOffsetUs).coerceAtLeast(0L)
-                    val sfxRemainingUs = (effectiveShotDurationUs - sfxOffsetUs).coerceAtLeast(1L)
-                    val sfxVolume = sfxMixSpec?.sfxGain?.takeIf { it.isFinite() }?.let {
-                        round(it.coerceIn(0f, 2.0f).toDouble() * 1000.0) / 1000.0
-                    }
-                    sfxSegments += buildTimelineSegment(
-                        segmentId = "seg_sfx_$uniqueShotKey",
-                        materialId = sfxMaterialId,
-                        startUs = sfxStartUs,
-                        durationUs = sfxDurationUs.coerceAtMost(sfxRemainingUs),
-                        includeSourceRange = true,
-                        volume = sfxVolume
-                    )
-                }
-            }
+            appendSoundEffect(
+                shot, uniqueShotKey, mediaDir, "sfx_${index + 1}", segmentStartUs, effectiveShotDurationUs,
+                sfxMixSpecs[shot.id], audioMaterials, sfxSegments
+            )?.let { exportedMediaNames += it }
 
             val cleanNarration = shot.narration.trim()
             val cleanDialogue = shot.dialogue.trim()
@@ -332,22 +292,7 @@ class JianyingDraftExporter {
             val destBgm = File(mediaDir, bgmFileName)
             if (copyFileSafely(bgmFile, destBgm)) {
                 exportedMediaNames += bgmFileName
-                val bgmDurationUs = timelineCursorUs
-                val bgmMaterialId = "bgm_$safeEpisodeId"
-                audioMaterials += buildJsonObject {
-                    put("id", bgmMaterialId)
-                    put("type", "music")
-                    put("name", bgmFileName)
-                    put("path", "media/$bgmFileName")
-                    put("duration", bgmDurationUs)
-                }
-                bgmSegments += buildTimelineSegment(
-                    segmentId = "seg_bgm_$safeEpisodeId",
-                    materialId = bgmMaterialId,
-                    startUs = 0L,
-                    durationUs = bgmDurationUs,
-                    includeSourceRange = true
-                )
+                appendBgm(destBgm, "bgm_$safeEpisodeId", 0L, timelineCursorUs, audioMaterials, bgmSegments)
             }
         }
 
@@ -675,47 +620,10 @@ class JianyingDraftExporter {
                         segmentStartUs, effectiveShotDurationUs, audioMaterials, audioSegments, episode.id
                     )
 
-                    val cue = SfxCueType.fromId(
-                        shot.sfxCue.ifBlank {
-                            BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
-                        }
+                    appendSoundEffect(
+                        shot, uniqueShotKey, mediaDir, "ch${chapterIdx + 1}_sfx_${shotIdx + 1}",
+                        segmentStartUs, effectiveShotDurationUs, sfxMixSpecs[shot.id], audioMaterials, sfxSegments
                     )
-                    if (cue != SfxCueType.NONE) {
-                        val sfxFileName = "ch${chapterIdx + 1}_sfx_${shotIdx + 1}_$uniqueShotKey.wav"
-                        val destSfx = File(mediaDir, sfxFileName)
-                        val generatedSfx = BuiltInSfxSynthesizer.generateSfxWav(cue, destSfx)
-                        if (generatedSfx != null && generatedSfx.exists() && generatedSfx.length() > 0L) {
-                            val sfxDurationUs = resolveWavDurationUs(
-                                wavFile = generatedSfx,
-                                fallbackUs = minOf(effectiveShotDurationUs, 1_000_000L)
-                            )
-                            val sfxMaterialId = "sfx_$uniqueShotKey"
-                            audioMaterials += buildJsonObject {
-                                put("id", sfxMaterialId)
-                                put("type", "sound")
-                                put("name", sfxFileName)
-                                put("path", "media/$sfxFileName")
-                                put("duration", sfxDurationUs)
-                                put("cue", cue.id)
-                            }
-                            val sfxMixSpec = sfxMixSpecs[shot.id]
-                            val sfxOffsetUs = ((sfxMixSpec?.sfxOffsetMs ?: 0L).coerceAtLeast(0L) * 1000L)
-                                .coerceAtMost((effectiveShotDurationUs - 1L).coerceAtLeast(0L))
-                            val sfxStartUs = (segmentStartUs + sfxOffsetUs).coerceAtLeast(0L)
-                            val sfxRemainingUs = (effectiveShotDurationUs - sfxOffsetUs).coerceAtLeast(1L)
-                            val sfxVolume = sfxMixSpec?.sfxGain?.takeIf { it.isFinite() }?.let {
-                                round(it.coerceIn(0f, 2.0f).toDouble() * 1000.0) / 1000.0
-                            }
-                            sfxSegments += buildTimelineSegment(
-                                segmentId = "seg_sfx_$uniqueShotKey",
-                                materialId = sfxMaterialId,
-                                startUs = sfxStartUs,
-                                durationUs = sfxDurationUs.coerceAtMost(sfxRemainingUs),
-                                includeSourceRange = true,
-                                volume = sfxVolume
-                            )
-                        }
-                    }
 
                     val speakerPrefix = shot.characterIds
                         .firstNotNullOfOrNull { characterNameMap[it]?.takeIf { name -> name.isNotBlank() } }
@@ -838,21 +746,9 @@ class JianyingDraftExporter {
                     val bgmFileName = "ch${chapterIdx + 1}_bgm_$chapterToken.$bgmExt"
                     val destBgm = File(mediaDir, bgmFileName)
                     if (copyFileSafely(chapterBgmFile, destBgm)) {
-                        val bgmMaterialId = "bgm_ch${chapterIdx + 1}_$chapterToken"
-                        audioMaterials += buildJsonObject {
-                            put("id", bgmMaterialId)
-                            put("type", "music")
-                            put("name", bgmFileName)
-                            put("path", "media/$bgmFileName")
-                            put("duration", chapterDurationUs)
-                            put("episode_id", episode.id)
-                        }
-                        bgmSegments += buildTimelineSegment(
-                            segmentId = "seg_bgm_ch${chapterIdx + 1}_$chapterToken",
-                            materialId = bgmMaterialId,
-                            startUs = chapterStartUs,
-                            durationUs = chapterDurationUs,
-                            includeSourceRange = true
+                        appendBgm(
+                            destBgm, "bgm_ch${chapterIdx + 1}_$chapterToken", chapterStartUs,
+                            chapterDurationUs, audioMaterials, bgmSegments, episode.id
                         )
                     }
                 }
@@ -993,6 +889,62 @@ class JianyingDraftExporter {
             }
             runCatching { stagingDir.deleteRecursively() }
         }
+    }
+
+    private fun appendSoundEffect(
+        shot: StoryboardShot,
+        shotKey: String,
+        mediaDir: File,
+        filePrefix: String,
+        shotStartUs: Long,
+        shotDurationUs: Long,
+        mix: ShotSfxMixSpec?,
+        materials: MutableList<JsonObject>,
+        segments: MutableList<JsonObject>
+    ): String? {
+        if (shotDurationUs <= 0L) return null
+        val raw = shot.sfxCue.ifBlank {
+            BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
+        }.trim()
+        val cue = SfxCueType.fromId(raw)
+        val custom = if (raw.startsWith('/')) resolveExistingFile(raw) else null
+        val ext = sanitizeExtension(custom?.extension ?: "wav", fallback = "wav")
+        val file = File(mediaDir, "${filePrefix}_$shotKey.$ext")
+        val cueId = when {
+            custom != null -> {
+                if (!copyFileSafely(custom, file)) return null
+                "custom"
+            }
+            cue != SfxCueType.NONE -> {
+                BuiltInSfxSynthesizer.generateSfxWav(cue, file) ?: return null
+                cue.id
+            }
+            soundEffectParts(raw).size > 1 -> {
+                renderMergedEffects(raw, file) ?: return null
+                "merged"
+            }
+            else -> return null
+        }
+        val sourceUs = probeTimelineAudioDurationUs(file) ?: minOf(shotDurationUs, 1_000_000L)
+        val materialId = "sfx_$shotKey"
+        materials += buildJsonObject {
+            put("id", materialId)
+            put("type", "sound")
+            put("name", file.name)
+            put("path", "media/${file.name}")
+            put("duration", sourceUs)
+            put("cue", cueId)
+        }
+        val offsetUs = ((mix?.sfxOffsetMs ?: 0L).coerceIn(0L, shotDurationUs / 1000L) * 1000L)
+            .coerceAtMost(shotDurationUs - 1L)
+        segments += buildTimelineSegment(
+            segmentId = "seg_$materialId", materialId = materialId, startUs = shotStartUs + offsetUs,
+            durationUs = minOf(sourceUs, shotDurationUs - offsetUs), includeSourceRange = true,
+            volume = mix?.sfxGain?.takeIf { it.isFinite() }?.let {
+                round(it.coerceIn(0f, 2.0f).toDouble() * 1000.0) / 1000.0
+            }
+        )
+        return file.name
     }
 
     private fun appendDialogueAudio(
@@ -1166,27 +1118,41 @@ class JianyingDraftExporter {
         }
     }
 
-    private fun resolveWavDurationUs(wavFile: File, fallbackUs: Long): Long {
-        return runCatching {
-            if (wavFile.length() < 44L) return@runCatching fallbackUs
-            val header = ByteArray(44)
-            FileInputStream(wavFile).use { input ->
-                if (input.read(header) < 44) return@runCatching fallbackUs
-            }
-            if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
-                String(header, 8, 4, Charsets.US_ASCII) != "WAVE"
-            ) {
-                return@runCatching fallbackUs
-            }
-            val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-            val byteRate = buf.getInt(28).toLong()
-            val dataSize = buf.getInt(40).toLong()
-            if (byteRate <= 0L || dataSize <= 0L) {
-                fallbackUs
-            } else {
-                (dataSize * 1_000_000L) / byteRate
-            }
-        }.getOrDefault(fallbackUs)
+    private fun appendBgm(
+        file: File,
+        materialId: String,
+        startUs: Long,
+        durationUs: Long,
+        materials: MutableList<JsonObject>,
+        segments: MutableList<JsonObject>,
+        episodeId: String? = null
+    ) {
+        // 无法探测的旧素材仍保留单段可编辑引用，不凭空猜测循环周期。
+        val sourceUs = probeTimelineAudioDurationUs(file) ?: durationUs
+        val loopCount = (durationUs - 1L) / sourceUs + 1L
+        require(loopCount <= MAX_DRAFT_BGM_SEGMENTS - segments.size) {
+            "配乐过短，循环片段超过 $MAX_DRAFT_BGM_SEGMENTS 个，请使用更长的配乐"
+        }
+        materials += buildJsonObject {
+            put("id", materialId)
+            put("type", "music")
+            put("name", file.name)
+            put("path", "media/${file.name}")
+            put("duration", sourceUs)
+            if (episodeId != null) put("episode_id", episodeId)
+        }
+        var elapsedUs = 0L
+        repeat(loopCount.toInt()) { index ->
+            val chunkUs = minOf(sourceUs, durationUs - elapsedUs)
+            segments += buildTimelineSegment(
+                segmentId = if (index == 0) "seg_$materialId" else "seg_${materialId}_loop_$index",
+                materialId = materialId,
+                startUs = startUs + elapsedUs,
+                durationUs = chunkUs,
+                includeSourceRange = true
+            )
+            elapsedUs += chunkUs
+        }
     }
 
     private fun hasLeadingSpeakerPrefix(dialogue: String): Boolean {
@@ -1365,6 +1331,7 @@ class JianyingDraftExporter {
     }
 
     companion object {
+        private const val MAX_DRAFT_BGM_SEGMENTS = 10_000
         private val LEADING_SPEAKER_PREFIX_REGEX = Regex(
             "^(?!https?://)([\\u4E00-\\u9FA5A-Za-z][\\u4E00-\\u9FA5A-Za-z0-9_·•\\-\\s]{0,15})(?:[（(][^）)\\r\\n]{1,12}[）)])?[：:]"
         )

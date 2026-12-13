@@ -141,6 +141,24 @@ class NovelCleaningCostAndWorkerTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun `accepted video jobs retain pending work without another video or image charge`() {
+        val shot = StoryboardShot(id = "pending", projectId = "p", episodeId = "ep", shotIndex = 1,
+            visualPrompt = "雨夜", dialogue = "", providerId = VideoProviderType.SEEDANCE.id,
+            remoteTaskId = "accepted", status = ShotStatus.POLLING)
+        fun estimate(item: StoryboardShot) = ProductionCostEstimator.estimateEpisode(
+            shots = listOf(item), videoProvider = VideoProviderType.SEEDANCE,
+            imageProvider = ImageProviderType.OPENAI_COMPAT, ttsProvider = TtsProviderType.LOCAL_SYNTH_TTS,
+            lipSyncProvider = LipSyncProviderType.DISABLED)
+        for (state in listOf(ShotStatus.POLLING, ShotStatus.DOWNLOADING)) {
+            val result = estimate(shot.copy(status = state))
+            assertEquals(1, result.pendingVideoShots)
+            assertEquals(0, result.estimatedImageCalls)
+            assertEquals(0.0, result.estimatedCostCny, 0.0001)
+        }
+        assertTrue(estimate(shot.copy(remoteTaskId = "")).estimatedCostCny > 0.0)
+    }
+
+    @Test
     fun `ProductionCostEstimator includes narration and dialogue chars in TTS estimation`() {
         val shots = listOf(
             StoryboardShot(
@@ -177,7 +195,9 @@ class NovelCleaningCostAndWorkerTest {
                 narration = "这段旁白已经完成配音。",
                 dialogue = "「不用重复计费。」",
                 durationSeconds = 5,
-                localAudioPath = "/tmp/done.wav",
+                localAudioPath = java.io.File.createTempFile("voiced", ".wav").apply {
+                    writeBytes(byteArrayOf(1)); deleteOnExit()
+                }.absolutePath,
                 status = ShotStatus.DRAFT
             )
         )
@@ -187,13 +207,26 @@ class NovelCleaningCostAndWorkerTest {
             videoProvider = VideoProviderType.SEEDANCE,
             imageProvider = ImageProviderType.OPENAI_COMPAT,
             ttsProvider = TtsProviderType.MINIMAX_TTS,
-            lipSyncProvider = LipSyncProviderType.DISABLED
+            lipSyncProvider = LipSyncProviderType.FAL_LATENTSYNC
         )
 
         val expectedChars = "暴雨倾盆，整座城市陷入寂静。".length +
             "林渊抬起头。".length +
             "「今晚必须查清真相。」".length
         assertEquals(expectedChars, estimate.estimatedTtsChars)
+        assertEquals(0, estimate.estimatedLipSyncShots)
+        val voiced = shots.last()
+        val audio = java.io.File(voiced.localAudioPath)
+        for (missing in listOf(false, true)) {
+            if (missing) assertTrue(audio.delete()) else audio.writeBytes(byteArrayOf())
+            val stale = ProductionCostEstimator.estimateEpisode(
+                shots = listOf(voiced), videoProvider = VideoProviderType.LOCAL_DEMO,
+                imageProvider = ImageProviderType.LOCAL_KEYFRAME, ttsProvider = TtsProviderType.MINIMAX_TTS,
+                lipSyncProvider = LipSyncProviderType.FAL_LATENTSYNC
+            )
+            assertEquals(voiced.dialogue.length + voiced.narration.length, stale.estimatedTtsChars)
+            assertEquals(0, stale.estimatedLipSyncShots)
+        }
         assertTrue(estimate.estimatedCostCny > 0.0)
         assertTrue(estimate.breakdown.any { it.contains("旁白") && it.contains("$expectedChars") })
     }
@@ -212,7 +245,9 @@ class NovelCleaningCostAndWorkerTest {
             episodeNumber = 1,
             title = "第1章",
             synopsis = "已成片章节",
-            exportedVideoPath = "/exports/ep_1.mp4"
+            exportedVideoPath = java.io.File.createTempFile("episode_export", ".mp4").apply {
+                writeBytes(byteArrayOf(1)); deleteOnExit()
+            }.absolutePath
         )
         val epPartial = Episode(
             id = "ep_2",
@@ -241,8 +276,12 @@ class NovelCleaningCostAndWorkerTest {
                 narration = "已完成",
                 dialogue = "",
                 durationSeconds = 5,
-                localVideoPath = "/tmp/s2_1.mp4",
-                localAudioPath = "/tmp/s2_1.wav",
+                localVideoPath = java.io.File.createTempFile("episode_shot", ".mp4").apply {
+                    writeBytes(byteArrayOf(1)); deleteOnExit()
+                }.absolutePath,
+                localAudioPath = java.io.File.createTempFile("episode_audio", ".wav").apply {
+                    writeBytes(byteArrayOf(1)); deleteOnExit()
+                }.absolutePath,
                 keyframeLocalPath = "/tmp/s2_1.png",
                 status = ShotStatus.COMPLETED
             ),

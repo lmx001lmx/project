@@ -398,6 +398,14 @@ class DramaRepositoryWave4Test {
         assertEquals(take2File.absolutePath, updatedShot.localVideoPath)
         assertEquals("Seedance 2.0", updatedShot.modelName)
 
+        val temporary = File(take2File.parentFile, "temporarily_missing.mp4")
+        assertTrue(take2File.renameTo(temporary))
+        val rejected = runCatching { repo.cleanupObsoleteShotTakes(fixture.shot1.id, keepTakeId = "take_2") }
+        assertTrue(rejected.isFailure)
+        assertTrue(take1File.exists())
+        assertEquals(2, db.dramaDao().getShotTakes(fixture.shot1.id).size)
+        assertTrue(temporary.renameTo(take2File))
+
         val report = repo.cleanupObsoleteShotTakes(fixture.shot1.id, keepTakeId = "take_2")
         assertTrue(report.deletedCount >= 1)
         assertTrue(report.reclaimedBytes >= 300L)

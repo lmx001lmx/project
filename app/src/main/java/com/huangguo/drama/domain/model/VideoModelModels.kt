@@ -484,5 +484,8 @@ data class ActualCostLedgerEntry(
     val episodeId: String = "",
     val quantity: Double = 0.0,
     val unit: String = "sec",
-    val reservationId: String = ""
+    val reservationId: String = "",
+    val operationId: String = "",
+    // A project copy retains its own remapped history, but shares the original payment.
+    val historicalCopy: Boolean = false
 )

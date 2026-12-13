@@ -4,7 +4,6 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.CharacterCastAnalytics
 import com.huangguo.drama.domain.CharacterRelationAnalyzer
-import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.StoryboardPdfExporter
@@ -87,16 +86,15 @@ suspend fun DramaRepository.autoCastProjectVoices(
     )
 
     val originalById = characters.associateBy { it.id }
-    val decisionByCharId = result.decisions.associateBy { it.characterId }
-    for (updated in result.updatedCharacters) {
-        val original = originalById[updated.id]
-        val decision = decisionByCharId[updated.id]
-        if (original == null || updated.voiceId != original.voiceId) {
-            saveCharacter(updated)
+    val changes = result.updatedCharacters.filter { it.voiceId != originalById.getValue(it.id).voiceId }
+    val speeds = result.decisions.filterNot { it.skipped }.associate { it.characterId to it.assignedSpeed }
+    // Validate the entire cast before committing any of it. A locked speaker late in the
+    // list must not leave earlier characters with partial assignments or sidecar updates.
+    runInRoomTransaction {
+        check(dao.getCharacters(cleanProjectId).map { it.toDomain() }.associateBy { it.id } == originalById) {
+            "分配音色期间角色已变化，请重试"
         }
-        if (decision != null && !decision.skipped) {
-            updateCharacterVoiceSpeed(updated.id, decision.assignedSpeed)
-        }
+        applyVoiceAssignments(cleanProjectId, changes, speeds)
     }
 
     return result
@@ -154,6 +152,7 @@ suspend fun DramaRepository.selectShotFinalTake(
     if (cleanShotId.isEmpty() || cleanTakeId.isEmpty()) return false
 
     val (shot, takes) = findShotAndProjectTakes(cleanShotId) ?: return false
+    requireShotEditable(shot)
     val matchedTake = takes.firstOrNull { it.id == cleanTakeId }
     if (matchedTake != null) {
         selectShotTake(shot.id, matchedTake)
@@ -180,15 +179,8 @@ suspend fun DramaRepository.selectShotFinalTake(
         return restoreShotTake(shot.id, localFile.absolutePath).isSuccess
     }
 
-    saveShot(
-        shot.copy(
-            remoteVideoUrl = videoPath,
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            updatedAt = System.currentTimeMillis()
-        )
-    )
-    return true
+    // The remaining candidates are disk archives. A missing file cannot become a remote URL.
+    return false
 }
 
 /**
@@ -206,20 +198,7 @@ suspend fun DramaRepository.cleanupObsoleteShotTakes(
 
     val (shot, takes) = findShotAndProjectTakes(cleanShotId)
         ?: error("未找到指定分镜: $cleanShotId")
-
-    val projectShots = observeProjectShots(shot.projectId).first()
-    val protectedPaths = buildSet {
-        projectShots
-            .filter { it.id != shot.id }
-            .forEach { other ->
-                listOf(
-                    other.localVideoPath,
-                    other.lipSyncedVideoPath,
-                    other.keyframeLocalPath,
-                    other.localAudioPath
-                ).filter { it.isNotBlank() }.forEach { add(it) }
-            }
-    }
+    requireShotEditable(shot)
 
     val takeRecords = listShotTakes(shot.id)
     val candidates = TakeStorageCleaner.parseCandidates(
@@ -228,29 +207,32 @@ suspend fun DramaRepository.cleanupObsoleteShotTakes(
         takeRecords = takeRecords
     )
 
-    val (updatedShot, report) = withContext(Dispatchers.IO) {
+    val kept = candidates.firstOrNull { it.takeId == cleanKeepTakeId }
+        ?: return TakeCleanupReport(0, 0L, shot.localVideoPath.takeIf { it.isNotBlank() })
+    check(kept.isCurrentFinal) { "当前分镜未定稿或定稿已变更，请先显式选择定稿再清理历史版本" }
+    val keptTake = takes.firstOrNull { it.id == cleanKeepTakeId }
+    val path = kept.videoPath.trim()
+    check(withContext(Dispatchers.IO) { File(path).let { it.isFile && it.length() > 0L } } ||
+        (keptTake != null && keptTake.localVideoPath.isBlank() && keptTake.remoteVideoUrl.isNotBlank())) {
+        "保留的 Take 已丢失，未清理其他版本"
+    }
+    // Cleanup is never a selection action; it cannot promote a stale candidate or reset a task.
+    runInRoomTransaction {
+        check(findShotAndProjectTakes(shot.id) == (shot to takes)) { "分镜或历史版本已变更，请刷新重试" }
+        requireShotEditable(shot)
+        // The source of the current lip-sync is required to replace or invalidate its voice.
+        val rollbackTakeId = originalBeforeLipSync(shot, takes)?.id.orEmpty()
+        dao.deleteObsoleteShotTakes(shot.id, cleanKeepTakeId, rollbackTakeId)
+    }
+    val protectedPaths = collectAllReferencedCanonicalPathsWave7()
+    return withContext(Dispatchers.IO) {
         TakeStorageCleaner.cleanupObsoleteTakes(
             shot = shot,
             candidates = candidates,
             keepTakeId = cleanKeepTakeId,
             protectedPaths = protectedPaths
-        )
+        ).second
     }
-
-    if (updatedShot != shot) {
-        saveShot(updatedShot)
-    }
-    val keptCandidate = candidates.firstOrNull { it.takeId == cleanKeepTakeId }
-    if (keptCandidate != null) {
-        val keepEntityId = takes.firstOrNull { it.id == cleanKeepTakeId }?.id
-            ?: takes.firstOrNull { take ->
-                val takePath = take.localVideoPath.trim().ifBlank { take.remoteVideoUrl.trim() }
-                takePath.isNotEmpty() && takePath == keptCandidate.videoPath.trim()
-            }?.id
-            ?: cleanKeepTakeId
-        dao.deleteObsoleteShotTakes(shot.id, keepEntityId)
-    }
-    return report
 }
 
 /**
@@ -266,7 +248,7 @@ fun DramaRepository.exportActualCostLedgerCsv(
         emptyList()
     }
     val entries = ActualCostLedgerAnalyzer.parseLines(lines)
-    val csvContent = ActualCostLedgerAnalyzer.toCsv(entries)
+    val csvContent = ActualCostLedgerAnalyzer.toCsv(entries.filterNot { it.historicalCopy })
 
     val parent = outputCsvFile.parentFile
     if (parent != null && !parent.exists()) {
