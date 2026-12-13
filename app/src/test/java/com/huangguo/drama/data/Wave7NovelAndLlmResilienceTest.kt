@@ -7,12 +7,15 @@ import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.LlmModelConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +29,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.Charset
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -397,40 +401,33 @@ class Wave7NovelAndLlmResilienceTest {
     }
 
     @Test
-    fun `extractStoryBible rethrows CancellationException when cancelled`() = runTest {
-        val server = MockWebServer()
-        server.start()
-        try {
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(200)
-                    .setBodyDelay(5, java.util.concurrent.TimeUnit.SECONDS)
-                    .setBody("""{"choices":[{"message":{"content":"ok"}}]}""")
-            )
+    fun `extractStoryBible rethrows CancellationException when cancelled`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             val config = LlmModelConfig(
                 baseUrl = server.url("/v1").toString(),
                 modelName = "deepseek-chat",
                 apiKey = "sk-cancel-test"
             )
 
-            val deferred = async {
+            val deferred = async(Dispatchers.IO) {
                 generator.extractStoryBible(
                     config = config,
                     title = "取消传播测试",
                     genre = DramaGenre.CYBER_SCI_FI,
                     sampledNovelText = "林渊冷笑一声，切入量子矩阵。"
                 )
+                fail("Cancellation must not return a local Story Bible fallback")
             }
-            delay(50)
-            deferred.cancel(CancellationException("user cancelled"))
             try {
-                deferred.await()
-                fail("Expected CancellationException to be rethrown")
-            } catch (_: CancellationException) {
-                // Expected
+                assertEquals("POST", server.takeRequest(5, TimeUnit.SECONDS)?.method)
+            } finally {
+                deferred.cancel(CancellationException("user cancelled"))
+                withTimeout(3_000L) { deferred.join() }
             }
-        } finally {
-            server.shutdown()
+            assertTrue(deferred.isCancelled)
+            assertEquals(1, server.requestCount)
         }
     }
 }
