@@ -561,16 +561,19 @@ class PortableArchiveV2SidecarTest {
         assertFalse(sidecarBundle.isEmpty())
 
         val zipFile = File(testRootDir, "out/portable_v2_review_turnaround.zip")
-        val exported = ProjectBackupManager.exportPortableProjectArchive(
+        fun export(bundle: SidecarExportBundle) = ProjectBackupManager.exportPortableProjectArchive(
             project = project,
             characters = listOf(char1, char2, charEmpty),
             scenes = emptyList(),
             episodes = listOf(ep1, ep2),
             shots = listOf(shot1, shot2),
             outputZipFile = zipFile,
-            sidecar = sidecarBundle
+            sidecar = bundle
         )
-
+        val invalid = runCatching { export(sidecarBundle) }.exceptionOrNull()
+        assertTrue(invalid is IllegalArgumentException && invalid.message.orEmpty().contains(emptyTurnaroundFile.name))
+        assertFalse(zipFile.exists())
+        val exported = export(sidecarBundle.copy(characterTurnaroundFiles = sidecarBundle.characterTurnaroundFiles - charEmpty.id))
         assertTrue(exported.exists())
         ZipFile(exported).use { zf ->
             assertNotNull(zf.getEntry("sidecar/review_notes.json"))

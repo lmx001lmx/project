@@ -60,6 +60,7 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1127,7 +1128,12 @@ class DramaRepositoryAndStoreTest {
         val res = repo.generateEpisodeCoverPoster(ep.id)
         assertTrue("Expected generateEpisodeCoverPoster to succeed: ${res.exceptionOrNull()}", res.isSuccess)
         val posterFile = res.getOrThrow()
-        assertEquals("cover_${project.id}_ep${ep.episodeNumber}.png", posterFile.name)
+        assertEquals(episodeCoverFile(File(testRootDir, "exports"), project.id, ep.id, "16:9"), posterFile)
+        dao.upsertEpisode(ep.copy(episodeNumber = 2).toEntity())
+        assertEquals(posterFile, repo.generateEpisodeCoverPoster(ep.id).getOrThrow())
+        val replacement = ep.copy(id = "ep_cover_replacement")
+        dao.upsertEpisode(replacement.toEntity())
+        assertNotEquals(posterFile, repo.generateEpisodeCoverPoster(replacement.id).getOrThrow())
         assertTrue("Expected non-empty PNG file", posterFile.exists() && posterFile.length() > 8L)
 
         val pngHeader = posterFile.inputStream().use { input ->

@@ -711,7 +711,7 @@ class DatabaseMigrationAndIntegrityTest {
 
         // Add a COMPLETED shot with a valid local file
         val clipFile = File(testRootDir, "ready_clip.mp4").apply {
-            writeBytes(ByteArray(256) { idx -> (idx % 127 + 1).toByte() })
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture(256))
         }
         repo.saveShot(
             draftShot.copy(
@@ -724,7 +724,10 @@ class DatabaseMigrationAndIntegrityTest {
 
         val partial = repo.assembleEpisodeVideo(ep.id, exportToGallery = false)
         assertTrue(partial.exceptionOrNull()?.message.orEmpty().contains("仍有 1 个分镜"))
-        repo.saveShot(draftShot.copy(status = ShotStatus.COMPLETED, localVideoPath = clipFile.absolutePath))
+        assertTrue(dao.getEpisode(ep.id)?.exportedVideoPath.isNullOrEmpty())
+        // Use the assembler's single-clip path for the API checks. Robolectric cannot encode a Media3 timeline.
+        dao.deleteShot(draftShot.id)
+        assertEquals(listOf("shot_asm_ready"), dao.getEpisodeShots(ep.id).map { it.id })
 
         // 1) Backward-compatible call (omitting includeCliffhangerEndCard & filmColorGrade)
         val legacyRes = repo.assembleEpisodeVideo(
@@ -734,7 +737,7 @@ class DatabaseMigrationAndIntegrityTest {
         )
         assertTrue("Expected legacy assemble call to succeed: ${legacyRes.exceptionOrNull()}", legacyRes.isSuccess)
         val legacyOutPath = legacyRes.getOrThrow()
-        assertTrue(File(legacyOutPath).exists() && File(legacyOutPath).length() > 0L)
+        assertTrue(clipFile.readBytes().contentEquals(File(legacyOutPath).readBytes()))
 
         // 2) Call passing includeCliffhangerEndCard & filmColorGrade explicitly
         var lastProgress = 0

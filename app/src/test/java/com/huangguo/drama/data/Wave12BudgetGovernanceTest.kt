@@ -1023,7 +1023,7 @@ class Wave12BudgetGovernanceTest {
                 "/fal-ai/latentsync",
                 MockResponse().setBody("""{"video":{"url":"${server.url("/output.mp4")}"}}"""),
                 "/output.mp4",
-                MockResponse().setBody(Buffer().write(ByteArray(96) { 5 }))
+                MockResponse().setBody(Buffer().write(com.huangguo.drama.testutil.mp4HeaderFixture(96)))
             )
             server.dispatcher = paused
             val ledger = repository.costLedgerFile

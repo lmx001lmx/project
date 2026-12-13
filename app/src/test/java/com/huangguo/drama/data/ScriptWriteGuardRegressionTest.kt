@@ -77,7 +77,7 @@ class ScriptWriteGuardRegressionTest {
         }
         repo.dao.upsertEpisodes(chapters.map { it.toEntity() })
         repo.extractStoryBibleFromNovel(project.id).getOrThrow()
-        assertTrue(repo.dao.getCharacters(project.id).any { it.name == "林青" })
+        assertEquals(listOf("林青"), repo.dao.getCharacters(project.id).map { it.name })
         assertTrue(repo.storyBibleCoverage(project.id).contains("待补齐：第7章"))
         repo.extractStoryBibleFromNovel(project.id).getOrThrow()
         assertTrue(repo.storyBibleCoverage(project.id).contains("待补齐：无"))

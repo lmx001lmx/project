@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.huangguo.drama.data.StorageUsageReport
@@ -386,7 +387,8 @@ class WorkbenchSearchAndModelProbeTest {
         composeRule.onNodeWithText("成片导出").assertIsDisplayed()
         composeRule.onNodeWithText("临时缓存").assertIsDisplayed()
 
-        composeRule.onNodeWithText("清理孤立临时缓存").performClick()
+        // The scan expands the storage report above the controls.
+        composeRule.onNodeWithText("清理孤立临时缓存").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         assertEquals(1, cleanupCount)

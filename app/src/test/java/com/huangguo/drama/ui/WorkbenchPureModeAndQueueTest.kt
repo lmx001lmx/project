@@ -497,7 +497,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.onNodeWithText("从小说自动提取人物与场景").performClick()
         composeRule.waitForIdle()
         assertEquals(project.id, extractedStoryBibleProjectId)
-        composeRule.onNodeWithText("已从小说自动提取 3 个角色、2 个场景并同步全书设定！").assertIsDisplayed()
+        composeRule.onNodeWithText("本次提取 3 个角色、2 个场景。仍有未覆盖章节时可继续提取").assertIsDisplayed()
 
         // 3. 合成发布 Tab：验证 16:9 内嵌审片播放器、多章合片导出长视频与清理临时缓存
         composeRule.onNodeWithText("合成发布").performClick()
@@ -608,7 +608,7 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.onNodeWithText("批量拆解未拆章节").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(Triple(project.id, emptyList<String>(), 12), batchAdaptCall)
-        composeRule.onNodeWithText("已完成批量忠实拆解：成功拆解 2 个章节！").assertIsDisplayed()
+        composeRule.onNodeWithText("批量忠实拆解：成功 2 章，跳过 1 章（已有分镜）").assertIsDisplayed()
 
         // 2. 合成发布 Tab：验证合片章节勾选切换、区间合片与复制章节时间码目录
         composeRule.onNodeWithText("合成发布").performClick()

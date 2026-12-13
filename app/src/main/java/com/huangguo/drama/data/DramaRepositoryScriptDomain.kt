@@ -1807,8 +1807,9 @@ internal fun DramaRepository.extractOfflineCharactersFromNovel(
         "一句", "一下", "一边", "一面", "一时", "众人", "大家", "所有", "一切", "什么",
         "怎么", "为何", "因为", "所以", "虽然", "如果", "若是", "只是", "却是", "倒是"
     )
+    // Consume the speech verb so the next match cannot treat “说道：” as another speaker.
     val pattern = Regex(
-        "([\u4e00-\u9fa5]{2,4})(?=(?:说道|问道|冷笑|笑道|开口|叹道|低声|转身|抬头|皱眉|沉默|看着|望向|推开|走进|走出|起身|坐下|点头|摇头|喊道|喝道|轻声|沉声|道：|说：|问：|：\\s*[「“\"]))"
+        "([\u4e00-\u9fa5]{2,4}?)(?:说道|问道|冷笑|笑道|开口|叹道|低声|转身|抬头|皱眉|沉默|看着|望向|推开|走进|走出|起身|坐下|点头|摇头|喊道|喝道|轻声|沉声|道：|说：|问：|：\\s*[「“\"])"
     )
     val counts = linkedMapOf<String, Int>()
     pattern.findAll(novelText).forEach { match ->
