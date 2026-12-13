@@ -160,7 +160,8 @@ class RepositoryShotMediaRegenerator(
             }
 
             if (normalizedPrompt.isNotEmpty()) {
-                repository.saveShot(targetShot.copy(visualPrompt = normalizedPrompt))
+                // 提交的是读取时的旧快照：按字段合并，避免回退后台刚写入的媒体与任务状态
+                repository.saveShotEditableFields(targetShot.copy(visualPrompt = normalizedPrompt))
                 promptApplied = true
             }
 

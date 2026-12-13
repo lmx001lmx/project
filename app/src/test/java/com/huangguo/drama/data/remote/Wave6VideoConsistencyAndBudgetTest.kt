@@ -72,7 +72,7 @@ class Wave6VideoConsistencyAndBudgetTest {
         val dao = db.dramaDao()
         val configStore = SecureConfigStore(context)
         val validVideoFile = File(testRootDir, "valid_clip.mp4").apply {
-            writeBytes(ByteArray(64) { 0x2A })
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
         }
 
         configStore.saveProviderConfig(

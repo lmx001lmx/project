@@ -30,7 +30,9 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -51,6 +53,12 @@ class KeystoreCryptoAndCoordinatorTest {
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
     private lateinit var server: MockWebServer
+    private val mockMp4 = Buffer()
+        .writeInt(24)
+        .writeUtf8("ftypisom")
+        .writeInt(0)
+        .writeUtf8("isommp42")
+        .readByteArray()
 
     @Before
     fun setUp() {
@@ -140,18 +148,18 @@ class KeystoreCryptoAndCoordinatorTest {
                 """{"id":"task_seed_1","status":"succeeded","content":{"video_url":"$videoDownloadUrl"}}"""
             )
         )
-        server.enqueue(MockResponse().setResponseCode(200).setBody("FAKE_MP4_BYTES_0001"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(mockMp4)))
 
         val res = coordinator.generateShot("sh1")
         assertTrue(res.isSuccess)
         val updated = res.getOrThrow()
         assertEquals(ShotStatus.COMPLETED, updated.status)
         assertTrue(File(updated.localVideoPath).exists())
-        assertEquals("FAKE_MP4_BYTES_0001", File(updated.localVideoPath).readText())
+        assertArrayEquals(mockMp4, File(updated.localVideoPath).readBytes())
     }
 
     @Test
-    fun `coordinator fails with clear message when succeeded task has empty videoUrl`() = runTest {
+    fun `coordinator reports missing video URL and keeps the accepted task resumable`() = runTest {
         val dao = db.dramaDao()
         val configStore = SecureConfigStore(context)
         val shotsDir = File(context.cacheDir, "test_shots_empty_url").apply { mkdirs() }
@@ -199,7 +207,8 @@ class KeystoreCryptoAndCoordinatorTest {
         val res = coordinator.generateShot("sh_empty")
         assertTrue(res.isFailure)
         val persisted = dao.getShot("sh_empty")!!
-        assertEquals(ShotStatus.FAILED.name, persisted.statusName)
+        assertEquals(ShotStatus.POLLING.name, persisted.statusName)
+        assertEquals("task_no_url", persisted.remoteTaskId)
         assertTrue(persisted.errorMessage.contains("未返回视频下载地址"))
     }
 
@@ -210,7 +219,7 @@ class KeystoreCryptoAndCoordinatorTest {
         val rootDir = File(context.cacheDir, "quality_retry_${System.nanoTime()}").apply { mkdirs() }
         val shotsDir = File(rootDir, "shots").apply { mkdirs() }
         val rejectedVideo = File(rootDir, "rejected.mp4").apply { writeBytes(byteArrayOf(0x01)) }
-        val acceptedVideo = File(rootDir, "accepted.mp4").apply { writeBytes(ByteArray(32) { 0x2A }) }
+        val acceptedVideo = File(rootDir, "accepted.mp4").apply { writeBytes(mockMp4) }
         configStore.saveProviderConfig(
             VideoModelConfig(
                 providerType = VideoProviderType.SEEDANCE,

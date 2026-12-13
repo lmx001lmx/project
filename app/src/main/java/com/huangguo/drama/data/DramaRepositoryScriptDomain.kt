@@ -1873,6 +1873,15 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl(
     }
     val restoredIds = normalized.mapTo(hashSetOf()) { it.id }
     runInRoomTransaction {
+        // 全局归属校验必须在事务内完成：快照里的分镜 ID 若已被其他章节（或其他项目）占用，
+        // 直接 upsert 会把别的章节的分镜行改写到本章节。冲突时整体拒绝恢复。
+        val conflictingIds = normalized.mapNotNull { shot ->
+            val owner = dao.getShot(shot.id)
+            owner?.takeIf { it.episodeId != episodeId }?.id
+        }
+        require(conflictingIds.isEmpty()) {
+            "快照中的分镜 ID 已被其他章节占用（${conflictingIds.joinToString("、")}），已拒绝恢复以避免跨章节数据串号"
+        }
         currentShots.filterNot { it.id in restoredIds }.forEach { dao.deleteShotCascade(it.id) }
         if (normalized.isNotEmpty()) {
             dao.upsertShots(normalized.map { it.toEntity() })

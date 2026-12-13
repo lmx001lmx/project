@@ -593,7 +593,10 @@ class BatchGenerationWorker(
                     enableAutoLipSync = spec?.enableAutoLipSync ?: base.enableAutoLipSync,
                     maxBudgetCny = spec?.maxBudgetCny ?: base.maxBudgetCny,
                     targetShotCount = spec?.targetShotCount ?: base.targetShotCount,
-                    paused = true, transientFailureCount = 0,
+                    // 运行时间用完属于让出，不是有效进展：保留既有失败计数，
+                    // 否则持续失败的任务会在每次让出后重新获得完整重试额度。
+                    paused = true,
+                    transientFailureCount = base.transientFailureCount.coerceAtLeast(0),
                     lastStage = "后台运行时间已用完，请打开应用从断点恢复"
                 )
             }
@@ -1379,32 +1382,6 @@ class BatchGenerationWorker(
             }
         }
 
-        private fun resetTransientFailureCount(
-            checkpointStore: WorkerCheckpointStore?,
-            workName: String,
-            mode: String,
-            projectId: String = "",
-            episodeId: String = "",
-            episodeIds: List<String> = emptyList()
-        ) {
-            if (checkpointStore == null || workName.isBlank()) return
-            checkpointStore.update(workName) { existing ->
-                if (existing != null) {
-                    if (existing.transientFailureCount == 0) existing
-                    else existing.copy(transientFailureCount = 0)
-                } else {
-                    WorkerCheckpoint(
-                        workName = workName,
-                        mode = mode,
-                        projectId = projectId,
-                        episodeId = episodeId,
-                        episodeIds = episodeIds,
-                        transientFailureCount = 0
-                    )
-                }
-            }
-        }
-
         private fun recordTransientFailureAndShouldRetry(
             checkpointStore: WorkerCheckpointStore?,
             workName: String,
@@ -1508,7 +1485,8 @@ class BatchGenerationWorker(
                                     enableAutoLipSync = lipSync,
                                     maxBudgetCny = maxBudgetCny,
                                     accumulatedCostCny = accumulatedEstimatedCostCny,
-                                    transientFailureCount = 0
+                                    // 安全超时只是让出执行权，不是有效进展：保留失败计数
+                                    transientFailureCount = current?.transientFailureCount?.coerceAtLeast(0) ?: 0
                                 )
                             }
                             return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
@@ -1558,7 +1536,8 @@ class BatchGenerationWorker(
                                         enableAutoLipSync = lipSync,
                                         maxBudgetCny = maxBudgetCny,
                                         accumulatedCostCny = accumulatedEstimatedCostCny,
-                                        transientFailureCount = 0
+                                        // 安全超时只是让出执行权，不是有效进展：保留失败计数
+                                        transientFailureCount = current?.transientFailureCount?.coerceAtLeast(0) ?: 0
                                     )
                                 }
                                 return@executeAutoProduceProjectWork kotlin.Result.failure(SafeTimeoutYieldException())
@@ -1577,7 +1556,7 @@ class BatchGenerationWorker(
                                 val budgetPausedPercent = ((doneIds.size.toFloat() / epIds.size.toFloat()) * 100f)
                                     .toInt()
                                     .coerceIn(0, 100)
-                                checkpointStore.update(workName) { _ ->
+                                checkpointStore.update(workName) { current ->
                                     WorkerCheckpoint(
                                         workName = workName,
                                         mode = MODE_AUTO_PRODUCE_PROJECT,
@@ -1592,7 +1571,8 @@ class BatchGenerationWorker(
                                         enableAutoLipSync = lipSync,
                                         maxBudgetCny = maxBudgetCny,
                                         accumulatedCostCny = accumulatedEstimatedCostCny,
-                                        transientFailureCount = 0
+                                        // 预算熔断不是有效进展：保留失败计数
+                                        transientFailureCount = current?.transientFailureCount?.coerceAtLeast(0) ?: 0
                                     )
                                 }
                                 pausedMidBatch = true
@@ -1614,6 +1594,7 @@ class BatchGenerationWorker(
                             } else {
                                 null
                             }
+                            var episodeMadeProgress = false
                             val res = produceEpisode(epId, burn, lipSync) { epStage, currentStep, totalSteps ->
                                 val epFraction = if (totalSteps > 0) {
                                     (currentStep.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
@@ -1659,6 +1640,9 @@ class BatchGenerationWorker(
                                 val episodeCostCny = ledgerDeltaCny ?: postEstimateCny
                                 accumulatedEstimatedCostCny += episodeCostCny
                                 val epSuccess = !summary.exportedVideoPath.isNullOrBlank()
+                                // 只有真正产出进展（导出成片或有分镜成功）才算有效进展；
+                                // 整章失败时不能清零失败计数，否则全失败批次会无限重试。
+                                episodeMadeProgress = epSuccess || summary.videosSucceeded > 0
                                 if (epSuccess) {
                                     succeededEpisodes++
                                     doneIds += epId
@@ -1706,7 +1690,12 @@ class BatchGenerationWorker(
                                     enableAutoLipSync = lipSync,
                                     maxBudgetCny = maxBudgetCny,
                                     accumulatedCostCny = accumulatedEstimatedCostCny,
-                                    transientFailureCount = 0
+                                    // 失败章节保留既有失败计数，让“全失败”批次最终停止重试
+                                    transientFailureCount = if (episodeMadeProgress) {
+                                        0
+                                    } else {
+                                        current?.transientFailureCount?.coerceAtLeast(0) ?: 0
+                                    }
                                 )
                             }
                             if (err != null && !classifyWorkerError(err).second) {
@@ -1835,13 +1824,8 @@ class BatchGenerationWorker(
                             throw err
                         }
                         if (err is SafeTimeoutYieldException) {
-                            resetTransientFailureCount(
-                                checkpointStore = checkpointStore,
-                                workName = resolvedWorkName,
-                                mode = MODE_AUTO_PRODUCE_PROJECT,
-                                projectId = cleanProjectId,
-                                episodeIds = episodeIds
-                            )
+                            // 安全超时只是让出执行权，不是有效进展：不得清零失败计数，
+                            // 否则“全失败 + 每次都超时”的批次会无限重试并重复调用供应商。
                             return@coroutineScope Result.retry()
                         }
                         val (errorCategory, isRetryable) = classifyWorkerError(err)
@@ -1920,13 +1904,7 @@ class BatchGenerationWorker(
                     progressChannel.close()
                     progressJob.join()
                     if (e is SafeTimeoutYieldException) {
-                        resetTransientFailureCount(
-                            checkpointStore = checkpointStore,
-                            workName = resolvedWorkName,
-                            mode = MODE_AUTO_PRODUCE_PROJECT,
-                            projectId = cleanProjectId,
-                            episodeIds = episodeIds
-                        )
+                        // 同上：让出执行权不清零失败计数
                         Result.retry()
                     } else {
                         val (errorCategory, isRetryable) = classifyWorkerError(e)

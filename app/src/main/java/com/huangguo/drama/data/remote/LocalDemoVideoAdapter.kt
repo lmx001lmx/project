@@ -17,6 +17,9 @@ class LocalDemoVideoAdapter(
 
     override val providerType = VideoProviderType.LOCAL_DEMO
 
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        requestedSeconds.coerceIn(3, 8)
+
     override suspend fun submitTask(
         config: VideoModelConfig,
         request: VideoGenerationRequest
@@ -34,7 +37,7 @@ class LocalDemoVideoAdapter(
                 titleLabel = request.shotLabel.trim().ifBlank { "黄果短剧 AI 演练" },
                 scenePrompt = request.prompt.trim().ifBlank { "电影感 16:9 实拍演练画面" },
                 dialogue = request.dialogueOverlay,
-                durationSeconds = request.durationSeconds.coerceIn(3, 8),
+                durationSeconds = resolveRequestedDurationSeconds(request.durationSeconds),
                 accentColor = request.accentColor,
                 secondaryColor = request.secondaryColor,
                 width = resolvedAspect.width,

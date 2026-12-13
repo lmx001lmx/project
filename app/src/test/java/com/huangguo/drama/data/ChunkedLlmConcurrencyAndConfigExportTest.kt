@@ -337,7 +337,13 @@ class ChunkedLlmConcurrencyAndConfigExportTest {
         assertTrue(sanitizedJson.contains("https://host.custom.example.com/upload"))
 
         // 2) Mutate current store values, then import sanitized JSON back
-        store.saveLlmConfig(LlmModelConfig(modelName = "temp-overwritten", apiKey = "LOCAL_KEPT_KEY"))
+        store.saveLlmConfig(
+            LlmModelConfig(
+                baseUrl = "https://llm.custom.example.com/v1",
+                modelName = "temp-overwritten",
+                apiKey = "LOCAL_KEPT_KEY"
+            )
+        )
         store.saveMaxVideoConcurrency(1)
 
         val importResult = store.importConfigJson(sanitizedJson)
@@ -357,5 +363,112 @@ class ChunkedLlmConcurrencyAndConfigExportTest {
         assertTrue(store.importConfigJson("").isFailure)
         assertTrue(store.importConfigJson("{not-valid-json").isFailure)
         assertTrue(store.importConfigJson("""{"unrelated":"value"}""").isFailure)
+    }
+
+    @Test
+    fun `config import never pairs a stored secret with a different endpoint`() = runTest {
+        val store = SecureConfigStore(context)
+        store.saveLlmConfig(
+            LlmModelConfig(
+                baseUrl = "https://llm.service-a.example.com/v1",
+                modelName = "model-a",
+                apiKey = "SECRET_FOR_SERVICE_A"
+            )
+        )
+        store.saveProviderConfig(
+            VideoModelConfig(
+                providerType = VideoProviderType.KLING,
+                enabled = true,
+                baseUrl = "https://kling.service-a.example.com",
+                modelName = "kling-a",
+                apiKey = "KLING_KEY_FOR_SERVICE_A",
+                secondaryKey = "KLING_SECRET_FOR_SERVICE_A"
+            )
+        )
+        store.saveImageHostConfig(
+            ImageHostConfig(
+                uploadUrl = "https://host.service-a.example.com/upload",
+                apiKey = "HOST_KEY_FOR_SERVICE_A",
+                mode = ImageHostMode.CUSTOM_MULTIPART
+            )
+        )
+
+        val importedEndpointJson = """
+            {
+              "llmConfig": {
+                "providerLabel": "Service B",
+                "baseUrl": "https://llm.service-b.example.com/v1",
+                "modelName": "model-b",
+                "apiKey": "",
+                "temperature": 0.5
+              },
+              "videoConfigs": [
+                {
+                  "providerType": "KLING",
+                  "enabled": true,
+                  "baseUrl": "https://kling.service-b.example.com",
+                  "modelName": "kling-b",
+                  "apiKey": "",
+                  "secondaryKey": ""
+                }
+              ],
+              "imageHostConfig": {
+                "uploadUrl": "https://host.service-b.example.com/upload",
+                "apiKey": "",
+                "mode": "CUSTOM_MULTIPART"
+              }
+            }
+        """.trimIndent()
+
+        val importResult = store.importConfigJson(importedEndpointJson)
+        assertTrue("Import should succeed: ${importResult.exceptionOrNull()}", importResult.isSuccess)
+
+        // Endpoint changed -> stored secrets must not follow the imported endpoint.
+        assertEquals("https://llm.service-b.example.com/v1", store.getLlmConfig().baseUrl)
+        assertEquals("", store.getLlmConfig().apiKey)
+        val video = store.getProviderConfig(VideoProviderType.KLING.id)
+        assertEquals("https://kling.service-b.example.com", video.baseUrl)
+        assertEquals("", video.apiKey)
+        assertEquals("", video.secondaryKey)
+        assertEquals("https://host.service-b.example.com/upload", store.getImageHostConfig().uploadUrl)
+        assertEquals("", store.getImageHostConfig().apiKey)
+
+        // Same endpoint (only path casing / trailing slash differ) -> secrets stay usable.
+        val sameEndpointJson = """
+            {
+              "llmConfig": {
+                "providerLabel": "Service B",
+                "baseUrl": "https://LLM.service-b.example.com/v1/",
+                "modelName": "model-b2",
+                "apiKey": "",
+                "temperature": 0.5
+              }
+            }
+        """.trimIndent()
+        store.saveLlmConfig(
+            LlmModelConfig(
+                baseUrl = "https://llm.service-b.example.com/v1",
+                modelName = "model-b",
+                apiKey = "SECRET_FOR_SERVICE_B"
+            )
+        )
+        assertTrue(store.importConfigJson(sameEndpointJson).isSuccess)
+        assertEquals("model-b2", store.getLlmConfig().modelName)
+        assertEquals("SECRET_FOR_SERVICE_B", store.getLlmConfig().apiKey)
+
+        // An explicit secret in the import file always wins.
+        val explicitSecretJson = """
+            {
+              "llmConfig": {
+                "providerLabel": "Service C",
+                "baseUrl": "https://llm.service-c.example.com/v1",
+                "modelName": "model-c",
+                "apiKey": "EXPLICIT_IMPORTED_SECRET",
+                "temperature": 0.5
+              }
+            }
+        """.trimIndent()
+        assertTrue(store.importConfigJson(explicitSecretJson).isSuccess)
+        assertEquals("EXPLICIT_IMPORTED_SECRET", store.getLlmConfig().apiKey)
     }
 }

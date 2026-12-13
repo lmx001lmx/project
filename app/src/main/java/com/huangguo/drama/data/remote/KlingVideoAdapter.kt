@@ -19,6 +19,9 @@ class KlingVideoAdapter(
 
     override val providerType = VideoProviderType.KLING
 
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        if (requestedSeconds > 5) 10 else 5
+
     private fun rootUrl(baseUrl: String): String =
         support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/v1")
 
@@ -102,7 +105,7 @@ class KlingVideoAdapter(
             if (request.negativePrompt.isNotBlank()) {
                 put("negative_prompt", request.negativePrompt)
             }
-            put("duration", if (request.durationSeconds > 5) "10" else "5")
+            put("duration", resolveRequestedDurationSeconds(request.durationSeconds).toString())
             put("aspect_ratio", request.aspectRatio.ifBlank { "16:9" })
             put("mode", if (resolvedResolution.contains("1080", ignoreCase = true)) "pro" else "std")
             if (isMultiImage) {

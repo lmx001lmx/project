@@ -128,7 +128,7 @@ class Wave9RoutingAndBudgetGuardTest {
         val dao = db.dramaDao()
         val configStore = SecureConfigStore(context)
         val validVideoFile = File(testRootDir, "routed_clip.mp4").apply {
-            writeBytes(ByteArray(128) { 0x33 })
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture(128))
         }
 
         configStore.saveProviderConfig(

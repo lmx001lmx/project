@@ -99,7 +99,9 @@ object AssSubtitleExporter {
         translations: Map<String, String> = emptyMap(),
         outputFile: File,
         config: AssStyleConfig = AssStyleConfig(),
-        characterNameById: Map<String, String> = emptyMap()
+        characterNameById: Map<String, String> = emptyMap(),
+        plannedShotDurationsMs: Map<String, Long> = emptyMap(),
+        introDurationMs: Long = 0L
     ): File {
         val sortedShots = shots.sortedBy { it.shotIndex }
         val safeResX = config.playResX.coerceAtLeast(320)
@@ -193,9 +195,11 @@ object AssSubtitleExporter {
             )
         }
 
-        var cursorMs = 0L
+        // 成片时间线优先：片头偏移与各镜时长都来自成片计划，避免与成片偏离
+        var cursorMs = introDurationMs.coerceAtLeast(0L)
         for (shot in sortedShots) {
-            val durationMs = resolveShotDurationMs(shot)
+            val durationMs = plannedShotDurationsMs[shot.id]?.takeIf { it > 0L }
+                ?: resolveShotDurationMs(shot)
             val startMs = cursorMs
             val endMs = safeAddDuration(cursorMs, durationMs)
             cursorMs = endMs

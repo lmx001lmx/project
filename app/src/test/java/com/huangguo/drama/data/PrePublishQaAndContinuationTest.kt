@@ -20,6 +20,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
 import com.huangguo.drama.media.VideoQualityInspector
+import com.huangguo.drama.media.QaVerdict
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -106,13 +107,34 @@ class PrePublishQaAndContinuationTest {
         assertTrue(emptyReport.issues.isNotEmpty())
         assertTrue(emptyReport.summary.contains("空"))
 
-        val validFile = File(testRootDir, "valid_episode.mp4").apply {
+        // 体积足够但内容不是视频容器的文件必须判失败（旧行为会把它当成“基础校验通过”）
+        val nonVideoFile = File(testRootDir, "non_video_episode.mp4").apply {
             writeBytes(ByteArray(64) { idx -> (idx + 1).toByte() })
         }
-        val validReport = VideoQualityInspector.inspectExportedEpisode(validFile)
-        assertTrue(validReport.passed)
-        assertEquals(64L, validReport.fileSizeBytes)
-        assertTrue(validReport.summary.isNotBlank())
+        val nonVideoReport = VideoQualityInspector.inspectExportedEpisode(nonVideoFile)
+        assertFalse("非视频容器成片不得通过质检", nonVideoReport.passed)
+        assertEquals(QaVerdict.FAILED, nonVideoReport.verdict)
+        assertEquals(64L, nonVideoReport.fileSizeBytes)
+        assertTrue(nonVideoReport.summary.contains("容器"))
+
+        // 合法 ftyp 头但当前环境无法解码：属于“未验证”，不得标记为已验证通过
+        val headerFile = File(testRootDir, "header_episode.mp4").apply {
+            writeBytes(
+                byteArrayOf(
+                    0x00, 0x00, 0x00, 0x18,
+                    0x66, 0x74, 0x79, 0x70,
+                    0x69, 0x73, 0x6F, 0x6D,
+                    0x00, 0x00, 0x02, 0x00,
+                    0x69, 0x73, 0x6F, 0x6D,
+                    0x6D, 0x70, 0x34, 0x31
+                )
+            )
+        }
+        val headerReport = VideoQualityInspector.inspectExportedEpisode(headerFile)
+        assertFalse(headerReport.passed)
+        assertEquals(QaVerdict.UNKNOWN, headerReport.verdict)
+        assertFalse("UNKNOWN 不得被当作已验证通过", headerReport.verified)
+        assertTrue(headerReport.summary.isNotBlank())
     }
 
     @Test
@@ -190,6 +212,6 @@ class PrePublishQaAndContinuationTest {
         db.dramaDao().upsertEpisode(ep1.copy(exportedVideoPath = exportedMp4.absolutePath).toEntity())
         val afterExportQa = repo.inspectExportedEpisode(ep1.id)
         assertTrue(afterExportQa.isSuccess)
-        assertTrue(afterExportQa.getOrThrow().passed)
+        assertEquals(QaVerdict.UNKNOWN, afterExportQa.getOrThrow().verdict)
     }
 }

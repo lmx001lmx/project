@@ -47,17 +47,44 @@ class QualityAndBgmSynthesizerTest {
     }
 
     @Test
-    fun inspectFallsBackGracefullyWithoutHardwareDecoderWhenFileMeetsMinBytes() {
+    fun inspectRejectsNonVideoContainerEvenWhenFileMeetsMinBytes() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        // 旧行为：任意 64 字节都被当作“基础文件校验通过”。现在必须是明确失败。
         val dummyVideo = File(context.cacheDir, "vqi_dummy_${System.nanoTime()}.mp4").apply {
             writeBytes(ByteArray(64) { it.toByte() })
         }
         try {
             val report = VideoQualityInspector.inspect(dummyVideo, minBytes = 16L, minDurationMs = 800L)
-            assertTrue(report.passed)
-            assertEquals("基础文件校验通过（无硬件解码器）", report.reason)
+            assertFalse("非视频容器文件不得通过质检", report.passed)
+            assertEquals(QaVerdict.FAILED, report.verdict)
+            assertTrue(report.reason.contains("容器"))
         } finally {
             dummyVideo.delete()
+        }
+    }
+
+    @Test
+    fun inspectMarksValidContainerWithoutDecoderAsUnverified() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val headerVideo = File(context.cacheDir, "vqi_header_${System.nanoTime()}.mp4").apply {
+            writeBytes(
+                byteArrayOf(
+                    0x00, 0x00, 0x00, 0x18,
+                    0x66, 0x74, 0x79, 0x70,
+                    0x69, 0x73, 0x6F, 0x6D,
+                    0x00, 0x00, 0x02, 0x00,
+                    0x69, 0x73, 0x6F, 0x6D,
+                    0x6D, 0x70, 0x34, 0x31
+                )
+            )
+        }
+        try {
+            val report = VideoQualityInspector.inspect(headerVideo, minBytes = 16L, minDurationMs = 800L)
+            assertFalse(report.passed)
+            assertEquals(QaVerdict.UNKNOWN, report.verdict)
+            assertFalse("UNKNOWN 不得被当作已验证通过", report.verified)
+        } finally {
+            headerVideo.delete()
         }
     }
 

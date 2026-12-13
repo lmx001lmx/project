@@ -512,6 +512,8 @@ fun ProjectStudioScreen(
     onEnqueueAutoProduceProjectWithBudget: ((projectId: String, episodeIds: List<String>, maxBudgetCny: Double) -> Unit)? = null,
     onExportPortableZip: (suspend (projectId: String) -> Result<File>)? = null,
     initialEpisodeId: String? = null,
+    /** 宿主持有的章节选择。独立使用时由界面保存选择。 */
+    activeEpisodeId: String? = null,
     onActiveEpisodeChanged: ((episodeId: String) -> Unit)? = null,
     availableDiskSpaceBytes: Long = -1L,
     characterAppearanceIndex: Map<String, Pair<List<Int>, Int>> = emptyMap(),
@@ -566,23 +568,23 @@ fun ProjectStudioScreen(
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
     val tabs = listOf("剧本拆解", "角色场景", "分镜出片", "合成发布")
 
-    var selectedEpisodeId by rememberSaveable(project.id, initialEpisodeId) {
+    var standaloneEpisodeId by rememberSaveable(project.id, initialEpisodeId) {
         val preferred = initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
         mutableStateOf(preferred ?: episodes.firstOrNull()?.id.orEmpty())
     }
-    LaunchedEffect(episodes, initialEpisodeId) {
-        if (selectedEpisodeId.isBlank() || episodes.none { it.id == selectedEpisodeId }) {
-            val preferred = initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
-            val fallback = preferred ?: episodes.firstOrNull()?.id.orEmpty()
-            if (fallback != selectedEpisodeId) {
-                selectedEpisodeId = fallback
-                onActiveEpisodeChanged?.invoke(fallback)
-            }
+    val requestedEpisodeId = activeEpisodeId ?: standaloneEpisodeId
+    val selectedEpisodeId = requestedEpisodeId.takeIf { id -> episodes.any { it.id == id } }
+        ?: initialEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
+        ?: episodes.firstOrNull()?.id.orEmpty()
+    LaunchedEffect(activeEpisodeId, selectedEpisodeId) {
+        if (activeEpisodeId == null && standaloneEpisodeId != selectedEpisodeId) {
+            standaloneEpisodeId = selectedEpisodeId
+            onActiveEpisodeChanged?.invoke(selectedEpisodeId)
         }
     }
     val selectEpisode: (String) -> Unit = { epId ->
         if (epId.isNotBlank()) {
-            selectedEpisodeId = epId
+            if (activeEpisodeId == null) standaloneEpisodeId = epId
             onActiveEpisodeChanged?.invoke(epId)
         }
     }
@@ -943,10 +945,18 @@ fun ProjectStudioScreen(
                     val workName = wave8Actions.onEnqueueBackgroundAssemble(selectedEpisodeId, burnSubtitles)
                     session.statusBanner = if (workName.isNotBlank()) "已入队后台单集成片：$workName" else "未配置后台成片队列"
                 },
-                onEnqueueBackgroundMergeLongFilm = {
-                    val ids = episodes.sortedBy { it.episodeNumber }.map { it.id }
-                    val workName = wave8Actions.onEnqueueBackgroundMergeLongFilm(project.id, ids)
-                    session.statusBanner = if (workName.isNotBlank()) "已入队后台长片合集：$workName" else "未配置后台长片合集队列"
+                onEnqueueBackgroundMergeLongFilm = { selectedIds ->
+                    val ids = selectedIds
+                    if (ids.isEmpty()) {
+                        session.statusBanner = "未勾选任何章节，未入队后台长片合集"
+                    } else {
+                        val workName = wave8Actions.onEnqueueBackgroundMergeLongFilm(project.id, ids)
+                        session.statusBanner = if (workName.isNotBlank()) {
+                            "已入队后台长片合集（${ids.size} 章）：$workName"
+                        } else {
+                            "未配置后台长片合集队列"
+                        }
+                    }
                 },
                 onBatchAssembleAndArchiveEpisodes = { episodeIds ->
                     scope.launch {

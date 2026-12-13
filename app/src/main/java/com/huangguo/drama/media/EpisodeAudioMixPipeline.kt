@@ -13,6 +13,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 
+internal fun ShotRenderSegment.hasReplacementAudio(): Boolean =
+    audioFile?.let { it.isFile && it.canRead() && it.length() > 0L } == true ||
+        SfxCueType.fromId(sfxCue) != SfxCueType.NONE
+
 /**
  * 剧集合成音频混音管线：PCM/WAV 解码与单声道重采样、人声闪避包络计算、
  * 分段循环 BGM 淡入淡出混音、SFX 音效叠混与音画偏移微调。
@@ -190,6 +194,9 @@ internal object EpisodeAudioMixPipeline {
         outroHasAudio: Boolean,
         generatedGapFiles: MutableList<File>,
         probeDurationMs: (File, Long) -> Long,
+        alignShotDurationMs: (index: Int, baseVideoDurationMs: Long, targetDurationMs: Long) -> Long =
+            { _, _, targetDurationMs -> targetDurationMs },
+        includeAudioItems: Boolean = true,
         checkCancelled: () -> Unit = {}
     ): SegmentAudioTrackResult {
         checkAudioCancellation(checkCancelled)
@@ -197,7 +204,7 @@ internal object EpisodeAudioMixPipeline {
         val voiceDurationsMs = MutableList(validSegments.size) { 0L }
         val effectiveShotDurationsMs = effectiveDurationsMs.toMutableList()
 
-        if (validIntroVideoFile != null && probedIntroDurationMs > 0L) {
+        if (includeAudioItems && validIntroVideoFile != null && probedIntroDurationMs > 0L) {
             if (introHasAudio) {
                 audioItems += EditedMediaItem.Builder(
                     MediaItem.fromUri(Uri.fromFile(validIntroVideoFile))
@@ -404,14 +411,19 @@ internal object EpisodeAudioMixPipeline {
                     videoDurationMs = videoDurMs,
                     audioDurationMs = audioDurMs
                 )
-                effectiveShotDurationsMs[index] = effectiveShotDurMs
+                // 视频轨循环计划可能无法精确落在目标时长（每段不得短于最小裁剪时长），
+                // 这里把音频槽位对齐到视频轨实际可实现的时长，避免多镜累计后音画错位。
+                val alignedShotDurMs = alignShotDurationMs(index, videoDurMs, effectiveShotDurMs)
+                    .coerceAtLeast(effectiveShotDurMs)
+                effectiveShotDurationsMs[index] = alignedShotDurMs
+                if (!includeAudioItems) return@forEachIndexed
                 val audioMediaItem = MediaItem.fromUri(Uri.fromFile(effectiveAudioFile))
                 audioItems += EditedMediaItem.Builder(audioMediaItem)
                     .setRemoveVideo(true)
                     .build()
 
                 val (gapMs, nextDriftMs) = resolveTailSilenceGapMs(
-                    videoDurationMs = effectiveShotDurMs,
+                    videoDurationMs = alignedShotDurMs,
                     audioDurationMs = audioDurMs,
                     accumulatedDriftMs = accumulatedAudioDriftMs
                 )
@@ -426,7 +438,7 @@ internal object EpisodeAudioMixPipeline {
                         .setRemoveVideo(true)
                         .build()
                 }
-            } else {
+            } else if (includeAudioItems) {
                 val gapFile = File(gapDir, "gap_${index}_full_${System.nanoTime()}.wav")
                 generatedGapFiles += gapFile
                 writeSilenceWav(gapFile, videoDurMs + accumulatedAudioDriftMs, checkCancelled)
@@ -439,7 +451,7 @@ internal object EpisodeAudioMixPipeline {
             }
         }
 
-        if (validOutroVideoFile != null && probedOutroDurationMs > 0L) {
+        if (includeAudioItems && validOutroVideoFile != null && probedOutroDurationMs > 0L) {
             if (outroHasAudio) {
                 audioItems += EditedMediaItem.Builder(
                     MediaItem.fromUri(Uri.fromFile(validOutroVideoFile))

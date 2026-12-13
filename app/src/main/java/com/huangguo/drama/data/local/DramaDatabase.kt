@@ -625,6 +625,46 @@ interface DramaDao {
     }
 
     @Transaction
+    suspend fun updateShotGeneration(
+        state: StoryboardShotEntity,
+        take: ShotTakeEntity? = null
+    ): StoryboardShotEntity? {
+        val latest = getShot(state.id) ?: return null
+        if (latest.projectId != state.projectId) return null
+        val updated = latest.copy(
+            statusName = state.statusName,
+            progressPercent = state.progressPercent,
+            providerId = state.providerId,
+            modelName = state.modelName,
+            remoteTaskId = state.remoteTaskId,
+            remotePollEndpoint = state.remotePollEndpoint,
+            remoteVideoUrl = state.remoteVideoUrl,
+            localVideoPath = if (take != null) state.localVideoPath else latest.localVideoPath,
+            errorMessage = state.errorMessage,
+            updatedAt = state.updatedAt
+        )
+        if (take == null) upsertShot(updated) else replaceSelectedShotTake(state.id, take, updated)
+        return updated
+    }
+
+    @Query("""
+        UPDATE storyboard_shots SET
+            firstFrameUrl = CASE WHEN firstFrameUrl = :oldFirst THEN COALESCE(:newFirst, firstFrameUrl) ELSE firstFrameUrl END,
+            lastFrameUrl = CASE WHEN lastFrameUrl = :oldLast THEN COALESCE(:newLast, lastFrameUrl) ELSE lastFrameUrl END,
+            updatedAt = :updatedAt
+        WHERE id = :shotId AND projectId = :projectId
+    """)
+    suspend fun updateUploadedShotFrames(
+        shotId: String,
+        projectId: String,
+        oldFirst: String,
+        oldLast: String,
+        newFirst: String?,
+        newLast: String?,
+        updatedAt: Long
+    )
+
+    @Transaction
     suspend fun saveGeneratedScriptAtomic(
         episodes: List<EpisodeEntity>,
         shots: List<StoryboardShotEntity>,

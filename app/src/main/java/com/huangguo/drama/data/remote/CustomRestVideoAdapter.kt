@@ -20,6 +20,10 @@ class CustomRestVideoAdapter(
 
     override val providerType = VideoProviderType.CUSTOM_REST
 
+    // 自定义模板按请求原样透传时长，预算与账本必须使用同一原始值（不做档位归一化）。
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        requestedSeconds.coerceAtLeast(1)
+
     private fun buildHeaders(config: VideoModelConfig): Map<String, String> {
         val tpl = config.customTemplate
         val headers = linkedMapOf<String, String>()
@@ -42,7 +46,11 @@ class CustomRestVideoAdapter(
         if (trimmedPath.startsWith("http://", ignoreCase = true) ||
             trimmedPath.startsWith("https://", ignoreCase = true)
         ) {
-            return trimmedPath
+            return requireSameHostUrl(
+                trimmedPath,
+                baseUrl.ifBlank { providerType.defaultBaseUrl },
+                "自定义接口地址"
+            )
         }
         val cleanBase = support.normalizeBaseUrl(baseUrl.ifBlank { providerType.defaultBaseUrl })
         val cleanPath = "/" + trimmedPath.trimStart('/')
@@ -111,7 +119,7 @@ class CustomRestVideoAdapter(
                 "prompt" to request.prompt,
                 "negative_prompt" to request.negativePrompt,
                 "aspect_ratio" to request.aspectRatio,
-                "duration" to request.durationSeconds.toString(),
+                "duration" to resolveRequestedDurationSeconds(request.durationSeconds).toString(),
                 "resolution" to resolvedResolution,
                 "image_url" to effectiveFirstFrame,
                 "last_frame_url" to safeLastFrame,
@@ -124,7 +132,7 @@ class CustomRestVideoAdapter(
             rawJsonKeys = setOf("reference_image_urls")
         )
         val body = cleanRenderedBody(renderedBody, validRefUrls)
-        val resp = support.postJson(url, body, buildHeaders(config))
+        val resp = support.postJson(url, body, buildHeaders(config), sameOriginOnly = true)
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
@@ -139,10 +147,11 @@ class CustomRestVideoAdapter(
             throw AdapterException(resp.code, "自定义接口返回未匹配到 taskId(${tpl.taskIdPath}) 或 videoUrl(${tpl.videoUrlPath})", resp.body)
         }
 
-        val pollPath = tpl.pollPathTemplate.replace("{{task_id}}", taskId)
         return VideoTaskSubmission(
             taskId = taskId,
-            pollEndpointHint = joinUrl(config.baseUrl, pollPath),
+            pollEndpointHint = extractedTaskId.takeIf { it.isNotBlank() }?.let {
+                joinUrl(config.baseUrl, tpl.pollPathTemplate.replace("{{task_id}}", it))
+            }.orEmpty(),
             rawResponse = resp.body,
             immediateVideoUrl = if (immediateVideo.isBlank()) "" else requireRemoteVideoUrl(immediateVideo)
         )
@@ -163,10 +172,17 @@ class CustomRestVideoAdapter(
         }
 
         val tpl = config.customTemplate
-        val url = submission.pollEndpointHint.ifBlank {
+        val rawPollUrl = submission.pollEndpointHint.ifBlank {
             joinUrl(config.baseUrl, tpl.pollPathTemplate.replace("{{task_id}}", submission.taskId))
         }
-        val resp = support.get(url, buildHeaders(config))
+        // 轮询地址可能来自历史记录（数据库/备份导入），发请求前必须确认它与配置的 baseUrl 同主机，
+        // 否则自定义认证头（如 X-Api-Key）会被发往其他主机。
+        val url = requireSameHostUrl(
+            candidate = rawPollUrl,
+            trustedBaseUrl = config.baseUrl.ifBlank { providerType.defaultBaseUrl },
+            fieldLabel = "自定义接口轮询地址"
+        )
+        val resp = support.get(url, buildHeaders(config), sameOriginOnly = true)
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)
         }
@@ -227,6 +243,6 @@ class CustomRestVideoAdapter(
 
     override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult {
         val url = joinUrl(config.baseUrl, config.customTemplate.pollPathTemplate.replace("{{task_id}}", "probe_test"))
-        return support.probeEndpoint(url, buildHeaders(config))
+        return support.probeEndpoint(url, buildHeaders(config), sameOriginOnly = true)
     }
 }

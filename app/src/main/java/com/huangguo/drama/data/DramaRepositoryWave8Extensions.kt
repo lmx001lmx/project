@@ -315,16 +315,19 @@ suspend fun DramaRepository.exportEpisodeFcpXmlZip(
     val safeProjectName = sanitizeArchiveFilenameSegment(project.title, fallback = "project")
     val epCode = formatEpisodeCode(episode.episodeNumber)
     val outputZipFile = File(exportsRoot, "${safeProjectName}_${epCode}_fcpxml.zip")
+    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots)
 
     withContext(Dispatchers.IO) {
         FcpXmlTimelineExporter().exportFcpXmlPackageZip(
             project = project.toEntity(),
             episode = episode.toEntity(),
-            shots = shots.map { it.toEntity() },
+            shots = timeline.selectShots(shots).map { it.toEntity() },
             reviewNotes = reviewNotes,
             outputZipFile = outputZipFile,
             options = options,
-            bgmFile = bgmFile
+            bgmFile = bgmFile,
+            shotPlans = timeline.shotPlans,
+            boundaries = timeline.boundaries
         ).xmlFile
     }
 }

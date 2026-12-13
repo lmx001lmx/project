@@ -21,8 +21,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 
 @RunWith(RobolectricTestRunner::class)
@@ -231,6 +233,73 @@ class TtsAndLipSyncServiceTest {
         assertTrue(bytes.size > 44)
         assertEquals("RIFF", String(bytes, 0, 4, Charsets.US_ASCII))
         assertEquals("WAVE", String(bytes, 8, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun `fal lipsync rejects foreign status and result URLs before requesting them`() = runTest {
+        MockWebServer().use { foreign ->
+            foreign.start()
+            foreign.enqueue(MockResponse().setBody("""{"status":"COMPLETED"}"""))
+            val service = LipSyncService(support, tempDir)
+            val config = LipSyncModelConfig(
+                providerType = LipSyncProviderType.FAL_LATENTSYNC,
+                baseUrl = server.url("/").toString(),
+                apiKey = "test-fal-key"
+            )
+            val videoUrl = server.url("/source.mp4").toString()
+            val audioUrl = server.url("/voice.wav").toString()
+            server.enqueue(MockResponse().setBody("""{"status_url":"${foreign.url("/status")}"}"""))
+
+            val foreignStatus = runCatching {
+                service.applyLipSync(config, videoUrl, audioUrl, "foreign_status", maxAttempts = 1)
+            }
+            assertTrue(foreignStatus.exceptionOrNull() is AdapterException)
+            assertEquals(1, server.requestCount)
+            assertEquals(0, foreign.requestCount)
+
+            server.enqueue(MockResponse().setBody("""{"status_url":"${server.url("/status")}"}"""))
+            server.enqueue(
+                MockResponse().setBody("""{"status":"COMPLETED","response_url":"${foreign.url("/result")}"}""")
+            )
+            val foreignResult = runCatching {
+                service.applyLipSync(config, videoUrl, audioUrl, "foreign_result", maxAttempts = 1)
+            }
+            assertTrue(foreignResult.exceptionOrNull() is AdapterException)
+            assertEquals(3, server.requestCount)
+            assertEquals(0, foreign.requestCount)
+            val requests = List(3) { checkNotNull(server.takeRequest(1, TimeUnit.SECONDS)) }
+            assertEquals(listOf("/fal-ai/latentsync", "/fal-ai/latentsync", "/status"), requests.map { it.path })
+            assertTrue(requests.all { it.getHeader("Authorization") == "Key test-fal-key" })
+        }
+    }
+
+    @Test
+    fun `fal lipsync blocks a foreign redirect from an authenticated status endpoint`() = runTest {
+        MockWebServer().use { foreign ->
+            foreign.start()
+            foreign.enqueue(MockResponse().setBody("""{"status":"COMPLETED"}"""))
+            server.enqueue(MockResponse().setBody("""{"status_url":"${server.url("/status")}"}"""))
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", foreign.url("/status")))
+            val service = LipSyncService(support, tempDir)
+            val config = LipSyncModelConfig(
+                providerType = LipSyncProviderType.FAL_LATENTSYNC,
+                baseUrl = server.url("/").toString(),
+                apiKey = "test-fal-key"
+            )
+            val result = runCatching {
+                service.applyLipSync(
+                    config = config,
+                    videoUrl = server.url("/source.mp4").toString(),
+                    audioUrl = server.url("/voice.wav").toString(),
+                    shotId = "foreign_redirect",
+                    maxAttempts = 1
+                )
+            }
+
+            assertTrue(result.exceptionOrNull() is IOException)
+            assertEquals(2, server.requestCount)
+            assertEquals(0, foreign.requestCount)
+        }
     }
 
     @Test

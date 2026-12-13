@@ -6,6 +6,7 @@ import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
@@ -13,12 +14,14 @@ import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -291,25 +294,25 @@ class AgentModelSlotStoreHardeningTest {
         assertEquals(150.0, costActive.projectBudgetCapCny, 0.001)
         assertTrue(costActive.hardStopEnabled)
 
-        // Case 4: One-time approval bypass keeps hardStopEnabled = false even if nested syncBackToLegacyConfig runs
-        var insideHardStopBeforeNestedSync = true
-        var insideHardStopAfterNestedSync = true
+        // Case 4: 一次性审批放行只绑定调用上下文，不再改写共享的持久化硬停开关
+        var insideBypass = false
+        var insideHardStop = false
         var insideCapPreserved = 0.0
         store.withBudgetHardStopBypassed(legacyConfigStore) {
+            insideBypass = currentCoroutineContext()[BudgetHardStopBypass] != null
             val during1 = legacyConfigStore.getCostGovernanceConfig()
-            insideHardStopBeforeNestedSync = during1.hardStopEnabled
             insideCapPreserved = during1.projectBudgetCapCny
 
-            // Simulate tool execution calling regular syncBackToLegacyConfig inside the approved window
+            // 工具链路内部再次触发常规同步：全局开关必须保持开启，其他项目/Worker 仍受保护
             store.syncBackToLegacyConfig(legacyConfigStore)
-            val during2 = legacyConfigStore.getCostGovernanceConfig()
-            insideHardStopAfterNestedSync = during2.hardStopEnabled
+            insideHardStop = legacyConfigStore.getCostGovernanceConfig().hardStopEnabled
         }
-        assertFalse(insideHardStopBeforeNestedSync)
-        assertFalse(insideHardStopAfterNestedSync)
+        assertTrue("放行标记应只在审批块内可见", insideBypass)
+        assertTrue("全局硬停开关不得被审批块改写", insideHardStop)
         assertEquals(150.0, insideCapPreserved, 0.001)
 
-        // After bypass block exits, hardStopEnabled is restored to true
+        // 退出后上下文标记消失，全局配置未被触碰
+        assertNull(currentCoroutineContext()[BudgetHardStopBypass])
         val costRestored = legacyConfigStore.getCostGovernanceConfig()
         assertTrue(costRestored.hardStopEnabled)
         assertEquals(150.0, costRestored.projectBudgetCapCny, 0.001)

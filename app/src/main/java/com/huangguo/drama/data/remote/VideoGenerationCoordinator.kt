@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.ActualCostLedgerWriter
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.local.CharacterVariantStore
 import com.huangguo.drama.data.local.DramaDao
@@ -22,6 +23,7 @@ import com.huangguo.drama.domain.model.VideoGenerationRequest
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import com.huangguo.drama.media.QaVerdict
 import com.huangguo.drama.media.VideoQualityInspector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -35,6 +37,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -42,6 +45,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -63,6 +67,7 @@ data class ShotPromptContext(
 
 class BudgetExceededException(message: String) : IllegalStateException(message)
 
+@Serializable
 data class BudgetReservation(
     val id: String,
     val ledgerKey: String,
@@ -83,7 +88,6 @@ object BudgetLedgerCoordinator {
     private object LockHeldKey : CoroutineContext.Key<LockHeldElement>
     private class LockHeldElement : AbstractCoroutineContextElement(LockHeldKey)
 
-    private val activeReservations = LinkedHashMap<String, BudgetReservation>()
     private val ledgerVersions = ConcurrentHashMap<String, AtomicLong>()
 
     fun ledgerKey(file: File): String = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -104,30 +108,15 @@ object BudgetLedgerCoordinator {
         }
     }
 
-    fun inFlightMonthlyCny(ledgerFile: File): Double {
-        val key = ledgerKey(ledgerFile)
-        return activeReservations.values.sumOf { reservation ->
-            if (reservation.ledgerKey == key && reservation.amountCny.isFinite() && reservation.amountCny > 0.0) {
-                reservation.amountCny
-            } else {
-                0.0
-            }
-        }
-    }
+    private fun reservationsDir(ledgerKey: String): File = File("$ledgerKey.reservations")
 
-    fun inFlightProjectCny(ledgerFile: File, projectId: String): Double {
-        val cleanProjectId = projectId.trim()
-        if (cleanProjectId.isEmpty()) return 0.0
-        val key = ledgerKey(ledgerFile)
-        return activeReservations.values.sumOf { reservation ->
-            if (reservation.ledgerKey == key &&
-                reservation.projectId == cleanProjectId &&
-                reservation.amountCny.isFinite() &&
-                reservation.amountCny > 0.0
-            ) {
-                reservation.amountCny
-            } else {
-                0.0
+    suspend fun pendingReservations(ledgerFile: File): List<BudgetReservation> = withLedgerLock {
+        withContext(Dispatchers.IO) {
+            val directory = reservationsDir(ledgerKey(ledgerFile))
+            if (Files.notExists(directory.toPath())) return@withContext emptyList()
+            val files = directory.listFiles() ?: throw IOException("无法读取预算预留")
+            files.filter { it.extension == "json" }.map { file ->
+                Json.decodeFromString<BudgetReservation>(file.readText())
             }
         }
     }
@@ -153,32 +142,30 @@ object BudgetLedgerCoordinator {
             label = label
         )
         if (safeAmount > 0.0) {
-            activeReservations[reservation.id] = reservation
+            // 先落盘再请求供应商，重启后仍能计入未结算费用。
+            withContext(Dispatchers.IO) {
+                val directory = reservationsDir(reservation.ledgerKey)
+                Files.createDirectories(directory.toPath())
+                val target = File(directory, "${reservation.id}.json")
+                val temporary = File(directory, "${reservation.id}.tmp")
+                try {
+                    FileOutputStream(temporary).use { stream ->
+                        stream.write(Json.encodeToString(reservation).toByteArray(Charsets.UTF_8))
+                        stream.fd.sync()
+                    }
+                    Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                } finally {
+                    temporary.delete()
+                }
+            }
         }
         reservation
     }
 
-    suspend fun releaseReservation(reservationId: String) {
-        if (reservationId.isBlank()) return
+    suspend fun releaseReservation(reservation: BudgetReservation) {
         withLedgerLock {
-            activeReservations.remove(reservationId)
-        }
-    }
-
-    internal fun settleReservationLocked(ledgerFile: File, reservationId: String?) {
-        if (!reservationId.isNullOrBlank()) {
-            activeReservations.remove(reservationId)
-        }
-        bumpLedgerVersion(ledgerFile)
-    }
-
-    internal suspend fun clearAllReservationsForTest(ledgerFile: File? = null) {
-        withLedgerLock {
-            if (ledgerFile == null) {
-                activeReservations.clear()
-            } else {
-                val key = ledgerKey(ledgerFile)
-                activeReservations.entries.removeAll { it.value.ledgerKey == key }
+            withContext(Dispatchers.IO) {
+                File(reservationsDir(reservation.ledgerKey), "${reservation.id}.json").delete()
             }
         }
     }
@@ -209,6 +196,8 @@ class VideoGenerationCoordinator(
     private class VideoQualityException(
         val reportReason: String
     ) : IOException("下载视频质检失败：$reportReason")
+
+    private class RemoteTaskTerminalException(val failure: AdapterException) : Exception(failure.message, failure)
 
     private class ImageHostConfigCache {
         var loaded: Boolean = false
@@ -306,6 +295,12 @@ class VideoGenerationCoordinator(
 
     private val concurrencyGate = DynamicConcurrencyGate(DEFAULT_MAX_CONCURRENCY)
 
+    /**
+     * 分镜级在途认领：全局并发门只限制同时进行的任务数，无法阻止同一分镜被重复提交。
+     * 这里按 shotId 原子占位，第二个调用直接失败，不产生第二个云端任务。
+     */
+    private val inFlightShotClaims = ConcurrentHashMap<String, String>()
+
     internal val downloadClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .readTimeout(180, TimeUnit.SECONDS)
@@ -317,7 +312,7 @@ class VideoGenerationCoordinator(
     private val characterVariantStore: CharacterVariantStore = CharacterVariantStore(sidecarRootDir)
     private val characterTurnaroundsDir: File = File(sidecarRootDir, "character_turnarounds")
     private val costLedgerFile = File(sidecarRootDir, "actual_cost_ledger.jsonl")
-    private val costLedgerJson = Json { encodeDefaults = true }
+    private val costLedgerWriter = ActualCostLedgerWriter(costLedgerFile, json = Json { encodeDefaults = true })
 
     fun setMaxConcurrency(limit: Int) {
         val clamped = limit.coerceIn(MIN_MAX_CONCURRENCY, MAX_MAX_CONCURRENCY)
@@ -349,6 +344,25 @@ class VideoGenerationCoordinator(
         forceNewSubmit: Boolean = false,
         enableFailover: Boolean = true
     ): Result<StoryboardShot> {
+        val claimToken = UUID.randomUUID().toString()
+        if (inFlightShotClaims.putIfAbsent(shotId, claimToken) != null) {
+            // 同一分镜的并发调用会在云端产生第二个付费任务，并覆盖唯一的任务引用。
+            return Result.failure(
+                IllegalStateException("分镜 $shotId 已有生成任务在执行，已阻止重复提交")
+            )
+        }
+        return try {
+            generateShotClaimed(shotId, forceNewSubmit, enableFailover)
+        } finally {
+            inFlightShotClaims.remove(shotId, claimToken)
+        }
+    }
+
+    private suspend fun generateShotClaimed(
+        shotId: String,
+        forceNewSubmit: Boolean = false,
+        enableFailover: Boolean = true
+    ): Result<StoryboardShot> {
         val shotEntity = dao.getShot(shotId)
             ?: return Result.failure(IllegalArgumentException("未找到分镜 $shotId"))
         val shot = shotEntity.toDomain()
@@ -366,10 +380,14 @@ class VideoGenerationCoordinator(
                 null
             }
         }
-        val routedProviderId = projectRouting?.videoProviderId?.trim()?.takeIf { it.isNotBlank() }
+        val resuming = !forceNewSubmit && shot.hasPendingRemoteTask()
+        val routedProviderId = shot.providerId.takeIf { resuming }
+            ?: projectRouting?.videoProviderId?.trim()?.takeIf { it.isNotBlank() }
             ?: shot.providerId
         val basePrimaryConfig = configStore.getProviderConfig(routedProviderId)
-        val primaryConfig = basePrimaryConfig.copy(
+        val primaryConfig = if (resuming) {
+            basePrimaryConfig.copy(modelName = shot.modelName.ifBlank { basePrimaryConfig.modelName })
+        } else basePrimaryConfig.copy(
             modelName = projectRouting?.videoModelName?.trim()?.takeIf { it.isNotBlank() }
                 ?: basePrimaryConfig.modelName,
             defaultResolution = projectRouting?.videoResolution?.trim()?.takeIf { it.isNotBlank() }
@@ -378,7 +396,7 @@ class VideoGenerationCoordinator(
         if (!primaryConfig.isReadyForRemote()) {
             val errMsg = "${primaryConfig.providerType.displayName} 未配置 API Key，请前往「模型与我」填写或切换为本地演练引擎"
             val failed = shot.copy(status = ShotStatus.FAILED, errorMessage = errMsg, updatedAt = System.currentTimeMillis())
-            dao.upsertShot(failed.toEntity())
+            if (!resuming) dao.updateShotGeneration(failed.toEntity())
             logEvent(primaryConfig.providerType.displayName, shotId, "VALIDATE", 0, false, errMsg)
             return Result.failure(IllegalStateException(errMsg))
         }
@@ -420,14 +438,22 @@ class VideoGenerationCoordinator(
         return concurrencyGate.withPermit {
             val hostConfigCache = ImageHostConfigCache()
             var cachedReferences: List<String>? = null
+            // 一旦云端接单（拿到 taskId），后续失败只能续接或终止，不能再次付费提交。
+            var acceptedTaskId: String? = shot.remoteTaskId.takeIf { resuming }
 
-            suspend fun attempt(route: ProviderRoute, action: String, beforeAttempt: suspend () -> Unit): StoryboardShot {
+            suspend fun attempt(
+                route: ProviderRoute,
+                action: String,
+                beforeAttempt: suspend () -> Unit
+            ): StoryboardShot {
                 val config = route.config
                 var success = false
                 var fatalReason: String? = null
                 try {
                     beforeAttempt()
-                    val current = if (action == "SUBMIT") shot else dao.getShot(shotId)?.toDomain() ?: shot
+                    // 始终重读数据库：进入并发门之前读取的快照可能已过期，
+                    // 用旧快照判断续接会把已接单任务当成新任务再次付费提交。
+                    val current = dao.getShot(shotId)?.toDomain() ?: error("分镜已删除")
                     val remote = config.providerType != VideoProviderType.LOCAL_DEMO
                     val resume = remote && action == "SUBMIT" && !forceNewSubmit &&
                         current.status in setOf(ShotStatus.POLLING, ShotStatus.DOWNLOADING) &&
@@ -460,7 +486,8 @@ class VideoGenerationCoordinator(
                         config = config,
                         forceNewSubmit = forceNewSubmit || action != "SUBMIT",
                         submissionAction = action,
-                        promptContext = promptContext
+                        promptContext = promptContext,
+                        onTaskAccepted = { taskId -> acceptedTaskId = taskId }
                     )
                     success = true
                     return result
@@ -476,23 +503,44 @@ class VideoGenerationCoordinator(
                 }
             }
 
-            suspend fun failure(config: VideoModelConfig, error: Exception, terminal: Boolean): Result<StoryboardShot> {
+            suspend fun failure(
+                config: VideoModelConfig,
+                error: Exception,
+                terminal: Boolean,
+                preserveResumeState: Boolean = false
+            ): Result<StoryboardShot> {
                 val msg = sanitizeErrorMessage(error.message ?: "视频生成异常")
                 val action = if (error is BudgetExceededException) "BUDGET_GUARD" else "ERROR"
-                val adapterError = error as? AdapterException
+                val publicError = (error as? RemoteTaskTerminalException)?.failure ?: error
+                val adapterError = publicError as? AdapterException
                 logEvent(config.providerType.displayName, shotId, action, adapterError?.httpCode ?: 0, false, msg, adapterError?.rawBody.orEmpty())
                 if (terminal) {
-                    val latest = dao.getShot(shotId)?.toDomain() ?: shot
-                    dao.upsertShot(latest.copy(
-                        status = ShotStatus.FAILED, progressPercent = 0, errorMessage = msg,
-                        updatedAt = System.currentTimeMillis()
-                    ).toEntity())
+                    val latest = dao.getShot(shotId)?.toDomain() ?: return Result.failure(publicError)
+                    val now = System.currentTimeMillis()
+                    if (preserveResumeState && latest.remoteTaskId.isNotBlank()) {
+                        // 任务已被云端接受且尚未确定失败：保留任务引用与续接状态，
+                        // 下次重试应继续轮询/下载，而不是重新付费提交。
+                        dao.updateShotGeneration(latest.copy(
+                            status = if (latest.status == ShotStatus.DOWNLOADING) {
+                                ShotStatus.DOWNLOADING
+                            } else {
+                                ShotStatus.POLLING
+                            },
+                            errorMessage = msg,
+                            updatedAt = now
+                        ).toEntity())
+                    } else {
+                        dao.updateShotGeneration(latest.copy(
+                            status = ShotStatus.FAILED, progressPercent = 0, errorMessage = msg,
+                            updatedAt = now
+                        ).toEntity())
+                    }
                 }
-                return Result.failure(error)
+                return Result.failure(publicError)
             }
 
             val primary = acquireRoute(primaryConfig)
-            val active = primary ?: if (enableFailover) {
+            val active = primary ?: if (enableFailover && !resuming) {
                 selectFallbackRoute(primaryConfig)
             } else {
                 null
@@ -514,8 +562,19 @@ class VideoGenerationCoordinator(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (error: Exception) {
-                val code = (error as? AdapterException)?.httpCode
-                val failover = enableFailover && active.config.providerType != VideoProviderType.LOCAL_DEMO &&
+                val code = when (error) {
+                    is RemoteTaskTerminalException -> error.failure.httpCode
+                    is AdapterException -> error.httpCode
+                    else -> null
+                }
+                val taskAccepted = acceptedTaskId != null
+                // 任务已接单后，轮询/下载阶段的网络故障不能触发新的付费提交；
+                // 只有云端明确判定任务失败或任务已不存在时才允许重新生成。
+                val mayResubmit = !taskAccepted ||
+                    error is RemoteTaskTerminalException ||
+                    error is VideoQualityException
+                val failover = mayResubmit && enableFailover &&
+                    active.config.providerType != VideoProviderType.LOCAL_DEMO &&
                     error !is BudgetExceededException && (error is IOException || code == 408 ||
                     circuitBreaker.isFatalCircuitFailure(code, error.message))
                 val fallback = if (failover) {
@@ -526,8 +585,20 @@ class VideoGenerationCoordinator(
                 } else {
                     null
                 }
-                val retry = fallback ?: if (error is VideoQualityException) acquireRoute(active.config) else null
-                if (retry == null) return@withPermit failure(active.config, error, terminal = true)
+                val retry = if (!mayResubmit) {
+                    null
+                } else {
+                    fallback ?: if (error is VideoQualityException) acquireRoute(active.config) else null
+                }
+                if (retry == null) {
+                    return@withPermit failure(
+                        config = active.config,
+                        error = error,
+                        terminal = true,
+                        preserveResumeState = taskAccepted && !mayResubmit
+                    )
+                }
+                acceptedTaskId = null
                 try {
                     val action = if (fallback != null) "FAILOVER_SUBMIT" else "QUALITY_RETRY_SUBMIT"
                     Result.success(attempt(retry, action) {
@@ -542,7 +613,13 @@ class VideoGenerationCoordinator(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (retryError: Exception) {
-                    failure(retry.config, retryError, terminal = true)
+                    failure(
+                        config = retry.config,
+                        error = retryError,
+                        terminal = true,
+                        preserveResumeState = acceptedTaskId != null && retryError !is RemoteTaskTerminalException &&
+                            retryError !is VideoQualityException
+                    )
                 }
             }
         }
@@ -775,7 +852,10 @@ class VideoGenerationCoordinator(
                 lastFrameUrl = uploadedLastFrameUrl ?: shot.lastFrameUrl,
                 updatedAt = System.currentTimeMillis()
             )
-            dao.upsertShot(persisted.toEntity())
+            dao.updateUploadedShotFrames(
+                shot.id, shot.projectId, shot.firstFrameUrl, shot.lastFrameUrl,
+                uploadedFirstFrameUrl, uploadedLastFrameUrl, persisted.updatedAt
+            )
             logEvent(
                 providerName = providerName,
                 shotId = shot.id,
@@ -865,10 +945,13 @@ class VideoGenerationCoordinator(
         config: VideoModelConfig,
         forceNewSubmit: Boolean,
         submissionAction: String = "SUBMIT",
-        promptContext: ShotPromptContext? = null
+        promptContext: ShotPromptContext? = null,
+        onTaskAccepted: (taskId: String) -> Unit = {}
     ): StoryboardShot {
         val shotId = shot.id
         val adapter = adapterRegistry.get(config.providerType)
+        // 预算预留、硬停校验、账本与 Take 说明都必须使用适配器真正会发送的时长档位。
+        val billableSeconds = adapter.resolveRequestedDurationSeconds(shot.durationSeconds)
         val effectiveProject = promptContext?.effectiveProject ?: project
         val compiled = PromptCompiler.compileShotPrompt(
             providerType = config.providerType,
@@ -914,7 +997,10 @@ class VideoGenerationCoordinator(
         val canResumePolling = !forceNewSubmit &&
             shot.status in setOf(ShotStatus.POLLING, ShotStatus.DOWNLOADING) &&
             shot.remoteTaskId.isNotBlank() &&
-            config.providerType != VideoProviderType.LOCAL_DEMO
+            config.providerType != VideoProviderType.LOCAL_DEMO &&
+            // 只有任务确实属于当前供应商时才允许续接：否则会把当前配置的凭据发往
+            // 旧供应商留下的轮询端点。
+            shot.providerId == config.providerType.id
 
         var current = shot.copy(
             status = if (canResumePolling) ShotStatus.POLLING else ShotStatus.SUBMITTING,
@@ -924,9 +1010,10 @@ class VideoGenerationCoordinator(
             modelName = config.modelName,
             remoteTaskId = if (canResumePolling) shot.remoteTaskId else "",
             remotePollEndpoint = if (canResumePolling) shot.remotePollEndpoint else "",
+            remoteVideoUrl = if (canResumePolling) shot.remoteVideoUrl else "",
             updatedAt = System.currentTimeMillis()
         )
-        dao.upsertShot(current.toEntity())
+        checkNotNull(dao.updateShotGeneration(current.toEntity())) { "分镜已删除" }
 
         var ownedDownloadedFile: File? = null
         try {
@@ -937,16 +1024,28 @@ class VideoGenerationCoordinator(
                     action = "RESUME",
                     httpCode = 200,
                     success = true,
-                    message = "断点续接轮询 taskId=${shot.remoteTaskId}"
+                    message = "断点续接 taskId=${shot.remoteTaskId}"
                 )
+                onTaskAccepted(shot.remoteTaskId)
+                val directVideoUrl = shot.remoteVideoUrl.takeIf {
+                    (shot.status == ShotStatus.DOWNLOADING && shot.remotePollEndpoint.isBlank()) ||
+                        (config.providerType == VideoProviderType.CUSTOM_REST && SYNC_TASK_ID.matches(shot.remoteTaskId))
+                }.orEmpty()
                 VideoTaskSubmission(
                     taskId = shot.remoteTaskId,
-                    pollEndpointHint = shot.remotePollEndpoint
+                    immediateVideoUrl = directVideoUrl,
+                    pollEndpointHint = shot.remotePollEndpoint.takeIf { it.isNotBlank() && directVideoUrl.isBlank() }?.let { endpoint ->
+                        requireSameHostUrl(
+                            endpoint,
+                            config.baseUrl.ifBlank { config.providerType.defaultBaseUrl },
+                            "已保存的视频任务查询地址"
+                        )
+                    }.orEmpty()
                 )
             } else {
-                val estimatedCost = shotCostCny(config.providerType, shot.durationSeconds)
+                val estimatedCost = shotCostCny(config.providerType, billableSeconds)
                 val guard = shotBudgetGuard
-                var budgetReservation: BudgetReservation? = if (guard != null) {
+                val budgetReservation: BudgetReservation? = if (guard != null) {
                     BudgetLedgerCoordinator.reserveBudget(
                         ledgerFile = costLedgerFile,
                         projectId = project.id,
@@ -956,34 +1055,56 @@ class VideoGenerationCoordinator(
                         guard.invoke(
                             project.id,
                             config.providerType,
-                            billableDurationSeconds(config.providerType, shot.durationSeconds)
+                            billableSeconds
                         )
                     }
                 } else {
                     null
                 }
+                // 账本写入失败时不能释放预留：已接单任务的费用既不在账本也不在预留中，
+                // 硬预算会继续放行。保留预留作为待结算负债，直到成功落账。
+                var keepReservationAsLiability = false
                 val sub = try {
                     executeWithRateLimitRetry(
                         providerName = config.providerType.displayName,
                         shotId = shotId,
                         action = "SUBMIT",
                         onAttemptSuccess = { attempt, acceptedSubmission ->
-                            recordActualCost(
-                                shot = shot,
-                                config = config,
-                                action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
-                                attempt = attempt,
-                                outcome = "SUCCEEDED",
-                                httpCode = 200,
-                                taskId = acceptedSubmission.taskId,
-                                reservationIdToSettle = budgetReservation?.id
-                            )
+                            onTaskAccepted(acceptedSubmission.taskId)
+                            keepReservationAsLiability = true
+                            withContext(NonCancellable) {
+                                current = current.copy(
+                                    status = ShotStatus.POLLING,
+                                    progressPercent = 25,
+                                    remoteTaskId = acceptedSubmission.taskId,
+                                    remotePollEndpoint = acceptedSubmission.pollEndpointHint,
+                                    remoteVideoUrl = acceptedSubmission.immediateVideoUrl,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                                val saved = try {
+                                    dao.updateShotGeneration(current.toEntity())
+                                } finally {
+                                    keepReservationAsLiability = !recordActualCost(
+                                        shot = shot,
+                                        config = config,
+                                        billableDurationSeconds = billableSeconds,
+                                        action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
+                                        attempt = attempt,
+                                        outcome = "SUCCEEDED",
+                                        httpCode = 200,
+                                        taskId = acceptedSubmission.taskId,
+                                        reservationId = budgetReservation?.id.orEmpty()
+                                    )
+                                }
+                                checkNotNull(saved) { "分镜已删除" }
+                            }
                         },
                         onAttemptFailure = { attempt, error ->
                             val rateLimited = isRateLimitOrTransientOverload(error)
                             recordActualCost(
                                 shot = shot,
                                 config = config,
+                                billableDurationSeconds = billableSeconds,
                                 action = if (attempt == 1) submissionAction else "${submissionAction}_RETRY",
                                 attempt = attempt,
                                 outcome = if (rateLimited) "RATE_LIMITED" else "FAILED",
@@ -996,22 +1117,20 @@ class VideoGenerationCoordinator(
                     }
                 } finally {
                     val toRelease = budgetReservation
-                    budgetReservation = null
-                    if (toRelease != null) {
+                    if (toRelease != null && !keepReservationAsLiability) {
                         withContext(NonCancellable) {
-                            BudgetLedgerCoordinator.releaseReservation(toRelease.id)
+                            BudgetLedgerCoordinator.releaseReservation(toRelease)
                         }
+                    } else if (toRelease != null) {
+                        logEvent(
+                            providerName = config.providerType.displayName,
+                            shotId = shotId,
+                            action = "LEDGER_WRITE_FAILED",
+                            httpCode = 0,
+                            success = false,
+                            message = "账本写入失败，已保留 ¥${String.format(java.util.Locale.US, "%.2f", toRelease.amountCny)} 预留作为待结算负债，避免硬预算按零消费继续放行"
+                        )
                     }
-                }
-                withContext(NonCancellable) {
-                    current = current.copy(
-                        status = ShotStatus.POLLING,
-                        progressPercent = 25,
-                        remoteTaskId = sub.taskId,
-                        remotePollEndpoint = sub.pollEndpointHint,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                    dao.upsertShot(current.toEntity())
                 }
                 logEvent(
                     providerName = config.providerType.displayName,
@@ -1032,12 +1151,19 @@ class VideoGenerationCoordinator(
                 while (attempt < maxAttempts) {
                     coroutineContext.ensureActive()
                     attempt++
-                    val pollResult = executeWithRateLimitRetry(
-                        providerName = config.providerType.displayName,
-                        shotId = shotId,
-                        action = "POLL"
-                    ) {
-                        adapter.pollStatus(config, submission)
+                    val pollResult = try {
+                        executeWithRateLimitRetry(
+                            providerName = config.providerType.displayName,
+                            shotId = shotId,
+                            action = "POLL"
+                        ) {
+                            adapter.pollStatus(config, submission)
+                        }
+                    } catch (error: AdapterException) {
+                        if (error.httpCode == 404 || error.httpCode == 410) {
+                            throw RemoteTaskTerminalException(error)
+                        }
+                        throw error
                     }
                     when (pollResult.phase) {
                         RemoteTaskPhase.SUCCEEDED -> {
@@ -1062,7 +1188,9 @@ class VideoGenerationCoordinator(
                         }
 
                         RemoteTaskPhase.FAILED -> {
-                            throw AdapterException(422, pollResult.errorMessage, pollResult.rawResponse)
+                            throw RemoteTaskTerminalException(
+                                AdapterException(422, pollResult.errorMessage, pollResult.rawResponse)
+                            )
                         }
 
                         RemoteTaskPhase.PENDING, RemoteTaskPhase.PROCESSING -> {
@@ -1070,7 +1198,7 @@ class VideoGenerationCoordinator(
                                 progressPercent = pollResult.progressPercent.coerceIn(25, 90),
                                 updatedAt = System.currentTimeMillis()
                             )
-                            dao.upsertShot(current.toEntity())
+                            checkNotNull(dao.updateShotGeneration(current.toEntity())) { "分镜已删除" }
                             if (attempt < maxAttempts) {
                                 delay(config.pollIntervalMs.coerceIn(MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS))
                             }
@@ -1094,7 +1222,7 @@ class VideoGenerationCoordinator(
                     remoteVideoUrl = finalVideoUrl,
                     updatedAt = System.currentTimeMillis()
                 )
-                dao.upsertShot(current.toEntity())
+                checkNotNull(dao.updateShotGeneration(current.toEntity())) { "分镜已删除" }
                 downloadMp4ToLocal(finalVideoUrl, shot.id).also { ownedDownloadedFile = it }
             }
 
@@ -1109,10 +1237,11 @@ class VideoGenerationCoordinator(
                 shotId = shotId,
                 action = "QUALITY_CHECK",
                 httpCode = 200,
-                success = qualityReport.passed,
+                // 只有真正解码验证过才记为成功；无法解析属于“未验证”，不得冒充通过
+                success = qualityReport.verdict == QaVerdict.PASSED,
                 message = qualityReport.reason
             )
-            if (!qualityReport.passed) {
+            if (qualityReport.verdict == QaVerdict.FAILED) {
                 // Only this attempt's own download is ours to remove.
                 if (!localDemo) runCatching { localFile.delete() }
                 throw VideoQualityException(qualityReport.reason)
@@ -1130,8 +1259,9 @@ class VideoGenerationCoordinator(
             val takeNoteParts = mutableListOf(
                 "${config.providerType.shortBadge} · ${shot.scale.label}",
                 "qaScore=${qualityReport.qaScore}",
-                "costCny=${formatShotCostCny(config.providerType, shot.durationSeconds)}",
-                "durationSec=${billableDurationSeconds(config.providerType, shot.durationSeconds)}"
+                "qaVerdict=${qualityReport.verdict}",
+                "costCny=${formatShotCostCny(config.providerType, billableSeconds)}",
+                "durationSec=$billableSeconds"
             )
             promptContext?.globalSeed?.let { seedValue ->
                 takeNoteParts += "seed=$seedValue"
@@ -1148,8 +1278,11 @@ class VideoGenerationCoordinator(
                     createdAt = System.currentTimeMillis(),
                     note = takeNoteParts.joinToString(" · ")
                 ).toEntity()
-            dao.replaceSelectedShotTake(shot.id, take, done.toEntity())
-            ownedDownloadedFile = null
+            withContext(NonCancellable) {
+                val saved = checkNotNull(dao.updateShotGeneration(done.toEntity(), take)) { "分镜已删除" }
+                current = saved.toDomain()
+                ownedDownloadedFile = null
+            }
 
             logEvent(
                 providerName = config.providerType.displayName,
@@ -1157,9 +1290,9 @@ class VideoGenerationCoordinator(
                 action = "COMPLETE",
                 httpCode = 200,
                 success = true,
-                message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB) · 实际计费估算 ¥${formatShotCostCny(config.providerType, shot.durationSeconds)}"
+                message = "已缓存成片 ${localFile.name} (${localFile.length() / 1024}KB) · 实际计费估算 ¥${formatShotCostCny(config.providerType, billableSeconds)}"
             )
-            return done
+            return current
         } catch (e: CancellationException) {
             ownedDownloadedFile?.let { runCatching { it.delete() } }
             withContext(NonCancellable) {
@@ -1170,7 +1303,7 @@ class VideoGenerationCoordinator(
                         } else {
                             ShotStatus.DRAFT
                         }
-                        dao.upsertShot(
+                        dao.updateShotGeneration(
                             current.copy(
                                 status = restoredStatus,
                                 progressPercent = if (restoredStatus == ShotStatus.COMPLETED) 100 else 0,
@@ -1185,7 +1318,7 @@ class VideoGenerationCoordinator(
                         } else {
                             ShotStatus.DRAFT
                         }
-                        dao.upsertShot(
+                        dao.updateShotGeneration(
                             current.copy(
                                 status = fallbackStatus,
                                 progressPercent = if (fallbackStatus == ShotStatus.POLLING) 90 else 0,
@@ -1271,24 +1404,20 @@ class VideoGenerationCoordinator(
         )
     }
 
-    private fun formatShotCostCny(provider: VideoProviderType, durationSeconds: Int): String {
+    private fun formatShotCostCny(provider: VideoProviderType, billableDurationSeconds: Int): String {
         return String.format(
             java.util.Locale.US,
             "%.2f",
-            shotCostCny(provider, durationSeconds)
+            shotCostCny(provider, billableDurationSeconds)
         )
     }
 
-    private fun billableDurationSeconds(provider: VideoProviderType, durationSeconds: Int): Int {
-        val safe = durationSeconds.coerceAtLeast(1)
-        return if (provider == VideoProviderType.LOCAL_DEMO) {
-            safe
-        } else {
-            safe.coerceAtMost(MAX_PROVIDER_BILLABLE_DURATION_SECONDS)
-        }
-    }
-
-    private fun shotCostCny(provider: VideoProviderType, durationSeconds: Int): Double {
+    /**
+     * 费用按适配器真正发送的时长档位计算。
+     * 调用方必须传入 [VideoModelAdapter.resolveRequestedDurationSeconds] 的结果，
+     * 不能再用分镜原始时长估算。
+     */
+    private fun shotCostCny(provider: VideoProviderType, billableDurationSeconds: Int): Double {
         val pricePerSecond = when (provider) {
             VideoProviderType.LOCAL_DEMO -> 0.0
             VideoProviderType.WANX -> 0.24
@@ -1298,20 +1427,28 @@ class VideoGenerationCoordinator(
             VideoProviderType.KLING -> 0.48
             VideoProviderType.RUNWAY -> 0.56
         }
-        return pricePerSecond * billableDurationSeconds(provider, durationSeconds)
+        return pricePerSecond * billableDurationSeconds.coerceAtLeast(1)
     }
 
+    private fun StoryboardShot.hasPendingRemoteTask(): Boolean =
+        providerId != VideoProviderType.LOCAL_DEMO.id && remoteTaskId.isNotBlank() &&
+            status in setOf(ShotStatus.POLLING, ShotStatus.DOWNLOADING)
+
+    /**
+     * @return 账本是否成功落账。失败时调用方必须保留预算预留，不得把已接单任务当作未消费。
+     */
     private suspend fun recordActualCost(
         shot: StoryboardShot,
         config: VideoModelConfig,
+        billableDurationSeconds: Int,
         action: String,
         attempt: Int,
         outcome: String,
         httpCode: Int = 0,
         taskId: String = "",
         errorMessage: String = "",
-        reservationIdToSettle: String? = null
-    ) = withContext(NonCancellable) {
+        reservationId: String = ""
+    ): Boolean = withContext(NonCancellable) {
         val succeeded = outcome == "SUCCEEDED"
         val entry = ActualCostLedgerEntry(
             id = UUID.randomUUID().toString(),
@@ -1321,8 +1458,8 @@ class VideoGenerationCoordinator(
             providerName = config.providerType.displayName,
             modelName = config.modelName,
             action = action,
-            durationSeconds = billableDurationSeconds(config.providerType, shot.durationSeconds),
-            amountCny = if (succeeded) shotCostCny(config.providerType, shot.durationSeconds) else 0.0,
+            durationSeconds = billableDurationSeconds.coerceAtLeast(1),
+            amountCny = if (succeeded) shotCostCny(config.providerType, billableDurationSeconds) else 0.0,
             attempt = attempt,
             outcome = outcome,
             httpCode = httpCode,
@@ -1331,19 +1468,21 @@ class VideoGenerationCoordinator(
             costBasis = if (succeeded) "provider_rate_estimate" else "rejected_before_task_acceptance",
             stage = "VIDEO",
             projectId = shot.projectId,
-            episodeId = shot.episodeId
+            episodeId = shot.episodeId,
+            reservationId = reservationId
         )
-        try {
-            BudgetLedgerCoordinator.withLedgerLock {
-                withContext(Dispatchers.IO) {
-                    costLedgerFile.parentFile?.mkdirs()
-                    costLedgerFile.appendText(costLedgerJson.encodeToString(entry) + "\n")
-                }
-                BudgetLedgerCoordinator.settleReservationLocked(costLedgerFile, reservationIdToSettle)
-            }
-        } catch (_: Exception) {
-            // 账本写入失败不阻断已接受的云端任务；COMPLETE 日志仍保留费率估算。
+        val appended = costLedgerWriter.appendWithStatus(entry)
+        if (!appended) {
+            runCatching { logEvent(
+                providerName = config.providerType.displayName,
+                shotId = shot.id,
+                action = "LEDGER_WRITE_FAILED",
+                httpCode = 0,
+                success = false,
+                message = "账本写入失败"
+            ) }
         }
+        appended
     }
 
     internal fun isRateLimitOrTransientOverload(error: Throwable): Boolean {
@@ -1371,10 +1510,8 @@ class VideoGenerationCoordinator(
         var backoffMs = initialDelayMs
         while (true) {
             val attempt = retryCount + 1
-            try {
-                val value = block()
-                onAttemptSuccess(attempt, value)
-                return value
+            val value = try {
+                block()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (be: BudgetExceededException) {
@@ -1406,13 +1543,15 @@ class VideoGenerationCoordinator(
                 )
                 retryDelayAction(waitMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(RATE_LIMIT_MAX_DELAY_MS)
+                continue
             }
+            onAttemptSuccess(attempt, value)
+            return value
         }
     }
 
     companion object {
         private const val MAX_REFERENCE_IMAGES = 4
-        private const val MAX_PROVIDER_BILLABLE_DURATION_SECONDS = 10
         private const val MIN_MAX_CONCURRENCY = 1
         private const val MAX_MAX_CONCURRENCY = 3
         private const val DEFAULT_MAX_CONCURRENCY = 2
@@ -1426,6 +1565,7 @@ class VideoGenerationCoordinator(
         internal const val MIN_POLL_INTERVAL_MS = 800L
         internal const val MAX_POLL_INTERVAL_MS = 30_000L
 
+        private val SYNC_TASK_ID = Regex("sync_[0-9]+")
         private const val REDACTED = "[REDACTED]"
         private val AUTH_HEADER_REGEX = Regex(
             """(?i)\b(Authorization|X-Api-Key|Api-Key|X-Auth-Token)\s*:\s*([^\r\n,;"]+)"""

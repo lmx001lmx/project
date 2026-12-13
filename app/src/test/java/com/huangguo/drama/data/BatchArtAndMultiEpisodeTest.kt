@@ -98,7 +98,7 @@ class BatchArtAndMultiEpisodeTest {
                 request: VideoGenerationRequest
             ): VideoTaskSubmission {
                 val outFile = File(shotsDir, "fake_${request.shotId}.mp4").apply {
-                    writeBytes(ByteArray(128) { idx -> (idx + 1).toByte() })
+                    writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture(128))
                 }
                 return VideoTaskSubmission(
                     taskId = "fake_task_${request.shotId}",

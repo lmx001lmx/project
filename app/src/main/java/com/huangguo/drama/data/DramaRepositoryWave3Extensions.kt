@@ -51,16 +51,19 @@ suspend fun DramaRepository.exportEpisodeFcpXmlBundle(
         .sortedBy { it.shotIndex }
     val reviewNotes = getShotReviewNotesForEpisode(cleanEpisodeId)
     val bgmFile = resolveExistingFile(getEpisodeBgmPath(cleanEpisodeId))
+    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots)
 
     return withContext(Dispatchers.IO) {
         FcpXmlTimelineExporter().exportEpisodeFcpXml(
             project = project.toEntity(),
             episode = episode.toEntity(),
-            shots = shots.map { it.toEntity() },
+            shots = timeline.selectShots(shots).map { it.toEntity() },
             reviewNotes = reviewNotes,
             outputFile = outputFile,
             options = options,
-            bgmFile = bgmFile
+            bgmFile = bgmFile,
+            shotPlans = timeline.shotPlans,
+            boundaries = timeline.boundaries
         )
     }
 }
@@ -84,9 +87,11 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
 
     val shotsByEpisode = observeProjectShots(cleanProjectId).first()
         .groupBy { it.episodeId }
+    val timelines = episodes.associate { episode ->
+        episode.id to buildEpisodeTimeline(episode.id, shotsByEpisode[episode.id].orEmpty())
+    }
     val episodesWithShots = episodes.map { episode ->
-        val epShots = shotsByEpisode[episode.id]
-            .orEmpty()
+        val epShots = timelines.getValue(episode.id).selectShots(shotsByEpisode[episode.id].orEmpty())
             .sortedBy { it.shotIndex }
             .map { it.toEntity() }
         episode.toEntity() to epShots
@@ -108,7 +113,9 @@ suspend fun DramaRepository.exportProjectFcpXmlBundle(
             reviewNotes = reviewNotes,
             outputFile = outputFile,
             options = options,
-            bgmFilesByEpisodeId = bgmFilesByEpisodeId
+            bgmFilesByEpisodeId = bgmFilesByEpisodeId,
+            shotPlans = timelines.values.flatMap { it.entries }.associateBy { it.shotId },
+            boundariesByEpisode = timelines.mapValues { it.value.boundaries }
         )
     }
 }
@@ -138,14 +145,21 @@ suspend fun DramaRepository.exportEpisodeAssSubtitles(
     val characterNameById = characters.associate { it.id to it.name }
     val episodeTitle = episode.title.trim().ifEmpty { "第${episode.episodeNumber}集" }
 
+    // 有成片时严格对齐成片时间线（只导出进成片的镜头、计入片头、复用成片时长）
+    val timeline = buildEpisodeTimeline(cleanEpisodeId, shots)
+    val timelineShots = timeline.selectShots(shots)
+    require(timelineShots.isNotEmpty()) { "当前剧集暂无可导出的分镜，无法导出字幕" }
+
     return withContext(Dispatchers.IO) {
         AssSubtitleExporter.exportAss(
             episodeTitle = episodeTitle,
-            shots = shots.map { it.toEntity() },
+            shots = timelineShots.map { it.toEntity() },
             translations = translations,
             outputFile = outputFile,
             config = config,
-            characterNameById = characterNameById
+            characterNameById = characterNameById,
+            plannedShotDurationsMs = timeline.entries.associate { it.shotId to it.durationMs },
+            introDurationMs = if (timeline.hasFilmShots) timeline.introDurationMs else 0L
         )
     }
 }

@@ -9,7 +9,9 @@ import com.huangguo.drama.data.remote.AutoProductionSummary
 import com.huangguo.drama.data.remote.MultiEpisodeProductionReport
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.BudgetExceededException
+import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
+import com.huangguo.drama.data.remote.BudgetReservation
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
@@ -20,6 +22,7 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.SubtitleStylePreset
+import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoAspectRatio
@@ -36,6 +39,7 @@ import com.huangguo.drama.media.RenderFingerprintCache
 import com.huangguo.drama.media.ShotRenderSegment
 import com.huangguo.drama.media.StorageSpaceGuard
 import com.huangguo.drama.media.VideoQualityInspector
+import com.huangguo.drama.media.QaVerdict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -157,46 +161,46 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
         }?.let { add(it) }
     }.distinct()
     val estImageCost = estimateImageCallCostCny(imgCfg)
-    if (estImageCost > 0.0) {
-        assertWithinBudget(
-            projectId = project.id,
-            estimatedNextCostCny = estImageCost,
-            stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})"
+    val generated = withMediaBudgetReservation(
+        projectId = project.id,
+        estimatedCostCny = estImageCost,
+        stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})"
+    ) { charge ->
+        val result = svc.generateKeyframe(
+            config = imgCfg,
+            prompt = prompt,
+            shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
+            outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
+            accentColor = project.coverColorStart,
+            secondaryColor = project.coverColorEnd,
+            referenceImageUrls = refUrls,
+            aspectRatio = effectiveProject.aspectRatio,
+            seed = styleControls.globalSeed,
+            negativePrompt = glossary.customNegativePrompt
         )
-    }
-    val generated = svc.generateKeyframe(
-        config = imgCfg,
-        prompt = prompt,
-        shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
-        outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
-        accentColor = project.coverColorStart,
-        secondaryColor = project.coverColorEnd,
-        referenceImageUrls = refUrls,
-        aspectRatio = effectiveProject.aspectRatio,
-        seed = styleControls.globalSeed,
-        negativePrompt = glossary.customNegativePrompt
-    )
-    if (generated.usedRemote && estImageCost > 0.0) {
-        actualCostLedger.append(
-            ActualCostLedgerEntry(
-                id = UUID.randomUUID().toString(),
-                timestamp = System.currentTimeMillis(),
-                shotId = shot.id,
-                providerId = imgCfg.providerType.id,
-                providerName = imgCfg.providerType.displayName,
-                modelName = imgCfg.modelName,
-                action = "IMAGE_KEYFRAME",
-                durationSeconds = 0,
-                amountCny = estImageCost,
-                outcome = "SUCCEEDED",
-                costBasis = "provider_rate_estimate",
-                stage = "IMAGE",
-                projectId = project.id,
-                episodeId = shot.episodeId,
-                quantity = 1.0,
-                unit = "image"
+        if (result.usedRemote && estImageCost > 0.0) {
+            charge(
+                ActualCostLedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    shotId = shot.id,
+                    providerId = imgCfg.providerType.id,
+                    providerName = imgCfg.providerType.displayName,
+                    modelName = imgCfg.modelName,
+                    action = "IMAGE_KEYFRAME",
+                    durationSeconds = 0,
+                    amountCny = estImageCost,
+                    outcome = "SUCCEEDED",
+                    costBasis = "provider_rate_estimate",
+                    stage = "IMAGE",
+                    projectId = project.id,
+                    episodeId = shot.episodeId,
+                    quantity = 1.0,
+                    unit = "image"
+                )
             )
-        )
+        }
+        result
     }
     var publicUrl = generated.remoteUrl
     if (publicUrl.isBlank()) {
@@ -206,14 +210,17 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(shotId: String): R
             publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, generated.localFile) }.getOrDefault("")
         }
     }
-    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-    val updated = latestShot.copy(
-        keyframeLocalPath = generated.localFile.absolutePath,
-        firstFrameUrl = publicUrl.ifBlank { latestShot.firstFrameUrl },
-        updatedAt = System.currentTimeMillis()
-    )
-    dao.upsertShot(updated.toEntity())
-    updated
+    saveProducedMedia(generated.localFile, "分镜 $shotId 已被删除，已放弃写入关键帧结果") {
+        val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val updated = latest.copy(
+            keyframeLocalPath = generated.localFile.absolutePath,
+            firstFrameUrl = publicUrl.ifBlank { latest.firstFrameUrl },
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(updated.toEntity())
+        updated
+    }
 }
 
 internal suspend fun DramaRepository.extractPreviousTailFrameToShotImpl(shotId: String): Result<StoryboardShot> = runSuspendCatching {
@@ -267,14 +274,17 @@ internal suspend fun DramaRepository.extractPreviousTailFrameToShotImpl(shotId: 
     if (isImageHostReady(hostCfg) && uploader != null) {
         publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, extracted) }.getOrDefault("")
     }
-    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-    val updated = latestShot.copy(
-        keyframeLocalPath = extracted.absolutePath,
-        firstFrameUrl = publicUrl.ifBlank { latestShot.firstFrameUrl },
-        updatedAt = System.currentTimeMillis()
-    )
-    dao.upsertShot(updated.toEntity())
-    updated
+    saveProducedMedia(extracted, "分镜 $shotId 已被删除，已放弃写入尾帧结果") {
+        val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val updated = latest.copy(
+            keyframeLocalPath = extracted.absolutePath,
+            firstFrameUrl = publicUrl.ifBlank { latest.firstFrameUrl },
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(updated.toEntity())
+        updated
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -353,15 +363,13 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
     val estTotalTtsCost = plannedSegments.sumOf { seg ->
         estimateTtsCallCostCny(seg.config, seg.text)
     }
-    if (estTotalTtsCost > 0.0) {
-        assertWithinBudget(
-            projectId = shot.projectId,
-            estimatedNextCostCny = estTotalTtsCost,
-            stageLabel = "配音合成(${ttsCfg.providerType.displayName})"
-        )
-    }
 
-    val (finalAudioFile, finalDurationMs) = if (plannedSegments.size == 1) {
+    val (finalAudioFile, finalDurationMs) = withMediaBudgetReservation(
+        projectId = shot.projectId,
+        estimatedCostCny = estTotalTtsCost,
+        stageLabel = "配音合成(${ttsCfg.providerType.displayName})"
+    ) { charge ->
+    if (plannedSegments.size == 1) {
         val seg = plannedSegments.first()
         val result = tts.synthesizeDialogue(
             config = seg.config,
@@ -375,7 +383,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
         if (result.usedRemote && !result.cacheHit) {
             val segCost = estimateTtsCallCostCny(seg.config, seg.text)
             if (segCost > 0.0) {
-                actualCostLedger.append(
+                charge(
                     ActualCostLedgerEntry(
                         id = UUID.randomUUID().toString(),
                         timestamp = System.currentTimeMillis(),
@@ -422,7 +430,7 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
                 if (segResult.usedRemote && !segResult.cacheHit) {
                     val segCost = estimateTtsCallCostCny(seg.config, seg.text)
                     if (segCost > 0.0) {
-                        actualCostLedger.append(
+                        charge(
                             ActualCostLedgerEntry(
                                 id = UUID.randomUUID().toString(),
                                 timestamp = System.currentTimeMillis(),
@@ -476,14 +484,16 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
             }
         }
     }
+    }
 
-    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-    val hadLipSync = latestShot.lipSyncedVideoPath.isNotBlank()
-    var rolledBackVideoPath = latestShot.localVideoPath
-    var restoredTakeId: String? = null
-    if (hadLipSync) {
+    saveProducedMedia(finalAudioFile, "分镜 $shotId 已被删除，已放弃写入配音结果") {
+        val latestShot = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val hadLipSync = latestShot.lipSyncedVideoPath.isNotBlank()
+        var rolledBackVideoPath = latestShot.localVideoPath
+        var restoredTakeId: String? = null
         val lipPath = latestShot.lipSyncedVideoPath.trim()
-        if (latestShot.localVideoPath.trim() == lipPath) {
+        if (hadLipSync && latestShot.localVideoPath.trim() == lipPath) {
             val existingTakes = dao.getShotTakes(latestShot.id).map { it.toDomain() }
             val nonLipSyncTakes = existingTakes.filter { take ->
                 val path = take.localVideoPath.trim()
@@ -509,20 +519,20 @@ internal suspend fun DramaRepository.generateShotAudioImpl(shotId: String): Resu
                 rolledBackVideoPath = diskFallback.orEmpty()
             }
         }
+        val updated = latestShot.copy(
+            localAudioPath = finalAudioFile.absolutePath,
+            audioDurationMs = finalDurationMs,
+            localVideoPath = rolledBackVideoPath,
+            lipSyncedVideoPath = if (hadLipSync) "" else latestShot.lipSyncedVideoPath,
+            updatedAt = System.currentTimeMillis()
+        )
+        if (restoredTakeId != null) {
+            dao.selectShotTakeAtomic(latestShot.id, restoredTakeId, updated.toEntity())
+        } else {
+            dao.upsertShot(updated.toEntity())
+        }
+        updated
     }
-    val updated = latestShot.copy(
-        localAudioPath = finalAudioFile.absolutePath,
-        audioDurationMs = finalDurationMs,
-        localVideoPath = rolledBackVideoPath,
-        lipSyncedVideoPath = if (hadLipSync) "" else latestShot.lipSyncedVideoPath,
-        updatedAt = System.currentTimeMillis()
-    )
-    if (restoredTakeId != null) {
-        dao.selectShotTakeAtomic(latestShot.id, restoredTakeId, updated.toEntity())
-    } else {
-        dao.upsertShot(updated.toEntity())
-    }
-    updated
 }
 
 internal suspend fun DramaRepository.applyLipSyncToShotImpl(shotId: String, audioPublicUrl: String): Result<StoryboardShot> = runSuspendCatching {
@@ -562,95 +572,98 @@ internal suspend fun DramaRepository.applyLipSyncToShotImpl(shotId: String, audi
     require(resolvedAudioUrl.isNotBlank()) { "请先配置音频托管或图床/文件上传网关，将本地配音上传为公网音频 URL" }
     val cfg = resolveLipSyncConfigForProject(shot.projectId)
     val estLipSyncCost = estimateLipSyncCallCostCny(cfg)
-    if (estLipSyncCost > 0.0) {
-        assertWithinBudget(
-            projectId = shot.projectId,
-            estimatedNextCostCny = estLipSyncCost,
-            stageLabel = "对口型(${cfg.providerType.displayName})"
-        )
-    }
     val audioDurationSeconds = ((shot.audioDurationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-    val syncedFile = svc.applyLipSync(
-        config = cfg,
-        videoUrl = shot.remoteVideoUrl,
-        audioUrl = resolvedAudioUrl,
-        shotId = shot.id,
-        audioDurationSeconds = audioDurationSeconds
-    )
-    val syncedValid = withContext(Dispatchers.IO) { syncedFile.exists() && syncedFile.length() > 0L }
-    require(syncedValid) { "对口型生成的视频文件无效" }
-    if (estLipSyncCost > 0.0) {
-        actualCostLedger.append(
-            ActualCostLedgerEntry(
-                id = UUID.randomUUID().toString(),
-                timestamp = System.currentTimeMillis(),
-                shotId = shot.id,
-                providerId = cfg.providerType.id,
-                providerName = cfg.providerType.displayName,
-                modelName = cfg.providerType.id,
-                action = "LIP_SYNC",
-                durationSeconds = audioDurationSeconds,
-                amountCny = estLipSyncCost,
-                outcome = "SUCCEEDED",
-                costBasis = "provider_rate_estimate",
-                stage = "LIP_SYNC",
-                projectId = shot.projectId,
-                episodeId = shot.episodeId,
-                quantity = 1.0,
-                unit = "shot"
-            )
+    val syncedFile = withMediaBudgetReservation(
+        projectId = shot.projectId,
+        estimatedCostCny = estLipSyncCost,
+        stageLabel = "对口型(${cfg.providerType.displayName})"
+    ) { charge ->
+        val file = svc.applyLipSync(
+            config = cfg,
+            videoUrl = shot.remoteVideoUrl,
+            audioUrl = resolvedAudioUrl,
+            shotId = shot.id,
+            audioDurationSeconds = audioDurationSeconds
         )
-    }
-    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-    val originalVideoPath = latestShot.localVideoPath.trim()
-    if (originalVideoPath.isNotBlank() &&
-        originalVideoPath != syncedFile.absolutePath &&
-        originalVideoPath != latestShot.lipSyncedVideoPath.trim()
-    ) {
-        val existingTakes = dao.getShotTakes(latestShot.id)
-        val alreadyBackedUp = existingTakes.any { it.localVideoPath.trim() == originalVideoPath }
-        if (!alreadyBackedUp) {
-            withContext(Dispatchers.IO) {
-                archiveCurrentShotVideoIfNeeded(latestShot)
-            }
-            dao.upsertShotTake(
-                ShotTake(
-                    id = "take_pre_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                    shotId = latestShot.id,
-                    projectId = latestShot.projectId,
-                    providerId = latestShot.providerId,
-                    modelName = latestShot.modelName,
-                    remoteVideoUrl = latestShot.remoteVideoUrl,
-                    localVideoPath = originalVideoPath,
-                    isSelected = false,
-                    createdAt = System.currentTimeMillis(),
-                    note = "对口型前原视频备份"
-                ).toEntity()
+        val syncedValid = withContext(Dispatchers.IO) { file.exists() && file.length() > 0L }
+        require(syncedValid) { "对口型生成的视频文件无效" }
+        if (estLipSyncCost > 0.0) {
+            charge(
+                ActualCostLedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    shotId = shot.id,
+                    providerId = cfg.providerType.id,
+                    providerName = cfg.providerType.displayName,
+                    modelName = cfg.providerType.id,
+                    action = "LIP_SYNC",
+                    durationSeconds = audioDurationSeconds,
+                    amountCny = estLipSyncCost,
+                    outcome = "SUCCEEDED",
+                    costBasis = "provider_rate_estimate",
+                    stage = "LIP_SYNC",
+                    projectId = shot.projectId,
+                    episodeId = shot.episodeId,
+                    quantity = 1.0,
+                    unit = "shot"
+                )
             )
         }
+        file
     }
-    val now = System.currentTimeMillis()
-    val lipSyncTake = ShotTake(
-        id = "take_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-        shotId = latestShot.id,
-        projectId = latestShot.projectId,
-        providerId = latestShot.providerId,
-        modelName = cfg.providerType.id.ifBlank { latestShot.modelName },
-        remoteVideoUrl = latestShot.remoteVideoUrl,
-        localVideoPath = syncedFile.absolutePath,
-        isSelected = true,
-        createdAt = now,
-        note = "对口型成片"
-    )
-    val updated = latestShot.copy(
-        lipSyncedVideoPath = syncedFile.absolutePath,
-        localVideoPath = syncedFile.absolutePath,
-        audioOffsetMs = 0L,
-        updatedAt = now
-    )
-    dao.upsertShotTake(lipSyncTake.toEntity())
-    dao.selectShotTakeAtomic(latestShot.id, lipSyncTake.id, updated.toEntity())
-    updated
+    saveProducedMedia(syncedFile, "分镜 $shotId 已被删除，已放弃写入对口型结果") {
+        val latestShot = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val originalVideoPath = latestShot.localVideoPath.trim()
+        if (originalVideoPath.isNotBlank() &&
+            originalVideoPath != syncedFile.absolutePath &&
+            originalVideoPath != latestShot.lipSyncedVideoPath.trim()
+        ) {
+            val existingTakes = dao.getShotTakes(latestShot.id)
+            val alreadyBackedUp = existingTakes.any { it.localVideoPath.trim() == originalVideoPath }
+            if (!alreadyBackedUp) {
+                withContext(Dispatchers.IO) {
+                    archiveCurrentShotVideoIfNeeded(latestShot)
+                }
+                dao.upsertShotTake(
+                    ShotTake(
+                        id = "take_pre_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                        shotId = latestShot.id,
+                        projectId = latestShot.projectId,
+                        providerId = latestShot.providerId,
+                        modelName = latestShot.modelName,
+                        remoteVideoUrl = latestShot.remoteVideoUrl,
+                        localVideoPath = originalVideoPath,
+                        isSelected = false,
+                        createdAt = System.currentTimeMillis(),
+                        note = "对口型前原视频备份"
+                    ).toEntity()
+                )
+            }
+        }
+        val now = System.currentTimeMillis()
+        val lipSyncTake = ShotTake(
+            id = "take_lipsync_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            shotId = latestShot.id,
+            projectId = latestShot.projectId,
+            providerId = latestShot.providerId,
+            modelName = cfg.providerType.id.ifBlank { latestShot.modelName },
+            remoteVideoUrl = latestShot.remoteVideoUrl,
+            localVideoPath = syncedFile.absolutePath,
+            isSelected = true,
+            createdAt = now,
+            note = "对口型成片"
+        )
+        val updated = latestShot.copy(
+            lipSyncedVideoPath = syncedFile.absolutePath,
+            localVideoPath = syncedFile.absolutePath,
+            audioOffsetMs = 0L,
+            updatedAt = now
+        )
+        dao.upsertShotTake(lipSyncTake.toEntity())
+        dao.selectShotTakeAtomic(latestShot.id, lipSyncTake.id, updated.toEntity())
+        updated
+    }
 }
 
 internal suspend fun DramaRepository.estimateEpisodeProductionCostImpl(
@@ -764,7 +777,7 @@ internal suspend fun DramaRepository.produceEpisodeAutoImpl(
         },
         videoQualityChecker = { file ->
             val report = VideoQualityInspector.inspect(file)
-            report.passed to report.reason
+            (report.verdict != QaVerdict.FAILED) to report.reason
         },
         onProgress = onProgress,
         adaptChapterFaithfully = { epId -> adaptImportedChapterFaithfully(epId) },
@@ -862,7 +875,7 @@ internal suspend fun DramaRepository.autoProduceAllEpisodesImpl(
         },
         videoQualityChecker = { file ->
             val report = VideoQualityInspector.inspect(file)
-            report.passed to report.reason
+            (report.verdict != QaVerdict.FAILED) to report.reason
         },
         onProgress = { episodeId, progress ->
             val epLabel = episodeById[episodeId]?.let { "第${it.episodeNumber}集" } ?: episodeId
@@ -989,27 +1002,10 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
         .toMap()
     val segments = withContext(Dispatchers.IO) {
         readyPairs.map { (shot, videoFile) ->
-            val audioFile = shot.localAudioPath.takeIf { it.isNotBlank() }
-                ?.let(::File)
-                ?.takeIf { it.exists() && it.length() > 0L }
             val leadChar = shot.characterIds.firstOrNull()?.let { charactersById[it] }
-            ShotRenderSegment(
-                videoFile = videoFile,
-                audioFile = audioFile,
-                dialogue = shot.dialogue,
-                durationMs = shot.audioDurationMs.takeIf { it > 0L }
-                    ?: (shot.durationSeconds.coerceAtLeast(1) * 1000L),
-                sfxCue = shot.sfxCue.ifBlank {
-                    BuiltInSfxSynthesizer.inferSfxCue(shot.visualPrompt, shot.dialogue).id
-                },
-                transitionType = shot.transitionType.ifBlank { "cut" },
-                trimStartMs = shot.trimStartMs,
-                trimEndMs = shot.trimEndMs,
-                audioOffsetMs = shot.audioOffsetMs,
+            shot.toRenderSegment(videoFile).copy(
                 speakerName = leadChar?.name.orEmpty(),
                 speakerColorHex = leadChar?.accentColor ?: 0L,
-                narration = shot.narration,
-                audioDurationMs = shot.audioDurationMs,
                 speakerColorByName = speakerColorByName
             )
         }
@@ -1160,6 +1156,21 @@ internal suspend fun DramaRepository.assembleEpisodeVideoImpl(
     outFile.absolutePath
 }
 
+internal fun StoryboardShot.toRenderSegment(videoFile: File): ShotRenderSegment = ShotRenderSegment(
+    videoFile = videoFile,
+    audioFile = localAudioPath.takeIf { it.isNotBlank() }?.let(::File)
+        ?.takeIf { it.isFile && it.canRead() && it.length() > 0L },
+    dialogue = dialogue,
+    durationMs = audioDurationMs.takeIf { it > 0L } ?: (durationSeconds.coerceAtLeast(1) * 1000L),
+    sfxCue = sfxCue.ifBlank { BuiltInSfxSynthesizer.inferSfxCue(visualPrompt, dialogue).id },
+    transitionType = transitionType.ifBlank { "cut" },
+    trimStartMs = trimStartMs,
+    trimEndMs = trimEndMs,
+    audioOffsetMs = audioOffsetMs,
+    narration = narration,
+    audioDurationMs = audioDurationMs
+)
+
 internal suspend fun DramaRepository.bindLocalShotVideoImpl(
     shotId: String,
     localVideoFile: File
@@ -1181,16 +1192,20 @@ internal suspend fun DramaRepository.bindLocalShotVideoImpl(
         atomicCopyFile(localVideoFile, target)
     }
 
-    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-    val updated = latestShot.copy(
-        localVideoPath = destFile.absolutePath,
-        lipSyncedVideoPath = "",
-        status = ShotStatus.COMPLETED,
-        progressPercent = 100,
-        errorMessage = "",
-        updatedAt = System.currentTimeMillis()
-    )
-    dao.upsertShot(updated.toEntity())
+    val updated = saveProducedMedia(destFile, "分镜 $shotId 已被删除，已放弃绑定本地视频") {
+        val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val row = latest.copy(
+            localVideoPath = destFile.absolutePath,
+            lipSyncedVideoPath = "",
+            status = ShotStatus.COMPLETED,
+            progressPercent = 100,
+            errorMessage = "",
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertShot(row.toEntity())
+        row
+    }
     _readyVideoUris.update { it + destFile.absolutePath }
     updated
 }
@@ -1238,16 +1253,20 @@ internal suspend fun DramaRepository.restoreShotTakeImpl(shotId: String, takeFil
             atomicCopyFile(takeFile, target)
         }
 
-        val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
-        val updated = latestShot.copy(
-            localVideoPath = restoredFile.absolutePath,
-            lipSyncedVideoPath = "",
-            status = ShotStatus.COMPLETED,
-            progressPercent = 100,
-            errorMessage = "",
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.upsertShot(updated.toEntity())
+        val updated = saveProducedMedia(restoredFile, "分镜 $shotId 已被删除，已放弃恢复历史 Take") {
+            val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
+                ?: return@saveProducedMedia null
+            val row = latest.copy(
+                localVideoPath = restoredFile.absolutePath,
+                lipSyncedVideoPath = "",
+                status = ShotStatus.COMPLETED,
+                progressPercent = 100,
+                errorMessage = "",
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertShot(row.toEntity())
+            row
+        }
         _readyVideoUris.update { it + restoredFile.absolutePath }
         updated
     }
@@ -1307,7 +1326,8 @@ private data class LedgerCacheKey(
     val canonicalPath: String,
     val lastModified: Long,
     val length: Long,
-    val ledgerVersion: Long
+    val ledgerVersion: Long,
+    val strict: Boolean
 )
 
 private data class CachedLedgerSnapshot(
@@ -1317,12 +1337,12 @@ private data class CachedLedgerSnapshot(
 
 private val actualCostLedgerCache = ConcurrentHashMap<String, CachedLedgerSnapshot>()
 
-internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(): List<ActualCostLedgerEntry> =
+internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(strict: Boolean = false): List<ActualCostLedgerEntry> =
     BudgetLedgerCoordinator.withLedgerLock {
         withContext(Dispatchers.IO) {
             try {
                 val path = BudgetLedgerCoordinator.ledgerKey(costLedgerFile)
-                if (!costLedgerFile.exists() || !costLedgerFile.isFile) {
+                if (java.nio.file.Files.notExists(costLedgerFile.toPath())) {
                     actualCostLedgerCache.remove(path)
                     return@withContext emptyList()
                 }
@@ -1330,17 +1350,19 @@ internal suspend fun DramaRepository.readActualCostLedgerEntriesImpl(): List<Act
                     canonicalPath = path,
                     lastModified = costLedgerFile.lastModified(),
                     length = costLedgerFile.length(),
-                    ledgerVersion = BudgetLedgerCoordinator.currentLedgerVersion(costLedgerFile)
+                    ledgerVersion = BudgetLedgerCoordinator.currentLedgerVersion(costLedgerFile),
+                    strict = strict
                 )
                 actualCostLedgerCache[path]?.takeIf { it.key == key }?.let { cached ->
                     return@withContext cached.entries
                 }
-                val parsed = ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8))
+                val parsed = ActualCostLedgerAnalyzer.parseLines(costLedgerFile.readLines(Charsets.UTF_8), strict)
                 actualCostLedgerCache[path] = CachedLedgerSnapshot(key = key, entries = parsed)
                 parsed
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                if (strict) throw error
                 emptyList()
             }
         }
@@ -1457,12 +1479,92 @@ internal fun DramaRepository.estimateLipSyncCallCostCny(config: LipSyncModelConf
     }
 }
 
+/**
+ * 为一次可能产生费用的远端调用做原子“校验 + 在途预留”。
+ *
+ * 仅做预算校验存在 TOCTOU 竞态：并发调用会同时通过校验，随后一起超额消费。
+ * 这里在账本锁内完成校验并登记预留，预留期间并发调用会把这笔金额计入硬预算。
+ *
+ * 结束时：
+ * - 未产生费用（本地合成/缓存命中/远端调用抛错）：释放预留；
+ * - 产生费用且账本落账成功：释放预留（费用已入账）；
+ * - 产生费用但账本写入失败：保留预留作为待结算负债，禁止按零费用继续放行。
+ *
+ * @param charge 真正发生费用时调用，用于写入账本条目；可调用多次（如多段配音）。
+ */
+internal suspend fun <T> DramaRepository.withMediaBudgetReservation(
+    projectId: String,
+    estimatedCostCny: Double,
+    stageLabel: String,
+    block: suspend (charge: suspend (ActualCostLedgerEntry) -> Unit) -> T
+): T {
+    val safeCost = if (estimatedCostCny.isFinite() && estimatedCostCny > 0.0) estimatedCostCny else 0.0
+    val reservation: BudgetReservation? = if (safeCost > 0.0) {
+        BudgetLedgerCoordinator.reserveBudget(
+            ledgerFile = costLedgerFile,
+            projectId = projectId,
+            estimatedCostCny = safeCost,
+            label = stageLabel
+        ) {
+            assertWithinBudget(
+                projectId = projectId,
+                estimatedNextCostCny = safeCost,
+                stageLabel = stageLabel
+            )
+        }
+    } else {
+        null
+    }
+
+    var chargeAttempted = false
+    var appendFailed = false
+    val charge: suspend (ActualCostLedgerEntry) -> Unit = { entry ->
+        chargeAttempted = true
+        withContext(NonCancellable) {
+            val linkedEntry = entry.copy(reservationId = reservation?.id.orEmpty())
+            if (!actualCostLedger.appendWithStatus(linkedEntry)) appendFailed = true
+        }
+    }
+
+    try {
+        return block(charge)
+    } finally {
+        val toRelease = reservation
+        if (toRelease != null) {
+            withContext(NonCancellable) {
+                if (chargeAttempted && appendFailed) {
+                    // 费用已发生但账本没写进去：保留预留，避免硬预算把这笔消费当作零。
+                    runCatching {
+                        dao.insertTaskLog(
+                            TaskLogEntry(
+                                id = UUID.randomUUID().toString(),
+                                timestamp = System.currentTimeMillis(),
+                                providerName = stageLabel,
+                                shotId = "",
+                                action = "LEDGER_WRITE_FAILED",
+                                httpCode = 0,
+                                success = false,
+                                message = "账本写入失败，已保留 ¥${String.format(Locale.US, "%.2f", toRelease.amountCny)} 预留作为待结算负债（$stageLabel）"
+                            ).toEntity()
+                        )
+                    }
+                } else {
+                    BudgetLedgerCoordinator.releaseReservation(toRelease)
+                }
+            }
+        }
+    }
+}
+
 internal suspend fun DramaRepository.assertWithinBudgetImpl(
     projectId: String,
     estimatedNextCostCny: Double,
     stageLabel: String
 ) {
     val governance = configStore.getCostGovernanceConfig().sanitized()
+    // 用户刚批准的一次性超预算操作：豁免只绑定当前调用上下文，
+    // 不改写共享的持久化硬停开关，其他项目与后台 Worker 仍然受硬熔断保护。
+    if (currentCoroutineContext()[BudgetHardStopBypass] != null) return
     if (!governance.hardStopEnabled) return
     val hasMonthlyCap = governance.monthlyBudgetCapCny > 0.0
     val hasProjectCap = governance.projectBudgetCapCny > 0.0
@@ -1474,7 +1576,20 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
         0.0
     }
     BudgetLedgerCoordinator.withLedgerLock {
-        val entries = readActualCostLedgerEntries()
+        val (entries, reservations) = try {
+            readActualCostLedgerEntriesImpl(strict = true) to BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            throw BudgetExceededException("无法核实费用账本或预算预留，已暂停远端调用（$stageLabel）")
+        }
+        val settledByReservation = entries.filter { it.reservationId.isNotBlank() }
+            .groupingBy { it.reservationId }
+            .fold(0.0) { total, entry -> total + entry.amountCny }
+        val pending = reservations.map { reservation ->
+            val settled = settledByReservation[reservation.id] ?: 0.0
+            reservation.copy(amountCny = (reservation.amountCny - settled).coerceAtLeast(0.0))
+        }
         val nowMs = System.currentTimeMillis()
         val monthStartMs = Calendar.getInstance().apply {
             timeInMillis = nowMs
@@ -1490,7 +1605,7 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
                 val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
                 if (entry.timestamp >= monthStartMs) amount else 0.0
             }
-            val inFlightMonthly = BudgetLedgerCoordinator.inFlightMonthlyCny(costLedgerFile)
+            val inFlightMonthly = pending.filter { it.createdAtMs >= monthStartMs }.sumOf { it.amountCny }
             val effectiveMonthlySpent = monthlySpent + inFlightMonthly
             if (effectiveMonthlySpent + nextCost > governance.monthlyBudgetCapCny) {
                 throw BudgetExceededException(
@@ -1514,7 +1629,7 @@ internal suspend fun DramaRepository.assertWithinBudgetImpl(
                     context[entry.shotId]?.projectId == cleanProjectId
                 if (belongs) amount else 0.0
             }
-            val inFlightProject = BudgetLedgerCoordinator.inFlightProjectCny(costLedgerFile, cleanProjectId)
+            val inFlightProject = pending.filter { it.projectId == cleanProjectId }.sumOf { it.amountCny }
             val effectiveProjectSpent = projectSpent + inFlightProject
             if (effectiveProjectSpent + nextCost > governance.projectBudgetCapCny) {
                 throw BudgetExceededException(
@@ -1683,7 +1798,11 @@ internal suspend fun DramaRepository.extractShotFrameAtMsImpl(
     }
     val resolvedFrameRef = publicUrl.ifBlank { frameFile.absolutePath }
     val now = System.currentTimeMillis()
-    val latestShot = dao.getShot(shotId)?.toDomain() ?: shot
+    val latestShot = dao.getShot(shotId)?.toDomain()
+    if (latestShot == null) {
+        withContext(Dispatchers.IO + NonCancellable) { runCatching { frameFile.delete() } }
+        error("分镜 $shotId 已被删除，已放弃写入尾帧引用")
+    }
     dao.upsertShot(
         latestShot.copy(
             lastFrameUrl = resolvedFrameRef,

@@ -5,10 +5,20 @@ import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/**
+ * 质检三态：只有 [PASSED] 代表“已验证通过”。
+ *
+ * - [FAILED]：明确的问题（文件不存在/过小、容器无效、纯黑过曝、死帧等）。
+ * - [UNKNOWN]：无法验证（元数据或抽帧不可用）。不得当成已验证通过，
+ *   也允许调用方保留素材并提示人工复核。
+ */
+enum class QaVerdict { PASSED, FAILED, UNKNOWN }
 
 data class VideoQualityReport(
     val passed: Boolean,
@@ -18,8 +28,12 @@ data class VideoQualityReport(
     val motionDelta: Double = 0.0,
     val qaScore: Int = if (passed) 85 else 30,
     val sharpnessScore: Double = 0.0,
-    val warnings: List<String> = emptyList()
-)
+    val warnings: List<String> = emptyList(),
+    val verdict: QaVerdict = if (passed) QaVerdict.PASSED else QaVerdict.FAILED
+) {
+    /** 是否经过实际解码/抽帧验证。UNKNOWN 不算已验证。 */
+    val verified: Boolean get() = verdict == QaVerdict.PASSED
+}
 
 data class EpisodeQaReport(
     val passed: Boolean,
@@ -28,8 +42,11 @@ data class EpisodeQaReport(
     val width: Int,
     val height: Int,
     val issues: List<String>,
-    val summary: String
-)
+    val summary: String,
+    val verdict: QaVerdict = if (passed) QaVerdict.PASSED else QaVerdict.FAILED
+) {
+    val verified: Boolean get() = verdict == QaVerdict.PASSED
+}
 
 object VideoQualityInspector {
 
@@ -50,7 +67,8 @@ object VideoQualityInspector {
         if (!videoFile.exists() || !videoFile.isFile || !videoFile.canRead()) {
             return VideoQualityReport(
                 passed = false,
-                reason = "视频文件不存在或不是有效文件"
+                reason = "视频文件不存在或不是有效文件",
+                verdict = QaVerdict.FAILED
             )
         }
         val effectiveMinBytes = minBytes.coerceAtLeast(1L)
@@ -58,7 +76,16 @@ object VideoQualityInspector {
         if (fileBytes < effectiveMinBytes) {
             return VideoQualityReport(
                 passed = false,
-                reason = "视频文件体积过小（${fileBytes} 字节，需至少 ${effectiveMinBytes} 字节）"
+                reason = "视频文件体积过小（${fileBytes} 字节，需至少 ${effectiveMinBytes} 字节）",
+                verdict = QaVerdict.FAILED
+            )
+        }
+        // 容器签名检查：越过体积门槛的损坏文件或非视频文件不得被当成“已验证通过”。
+        if (!hasKnownVideoContainerSignature(videoFile)) {
+            return VideoQualityReport(
+                passed = false,
+                reason = "未识别到有效视频容器（文件头不是 MP4/MOV/MKV/TS/AVI/FLV 等）",
+                verdict = QaVerdict.FAILED
             )
         }
 
@@ -70,33 +97,41 @@ object VideoQualityInspector {
                 ?.toLongOrNull()
                 ?.takeIf { it > 0L }
                 ?: return VideoQualityReport(
-                    passed = true,
-                    reason = "基础文件校验通过（无硬件解码器）"
+                    passed = false,
+                    reason = "未能解析视频元数据，质检未验证（需人工复核）",
+                    verdict = QaVerdict.UNKNOWN
                 )
 
             if (durationMs < minDurationMs) {
                 return VideoQualityReport(
                     passed = false,
                     reason = "视频时长过短（${durationMs}ms，需至少 ${minDurationMs}ms）",
-                    durationMs = durationMs
+                    durationMs = durationMs,
+                    verdict = QaVerdict.FAILED
                 )
             }
 
             val framesLuma = mutableListOf<DoubleArray>()
+            val actualFramesLuma = mutableListOf<DoubleArray>()
             for (ratio in SAMPLE_RATIOS) {
                 val timeUs = (durationMs * ratio).toLong().coerceIn(0L, minOf(durationMs, Long.MAX_VALUE / 1000L)) * 1000L
-                val rawFrame = retriever.getFrameAtTime(
-                    timeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                ) ?: retriever.getFrameAtTime(
+                // 优先取采样时间点附近的实际帧：OPTION_CLOSEST_SYNC 只会返回关键帧，
+                // 只有开头一个关键帧的短视频会让多个采样点拿到同一张图，正常运动被误判为死帧。
+                val actualFrame = retriever.getFrameAtTime(
                     timeUs,
                     MediaMetadataRetriever.OPTION_CLOSEST
+                )
+                val rawFrame = actualFrame ?: retriever.getFrameAtTime(
+                    timeUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
                 ) ?: continue
 
                 var scaledFrame: Bitmap? = null
                 try {
                     scaledFrame = Bitmap.createScaledBitmap(rawFrame, SAMPLE_SIZE, SAMPLE_SIZE, true)
-                    framesLuma += extractLumaArray(scaledFrame)
+                    val luma = extractLumaArray(scaledFrame)
+                    framesLuma += luma
+                    if (actualFrame != null) actualFramesLuma += luma
                 } finally {
                     if (scaledFrame != null && scaledFrame !== rawFrame && !scaledFrame.isRecycled) {
                         scaledFrame.recycle()
@@ -109,15 +144,20 @@ object VideoQualityInspector {
 
             if (framesLuma.isEmpty()) {
                 return VideoQualityReport(
-                    passed = true,
-                    reason = "基础文件校验通过（无硬件解码器）",
-                    durationMs = durationMs
+                    passed = false,
+                    reason = "未能抽取到任何画面帧，质检未验证（需人工复核）",
+                    durationMs = durationMs,
+                    verdict = QaVerdict.UNKNOWN
                 )
             }
 
             val assessment = assessFrames(framesLuma, SAMPLE_SIZE)
             val avgLuma = assessment.avgLuma
-            val motionDelta = assessment.motionDelta
+            val motionDelta = if (actualFramesLuma.size >= 2) {
+                assessFrames(actualFramesLuma, SAMPLE_SIZE).motionDelta
+            } else {
+                assessment.motionDelta
+            }
             when {
                 avgLuma < DARK_LUMA_THRESHOLD -> VideoQualityReport(
                     passed = false,
@@ -127,7 +167,8 @@ object VideoQualityInspector {
                     motionDelta = motionDelta,
                     qaScore = assessment.qaScore.coerceAtMost(30),
                     sharpnessScore = assessment.sharpnessScore,
-                    warnings = assessment.warnings
+                    warnings = assessment.warnings,
+                    verdict = QaVerdict.FAILED
                 )
 
                 avgLuma > OVEREXPOSED_LUMA_THRESHOLD -> VideoQualityReport(
@@ -138,10 +179,11 @@ object VideoQualityInspector {
                     motionDelta = motionDelta,
                     qaScore = assessment.qaScore.coerceAtMost(30),
                     sharpnessScore = assessment.sharpnessScore,
-                    warnings = assessment.warnings
+                    warnings = assessment.warnings,
+                    verdict = QaVerdict.FAILED
                 )
 
-                framesLuma.size >= 2 && motionDelta < FROZEN_MOTION_THRESHOLD -> VideoQualityReport(
+                actualFramesLuma.size >= 2 && motionDelta < FROZEN_MOTION_THRESHOLD -> VideoQualityReport(
                     passed = false,
                     reason = "检测到完全静止死帧（帧间变化 ${String.format(Locale.US, "%.2f", motionDelta)}）",
                     durationMs = durationMs,
@@ -149,7 +191,17 @@ object VideoQualityInspector {
                     motionDelta = motionDelta,
                     qaScore = assessment.qaScore.coerceAtMost(35),
                     sharpnessScore = assessment.sharpnessScore,
-                    warnings = assessment.warnings
+                    warnings = assessment.warnings,
+                    verdict = QaVerdict.FAILED
+                )
+
+                framesLuma.size < 2 || motionDelta < FROZEN_MOTION_THRESHOLD -> VideoQualityReport(
+                    passed = false,
+                    reason = "未能验证视频帧间运动（需人工复核）",
+                    durationMs = durationMs,
+                    avgLuma = avgLuma,
+                    motionDelta = motionDelta,
+                    verdict = QaVerdict.UNKNOWN
                 )
 
                 else -> VideoQualityReport(
@@ -160,20 +212,51 @@ object VideoQualityInspector {
                     motionDelta = motionDelta,
                     qaScore = assessment.qaScore,
                     sharpnessScore = assessment.sharpnessScore,
-                    warnings = assessment.warnings
+                    warnings = assessment.warnings,
+                    verdict = QaVerdict.PASSED
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             VideoQualityReport(
-                passed = true,
-                reason = "基础文件校验通过（无硬件解码器）"
+                passed = false,
+                reason = "视频解析异常，质检未验证（需人工复核）",
+                verdict = QaVerdict.UNKNOWN
             )
         } finally {
             runCatching { retriever.release() }
         }
     }
+
+    /**
+     * 读取文件头判断是否为已知视频容器。读取失败时不做判定（返回 true），交由后续检查处理。
+     */
+    internal fun hasKnownVideoContainerSignature(file: File): Boolean = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val header = ByteArray(16)
+            val read = raf.read(header)
+            if (read < 8) return@use false
+            fun matches(offset: Int, vararg bytes: Int): Boolean =
+                bytes.indices.all { i -> header[offset + i] == bytes[i].toByte() }
+
+            // ISO BMFF：mp4 / mov / 3gp / m4v
+            if (matches(4, 0x66, 0x74, 0x79, 0x70)) return@use true
+            // EBML：mkv / webm
+            if (matches(0, 0x1A, 0x45, 0xDF, 0xA3)) return@use true
+            // RIFF：avi
+            if (matches(0, 0x52, 0x49, 0x46, 0x46)) return@use true
+            // FLV
+            if (matches(0, 0x46, 0x4C, 0x56)) return@use true
+            // Ogg
+            if (matches(0, 0x4F, 0x67, 0x67, 0x53)) return@use true
+            // MPEG-TS 同步字节
+            if (header[0] == 0x47.toByte()) return@use true
+            // MPEG 起始码
+            if (matches(0, 0x00, 0x00, 0x01)) return@use true
+            false
+        }
+    }.getOrDefault(true)
 
     fun inspectExportedEpisode(
         videoFile: File,
@@ -188,7 +271,8 @@ object VideoQualityInspector {
                 width = 0,
                 height = 0,
                 issues = listOf(issue),
-                summary = "成片质检未通过：$issue"
+                summary = "成片质检未通过：$issue",
+                verdict = QaVerdict.FAILED
             )
         }
 
@@ -202,7 +286,8 @@ object VideoQualityInspector {
                 width = 0,
                 height = 0,
                 issues = listOf(issue),
-                summary = "成片质检未通过：$issue"
+                summary = "成片质检未通过：$issue",
+                verdict = QaVerdict.FAILED
             )
         }
         if (fileSizeBytes < MIN_VALID_VIDEO_BYTES) {
@@ -214,7 +299,21 @@ object VideoQualityInspector {
                 width = 0,
                 height = 0,
                 issues = listOf(issue),
-                summary = "成片质检未通过：$issue"
+                summary = "成片质检未通过：$issue",
+                verdict = QaVerdict.FAILED
+            )
+        }
+        if (!hasKnownVideoContainerSignature(videoFile)) {
+            val issue = "未识别到有效视频容器（文件头不是 MP4/MOV/MKV/TS/AVI/FLV 等）"
+            return EpisodeQaReport(
+                passed = false,
+                durationMs = 0L,
+                fileSizeBytes = fileSizeBytes,
+                width = 0,
+                height = 0,
+                issues = listOf(issue),
+                summary = "成片质检未通过：$issue",
+                verdict = QaVerdict.FAILED
             )
         }
 
@@ -252,15 +351,16 @@ object VideoQualityInspector {
         }
 
         if (metadataUnavailable) {
-            val note = "系统解码器暂无法解析视频元数据，已通过基础文件体积校验（${formatFileSize(fileSizeBytes)}）"
+            val note = "系统解码器暂无法解析视频元数据，成片质检未验证（${formatFileSize(fileSizeBytes)}）"
             return EpisodeQaReport(
-                passed = true,
+                passed = false,
                 durationMs = durationMs,
                 fileSizeBytes = fileSizeBytes,
                 width = width,
                 height = height,
                 issues = listOf(note),
-                summary = "基础文件校验通过（无系统解码器 · ${formatFileSize(fileSizeBytes)}）"
+                summary = "成片质检未验证（需人工复核 · ${formatFileSize(fileSizeBytes)}）",
+                verdict = QaVerdict.UNKNOWN
             )
         }
 
@@ -285,7 +385,8 @@ object VideoQualityInspector {
             width = width,
             height = height,
             issues = issues,
-            summary = summary
+            summary = summary,
+            verdict = if (passed) QaVerdict.PASSED else QaVerdict.FAILED
         )
     }
 

@@ -19,6 +19,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class VideoModelAdaptersTest {
@@ -321,6 +323,67 @@ class VideoModelAdaptersTest {
         val req = server.takeRequest()
         assertEquals("/v1/custom/submit", req.path)
         assertEquals("ok", req.getHeader("X-Valid"))
+    }
+
+    private fun customRestConfigWithHeader() = VideoModelConfig(
+        providerType = VideoProviderType.CUSTOM_REST,
+        baseUrl = server.url("/").toString(),
+        apiKey = "test-custom-key",
+        customTemplate = CustomApiTemplate(
+            submitPath = "/jobs",
+            pollPathTemplate = "/jobs/{{task_id}}",
+            authHeaderName = "X-Api-Key",
+            authValuePrefix = ""
+        )
+    )
+
+    @Test
+    fun `custom rest preserves the authenticated POST on a same origin redirect`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", "/redirected-jobs"))
+        server.enqueue(MockResponse().setBody("""{"id":"job_redirect"}"""))
+        val custom = CustomRestVideoAdapter(support)
+
+        val submitted = custom.submitTask(
+            customRestConfigWithHeader(),
+            VideoGenerationRequest(shotId = "same_origin", prompt = "A street at dusk")
+        )
+
+        assertEquals("job_redirect", submitted.taskId)
+        assertEquals(2, server.requestCount)
+        val original = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        val redirected = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("/jobs", original.path)
+        assertEquals("/redirected-jobs", redirected.path)
+        assertEquals("POST", redirected.method)
+        assertEquals("test-custom-key", redirected.getHeader("X-Api-Key"))
+        assertEquals(original.body.readUtf8(), redirected.body.readUtf8())
+    }
+
+    @Test
+    fun `custom rest declines foreign poll endpoints and redirects before sending a request there`() = runTest {
+        MockWebServer().use { foreign ->
+            foreign.start()
+            val foreignStatusUrl = foreign.url("/status").toString()
+            foreign.enqueue(MockResponse().setBody("""{"status":"processing"}"""))
+            val custom = CustomRestVideoAdapter(support)
+            val config = customRestConfigWithHeader()
+
+            val foreignHint = runCatching {
+                custom.pollStatus(config, VideoTaskSubmission(taskId = "job_1", pollEndpointHint = foreignStatusUrl))
+            }
+            assertTrue(foreignHint.exceptionOrNull() is AdapterException)
+            assertEquals(0, server.requestCount)
+            assertEquals(0, foreign.requestCount)
+
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", foreignStatusUrl))
+            val redirect = runCatching { custom.pollStatus(config, VideoTaskSubmission(taskId = "job_1")) }
+            assertTrue(redirect.exceptionOrNull() is IOException)
+            assertEquals(1, server.requestCount)
+            val original = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertEquals("/jobs/job_1", original.path)
+            assertEquals("test-custom-key", original.getHeader("X-Api-Key"))
+            assertEquals(0, foreign.requestCount)
+        }
     }
 
     @Test

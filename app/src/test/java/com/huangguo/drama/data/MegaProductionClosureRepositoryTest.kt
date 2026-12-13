@@ -1,8 +1,14 @@
 package com.huangguo.drama.data
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.agent.AgentApprovalPolicy
+import com.huangguo.drama.agent.AgentModelSlotStore
+import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.RepositoryNovelToolExecutor
+import com.huangguo.drama.agent.ToolExecutionContext
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.ProductionProfilePreset
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -24,6 +30,7 @@ import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.RemoteTaskPhase
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry
 import com.huangguo.drama.domain.model.VideoAspectRatio
@@ -34,12 +41,21 @@ import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.media.SrtSubtitleExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -54,6 +70,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -62,7 +80,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import javax.xml.parsers.DocumentBuilderFactory
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -112,7 +132,7 @@ class MegaProductionClosureRepositoryTest {
                 request: VideoGenerationRequest
             ): VideoTaskSubmission {
                 val outFile = File(shotsDir, "fake_${request.shotId}_${System.nanoTime()}.mp4").apply {
-                    writeBytes(ByteArray(128) { idx -> (idx + 7).toByte() })
+                    writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture(128))
                 }
                 return VideoTaskSubmission(
                     taskId = "fake_task_${request.shotId}",
@@ -252,6 +272,43 @@ class MegaProductionClosureRepositoryTest {
         assertEquals("契约重逢录", docxProject.title)
         assertEquals("9:16", docxProject.aspectRatio)
         assertTrue(db.dramaDao().getProjectEpisodes(docxProject.id).size >= 2)
+    }
+
+    @Test
+    fun novelImportToolOnlyAppendsToAnExplicitExistingProject() = runTest {
+        val client = OkHttpClient.Builder().addInterceptor { error("Novel import must stay local") }.build()
+        val repo = buildRepository(client)
+        val existing = repo.createProject("原著 A", DramaGenre.CYBER_SCI_FI, "原章", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val original = Episode("novel_a_original", existing.id, 1, "原章", "已有正文")
+        db.dramaDao().upsertEpisode(original.toEntity())
+        val executor = RepositoryNovelToolExecutor(repo, AgentModelSlotStore(testRootDir), NovelAgentClient(client))
+        val toolContext = ToolExecutionContext("novel_import_session", existing.id, AgentApprovalPolicy(), 0.0)
+        suspend fun importNovel(projectId: String?): com.huangguo.drama.agent.AgentToolExecutionResult {
+            val args = buildJsonObject {
+                put("title", "新小说")
+                put("novel_text", "第一章 雨夜\n林岚推开门，沿着青石长街跑向码头。")
+                if (projectId != null) put("project_id", projectId)
+            }
+            return executor.execute("import_novel_text", args.toString(), toolContext)
+        }
+
+        val newProjectIds = listOf(null, "  ").map { projectArg ->
+            val result = importNovel(projectArg)
+            assertTrue(result.summary, result.ok)
+            Json.parseToJsonElement(result.payloadJson).jsonObject.getValue("project_id").jsonPrimitive.content
+        }
+        assertEquals(2, newProjectIds.distinct().size)
+        newProjectIds.forEach { id ->
+            assertNotEquals(existing.id, id)
+            assertNotNull(repo.observeProject(id).first())
+            assertTrue(db.dramaDao().getProjectEpisodes(id).isNotEmpty())
+        }
+        assertFalse(importNovel("missing_project").ok)
+        assertEquals(listOf(original.toEntity()), db.dramaDao().getProjectEpisodes(existing.id))
+
+        val appended = importNovel(existing.id)
+        assertTrue(appended.summary, appended.ok)
+        assertTrue(db.dramaDao().getProjectEpisodes(existing.id).size > 1)
     }
 
     @Test
@@ -554,4 +611,521 @@ class MegaProductionClosureRepositoryTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun episodeExportsShareBookendsShotStartsAndLoopBounds() = runTest {
+        val repo = buildRepository()
+        val ep = insertExportTimelineFixture(repo)
+
+        val srt = repo.exportEpisodeSrt(ep.id).getOrThrow().readText()
+        assertEquals(
+            listOf(Triple(1_250L, 6_750L, "保持无线电静默。"), Triple(6_750L, 8_750L, "安全抵达。")),
+            SrtSubtitleExporter.parseSrtEntries(srt).map { Triple(it.startMs, it.endMs, it.text) }
+        )
+
+        val ass = repo.exportEpisodeAssSubtitles(ep.projectId, ep.id, File(testRootDir, "timeline.ass"))
+        assertEquals(
+            listOf(
+                Triple("0:00:01.25", "0:00:06.75", "保持无线电静默。"),
+                Triple("0:00:06.75", "0:00:08.75", "安全抵达。")
+            ),
+            ass.readLines().filter { it.startsWith("Dialogue: ") }.map { line ->
+                val fields = line.split(',', limit = 10)
+                Triple(fields[1], fields[2], fields[9])
+            }
+        )
+
+        val jianyingDir = File(repo.exportJianyingDraft(ep.id).getOrThrow())
+        assertJianyingTimeline(File(jianyingDir, "draft_content.json").readText())
+        ZipFile(repo.exportJianyingDraftZip(ep.id).getOrThrow()).use { zip ->
+            assertJianyingTimeline(zip.readTimelineEntry("draft_content.json"))
+            assertEquals(4, zip.entries().asSequence().count { it.name.endsWith(".mp4") })
+        }
+
+        val fcp = repo.exportEpisodeFcpXmlBundle(ep.projectId, ep.id, File(testRootDir, "timeline.fcpxml"))
+        assertEquals(2, fcp.shotCount)
+        assertEquals(0, fcp.missingMediaCount)
+        assertFcpTimeline(fcp.xmlFile.readText())
+        ZipFile(repo.exportEpisodeFcpXmlZip(ep.id).getOrThrow()).use { zip ->
+            assertFcpTimeline(zip.readTimelineEntry(".fcpxml"))
+            assertEquals(4, zip.entries().asSequence().count { it.name.endsWith(".mp4") })
+        }
+    }
+
+    private suspend fun insertExportTimelineFixture(repo: DramaRepository): Episode {
+        val project = repo.createProject("电台行动", DramaGenre.CYBER_SCI_FI, "夜间撤离", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("ep_media_timeline", project.id, 1, "夜间撤离", "两人从西侧楼梯撤离")
+        db.dramaDao().upsertEpisode(ep.toEntity())
+        val intro = localTimelineVideo("intro", 1_250L)
+        val outro = localTimelineVideo("outro", 750L)
+        val loop = localTimelineVideo("loop", 3_500L)
+        val finalClip = localTimelineVideo("final", 2_250L)
+        val draft = localTimelineVideo("draft", 4_000L)
+        val voice = writeValidWavFile(File(testRootDir, "voice.wav"), 5_000L)
+        repo.saveProjectGlossary(project.id, ProjectGlossaryConfig(
+            introVideoPath = intro.absolutePath,
+            outroVideoPath = outro.absolutePath
+        ))
+
+        db.dramaDao().upsertShots(listOf(
+            StoryboardShot(
+                "timeline_loop", ep.id, project.id, 1, visualPrompt = "队员按住耳麦", dialogue = "保持无线电静默。",
+                status = ShotStatus.COMPLETED, durationSeconds = 4, localVideoPath = loop.absolutePath,
+                trimStartMs = 500L, trimEndMs = 3_200L,
+                localAudioPath = voice.absolutePath, audioDurationMs = 5_000L, audioOffsetMs = 250L
+            ),
+            StoryboardShot(
+                "timeline_draft", ep.id, project.id, 2, visualPrompt = "备用镜头", dialogue = "尚未完成的分镜。",
+                status = ShotStatus.DRAFT, durationSeconds = 4, localVideoPath = draft.absolutePath
+            ),
+            StoryboardShot(
+                "timeline_final", ep.id, project.id, 3, visualPrompt = "队员抵达出口", dialogue = "安全抵达。",
+                status = ShotStatus.COMPLETED, durationSeconds = 6, localVideoPath = finalClip.absolutePath,
+                trimStartMs = 250L, trimEndMs = 9_000L
+            )
+        ).map { it.toEntity() })
+        return ep
+    }
+
+    private fun localTimelineVideo(name: String, durationMs: Long): File {
+        // Robolectric supplies the container duration while the exporters copy the local payload.
+        val file = File(testRootDir, "$name.mp4").apply { writeText(name) }
+        ShadowMediaMetadataRetriever.addMetadata(
+            file.absolutePath, MediaMetadataRetriever.METADATA_KEY_DURATION, durationMs.toString()
+        )
+        return file
+    }
+
+    private fun assertJianyingTimeline(content: String) {
+        val draft = Json.parseToJsonElement(content).jsonObject
+        assertEquals(9_500_000L, draft.getValue("duration").jsonPrimitive.long)
+        val videoMaterials = draft.getValue("materials").jsonObject.getValue("videos").jsonArray
+            .map { it.jsonObject }
+            .associate { it.getValue("id").jsonPrimitive.content to it.getValue("duration").jsonPrimitive.long }
+        assertEquals(mapOf(
+            "boundary_vid_intro" to 1_250_000L,
+            "vid_timeline_loop" to 3_500_000L,
+            "vid_timeline_final" to 2_250_000L,
+            "boundary_vid_outro" to 750_000L
+        ), videoMaterials)
+
+        val tracks = draft.getValue("tracks").jsonArray.map { it.jsonObject }
+        val segments = tracks.single { it.getValue("type").jsonPrimitive.content == "video" }
+            .getValue("segments").jsonArray.map { it.jsonObject }
+        assertEquals(
+            listOf("boundary_vid_intro", "vid_timeline_loop", "vid_timeline_loop", "vid_timeline_loop", "vid_timeline_final", "boundary_vid_outro"),
+            segments.map { it.getValue("material_id").jsonPrimitive.content }
+        )
+        // The 5,250 ms of delayed voiceover plus 250 ms of tail padding yields a 5,500 ms shot.
+        // Two full 2,700 ms loops would leave only 100 ms, so the last two clips use 2,600 and 200 ms.
+        assertEquals(listOf(
+            Triple(0L, 0L, 1_250_000L),
+            Triple(1_250_000L, 500_000L, 2_700_000L),
+            Triple(3_950_000L, 500_000L, 2_600_000L),
+            Triple(6_550_000L, 500_000L, 200_000L),
+            Triple(6_750_000L, 250_000L, 2_000_000L),
+            Triple(8_750_000L, 0L, 750_000L)
+        ), segments.map { segment ->
+            val target = segment.getValue("target_timerange").jsonObject
+            val source = segment.getValue("source_timerange").jsonObject
+            val duration = target.getValue("duration").jsonPrimitive.long
+            assertEquals(duration, source.getValue("duration").jsonPrimitive.long)
+            Triple(target.getValue("start").jsonPrimitive.long, source.getValue("start").jsonPrimitive.long, duration)
+        })
+
+        val subtitles = tracks.single { it.getValue("type").jsonPrimitive.content == "text" }
+            .getValue("segments").jsonArray.map { it.jsonObject }
+        assertEquals(listOf(
+            Triple("txt_timeline_loop", 1_250_000L, 5_500_000L),
+            Triple("txt_timeline_final", 6_750_000L, 2_000_000L)
+        ), subtitles.map { segment ->
+            val target = segment.getValue("target_timerange").jsonObject
+            Triple(
+                segment.getValue("material_id").jsonPrimitive.content,
+                target.getValue("start").jsonPrimitive.long,
+                target.getValue("duration").jsonPrimitive.long
+            )
+        })
+    }
+
+    private fun assertFcpTimeline(content: String) {
+        val document = DocumentBuilderFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        }.newDocumentBuilder().parse(content.byteInputStream())
+        val sequence = document.getElementsByTagName("sequence").item(0) as Element
+        assertEquals("1/24s", (document.getElementsByTagName("format").item(0) as Element).getAttribute("frameDuration"))
+        assertEquals(228L, readFcpFrames(sequence.getAttribute("duration")))
+        val assets = document.getElementsByTagName("asset")
+        val videoAssets = (0 until assets.length).map { assets.item(it) as Element }
+            .filter { it.getAttribute("hasVideo") == "1" }
+            .associateBy { it.getAttribute("id") }
+        assertEquals(setOf("intro.mp4", "loop.mp4", "final.mp4", "outro.mp4"),
+            videoAssets.values.map { it.getAttribute("name") }.toSet())
+        val spine = sequence.getElementsByTagName("spine").item(0).childNodes
+        val clips = (0 until spine.length).map { spine.item(it) }.filterIsInstance<Element>()
+        assertTrue(clips.all { it.tagName == "asset-clip" })
+        assertEquals(
+            listOf("intro.mp4", "loop.mp4", "loop.mp4", "loop.mp4", "final.mp4", "outro.mp4"),
+            clips.map { videoAssets.getValue(it.getAttribute("ref")).getAttribute("name") }
+        )
+        // FCPXML represents these source and target times in whole 24 fps frames.
+        assertEquals(listOf(
+            Triple(0L, 0L, 30L), Triple(30L, 12L, 65L), Triple(95L, 12L, 62L),
+            Triple(157L, 12L, 5L), Triple(162L, 6L, 48L), Triple(210L, 0L, 18L)
+        ), clips.map { clip ->
+            val offset = readFcpFrames(clip.getAttribute("offset"))
+            val start = readFcpFrames(clip.getAttribute("start"))
+            val duration = readFcpFrames(clip.getAttribute("duration"))
+            val asset = videoAssets.getValue(clip.getAttribute("ref"))
+            assertTrue(start + duration <= readFcpFrames(asset.getAttribute("duration")))
+            Triple(offset, start, duration)
+        })
+    }
+
+    private fun readFcpFrames(time: String): Long {
+        val parts = time.removeSuffix("s").split('/')
+        return parts[0].toLong() * 24L / (parts.getOrNull(1)?.toLong() ?: 1L)
+    }
+
+    private fun ZipFile.readTimelineEntry(suffix: String): String {
+        val entry = entries().asSequence().single { it.name.endsWith(suffix) }
+        return getInputStream(entry).bufferedReader().use { it.readText() }
+    }
+
+    // ==================== R43：SRT 回导按时间线映射镜头 ====================
+
+    @Test
+    fun importEditedSrtMapsEntriesByTimelineInsteadOfEntryIndex() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("时间线回导", DramaGenre.CYBER_SCI_FI, "按时间线回写", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("ep_tl", project.id, 1, "第一章", "时间线回导")
+        db.dramaDao().upsertEpisode(ep.toEntity())
+
+        val s1 = StoryboardShot("tl_1", ep.id, project.id, 1, visualPrompt = "镜头一", narration = "原旁白", dialogue = "原对白", durationSeconds = 4)
+        val s2 = StoryboardShot("tl_2", ep.id, project.id, 2, visualPrompt = "镜头二", dialogue = "", durationSeconds = 5)
+        val s3 = StoryboardShot("tl_3", ep.id, project.id, 3, visualPrompt = "镜头三", dialogue = "第三镜原对白", durationSeconds = 4)
+        db.dramaDao().upsertShots(listOf(s1, s2, s3).map { it.toEntity() })
+
+        // 镜头窗口：s1 [0,4000) s2 [4000,9000) s3 [9000,13000)
+        val editedSrt = """
+            1
+            00:00:00,000 --> 00:00:02,000
+            【旁白】旁白已改
+
+            2
+            00:00:02,000 --> 00:00:04,000
+            对白已改
+
+            3
+            00:00:09,000 --> 00:00:13,000
+            第三镜对白已改
+        """.trimIndent()
+
+        val importedCount = repo.importEditedSrtToEpisode(ep.id, editedSrt).getOrThrow()
+
+        // 一镜多条字幕必须合并回同一镜头；无字幕的镜头不得被上一镜的条目污染
+        assertEquals(2, importedCount)
+        val shot1 = db.dramaDao().getShot(s1.id)!!
+        assertEquals("旁白已改", shot1.narration)
+        assertEquals("对白已改", shot1.dialogue)
+
+        val shot2 = db.dramaDao().getShot(s2.id)!!
+        assertEquals("", shot2.narration)
+        assertEquals("", shot2.dialogue)
+
+        val shot3 = db.dramaDao().getShot(s3.id)!!
+        assertEquals("第三镜对白已改", shot3.dialogue)
+    }
+
+    @Test
+    fun importEditedSrtRejectsEntriesOutsideTimeline() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("越界回导", DramaGenre.CYBER_SCI_FI, "越界条目", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("ep_oor", project.id, 1, "第一章", "越界回导")
+        db.dramaDao().upsertEpisode(ep.toEntity())
+
+        val s1 = StoryboardShot("oor_1", ep.id, project.id, 1, visualPrompt = "镜头一", dialogue = "原对白", durationSeconds = 4)
+        db.dramaDao().upsertShot(s1.toEntity())
+
+        val editedSrt = """
+            1
+            00:00:00,000 --> 00:00:04,000
+            正常对白
+
+            2
+            00:10:00,000 --> 00:10:05,000
+            远超时间线的条目
+        """.trimIndent()
+
+        val result = repo.importEditedSrtToEpisode(ep.id, editedSrt)
+        assertTrue(result.isFailure)
+        // 整体拒绝：数据库保持原样
+        assertEquals("原对白", db.dramaDao().getShot(s1.id)!!.dialogue)
+    }
+
+    @Test
+    fun importEditedSrtRejectsCueCrossingCompletedShotBoundaryWithoutApplyingEarlierEdit() = runTest {
+        val repo = buildRepository()
+        val ep = insertExportTimelineFixture(repo)
+        val originalShots = db.dramaDao().getEpisodeShots(ep.id)
+        val editedSrt = """
+            1
+            00:00:01,250 --> 00:00:02,000
+            第一镜的改动。
+
+            2
+            00:00:06,650 --> 00:00:06,850
+            这句跨越两个镜头。
+        """.trimIndent()
+
+        assertTrue(repo.importEditedSrtToEpisode(ep.id, editedSrt).isFailure)
+        assertEquals(originalShots, db.dramaDao().getEpisodeShots(ep.id))
+    }
+
+    @Test
+    fun exportSrtThenReimportWithoutEditsKeepsNarrationAndDialogue() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("幂等回导", DramaGenre.CYBER_SCI_FI, "导出再回导", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val ep = Episode("ep_idem", project.id, 1, "第一章", "幂等回导")
+        db.dramaDao().upsertEpisode(ep.toEntity())
+
+        val speaker = CharacterAsset("idem_speaker", project.id, "林岚", "队长", "短发", "深色外套")
+        db.dramaDao().upsertCharacter(speaker.toEntity())
+        val s1 = StoryboardShot(
+            "idem_1", ep.id, project.id, 1, visualPrompt = "镜头一", characterIds = listOf(speaker.id),
+            narration = "【旁白】走廊灯灭了。\n只剩雨声……",
+            dialogue = "「先别开大厅的灯！\n沿西侧楼梯撤离，别回头。」", durationSeconds = 8
+        )
+        val s2 = StoryboardShot("idem_2", ep.id, project.id, 2, visualPrompt = "无对白镜头", dialogue = "", durationSeconds = 5)
+        val s3 = StoryboardShot("idem_3", ep.id, project.id, 3, visualPrompt = "镜头三", dialogue = "收到。", durationSeconds = 4)
+        val originalShots = listOf(s1, s2, s3).map { it.toEntity() }
+        db.dramaDao().upsertShots(originalShots)
+
+        val srt = repo.exportEpisodeSrt(ep.id).getOrThrow().readText()
+        val cues = SrtSubtitleExporter.parseSrtEntries(srt)
+        assertTrue(cues.count { it.endMs <= 8_000L && it.text.startsWith("【林岚】") } >= 2)
+        assertTrue(cues.any { it.text.startsWith("【旁白】") })
+        assertEquals(13_000L, cues.last().startMs)
+        assertEquals("收到。", cues.last().text)
+
+        assertEquals(0, repo.importEditedSrtToEpisode(ep.id, srt).getOrThrow())
+        assertEquals(originalShots, db.dramaDao().getEpisodeShots(ep.id))
+        assertEquals(srt, repo.exportEpisodeSrt(ep.id).getOrThrow().readText())
+    }
+
+    // ==================== R02：跨章节分镜 ID 串号 ====================
+
+    @Test
+    fun markdownImportNeverReusesShotIdOwnedByAnotherEpisode() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("跨章导入", DramaGenre.CYBER_SCI_FI, "跨章串号", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val epA = Episode("ep_md_a", project.id, 1, "第一章", "章节A")
+        val epB = Episode("ep_md_b", project.id, 2, "第二章", "章节B")
+        db.dramaDao().upsertEpisodes(listOf(epA, epB).map { it.toEntity() })
+
+        val shotA = StoryboardShot("shot_a1", epA.id, project.id, 1, visualPrompt = "A 的画面", dialogue = "A 的对白", durationSeconds = 5)
+        val shotB = StoryboardShot("shot_b1", epB.id, project.id, 2, visualPrompt = "B 的画面", dialogue = "B 的对白", durationSeconds = 5)
+        db.dramaDao().upsertShots(listOf(shotA, shotB).map { it.toEntity() })
+
+        // Markdown 锚点引用了章节 A 的分镜 ID，且镜号在章节 B 中不存在
+        val markdown = """
+            <!-- ep:${epB.id} -->
+            ## 第2章：第二章
+
+            | 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |
+            | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+            | #3 <!-- shot:shot_a1 --> | 中景/推近 | - | - | 紧张 | 新画面 | - | 新对白 | 5s |
+        """.trimIndent()
+
+        repo.importStoryboardScriptMarkdown(project.id, epB.id, markdown).getOrThrow()
+
+        // 章节 A 的分镜必须仍在章节 A
+        val stillOwnedByA = db.dramaDao().getShot("shot_a1")
+        assertNotNull(stillOwnedByA)
+        assertEquals(epA.id, stillOwnedByA!!.episodeId)
+        assertEquals("A 的对白", stillOwnedByA.dialogue)
+
+        // 章节 B 不得出现 ID 为 shot_a1 的分镜
+        val shotsB = db.dramaDao().getEpisodeShots(epB.id)
+        assertTrue(shotsB.none { it.id == "shot_a1" })
+        assertTrue(shotsB.any { it.visualPrompt == "新画面" && it.dialogue == "新对白" })
+    }
+
+    @Test
+    fun restoreEpisodeSnapshotRejectsShotsOwnedByAnotherEpisode() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("快照冲突", DramaGenre.CYBER_SCI_FI, "快照串号", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val epA = Episode("ep_snap_a", project.id, 1, "第一章", "章节A")
+        val epB = Episode("ep_snap_b", project.id, 2, "第二章", "章节B")
+        db.dramaDao().upsertEpisodes(listOf(epA, epB).map { it.toEntity() })
+
+        val shared = StoryboardShot("shot_shared", epA.id, project.id, 1, visualPrompt = "A 的画面", dialogue = "A 的对白", durationSeconds = 5)
+        db.dramaDao().upsertShot(shared.toEntity())
+
+        val snapshot = repo.saveEpisodeSnapshot(project.id, epA.id, "v1").getOrThrow()
+
+        // 分镜 ID 被另一章节占用后，恢复快照必须整体拒绝
+        db.dramaDao().deleteShotCascade("shot_shared")
+        db.dramaDao().upsertShot(
+            shared.copy(episodeId = epB.id, dialogue = "B 接管后的对白").toEntity()
+        )
+        val replacement = shared.copy(id = "shot_snapshot_target", dialogue = "恢复前的对白").toEntity()
+        db.dramaDao().upsertShot(replacement)
+
+        val result = repo.restoreEpisodeSnapshot(epA.id, snapshot.id)
+        assertTrue(result.isFailure)
+
+        val owner = db.dramaDao().getShot("shot_shared")
+        assertNotNull(owner)
+        assertEquals(epB.id, owner!!.episodeId)
+        assertEquals("B 接管后的对白", owner.dialogue)
+        assertEquals(listOf(replacement), db.dramaDao().getEpisodeShots(epA.id))
+    }
+
+    @Test
+    fun staleShotEditorAndMarkdownKeepCurrentGenerationAndTake() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("并发编辑", DramaGenre.CYBER_SCI_FI, "媒体写回", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val episode = Episode("ep_edit", project.id, 1, "第一章", "并发编辑")
+        val dao = db.dramaDao()
+        dao.upsertEpisode(episode.toEntity())
+        val opened = StoryboardShot("edit_shot", episode.id, project.id, 1, visualPrompt = "旧画面", dialogue = "旧对白")
+        dao.upsertShot(opened.toEntity())
+
+        val videoFile = File(testRootDir, "editor_completion.mp4").apply {
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
+        }
+        val take = ShotTake("edit_take", opened.id, project.id, VideoProviderType.WANX.id,
+            localVideoPath = videoFile.absolutePath, isSelected = true)
+        val completed = opened.copy(
+            providerId = take.providerId,
+            modelName = "wanx-fixture",
+            remoteTaskId = "completed-task",
+            status = ShotStatus.COMPLETED,
+            progressPercent = 100,
+            localVideoPath = videoFile.absolutePath,
+            updatedAt = opened.updatedAt + 1L
+        )
+        dao.updateShotGeneration(completed.copy(status = ShotStatus.POLLING, progressPercent = 25).toEntity())
+        val polling = checkNotNull(dao.getShot(opened.id)).toDomain()
+        assertEquals(take.providerId, repo.saveShotEditableFields(polling.copy(providerId = VideoProviderType.LOCAL_DEMO.id))?.providerId)
+        assertEquals(0, repo.batchUpdateShotsProvider(episode.id, listOf(opened.id), VideoProviderType.LOCAL_DEMO.id))
+        assertEquals(completed.remoteTaskId, dao.getShot(opened.id)?.remoteTaskId)
+        dao.updateShotGeneration(completed.toEntity(), take.toEntity())
+
+        val edited = checkNotNull(repo.saveShotEditableFields(opened.copy(dialogue = "弹窗对白")))
+        assertEquals(completed.copy(dialogue = "弹窗对白", updatedAt = edited.updatedAt), edited)
+        val markdown = """
+            | 镜号 | 景别/运镜 | 角色 | 场景 | 情绪 | 画面描述 | 旁白 | 对白 | 时长 |
+            | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+            | #1 <!-- shot:${opened.id} --> | 中景/推近 | - | - | 紧张 | 新画面 | - | Markdown对白 | 5s |
+        """.trimIndent()
+        repo.importStoryboardScriptMarkdown(project.id, episode.id, markdown).getOrThrow()
+        val imported = checkNotNull(dao.getShot(opened.id)).toDomain()
+        assertEquals("Markdown对白", imported.dialogue)
+        assertEquals(ShotStatus.COMPLETED, imported.status)
+        assertEquals(completed.remoteTaskId, imported.remoteTaskId)
+        assertEquals(videoFile.absolutePath, imported.localVideoPath)
+        assertEquals(listOf(take.toEntity()), dao.getShotTakes(opened.id))
+    }
+
+    // ==================== R05：导入项目与原项目媒体互相隔离 ====================
+
+    @Test
+    fun importedBackupOwnsItsOwnMediaAndSurvivesProjectDeletion() = runTest {
+        val repo = buildRepository()
+        val project = repo.createProject("备份隔离", DramaGenre.CYBER_SCI_FI, "媒体隔离", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val videoFile = File(testRootDir, "orig_video.mp4").apply { writeBytes(ByteArray(256) { 0x11 }) }
+        val keyframeFile = File(testRootDir, "orig_keyframe.png").apply { writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)) }
+        val audioFile = writeValidWavFile(File(testRootDir, "orig_audio.wav"), 1200L)
+        val exportFile = File(testRootDir, "orig_episode.mp4").apply { videoFile.copyTo(this) }
+        val ep = Episode("ep_bak", project.id, 1, "第一章", "备份隔离", exportedVideoPath = exportFile.absolutePath)
+        val dao = db.dramaDao()
+        dao.upsertEpisode(ep.toEntity())
+        dao.upsertCharacter(CharacterAsset(
+            "bak_character", project.id, "角色", "主角", "", "",
+            referenceImageUrl = keyframeFile.absolutePath,
+            voiceReferencePath = audioFile.absolutePath
+        ).toEntity())
+        dao.upsertScene(SceneAsset(
+            "bak_scene", project.id, "场景", "", localImagePath = keyframeFile.absolutePath
+        ).toEntity())
+
+        val shot = StoryboardShot(
+            "bak_shot",
+            ep.id,
+            project.id,
+            1,
+            visualPrompt = "备份镜头",
+            dialogue = "备份对白",
+            durationSeconds = 4,
+            localVideoPath = videoFile.absolutePath,
+            keyframeLocalPath = keyframeFile.absolutePath,
+            localAudioPath = audioFile.absolutePath,
+            audioDurationMs = 1200L
+        )
+        dao.upsertShot(shot.toEntity())
+        dao.upsertShotTake(ShotTake(
+            "bak_take", shot.id, project.id, VideoProviderType.LOCAL_DEMO.id,
+            localVideoPath = videoFile.absolutePath
+        ).toEntity())
+
+        val summary = repo.exportProjectBackupJson(project.id, testRootDir).getOrThrow()
+        val backupFile = File(summary.filePath)
+        assertTrue(backupFile.exists())
+
+        val importedProject = repo.importProjectBackupJson(backupFile).getOrThrow()
+        assertNotEquals(project.id, importedProject.id)
+
+        suspend fun mediaOf(projectId: String): List<File> {
+            val importedShot = dao.getProjectShots(projectId).single()
+            val character = dao.getCharacters(projectId).single()
+            val scene = dao.getScenes(projectId).single()
+            return listOf(
+                importedShot.localVideoPath, importedShot.keyframeLocalPath, importedShot.localAudioPath,
+                dao.getProjectEpisodes(projectId).single().exportedVideoPath,
+                character.referenceImageUrl, character.voiceReferencePath, scene.localImagePath,
+                dao.getProjectTakes(projectId).single().localVideoPath
+            ).map(::File)
+        }
+
+        val originalMedia = mediaOf(project.id)
+        val importedMedia = mediaOf(importedProject.id)
+        originalMedia.zip(importedMedia).forEach { (original, imported) ->
+            assertNotEquals(original.canonicalPath, imported.canonicalPath)
+            assertTrue(original.readBytes().contentEquals(imported.readBytes()))
+        }
+
+        val copyToDelete = repo.importProjectBackupJson(backupFile).getOrThrow()
+        val deletedCopyMedia = mediaOf(copyToDelete.id)
+        repo.deleteProject(copyToDelete.id)
+        assertTrue(deletedCopyMedia.none { it.exists() })
+        assertTrue(originalMedia.all { it.isFile })
+
+        repo.deleteProject(project.id)
+        assertTrue(originalMedia.none { it.exists() })
+        assertTrue(importedMedia.all { it.isFile })
+        assertEquals(importedMedia, mediaOf(importedProject.id))
+
+        // 旧备份仍可能与另一个项目引用同一文件。
+        val secondProject = repo.createProject("第二个项目", DramaGenre.CYBER_SCI_FI, "引用同一文件", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val secondEp = Episode("ep_second", secondProject.id, 1, "第一章", "第二个项目")
+        db.dramaDao().upsertEpisode(secondEp.toEntity())
+        db.dramaDao().upsertShot(
+            StoryboardShot(
+                "second_shot",
+                secondEp.id,
+                secondProject.id,
+                1,
+                visualPrompt = "共享文件",
+                dialogue = "",
+                durationSeconds = 4,
+                localVideoPath = importedMedia.first().absolutePath
+            ).toEntity()
+        )
+
+        repo.deleteProject(importedProject.id)
+        assertTrue("仍被其他项目引用的文件不得删除", importedMedia.first().isFile)
+    }
+
 }

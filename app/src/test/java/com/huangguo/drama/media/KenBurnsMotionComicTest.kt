@@ -144,7 +144,9 @@ class KenBurnsMotionComicTest {
             override val providerType = VideoProviderType.LOCAL_DEMO
             override suspend fun submitTask(config: VideoModelConfig, request: VideoGenerationRequest): VideoTaskSubmission {
                 capturedRequest = request
-                val out = File(shotsDir, "fake_${request.shotId}.mp4").apply { writeText("MP4") }
+                val out = File(shotsDir, "fake_${request.shotId}.mp4").apply {
+                    writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
+                }
                 return VideoTaskSubmission(
                     taskId = "local_${request.shotId}",
                     immediateVideoUrl = out.absolutePath

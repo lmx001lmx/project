@@ -6,6 +6,7 @@ import kotlinx.serialization.encodeToString
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.DramaProject
+import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
@@ -70,16 +71,13 @@ internal suspend fun DramaRepository.bindCharacterVoiceReferenceImpl(
         }.getOrDefault("")
     }
 
-    val latestCharacter = dao.getCharacters(projectId)
-        .firstOrNull { it.id == characterId }
-        ?.toDomain()
-        ?: character
-    val updated = latestCharacter.copy(
-        voiceReferencePath = destFile.absolutePath,
-        voiceReferenceUrl = voiceReferenceUrl
-    )
-    dao.upsertCharacter(updated.toEntity())
-    updated
+    saveProducedMedia(destFile, "角色 $characterId 已被删除，已放弃写入音色参考") {
+        val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val updated = latest.copy(voiceReferencePath = destFile.absolutePath, voiceReferenceUrl = voiceReferenceUrl)
+        dao.upsertCharacter(updated.toEntity())
+        updated
+    }
 }
 
 internal suspend fun DramaRepository.bindCharacterReferenceImageImpl(
@@ -108,15 +106,13 @@ internal suspend fun DramaRepository.bindCharacterReferenceImageImpl(
         atomicCopyFile(localImageFile, target)
     }
 
-    val latestCharacter = dao.getCharacters(projectId)
-        .firstOrNull { it.id == characterId }
-        ?.toDomain()
-        ?: character
-    val updated = latestCharacter.copy(
-        referenceImageUrl = destFile.absolutePath
-    )
-    dao.upsertCharacter(updated.toEntity())
-    updated
+    saveProducedMedia(destFile, "角色 $characterId 已被删除，已放弃绑定参考图") {
+        val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val updated = latest.copy(referenceImageUrl = destFile.absolutePath)
+        dao.upsertCharacter(updated.toEntity())
+        updated
+    }
 }
 
 internal suspend fun DramaRepository.bindSceneReferenceImageImpl(
@@ -145,16 +141,13 @@ internal suspend fun DramaRepository.bindSceneReferenceImageImpl(
         atomicCopyFile(localImageFile, target)
     }
 
-    val latestScene = dao.getScenes(projectId)
-        .firstOrNull { it.id == sceneId }
-        ?.toDomain()
-        ?: scene
-    val updated = latestScene.copy(
-        localImagePath = destFile.absolutePath,
-        referenceImageUrl = ""
-    )
-    dao.upsertScene(updated.toEntity())
-    updated
+    saveProducedMedia(destFile, "场景 $sceneId 已被删除，已放弃绑定参考图") {
+        val latest = dao.getScene(sceneId)?.takeIf { it.projectId == projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        val updated = latest.copy(localImagePath = destFile.absolutePath, referenceImageUrl = "")
+        dao.upsertScene(updated.toEntity())
+        updated
+    }
 }
 
 internal suspend fun DramaRepository.mergeCharactersImpl(
@@ -309,44 +302,18 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(characterId: 
         val character = dao.getCharacter(characterId)?.toDomain() ?: error("未找到角色")
         val project = dao.getProject(character.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
-        val estImageCost = estimateImageCallCostCny(imgCfg)
-        if (estImageCost > 0.0) {
-            assertWithinBudget(
-                projectId = project.id,
-                estimatedNextCostCny = estImageCost,
-                stageLabel = "角色定妆生图(${imgCfg.providerType.displayName})"
-            )
-        }
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
-        val res = svc.generateCharacterPortrait(
-            config = imgCfg,
-            character = character,
-            project = project,
-            outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
-            seed = styleControls.globalSeed,
-            customNegativePrompt = glossary.customNegativePrompt
-        )
-        if (res.usedRemote && estImageCost > 0.0) {
-            actualCostLedger.append(
-                ActualCostLedgerEntry(
-                    id = UUID.randomUUID().toString(),
-                    timestamp = System.currentTimeMillis(),
-                    shotId = character.id,
-                    providerId = imgCfg.providerType.id,
-                    providerName = imgCfg.providerType.displayName,
-                    modelName = imgCfg.modelName,
-                    action = "IMAGE_PORTRAIT",
-                    durationSeconds = 0,
-                    amountCny = estImageCost,
-                    outcome = "SUCCEEDED",
-                    costBasis = "provider_rate_estimate",
-                    stage = "IMAGE",
-                    projectId = project.id,
-                    episodeId = "",
-                    quantity = 1.0,
-                    unit = "image"
-                )
+        val res = withImageBudgetReservation(
+            project.id, character.id, imgCfg, "角色定妆生图", "IMAGE_PORTRAIT", { it.usedRemote }
+        ) {
+            svc.generateCharacterPortrait(
+                config = imgCfg,
+                character = character,
+                project = project,
+                outputFileName = "char_${character.id}_${System.currentTimeMillis()}",
+                seed = styleControls.globalSeed,
+                customNegativePrompt = glossary.customNegativePrompt
             )
         }
         var publicUrl = res.remoteUrl
@@ -358,13 +325,13 @@ internal suspend fun DramaRepository.generateCharacterPortraitImpl(characterId: 
             }
         }
         val resolvedRefUrl = publicUrl.ifBlank { res.localFile.absolutePath }
-        val latestCharacter = dao.getCharacters(project.id)
-            .firstOrNull { it.id == characterId }
-            ?.toDomain()
-            ?: character
-        val updated = latestCharacter.copy(referenceImageUrl = resolvedRefUrl)
-        dao.upsertCharacter(updated.toEntity())
-        updated
+        saveProducedMedia(res.localFile, "角色 $characterId 已被删除，已放弃写入参考图结果") {
+            val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == project.id }?.toDomain()
+                ?: return@saveProducedMedia null
+            val updated = latest.copy(referenceImageUrl = resolvedRefUrl)
+            dao.upsertCharacter(updated.toEntity())
+            updated
+        }
     }
 }
 
@@ -374,44 +341,18 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(sceneId: String
         val scene = dao.getScene(sceneId)?.toDomain() ?: error("未找到场景")
         val project = dao.getProject(scene.projectId)?.toDomain() ?: error("项目不存在")
         val imgCfg = resolveImageConfigForProject(project.id)
-        val estImageCost = estimateImageCallCostCny(imgCfg)
-        if (estImageCost > 0.0) {
-            assertWithinBudget(
-                projectId = project.id,
-                estimatedNextCostCny = estImageCost,
-                stageLabel = "场景概念生图(${imgCfg.providerType.displayName})"
-            )
-        }
         val styleControls = getProjectStyleControls(project.id)
         val glossary = getProjectGlossary(project.id)
-        val res = svc.generateSceneConceptArt(
-            config = imgCfg,
-            scene = scene,
-            project = project,
-            outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}",
-            seed = styleControls.globalSeed,
-            customNegativePrompt = glossary.customNegativePrompt
-        )
-        if (res.usedRemote && estImageCost > 0.0) {
-            actualCostLedger.append(
-                ActualCostLedgerEntry(
-                    id = UUID.randomUUID().toString(),
-                    timestamp = System.currentTimeMillis(),
-                    shotId = scene.id,
-                    providerId = imgCfg.providerType.id,
-                    providerName = imgCfg.providerType.displayName,
-                    modelName = imgCfg.modelName,
-                    action = "IMAGE_SCENE",
-                    durationSeconds = 0,
-                    amountCny = estImageCost,
-                    outcome = "SUCCEEDED",
-                    costBasis = "provider_rate_estimate",
-                    stage = "IMAGE",
-                    projectId = project.id,
-                    episodeId = "",
-                    quantity = 1.0,
-                    unit = "image"
-                )
+        val res = withImageBudgetReservation(
+            project.id, scene.id, imgCfg, "场景概念生图", "IMAGE_SCENE", { it.usedRemote }
+        ) {
+            svc.generateSceneConceptArt(
+                config = imgCfg,
+                scene = scene,
+                project = project,
+                outputFileName = "scene_${scene.id}_${System.currentTimeMillis()}",
+                seed = styleControls.globalSeed,
+                customNegativePrompt = glossary.customNegativePrompt
             )
         }
         var publicUrl = res.remoteUrl
@@ -422,13 +363,16 @@ internal suspend fun DramaRepository.generateSceneConceptArtImpl(sceneId: String
                 publicUrl = runSuspendCatching { uploader.uploadImage(hostCfg, res.localFile) }.getOrDefault("")
             }
         }
-        val latestScene = dao.getScene(sceneId)?.toDomain() ?: scene
-        val updated = latestScene.copy(
-            localImagePath = res.localFile.absolutePath,
-            referenceImageUrl = publicUrl.ifBlank { latestScene.referenceImageUrl }
-        )
-        dao.upsertScene(updated.toEntity())
-        updated
+        saveProducedMedia(res.localFile, "场景 $sceneId 已被删除，已放弃写入概念图结果") {
+            val latest = dao.getScene(sceneId)?.takeIf { it.projectId == project.id }?.toDomain()
+                ?: return@saveProducedMedia null
+            val updated = latest.copy(
+                localImagePath = res.localFile.absolutePath,
+                referenceImageUrl = publicUrl.ifBlank { latest.referenceImageUrl }
+            )
+            dao.upsertScene(updated.toEntity())
+            updated
+        }
     }
 }
 
@@ -551,15 +495,12 @@ internal suspend fun DramaRepository.auditionCharacterVoiceImpl(
     val outputBaseName = "audition_${character.id}_${System.currentTimeMillis()}"
 
     val audioFile = if (cloudTtsService != null) {
+        val service = cloudTtsService
         val estTtsCost = estimateTtsCallCostCny(effectiveTtsCfg, line)
-        if (estTtsCost > 0.0) {
-            assertWithinBudget(
-                projectId = character.projectId,
-                estimatedNextCostCny = estTtsCost,
-                stageLabel = "角色试听配音(${effectiveTtsCfg.providerType.displayName})"
-            )
-        }
-        val ttsResult = cloudTtsService.synthesizeDialogue(
+        withMediaBudgetReservation(
+            character.projectId, estTtsCost, "角色试听配音(${effectiveTtsCfg.providerType.displayName})"
+        ) { charge ->
+        val ttsResult = service.synthesizeDialogue(
             config = effectiveTtsCfg,
             text = line,
             voiceId = voiceId,
@@ -568,7 +509,7 @@ internal suspend fun DramaRepository.auditionCharacterVoiceImpl(
             referenceAudioUrl = character.voiceReferenceUrl
         )
         if (ttsResult.usedRemote && !ttsResult.cacheHit && estTtsCost > 0.0) {
-            actualCostLedger.append(
+            charge(
                 ActualCostLedgerEntry(
                     id = UUID.randomUUID().toString(),
                     timestamp = System.currentTimeMillis(),
@@ -590,6 +531,7 @@ internal suspend fun DramaRepository.auditionCharacterVoiceImpl(
             )
         }
         ttsResult.audioFile
+        }
     } else {
         synthesizeLocalAuditionWav(line, outputBaseName)
     }
@@ -813,14 +755,6 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
         ?: dao.getCharacter(characterId)?.toDomain()
         ?: error("未找到角色")
     val imgCfg = resolveImageConfigForProject(projectId)
-    val estImageCost = estimateImageCallCostCny(imgCfg)
-    if (estImageCost > 0.0) {
-        assertWithinBudget(
-            projectId = projectId,
-            estimatedNextCostCny = estImageCost,
-            stageLabel = "角色三视图生图(${imgCfg.providerType.displayName})"
-        )
-    }
     val glossary = getProjectGlossary(projectId)
     val styleControls = getProjectStyleControls(projectId)
     val effectiveStyle = buildEffectiveVisualStyle(project.visualStyle, styleControls)
@@ -828,46 +762,62 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
         if (!characterTurnaroundsDir.exists()) characterTurnaroundsDir.mkdirs()
         turnaroundFileFor(character.id)
     }
-    val turnaroundFile = svc.generateCharacterTurnaroundSheet(
-        config = imgCfg,
-        character = character,
-        projectStyle = effectiveStyle,
-        outputFile = targetFile,
-        storyBibleNotes = project.storyBibleNotes,
-        customNegativePrompt = glossary.customNegativePrompt,
-        seed = styleControls.globalSeed
-    ).getOrThrow()
-    if (estImageCost > 0.0) {
-        actualCostLedger.append(
-            ActualCostLedgerEntry(
+    val turnaroundFile = withImageBudgetReservation(
+        projectId, character.id, imgCfg, "角色三视图生图", "IMAGE_TURNAROUND"
+    ) {
+        svc.generateCharacterTurnaroundSheet(
+            config = imgCfg,
+            character = character,
+            projectStyle = effectiveStyle,
+            outputFile = targetFile,
+            storyBibleNotes = project.storyBibleNotes,
+            customNegativePrompt = glossary.customNegativePrompt,
+            seed = styleControls.globalSeed
+        ).getOrThrow()
+    }
+    saveProducedMedia(turnaroundFile, "角色 $characterId 已被删除，已放弃写入定妆图引用") {
+        val latest = dao.getCharacter(characterId)?.takeIf { it.projectId == projectId }?.toDomain()
+            ?: return@saveProducedMedia null
+        if (latest.referenceImageUrl.isBlank()) {
+            dao.upsertCharacter(latest.copy(referenceImageUrl = turnaroundFile.absolutePath).toEntity())
+        }
+        turnaroundFile
+    }
+}
+
+private suspend fun <T> DramaRepository.withImageBudgetReservation(
+    projectId: String,
+    assetId: String,
+    config: ImageModelConfig,
+    label: String,
+    action: String,
+    usedRemote: (T) -> Boolean = { true },
+    generate: suspend () -> T
+): T {
+    val cost = estimateImageCallCostCny(config)
+    return withMediaBudgetReservation(projectId, cost, "$label(${config.providerType.displayName})") { charge ->
+        val result = generate()
+        if (cost > 0.0 && usedRemote(result)) {
+            charge(ActualCostLedgerEntry(
                 id = UUID.randomUUID().toString(),
                 timestamp = System.currentTimeMillis(),
-                shotId = character.id,
-                providerId = imgCfg.providerType.id,
-                providerName = imgCfg.providerType.displayName,
-                modelName = imgCfg.modelName,
-                action = "IMAGE_TURNAROUND",
+                shotId = assetId,
+                providerId = config.providerType.id,
+                providerName = config.providerType.displayName,
+                modelName = config.modelName,
+                action = action,
                 durationSeconds = 0,
-                amountCny = estImageCost,
+                amountCny = cost,
                 outcome = "SUCCEEDED",
                 costBasis = "provider_rate_estimate",
                 stage = "IMAGE",
                 projectId = projectId,
-                episodeId = "",
                 quantity = 1.0,
                 unit = "image"
-            )
-        )
+            ))
+        }
+        result
     }
-    val latestCharacter = dao.getCharacters(projectId)
-        .firstOrNull { it.id == characterId }
-        ?.toDomain()
-        ?: dao.getCharacter(characterId)?.toDomain()
-        ?: character
-    if (latestCharacter.referenceImageUrl.isBlank()) {
-        dao.upsertCharacter(latestCharacter.copy(referenceImageUrl = turnaroundFile.absolutePath).toEntity())
-    }
-    turnaroundFile
 }
 
 internal fun DramaRepository.resolveCharacterTurnaroundPath(characterId: String): String? =

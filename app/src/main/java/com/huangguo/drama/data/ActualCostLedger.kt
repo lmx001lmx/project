@@ -96,14 +96,15 @@ object ActualCostLedgerAnalyzer {
     }
 
     /** 解析 JSONL 文本；空行与损坏行安全跳过。 */
-    fun parseLines(lines: Iterable<String>): List<ActualCostLedgerEntry> {
+    fun parseLines(lines: Iterable<String>, strict: Boolean = false): List<ActualCostLedgerEntry> {
         val entries = mutableListOf<ActualCostLedgerEntry>()
         for (raw in lines) {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) continue
             val parsed = try {
                 lenientJson.decodeFromString(ActualCostLedgerEntry.serializer(), trimmed)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                if (strict) throw error
                 null
             }
             if (parsed != null) entries += parsed

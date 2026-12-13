@@ -47,6 +47,7 @@ import com.huangguo.drama.media.CoverAspectPreset
 import com.huangguo.drama.media.EpisodeQaReport
 import com.huangguo.drama.media.ExportDeliveryHelper
 import com.huangguo.drama.media.PublishPlatformPreset
+import com.huangguo.drama.media.QaVerdict
 import com.huangguo.drama.media.ReframeMode
 import com.huangguo.drama.media.SubtitleBurnInConfig
 import com.huangguo.drama.media.TransitionDurationPreset
@@ -66,6 +67,9 @@ import kotlin.math.abs
 internal fun AssembleLongFilmAndCacheCard(
     projectTitle: String,
     episodes: List<Episode>,
+    exportedEpisodes: List<Episode>,
+    selectedMergeIds: List<String>,
+    onMergeSelectionChange: (Set<String>) -> Unit,
     isMerging: Boolean,
     isMergingLongFilm: Boolean,
     isBuildingChapterTimestamps: Boolean,
@@ -79,18 +83,10 @@ internal fun AssembleLongFilmAndCacheCard(
     onCleanupProjectCache: () -> Unit,
     onCancelExport: () -> Unit,
     onExportLongFilmToGallery: (videoPath: String, displayTitle: String) -> Unit,
-    onEnqueueBackgroundMergeLongFilm: (() -> Unit)? = null
+    onEnqueueBackgroundMergeLongFilm: ((List<String>) -> Unit)? = null
 ) {
-    val exportedEpisodes = episodes
-        .filter { it.exportedVideoPath.isNotBlank() }
-        .sortedBy { it.episodeNumber }
     val exportedEpisodeIds = exportedEpisodes.map { it.id }
-    var selectedMergeIdSet by remember(exportedEpisodeIds) {
-        mutableStateOf(exportedEpisodeIds.toSet())
-    }
-    val selectedMergeIds = exportedEpisodes
-        .map { it.id }
-        .filter { it in selectedMergeIdSet }
+    val selectedMergeIdSet = selectedMergeIds.toSet()
     val allExportedSelected = exportedEpisodes.isNotEmpty() && selectedMergeIds.size == exportedEpisodes.size
 
     Column(
@@ -132,11 +128,11 @@ internal fun AssembleLongFilmAndCacheCard(
                         selected = allExportedSelected,
                         enabled = !isMergingLongFilm && !isBuildingChapterTimestamps
                     ) {
-                        selectedMergeIdSet = if (allExportedSelected) {
+                        onMergeSelectionChange(if (allExportedSelected) {
                             emptySet()
                         } else {
                             exportedEpisodeIds.toSet()
-                        }
+                        })
                     }
                 }
                 items(exportedEpisodes, key = { it.id }) { ep ->
@@ -146,11 +142,11 @@ internal fun AssembleLongFilmAndCacheCard(
                         selected = isChecked,
                         enabled = !isMergingLongFilm && !isBuildingChapterTimestamps
                     ) {
-                        selectedMergeIdSet = if (isChecked) {
+                        onMergeSelectionChange(if (isChecked) {
                             selectedMergeIdSet - ep.id
                         } else {
                             selectedMergeIdSet + ep.id
-                        }
+                        })
                     }
                 }
             }
@@ -179,7 +175,7 @@ internal fun AssembleLongFilmAndCacheCard(
                     selected = recommendBackgroundMerge && !isMergingLongFilm,
                     enabled = selectedMergeIds.isNotEmpty() && !isMergingLongFilm && !isMerging
                 ) {
-                    onEnqueueBackgroundMergeLongFilm()
+                    onEnqueueBackgroundMergeLongFilm(selectedMergeIds)
                 }
             }
             ChipButton(
@@ -597,6 +593,13 @@ internal fun AssembleBgmAndVolumePanel(
 internal fun AssembleQaReportCard(
     qaReport: EpisodeQaReport
 ) {
+    val qaIsVerified = qaReport.verdict == QaVerdict.PASSED
+    val qaIsUnknown = qaReport.verdict == QaVerdict.UNKNOWN
+    val qaAccent = when {
+        qaIsVerified -> HuangguoColors.EmeraldDone
+        qaIsUnknown -> HuangguoColors.TextMuted
+        else -> Color(0xFFF59E0B)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -604,7 +607,7 @@ internal fun AssembleQaReportCard(
             .background(HuangguoColors.SurfaceDark)
             .border(
                 1.dp,
-                if (qaReport.passed) HuangguoColors.EmeraldDone.copy(alpha = 0.5f) else Color(0xFFF59E0B).copy(alpha = 0.6f),
+                qaAccent.copy(alpha = 0.6f),
                 RoundedCornerShape(12.dp)
             )
             .padding(12.dp),
@@ -616,13 +619,18 @@ internal fun AssembleQaReportCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (qaReport.passed) "质检通过" else "质检警告",
+                // 只有已验证通过才显示“质检通过”；无法解析时必须显示“未验证”
+                text = when {
+                    qaIsVerified -> "质检通过"
+                    qaIsUnknown -> "质检未验证"
+                    else -> "质检警告"
+                },
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (qaReport.passed) HuangguoColors.EmeraldDone else Color(0xFFF59E0B))
+                    .background(qaAccent)
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             )
             val resText = if (qaReport.width > 0 && qaReport.height > 0) {
@@ -644,7 +652,7 @@ internal fun AssembleQaReportCard(
         qaReport.issues.forEach { issue ->
             Text(
                 text = "• $issue",
-                color = if (qaReport.passed) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
+                color = if (qaIsVerified) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
                 fontSize = 11.sp
             )
         }
@@ -691,7 +699,8 @@ internal fun AssembleAdvancedPostProductionDisclosureCard(
     lastWave8ExportLabel: String,
     onExportFcpXmlPackageZip: () -> Unit,
     onEnqueueBackgroundAssemble: () -> Unit,
-    onEnqueueBackgroundMergeLongFilm: () -> Unit,
+    selectedMergeIds: List<String>,
+    onEnqueueBackgroundMergeLongFilm: (List<String>) -> Unit,
     showBatchArchiveDialog: Boolean,
     onOpenBatchArchiveDialog: () -> Unit,
     isExportingStoryboardPdf: Boolean,
@@ -964,6 +973,7 @@ internal fun AssembleAdvancedPostProductionDisclosureCard(
                 lastWave8ExportLabel = lastWave8ExportLabel,
                 onExportFcpXmlPackageZip = onExportFcpXmlPackageZip,
                 onEnqueueBackgroundAssemble = onEnqueueBackgroundAssemble,
+                selectedMergeIds = selectedMergeIds,
                 onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
                 showBatchArchiveDialog = showBatchArchiveDialog,
                 onOpenBatchArchiveDialog = onOpenBatchArchiveDialog,
@@ -1023,7 +1033,8 @@ internal fun AssembleWave8AdvancedExportSection(
     lastWave8ExportLabel: String,
     onExportFcpXmlPackageZip: () -> Unit,
     onEnqueueBackgroundAssemble: () -> Unit,
-    onEnqueueBackgroundMergeLongFilm: () -> Unit,
+    selectedMergeIds: List<String>,
+    onEnqueueBackgroundMergeLongFilm: (List<String>) -> Unit,
     showBatchArchiveDialog: Boolean,
     onOpenBatchArchiveDialog: () -> Unit,
     onStatusMessage: (String) -> Unit
@@ -1166,10 +1177,9 @@ internal fun AssembleWave8AdvancedExportSection(
                 ChipButton(
                     label = "后台长片合集入队",
                     selected = false,
-                    enabled = episodes.isNotEmpty()
+                    enabled = selectedMergeIds.isNotEmpty() && !isExportBusy
                 ) {
-                    onStatusMessage("已提交长片合集至后台 WorkManager 合并队列")
-                    onEnqueueBackgroundMergeLongFilm()
+                    onEnqueueBackgroundMergeLongFilm(selectedMergeIds)
                 }
                 ChipButton(
                     label = "多集批量成片与归档导出 (${episodes.size}集)",

@@ -13,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -121,8 +122,49 @@ internal fun requireRemoteVideoUrl(raw: String): String {
     return url
 }
 
+/**
+ * 校验一个“并非由本地拼出来”的 URL 与可信基址同主机，然后才允许携带认证头访问。
+ *
+ * 轮询地址可能来自服务端响应，也可能来自历史记录（数据库/备份）。OkHttp 在跨主机重定向时
+ * 只会剥离标准 `Authorization`，自定义的 `X-Api-Key` 之类认证头会原样转发，因此必须在
+ * 发请求之前按主机做边界校验。
+ *
+ * @throws AdapterException URL 非法或指向其他主机。
+ */
+internal fun requireSameHostUrl(
+    candidate: String,
+    trustedBaseUrl: String,
+    fieldLabel: String
+): String {
+    val trimmed = candidate.trim()
+    val parsed = trimmed.toHttpUrlOrNull()
+        ?: throw AdapterException(0, "$fieldLabel 不是合法的 http(s):// 地址")
+    val trusted = trustedBaseUrl.trim().toHttpUrlOrNull()
+        ?: throw AdapterException(0, "配置的 baseUrl 无效，无法校验 $fieldLabel 的主机边界")
+    if (!hasSameOrigin(parsed, trusted)) {
+        throw AdapterException(
+            0,
+            "$fieldLabel 指向其他主机（${parsed.host}:${parsed.port}），与已配置的 ${trusted.host}:${trusted.port} 不一致，已拒绝携带认证头访问"
+        )
+    }
+    return trimmed
+}
+
+private fun hasSameOrigin(first: HttpUrl, second: HttpUrl): Boolean =
+    first.scheme == second.scheme && first.host == second.host && first.port == second.port
+
 interface VideoModelAdapter {
     val providerType: VideoProviderType
+
+    /**
+     * 返回该适配器真正会发送给供应商的时长（秒）。
+     *
+     * 预算预留、硬停校验、账本与 Take 费用说明都必须使用这个数值，否则本地估算会低于
+     * 实际发出的请求（例如按 6 秒估算、实际发送 10 秒档位）。实现必须与 [submitTask]
+     * 写入请求体的时长保持同一份逻辑，避免两处漂移。
+     */
+    fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        requestedSeconds.coerceAtLeast(1)
 
     suspend fun submitTask(
         config: VideoModelConfig,
@@ -144,19 +186,33 @@ class HttpAdapterSupport(
         encodeDefaults = true
     }
 ) {
-    val httpClient = httpClient.newBuilder().lanOnlyCleartext().build()
+    private data class TrustedOrigin(val url: HttpUrl)
+
+    val httpClient = httpClient.newBuilder()
+        .lanOnlyCleartext()
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val origin = request.tag(TrustedOrigin::class.java)
+            if (origin != null && !hasSameOrigin(request.url, origin.url)) {
+                throw IOException("已拒绝向其他站点转发带认证的请求")
+            }
+            chain.proceed(request)
+        }
+        .build()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun postJson(
         url: String,
         bodyJson: String,
-        headers: Map<String, String> = emptyMap()
-    ): HttpCallResult = executeCall(url, headers, bodyJson)
+        headers: Map<String, String> = emptyMap(),
+        sameOriginOnly: Boolean = false
+    ): HttpCallResult = executeCall(url, headers, bodyJson, sameOriginOnly)
 
     suspend fun get(
         url: String,
-        headers: Map<String, String> = emptyMap()
-    ): HttpCallResult = executeCall(url, headers, null)
+        headers: Map<String, String> = emptyMap(),
+        sameOriginOnly: Boolean = false
+    ): HttpCallResult = executeCall(url, headers, null, sameOriginOnly)
 
     internal suspend fun <T> executeCancellable(
         request: Request,
@@ -181,11 +237,22 @@ class HttpAdapterSupport(
         }
     }
 
-    private suspend fun executeCall(url: String, headers: Map<String, String>, bodyJson: String?): HttpCallResult =
+    private fun requestBuilder(url: String, sameOriginOnly: Boolean): Request.Builder {
+        val builder = Request.Builder().url(url)
+        if (sameOriginOnly) builder.tag(TrustedOrigin::class.java, TrustedOrigin(builder.build().url))
+        return builder
+    }
+
+    private suspend fun executeCall(
+        url: String,
+        headers: Map<String, String>,
+        bodyJson: String?,
+        sameOriginOnly: Boolean
+    ): HttpCallResult =
         withContext(Dispatchers.IO) {
             val credentials = SecretRedactor.credentials(headers)
             withRedactedErrors(*credentials) {
-                val builder = Request.Builder().url(url)
+                val builder = requestBuilder(url, sameOriginOnly)
                 if (bodyJson != null) {
                     builder.post(bodyJson.toRequestBody(jsonMediaType)).header("Content-Type", "application/json")
                 }
@@ -238,12 +305,13 @@ class HttpAdapterSupport(
 
     suspend fun probeEndpoint(
         url: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        sameOriginOnly: Boolean = false
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val credentials = SecretRedactor.credentials(headers)
         try {
-            val builder = Request.Builder().url(url).get()
+            val builder = requestBuilder(url, sameOriginOnly).get()
             headers.forEach { (k, v) ->
                 if (k.isNotBlank()) {
                     builder.header(k.trim(), v.trim())

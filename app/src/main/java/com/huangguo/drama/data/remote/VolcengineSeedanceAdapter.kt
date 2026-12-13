@@ -17,6 +17,9 @@ class VolcengineSeedanceAdapter(
 
     override val providerType = VideoProviderType.SEEDANCE
 
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        requestedSeconds.coerceIn(4, 10)
+
     private fun apiRoot(baseUrl: String): String {
         val clean = support.normalizeBaseUrl(baseUrl.ifBlank { providerType.defaultBaseUrl })
         return if (clean.endsWith("/api/v3", ignoreCase = true)) clean else "$clean/api/v3"
@@ -88,7 +91,7 @@ class VolcengineSeedanceAdapter(
             put("model", config.modelName.ifBlank { providerType.defaultModel })
             put("content", contentArray)
             put("ratio", request.aspectRatio.ifBlank { "16:9" })
-            put("duration", request.durationSeconds.coerceIn(4, 10))
+            put("duration", resolveRequestedDurationSeconds(request.durationSeconds))
             put("resolution", request.resolution.ifBlank { config.defaultResolution.ifBlank { "720p" } })
             if (request.generateAudio) {
                 put("generate_audio", true)

@@ -573,8 +573,18 @@ class SecureConfigStore(
                 bundle.videoConfigs.forEach { imported ->
                     val existing = existingByType[imported.providerType]
                     val merged = imported.copy(
-                        apiKey = imported.apiKey.ifBlank { existing?.apiKey.orEmpty() },
-                        secondaryKey = imported.secondaryKey.ifBlank { existing?.secondaryKey.orEmpty() }
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing?.apiKey.orEmpty(),
+                            existingEndpoint = existing?.baseUrl.orEmpty()
+                        ),
+                        secondaryKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.secondaryKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing?.secondaryKey.orEmpty(),
+                            existingEndpoint = existing?.baseUrl.orEmpty()
+                        )
                     )
                     saveProviderConfigInternal(merged, allowOverwriteInvalidated = allowOverwriteInvalidated)
                 }
@@ -585,7 +595,14 @@ class SecureConfigStore(
                 val existing = getLlmConfig()
                 saveEncryptedConfigInternal(
                     key = llmConfigKey,
-                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    value = imported.copy(
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing.apiKey,
+                            existingEndpoint = existing.baseUrl
+                        )
+                    ),
                     allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
                 updatedCount++
@@ -595,7 +612,14 @@ class SecureConfigStore(
                 val existing = getImageConfig()
                 saveEncryptedConfigInternal(
                     key = imageConfigKey,
-                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    value = imported.copy(
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing.apiKey,
+                            existingEndpoint = existing.baseUrl
+                        )
+                    ),
                     allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
                 updatedCount++
@@ -605,7 +629,14 @@ class SecureConfigStore(
                 val existing = getTtsConfig()
                 saveEncryptedConfigInternal(
                     key = ttsConfigKey,
-                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    value = imported.copy(
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing.apiKey,
+                            existingEndpoint = existing.baseUrl
+                        )
+                    ),
                     allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
                 updatedCount++
@@ -616,8 +647,18 @@ class SecureConfigStore(
                 saveEncryptedConfigInternal(
                     key = lipSyncConfigKey,
                     value = imported.copy(
-                        apiKey = imported.apiKey.ifBlank { existing.apiKey },
-                        secondaryKey = imported.secondaryKey.ifBlank { existing.secondaryKey }
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing.apiKey,
+                            existingEndpoint = existing.baseUrl
+                        ),
+                        secondaryKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.secondaryKey,
+                            importedEndpoint = imported.baseUrl,
+                            existingSecret = existing.secondaryKey,
+                            existingEndpoint = existing.baseUrl
+                        )
                     ),
                     allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
@@ -628,7 +669,14 @@ class SecureConfigStore(
                 val existing = getImageHostConfig()
                 saveEncryptedConfigInternal(
                     key = imageHostConfigKey,
-                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    value = imported.copy(
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.uploadUrl,
+                            existingSecret = existing.apiKey,
+                            existingEndpoint = existing.uploadUrl
+                        )
+                    ),
                     allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
                 updatedCount++
@@ -638,7 +686,14 @@ class SecureConfigStore(
                 val existing = getAudioHostConfig()
                 saveEncryptedConfigInternal(
                     key = audioHostConfigKey,
-                    value = imported.copy(apiKey = imported.apiKey.ifBlank { existing.apiKey }),
+                    value = imported.copy(
+                        apiKey = inheritSecretIfSameEndpoint(
+                            importedSecret = imported.apiKey,
+                            importedEndpoint = imported.uploadUrl,
+                            existingSecret = existing.apiKey,
+                            existingEndpoint = existing.uploadUrl
+                        )
+                    ),
                     allowOverwriteInvalidated = allowOverwriteInvalidated
                 )
                 updatedCount++
@@ -673,6 +728,50 @@ class SecureConfigStore(
             throw ce
         } catch (err: Exception) {
             Result.failure(err)
+        }
+    }
+
+    /**
+     * 导入配置时继承本机已有密钥，但仅当导入端点与本机端点指向同一服务。
+     *
+     * 脱敏导出不会携带密钥，若导入文件更换了端点却沿用旧密钥，后续请求会把旧凭据发往
+     * 导入文件指定的主机。端点无法比较时一律不继承，要求用户重新填写。
+     */
+    private fun inheritSecretIfSameEndpoint(
+        importedSecret: String,
+        importedEndpoint: String,
+        existingSecret: String,
+        existingEndpoint: String
+    ): String {
+        if (importedSecret.isNotBlank()) return importedSecret
+        if (existingSecret.isBlank()) return ""
+        return if (isSameServiceEndpoint(importedEndpoint, existingEndpoint)) existingSecret else ""
+    }
+
+    private fun isSameServiceEndpoint(importedEndpoint: String, existingEndpoint: String): Boolean {
+        val imported = normalizeEndpointForIdentity(importedEndpoint)
+        val existing = normalizeEndpointForIdentity(existingEndpoint)
+        return imported.isNotBlank() && imported == existing
+    }
+
+    private fun normalizeEndpointForIdentity(rawEndpoint: String): String {
+        val trimmed = rawEndpoint.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { java.net.URI(trimmed) }.getOrNull()
+        val host = parsed?.host?.trim()?.lowercase().orEmpty()
+        if (host.isEmpty()) return trimmed.trimEnd('/').lowercase()
+        val scheme = parsed?.scheme?.trim()?.lowercase().orEmpty()
+        val port = parsed?.port ?: -1
+        val path = parsed?.path.orEmpty().trimEnd('/')
+        return buildString {
+            append(scheme)
+            append("://")
+            append(host)
+            if (port != -1) {
+                append(':')
+                append(port)
+            }
+            append(path)
         }
     }
 

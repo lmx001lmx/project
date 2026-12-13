@@ -228,7 +228,7 @@ class LipSyncService(
             "request_id",
             "id"
         )
-        val statusUrl = JsonPathExtractor.extractString(submitResp.parsedJson, "status_url")
+        val rawStatusUrl = JsonPathExtractor.extractString(submitResp.parsedJson, "status_url")
             .ifBlank {
                 if (requestId.isNotBlank()) {
                     "$root/fal-ai/latentsync/requests/$requestId/status"
@@ -236,6 +236,11 @@ class LipSyncService(
                     ""
                 }
             }
+        // status_url 来自服务端响应：必须与配置的 baseUrl 同主机，否则认证头会被发往第三方。
+        val statusUrl = rawStatusUrl
+            .takeIf { it.isNotBlank() }
+            ?.let { requireSameHostUrl(it, root, "fal.ai LatentSync status_url") }
+            .orEmpty()
         if (statusUrl.isBlank()) {
             throw AdapterException(
                 submitResp.code,
@@ -284,7 +289,7 @@ class LipSyncService(
                     if (inlineVideoUrl.isNotBlank()) {
                         return downloadVideo(inlineVideoUrl, shotId)
                     }
-                    val responseUrl = JsonPathExtractor.extractString(pollResp.parsedJson, "response_url")
+                    val rawResponseUrl = JsonPathExtractor.extractString(pollResp.parsedJson, "response_url")
                         .ifBlank { submitResponseUrl }
                         .ifBlank {
                             if (requestId.isNotBlank()) {
@@ -293,6 +298,11 @@ class LipSyncService(
                                 ""
                             }
                         }
+                    // response_url 同样来自响应体：跨主机时拒绝携带认证头访问。
+                    val responseUrl = rawResponseUrl
+                        .takeIf { it.isNotBlank() }
+                        ?.let { requireSameHostUrl(it, root, "fal.ai LatentSync response_url") }
+                        .orEmpty()
                     if (responseUrl.isBlank()) {
                         throw AdapterException(
                             pollResp.code,
@@ -674,7 +684,7 @@ class LipSyncService(
         providerLabel: String
     ): HttpCallResult {
         return try {
-            support.postJson(url, bodyJson, headers)
+            support.postJson(url, bodyJson, headers, sameOriginOnly = true)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(
                 0,
@@ -693,7 +703,7 @@ class LipSyncService(
         while (true) {
             currentCoroutineContext().ensureActive()
             val resp = try {
-                support.get(url, headers())
+                support.get(url, headers(), sameOriginOnly = true)
             } catch (e: IllegalArgumentException) {
                 throw AdapterException(
                     0,

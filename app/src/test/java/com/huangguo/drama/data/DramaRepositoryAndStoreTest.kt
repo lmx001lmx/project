@@ -1156,7 +1156,7 @@ class DramaRepositoryAndStoreTest {
 
         val shotsDir = File(testRootDir, "failover_shots").apply { mkdirs() }
         val backupMp4 = File(shotsDir, "kling_backup_result.mp4").apply {
-            writeBytes("BACKUP_KLING_MP4_PAYLOAD_123456".toByteArray())
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
         }
 
         val failingPrimaryAdapter = object : VideoModelAdapter {

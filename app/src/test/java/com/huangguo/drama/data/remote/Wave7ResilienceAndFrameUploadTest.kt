@@ -266,7 +266,7 @@ class Wave7ResilienceAndFrameUploadTest {
             val dao = db.dramaDao()
             val configStore = SecureConfigStore(context)
             val validVideoFile = File(testRootDir, "done_clip.mp4").apply {
-                writeBytes(ByteArray(64) { 0x1F })
+                writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
             }
             val localKeyframe = File(testRootDir, "kf_local.png").apply {
                 writeBytes(ByteArray(32) { 0x42 })
@@ -408,7 +408,7 @@ class Wave7ResilienceAndFrameUploadTest {
             val dao = db.dramaDao()
             val configStore = SecureConfigStore(context)
             val validVideoFile = File(testRootDir, "done_clip2.mp4").apply {
-                writeBytes(ByteArray(64) { 0x2F })
+                writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
             }
             val localFirst = File(testRootDir, "unuploadable_first.png").apply {
                 writeBytes(ByteArray(32) { 0x11 })
@@ -506,7 +506,7 @@ class Wave7ResilienceAndFrameUploadTest {
         val dao = db.dramaDao()
         val configStore = SecureConfigStore(context)
         val validVideoFile = File(testRootDir, "done_retry.mp4").apply {
-            writeBytes(ByteArray(64) { 0x3A })
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
         }
         configStore.saveProviderConfig(
             VideoModelConfig(
@@ -588,7 +588,7 @@ class Wave7ResilienceAndFrameUploadTest {
         val dao = db.dramaDao()
         val configStore = SecureConfigStore(context)
         val validVideoFile = File(testRootDir, "done_gate.mp4").apply {
-            writeBytes(ByteArray(64) { 0x4B })
+            writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture())
         }
         configStore.saveProviderConfig(
             VideoModelConfig(

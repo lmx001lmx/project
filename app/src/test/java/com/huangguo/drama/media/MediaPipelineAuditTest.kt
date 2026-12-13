@@ -1,12 +1,16 @@
 package com.huangguo.drama.media
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.MediaMetadataRetriever
 import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.media.QaVerdict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +39,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -156,13 +164,54 @@ class MediaPipelineAuditTest {
         assertFalse(tinyReport.passed)
         assertTrue(tinyReport.reason.contains("体积过小"))
 
-        // Normal MP4 ftyp header (>= 16 bytes) passes gracefully without hardware decoder
+        // 体积足够但不是视频容器的文件必须判失败，不能再被当成“基础校验通过”
+        val nonVideoFile = File(workDir, "not_a_video.mp4").apply {
+            writeBytes(ByteArray(64) { idx -> (idx + 1).toByte() })
+        }
+        val nonVideoReport = VideoQualityInspector.inspect(nonVideoFile, minBytes = 16L, minDurationMs = 800L)
+        assertFalse("非视频容器文件不得通过质检", nonVideoReport.passed)
+        assertEquals(QaVerdict.FAILED, nonVideoReport.verdict)
+        assertTrue(nonVideoReport.reason.contains("容器"))
+
+        // Normal MP4 ftyp header (>= 16 bytes) cannot be decoded here: it must be UNKNOWN, not verified-pass
         val mp4HeaderFile = File(workDir, "valid_header.mp4").apply {
             writeBytes(buildMinimalMp4HeaderBytes())
         }
         val headerReport = VideoQualityInspector.inspect(mp4HeaderFile, minBytes = 16L, minDurationMs = 800L)
-        assertTrue(headerReport.passed)
+        assertFalse(headerReport.passed)
+        assertEquals(QaVerdict.UNKNOWN, headerReport.verdict)
+        assertFalse("UNKNOWN 不得被当作已验证通过", headerReport.verified)
         assertTrue(headerReport.reason.isNotBlank())
+    }
+
+    @Test
+    @Config(shadows = [SingleKeyframeRetriever::class])
+    fun motionCheckSamplesActualFramesInAClipWithOneKeyframe() {
+        val video = tempFolder.newFile("sparse-keyframes.mp4").apply { writeBytes(buildMinimalMp4HeaderBytes()) }
+        ShadowMediaMetadataRetriever.addMetadata(video.absolutePath, MediaMetadataRetriever.METADATA_KEY_DURATION, "2000")
+        fun addFrame(timeUs: Long, gray: Int) {
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.rgb(gray, gray, gray))
+            ShadowMediaMetadataRetriever.addFrame(video.absolutePath, timeUs, bitmap)
+        }
+        addFrame(0L, 60)
+        addFrame(300_000L, 60)
+        addFrame(1_000_000L, 120)
+        addFrame(1_700_000L, 180)
+
+        val report = VideoQualityInspector.inspect(video)
+
+        assertEquals(QaVerdict.PASSED, report.verdict)
+        assertTrue(report.motionDelta > 3.0)
+    }
+
+    @Implements(MediaMetadataRetriever::class)
+    class SingleKeyframeRetriever : ShadowMediaMetadataRetriever() {
+        @Implementation
+        override fun getFrameAtTime(timeUs: Long, option: Int): Bitmap? {
+            val frame = super.getFrameAtTime(if (option == MediaMetadataRetriever.OPTION_CLOSEST_SYNC) 0L else timeUs, option)
+            return frame?.copy(Bitmap.Config.ARGB_8888, false)
+        }
     }
 
     @Test
@@ -194,12 +243,23 @@ class MediaPipelineAuditTest {
         assertEquals(10L, tinyQa.fileSizeBytes)
         assertTrue(tinyQa.summary.contains("体积过小"))
 
-        // Normal MP4 ftyp header file (>= 16 bytes)
+        // 体积足够但不是视频容器的成片必须判失败
+        val nonVideoEp = File(workDir, "not_a_video_ep.mp4").apply {
+            writeBytes(ByteArray(64) { idx -> (idx + 1).toByte() })
+        }
+        val nonVideoQa = VideoQualityInspector.inspectExportedEpisode(nonVideoEp)
+        assertFalse("非视频容器成片不得通过质检", nonVideoQa.passed)
+        assertEquals(QaVerdict.FAILED, nonVideoQa.verdict)
+        assertTrue(nonVideoQa.summary.contains("容器"))
+
+        // Normal MP4 ftyp header file (>= 16 bytes): metadata unavailable => UNKNOWN
         val validHeader = File(workDir, "valid_ep.mp4").apply {
             writeBytes(buildMinimalMp4HeaderBytes())
         }
         val validQa = VideoQualityInspector.inspectExportedEpisode(validHeader, expectedMinDurationMs = 1000L)
-        assertTrue(validQa.passed)
+        assertFalse(validQa.passed)
+        assertEquals(QaVerdict.UNKNOWN, validQa.verdict)
+        assertFalse(validQa.verified)
         assertEquals(validHeader.length(), validQa.fileSizeBytes)
         assertTrue(validQa.summary.isNotBlank())
     }

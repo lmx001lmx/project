@@ -1,12 +1,19 @@
 package com.huangguo.drama.ui
 
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -19,11 +26,23 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.huangguo.drama.StudioRouteContent
 import com.huangguo.drama.data.AudioVideoSyncIssue
 import com.huangguo.drama.data.CompiledPromptPreview
+import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ProjectGlossaryConfig
 import com.huangguo.drama.data.ShotTakeRecord
+import com.huangguo.drama.data.StoryboardUndoRedoManager
 import com.huangguo.drama.data.UnusedProjectAssets
+import com.huangguo.drama.data.local.DramaDatabase
+import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.LlmScriptGenerator
+import com.huangguo.drama.data.remote.VideoGenerationCoordinator
+import com.huangguo.drama.data.remote.VideoModelAdapterRegistry
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
@@ -34,13 +53,21 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.ExportQualityPreset
+import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import com.huangguo.drama.media.PublishPlatformPreset
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import com.huangguo.drama.ui.workbench.ProjectStudioScreen
+import com.huangguo.drama.ui.workbench.StudioWave8Actions
+import com.huangguo.drama.work.BackgroundWorkPolicy
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -52,6 +79,9 @@ class StudioMegaClosureUiTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @get:Rule
+    val temp = TemporaryFolder()
 
     private fun scrollLazyListToText(text: String, substring: Boolean = false) {
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
@@ -103,6 +133,7 @@ class StudioMegaClosureUiTest {
         val project = sampleProject()
         val episodes = sampleEpisodes(project.id)
         var switchedEpisodeId = ""
+        var activeEpisodeId by mutableStateOf("ep_1")
 
         composeRule.setContent {
             HuangguoTheme {
@@ -126,7 +157,11 @@ class StudioMegaClosureUiTest {
                     onGoToModelHub = {},
                     onOpenTheater = {},
                     initialEpisodeId = "ep_1",
-                    onActiveEpisodeChanged = { switchedEpisodeId = it },
+                    activeEpisodeId = activeEpisodeId,
+                    onActiveEpisodeChanged = {
+                        switchedEpisodeId = it
+                        activeEpisodeId = it
+                    },
                     availableDiskSpaceBytes = 128L * 1024L * 1024L
                 )
             }
@@ -136,6 +171,163 @@ class StudioMegaClosureUiTest {
         composeRule.onNodeWithText("跳至首个未成片章").performClick()
         composeRule.waitForIdle()
         assertEquals("ep_2", switchedEpisodeId)
+        assertEquals("ep_2", activeEpisodeId)
+    }
+
+    @Test
+    fun lateReorderKeepsTheVisibleChapterAndItsUndoTargetAligned() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, DramaDatabase::class.java).build()
+        val dao = db.dramaDao()
+        val client = OkHttpClient()
+        val config = SecureConfigStore(context)
+        val adapters = VideoModelAdapterRegistry(emptyList())
+        val repo = DramaRepository(
+            dao = dao,
+            configStore = config,
+            adapterRegistry = adapters,
+            coordinator = VideoGenerationCoordinator(dao, config, adapters, client, temp.newFolder("shots")),
+            scriptGenerator = LlmScriptGenerator(HttpAdapterSupport(client)),
+            synthesizer = LocalDramaVideoSynthesizer(),
+            episodeAssembler = EpisodeVideoAssembler(context),
+            theaterCacheDir = temp.newFolder("theater"),
+            exportsDir = temp.newFolder("exports")
+        )
+        val project = sampleProject().copy(id = "project_late_reorder")
+        val (first, second) = sampleEpisodes(project.id)
+        val firstShot = StoryboardShot("a1", first.id, project.id, 1, visualPrompt = "第一章镜头甲", dialogue = "")
+        val nextShot = firstShot.copy(id = "a2", shotIndex = 2, visualPrompt = "第一章镜头乙")
+        val editedShot = firstShot.copy(id = "b1", episodeId = second.id, visualPrompt = "第二章编辑后")
+        val originalShot = editedShot.copy(visualPrompt = "第二章编辑前")
+        val history = StoryboardUndoRedoManager().apply {
+            recordEdit(second.id, "第二章编辑", listOf(originalShot), listOf(editedShot))
+        }
+
+        try {
+            runBlocking {
+                dao.upsertProject(project.toEntity())
+                dao.upsertEpisodes(listOf(first.toEntity(), second.toEntity()))
+                dao.upsertShots(listOf(firstShot.toEntity(), nextShot.toEntity(), editedShot.toEntity()))
+            }
+            repo.saveLastActiveEpisodeId(project.id, first.id)
+            composeRule.setContent {
+                HuangguoTheme {
+                    StudioRouteContent(
+                        projectId = project.id,
+                        repository = repo,
+                        context = context,
+                        scope = rememberCoroutineScope(),
+                        videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                        backgroundPolicy = BackgroundWorkPolicy(),
+                        undoRedoManager = history,
+                        availableStyleTemplates = emptyList(),
+                        selectedPublishPlatform = PublishPlatformPreset.BILIBILI_1080P,
+                        onSelectPublishPlatform = {},
+                        onTemplateRefresh = {},
+                        onBack = {},
+                        onSpeakDialogue = {},
+                        onGoToModelHub = {},
+                        onOpenTheater = {},
+                        onRenderingActiveChanged = {}
+                    )
+                }
+            }
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithText("跳至首个未成片章").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            val chapterMutation = repo.episodeShotMutationLock(first.id)
+            runBlocking { chapterMutation.lock() }
+            try {
+                scrollLazyListToText("下移")
+                composeRule.onAllNodes(hasText("下移") and isEnabled()).onFirst().performClick()
+                scrollLazyListToText("跳至首个未成片章")
+                composeRule.onNodeWithText("跳至首个未成片章").performClick()
+                scrollLazyListToText("第二章编辑后")
+                composeRule.onNodeWithText("第二章编辑后").assertIsDisplayed()
+            } finally {
+                chapterMutation.unlock()
+            }
+
+            composeRule.waitUntil(10_000) { history.getState(first.id).canUndo }
+            scrollLazyListToText("高级导演工具")
+            composeRule.onNodeWithText("高级导演工具").performClick()
+            scrollLazyListToText("可撤销：第二章编辑")
+            composeRule.onNodeWithText("可撤销：第二章编辑").assertIsDisplayed()
+            scrollLazyListToText("撤销 (1)")
+            composeRule.onNodeWithText("撤销 (1)").performClick()
+            composeRule.waitUntil(10_000) { runBlocking { dao.getShot(editedShot.id)?.visualPrompt == originalShot.visualPrompt } }
+            scrollLazyListToText("第二章编辑前")
+            composeRule.onNodeWithText("第二章编辑前").assertIsDisplayed()
+            assertEquals(listOf(nextShot.id, firstShot.id), runBlocking { dao.getEpisodeShots(first.id).map { it.id } })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun backgroundLongFilmUsesTheSameCheckedChaptersAsForeground() {
+        val project = sampleProject()
+        val episodes = sampleEpisodes(project.id).map { episode ->
+            episode.copy(exportedVideoPath = "/tmp/${episode.id}.mp4")
+        }.reversed()
+        val queued = mutableListOf<List<String>>()
+        val foreground = mutableListOf<List<String>>()
+
+        composeRule.setContent {
+            HuangguoTheme {
+                ProjectStudioScreen(
+                    project = project,
+                    characters = emptyList(),
+                    episodes = episodes,
+                    allShots = emptyList(),
+                    videoConfigs = listOf(VideoModelConfig(VideoProviderType.LOCAL_DEMO)),
+                    onBack = {},
+                    onGenerateScript = { _, _, _ -> error("Unexpected script generation") },
+                    onSaveCharacter = {},
+                    onDeleteCharacter = {},
+                    onSaveShot = {},
+                    onDeleteShot = {},
+                    onGenerateShotVideo = { Result.failure(UnsupportedOperationException()) },
+                    onBatchGenerateEpisode = { 0 to 0 },
+                    onAssembleEpisode = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+                    onPublishToTheater = { Result.failure(UnsupportedOperationException()) },
+                    onSpeakDialogue = {},
+                    onGoToModelHub = {},
+                    onOpenTheater = {},
+                    onMergeChaptersToLongFilm = { projectId, ids ->
+                        assertEquals(project.id, projectId)
+                        foreground.add(ids)
+                        Result.success(File("/tmp/merge-ui.mp4") to File("/tmp/merge-ui.txt"))
+                    },
+                    wave8Actions = StudioWave8Actions(onEnqueueBackgroundMergeLongFilm = { projectId, ids ->
+                        assertEquals(project.id, projectId)
+                        queued.add(ids)
+                        "merge-fixture"
+                    })
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("多章合片与缓存管理")
+        composeRule.onNodeWithText("后台队列合片长视频").performClick()
+        composeRule.onNodeWithText("✓ 第1章").performClick()
+        composeRule.onNodeWithText("后台队列合片长视频").performClick()
+        composeRule.onNodeWithText("多章合片导出长视频").performClick()
+        scrollLazyListToText("高级后期与发行参数")
+        composeRule.onNodeWithText("高级后期与发行参数").performClick()
+        scrollLazyListToText("后台长片合集入队")
+        composeRule.onNodeWithText("后台长片合集入队").performClick()
+        scrollLazyListToText("多章合片与缓存管理")
+        composeRule.onNodeWithText("✓ 第2章").performClick()
+        composeRule.onNodeWithText("后台队列合片长视频").assertIsNotEnabled()
+        scrollLazyListToText("后台长片合集入队")
+        composeRule.onNodeWithText("后台长片合集入队").assertIsNotEnabled()
+        composeRule.runOnIdle {
+            assertEquals(listOf(listOf("ep_1", "ep_2"), listOf("ep_2"), listOf("ep_2")), queued)
+            assertEquals(listOf(listOf("ep_2")), foreground)
+        }
     }
 
     @Test

@@ -16,6 +16,9 @@ class RunwayVideoAdapter(
 
     override val providerType = VideoProviderType.RUNWAY
 
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        if (requestedSeconds > 5) 10 else 5
+
     private fun rootUrl(baseUrl: String): String =
         support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/v1")
 
@@ -73,7 +76,7 @@ class RunwayVideoAdapter(
                 })
             }
             put("ratio", ratio)
-            put("duration", if (request.durationSeconds > 5) 10 else 5)
+            put("duration", resolveRequestedDurationSeconds(request.durationSeconds))
             request.seed?.let { put("seed", it) }
         }.toString()
 

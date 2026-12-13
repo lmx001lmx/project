@@ -1,6 +1,8 @@
 package com.huangguo.drama.media
 
 import android.content.Context
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,6 +13,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -20,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -162,6 +166,79 @@ class EpisodeMediaComposerTest {
         assertEquals(1.0f, composer.computeSubtitleOverlayScale(0), 0.001f)
         assertEquals(544f / 1080f, composer.computeSubtitleOverlayScale(544), 0.001f)
         assertEquals(0.35f, composer.computeSubtitleOverlayScale(100), 0.001f)
+    }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun videoOnlyCompositionForcesAudioTrackForClipsWithMixedSourceAudio() {
+        val composer = EpisodeMediaComposer(ApplicationProvider.getApplicationContext())
+        val clips = listOf("silent-first.mp4", "original-dialogue.mp4", "silent-last.mp4").map { name ->
+            composer.buildShotVideoItem(ShotRenderSegment(videoFile = File(name)), 2_000L, 0L, 2_000L)
+        }
+
+        val composition = composer.buildEpisodeComposition(listOf(EditedMediaItemSequence.Builder(clips).build()))
+
+        assertEquals(clips, composition.sequences.single().editedMediaItems)
+        assertFalse(clips[1].removeAudio)
+        assertTrue(composition.forceAudioTrack)
+    }
+
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun replacementVoiceoverPreservesNextShotsOriginalAudioAndKeepsBothTracksAligned() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val composer = EpisodeMediaComposer(context)
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "loop_audio_alignment_").toFile()
+        try {
+            val voice = File(directory, "voice.wav").apply { composer.writeSilenceWav(this, 9_900L) }
+            val dubbed = ShotRenderSegment(videoFile = File(directory, "dubbed.mp4"), audioFile = voice)
+            val original = ShotRenderSegment(videoFile = File(directory, "original-dialogue.mp4"))
+            val audioTrack = EpisodeAudioMixPipeline.buildSegmentAudioTrack(
+                gapDir = directory,
+                validSegments = listOf(dubbed, original),
+                effectiveDurationsMs = listOf(5_000L, 2_000L),
+                validIntroVideoFile = null,
+                probedIntroDurationMs = 0L,
+                introHasAudio = false,
+                validOutroVideoFile = null,
+                probedOutroDurationMs = 0L,
+                outroHasAudio = false,
+                generatedGapFiles = mutableListOf(),
+                probeDurationMs = { file, _ -> error("Expected a readable PCM WAV: $file") },
+                alignShotDurationMs = { index, _, targetDurationMs ->
+                    if (index == 0) composer.resolveAchievableClipTargetMs(500L, 5_500L, targetDurationMs)
+                    else targetDurationMs
+                }
+            )
+
+            assertEquals(listOf(10_150L, 2_000L), audioTrack.effectiveShotDurationsMs)
+            val loopRanges = composer.buildExtendedVideoClipPlan(500L, 5_500L, audioTrack.effectiveShotDurationsMs[0])
+            val videoItems = loopRanges.map { (start, end) ->
+                composer.buildShotVideoItem(dubbed, 6_000L, start, end)
+            } + composer.buildShotVideoItem(original, 2_000L, 0L, 2_000L)
+            val composition = composer.buildEpisodeComposition(listOf(
+                EditedMediaItemSequence.Builder(videoItems).build(),
+                EditedMediaItemSequence.Builder(audioTrack.audioItems).build()
+            ))
+
+            val video = composition.sequences[0].editedMediaItems
+            assertEquals(listOf(true, true, true, false), video.map { it.removeAudio })
+            val videoLoopRanges = video.dropLast(1).map { item ->
+                item.mediaItem.clippingConfiguration.let { it.startPositionMs to it.endPositionMs }
+            }
+            assertEquals(listOf(500L to 5_500L, 500L to 5_450L, 500L to 700L), videoLoopRanges)
+
+            val audio = composition.sequences[1].editedMediaItems
+            assertTrue(audio.all { it.removeVideo })
+            val audioDurations = audio.map { item ->
+                val path = requireNotNull(item.mediaItem.localConfiguration?.uri?.path)
+                GainAndFadeAudioProcessor.readWavDurationMs(File(path))
+            }
+            assertEquals(listOf(9_900L, 250L, 2_000L), audioDurations)
+            assertEquals(videoLoopRanges.sumOf { (start, end) -> end - start }, audioDurations.dropLast(1).sum())
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test

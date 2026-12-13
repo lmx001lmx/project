@@ -38,7 +38,9 @@ class JianyingDraftExporter {
         outputDir: File,
         bgmFile: File? = null,
         aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
-        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
+        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap(),
+        shotPlans: Map<String, EpisodeTimelinePlanner.ShotTimelineEntry> = emptyMap(),
+        boundaries: EpisodeBoundaryClips = EpisodeBoundaryClips()
     ): File {
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         val draftDir = File(outputDir, "jianying_$safeEpisodeId").apply { mkdirs() }
@@ -75,6 +77,13 @@ class JianyingDraftExporter {
         val usedShotKeys = mutableSetOf<String>()
         var timelineCursorUs = 0L
 
+        fun appendBoundary(clip: EpisodeBoundaryClip?, key: String) {
+            timelineCursorUs += appendBoundaryClip(
+                clip, key, timelineCursorUs, mediaDir, canvasWidth, canvasHeight,
+                videoMaterials, videoSegments, exportedMediaNames
+            )
+        }
+        appendBoundary(boundaries.intro, "intro")
         orderedShots.forEachIndexed { index, shot ->
             val baseShotKey = sanitizePathToken(shot.id, fallback = "shot_${index + 1}")
             var candidateKey = baseShotKey
@@ -89,14 +98,32 @@ class JianyingDraftExporter {
                 shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
                 shot.audioDurationMs.coerceAtLeast(0L)
             )
-            val (trimStartMs, trimEndMs) = resolveEffectiveTrimRangeMs(
-                trimStartMs = shot.trimStartMs,
-                trimEndMs = shot.trimEndMs,
-                clipDurationMs = rawShotDurationMs
-            )
-            val rawShotDurationUs = rawShotDurationMs * 1000L
-            val videoSourceStartUs = trimStartMs * 1000L
-            val effectiveShotDurationUs = (trimEndMs - trimStartMs) * 1000L
+            // 成片计划优先：源区间、循环衔接与镜头时长全部来自成片时间线，
+            // 避免工程请求超出真实源片段的区间，或与成片时间码不一致。
+            val plan = shotPlans[shot.id]
+            val (trimStartMs, trimEndMs) = if (plan != null) {
+                plan.trimStartMs to plan.trimEndMs
+            } else {
+                resolveEffectiveTrimRangeMs(
+                    trimStartMs = shot.trimStartMs,
+                    trimEndMs = shot.trimEndMs,
+                    clipDurationMs = rawShotDurationMs
+                )
+            }
+            // 素材时长：有成片计划时以探测到的真实源视频时长为准。
+            val materialDurationMs = plan?.sourceDurationMs?.takeIf { it > 0L } ?: rawShotDurationMs
+            val rawShotDurationUs = materialDurationMs * 1000L
+            val effectiveShotDurationUs = if (plan != null) {
+                plan.durationMs * 1000L
+            } else {
+                (trimEndMs - trimStartMs) * 1000L
+            }
+            // 循环衔接的镜头在工程里展开为多个片段；无计划时保持单段，行为与旧版完全一致。
+            val videoClipRanges = plan?.clipRanges?.takeIf { it.isNotEmpty() }
+                ?: listOf(trimStartMs to trimEndMs)
+            val videoChunkDurationUsList = videoClipRanges.map { (rangeStartMs, rangeEndMs) ->
+                (rangeEndMs - rangeStartMs).coerceAtLeast(1L) * 1000L
+            }
             val segmentStartUs = timelineCursorUs
 
             val sourceVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
@@ -127,15 +154,25 @@ class JianyingDraftExporter {
                     } else {
                         emptyList()
                     }
-                    videoSegments += buildTimelineSegment(
-                        segmentId = "seg_vid_$uniqueShotKey",
-                        materialId = videoMaterialId,
-                        startUs = segmentStartUs,
-                        durationUs = effectiveShotDurationUs,
-                        includeSourceRange = true,
-                        sourceStartUs = videoSourceStartUs,
-                        extraMaterialRefs = extraRefs
-                    )
+                    var chunkCursorUs = segmentStartUs
+                    videoClipRanges.forEachIndexed { chunkIdx, (rangeStartMs, _) ->
+                        val chunkDurationUs = videoChunkDurationUsList[chunkIdx]
+                        videoSegments += buildTimelineSegment(
+                            segmentId = if (chunkIdx == 0) {
+                                "seg_vid_$uniqueShotKey"
+                            } else {
+                                "seg_vid_${uniqueShotKey}_$chunkIdx"
+                            },
+                            materialId = videoMaterialId,
+                            startUs = chunkCursorUs,
+                            durationUs = chunkDurationUs,
+                            includeSourceRange = true,
+                            sourceStartUs = rangeStartMs * 1000L,
+                            // 转场只挂在首段，避免同一转场在循环片段上重复生效。
+                            extraMaterialRefs = if (chunkIdx == 0) extraRefs else emptyList()
+                        )
+                        chunkCursorUs += chunkDurationUs
+                    }
                 }
             }
 
@@ -281,9 +318,14 @@ class JianyingDraftExporter {
                 }
             }
 
-            timelineCursorUs += effectiveShotDurationUs
+            timelineCursorUs += if (plan != null) {
+                videoChunkDurationUsList.sum()
+            } else {
+                effectiveShotDurationUs
+            }
         }
 
+        appendBoundary(boundaries.outro, "outro")
         if (timelineCursorUs > 0L && bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L) {
             val bgmExt = sanitizeExtension(bgmFile.extension, fallback = "wav")
             val bgmFileName = "bgm_track.$bgmExt"
@@ -413,7 +455,9 @@ class JianyingDraftExporter {
         outputDir: File,
         bgmFile: File? = null,
         aspectRatio: String = project.aspectRatio.ifBlank { VideoAspectRatio.LANDSCAPE_16_9.ratio },
-        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
+        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap(),
+        shotPlans: Map<String, EpisodeTimelinePlanner.ShotTimelineEntry> = emptyMap(),
+        boundaries: EpisodeBoundaryClips = EpisodeBoundaryClips()
     ): File {
         val draftDir = exportDraftBundle(
             project = project,
@@ -422,7 +466,9 @@ class JianyingDraftExporter {
             outputDir = outputDir,
             bgmFile = bgmFile,
             aspectRatio = aspectRatio,
-            sfxMixSpecs = sfxMixSpecs
+            sfxMixSpecs = sfxMixSpecs,
+            shotPlans = shotPlans,
+            boundaries = boundaries
         )
         val safeEpisodeId = sanitizePathToken(episode.id, fallback = "episode")
         outputDir.mkdirs()
@@ -475,7 +521,9 @@ class JianyingDraftExporter {
         outputZipFile: File,
         characters: List<CharacterAsset> = emptyList(),
         bgmFilesByEpisodeId: Map<String, File> = emptyMap(),
-        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap()
+        sfxMixSpecs: Map<String, ShotSfxMixSpec> = emptyMap(),
+        shotPlans: Map<String, EpisodeTimelinePlanner.ShotTimelineEntry> = emptyMap(),
+        boundariesByEpisode: Map<String, EpisodeBoundaryClips> = emptyMap()
     ): File {
         require(chapters.isNotEmpty()) { "至少需要选择一个章节才能导出多章剪映草稿" }
 
@@ -524,6 +572,14 @@ class JianyingDraftExporter {
                 val subtitleBgColorHex = formatRgbHex(subtitlePreset.bgColorHex)
                 val subtitleBgAlpha = ((subtitlePreset.bgColorHex ushr 24) and 0xFFL).toDouble() / 255.0
 
+                fun appendBoundary(clip: EpisodeBoundaryClip?, label: String) {
+                    timelineCursorUs += appendBoundaryClip(
+                        clip, "ch${chapterIdx + 1}_$label", timelineCursorUs, mediaDir,
+                        canvasWidth, canvasHeight, videoMaterials, videoSegments
+                    )
+                }
+                val boundaries = boundariesByEpisode[episode.id]
+                appendBoundary(boundaries?.intro, "intro")
                 orderedShots.forEachIndexed { shotIdx, shot ->
                     globalShotCounter++
                     val baseShotKey = "${chapterToken}_${sanitizePathToken(shot.id, fallback = "shot_${shotIdx + 1}")}"
@@ -539,14 +595,29 @@ class JianyingDraftExporter {
                         shot.durationSeconds.coerceAtLeast(1).toLong() * 1000L,
                         shot.audioDurationMs.coerceAtLeast(0L)
                     )
-                    val (trimStartMs, trimEndMs) = resolveEffectiveTrimRangeMs(
-                        trimStartMs = shot.trimStartMs,
-                        trimEndMs = shot.trimEndMs,
-                        clipDurationMs = rawShotDurationMs
-                    )
-                    val rawShotDurationUs = rawShotDurationMs * 1000L
-                    val videoSourceStartUs = trimStartMs * 1000L
-                    val effectiveShotDurationUs = (trimEndMs - trimStartMs) * 1000L
+                    // 成片计划优先：源区间、循环衔接与镜头时长全部来自成片时间线。
+                    val plan = shotPlans[shot.id]
+                    val (trimStartMs, trimEndMs) = if (plan != null) {
+                        plan.trimStartMs to plan.trimEndMs
+                    } else {
+                        resolveEffectiveTrimRangeMs(
+                            trimStartMs = shot.trimStartMs,
+                            trimEndMs = shot.trimEndMs,
+                            clipDurationMs = rawShotDurationMs
+                        )
+                    }
+                    val materialDurationMs = plan?.sourceDurationMs?.takeIf { it > 0L } ?: rawShotDurationMs
+                    val rawShotDurationUs = materialDurationMs * 1000L
+                    val effectiveShotDurationUs = if (plan != null) {
+                        plan.durationMs * 1000L
+                    } else {
+                        (trimEndMs - trimStartMs) * 1000L
+                    }
+                    val videoClipRanges = plan?.clipRanges?.takeIf { it.isNotEmpty() }
+                        ?: listOf(trimStartMs to trimEndMs)
+                    val videoChunkDurationUsList = videoClipRanges.map { (rangeStartMs, rangeEndMs) ->
+                        (rangeEndMs - rangeStartMs).coerceAtLeast(1L) * 1000L
+                    }
                     val segmentStartUs = timelineCursorUs
 
                     val sourceVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
@@ -578,15 +649,24 @@ class JianyingDraftExporter {
                             } else {
                                 emptyList()
                             }
-                            videoSegments += buildTimelineSegment(
-                                segmentId = "seg_vid_$uniqueShotKey",
-                                materialId = videoMaterialId,
-                                startUs = segmentStartUs,
-                                durationUs = effectiveShotDurationUs,
-                                includeSourceRange = true,
-                                sourceStartUs = videoSourceStartUs,
-                                extraMaterialRefs = extraRefs
-                            )
+                            var chunkCursorUs = segmentStartUs
+                            videoClipRanges.forEachIndexed { chunkIdx, (rangeStartMs, _) ->
+                                val chunkDurationUs = videoChunkDurationUsList[chunkIdx]
+                                videoSegments += buildTimelineSegment(
+                                    segmentId = if (chunkIdx == 0) {
+                                        "seg_vid_$uniqueShotKey"
+                                    } else {
+                                        "seg_vid_${uniqueShotKey}_$chunkIdx"
+                                    },
+                                    materialId = videoMaterialId,
+                                    startUs = chunkCursorUs,
+                                    durationUs = chunkDurationUs,
+                                    includeSourceRange = true,
+                                    sourceStartUs = rangeStartMs * 1000L,
+                                    extraMaterialRefs = if (chunkIdx == 0) extraRefs else emptyList()
+                                )
+                                chunkCursorUs += chunkDurationUs
+                            }
                         }
                     }
 
@@ -743,9 +823,14 @@ class JianyingDraftExporter {
                         }
                     }
 
-                    timelineCursorUs += effectiveShotDurationUs
+                    timelineCursorUs += if (plan != null) {
+                        videoChunkDurationUsList.sum()
+                    } else {
+                        effectiveShotDurationUs
+                    }
                 }
 
+                appendBoundary(boundaries?.outro, "outro")
                 val chapterDurationUs = (timelineCursorUs - chapterStartUs).coerceAtLeast(0L)
                 val chapterBgmFile = bgmFilesByEpisodeId[episode.id]
                 if (chapterDurationUs > 0L && chapterBgmFile != null && chapterBgmFile.exists() && chapterBgmFile.isFile && chapterBgmFile.canRead() && chapterBgmFile.length() > 0L) {
@@ -1107,6 +1192,42 @@ class JianyingDraftExporter {
     private fun hasLeadingSpeakerPrefix(dialogue: String): Boolean {
         val firstLine = dialogue.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return false
         return LEADING_SPEAKER_PREFIX_REGEX.containsMatchIn(firstLine)
+    }
+
+    private fun appendBoundaryClip(
+        clip: EpisodeBoundaryClip?,
+        key: String,
+        startUs: Long,
+        mediaDir: File,
+        width: Int,
+        height: Int,
+        materials: MutableList<JsonObject>,
+        segments: MutableList<JsonObject>,
+        exportedMediaNames: MutableSet<String>? = null
+    ): Long {
+        if (clip == null) return 0L
+        val fileName = "boundary_$key.${sanitizeExtension(clip.file.extension, fallback = "mp4")}"
+        check(copyFileSafely(clip.file, File(mediaDir, fileName))) { "无法复制片头或片尾素材 ${clip.file.name}" }
+        exportedMediaNames?.add(fileName)
+        val materialId = "boundary_vid_$key"
+        val durationUs = clip.durationMs * 1000L
+        materials += buildJsonObject {
+            put("id", materialId)
+            put("type", "video")
+            put("material_name", fileName)
+            put("path", "media/$fileName")
+            put("duration", durationUs)
+            put("width", width)
+            put("height", height)
+        }
+        segments += buildTimelineSegment(
+            segmentId = "boundary_seg_$key",
+            materialId = materialId,
+            startUs = startUs,
+            durationUs = durationUs,
+            includeSourceRange = true
+        )
+        return durationUs
     }
 
     private fun buildTimelineSegment(

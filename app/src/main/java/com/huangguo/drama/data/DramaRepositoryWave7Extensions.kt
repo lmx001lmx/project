@@ -1,6 +1,8 @@
 package com.huangguo.drama.data
 
 import android.content.Context
+import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -277,7 +279,7 @@ suspend fun DramaRepository.batchSetShotsLocked(
 }
 
 /**
- * 批量修改指定剧集内目标分镜的视频供应商与模型名（自动跳过已锁分镜），返回实际更新的分镜数量。
+ * 批量修改指定剧集内目标分镜的视频供应商与模型名，跳过锁定和生成中的分镜。
  */
 suspend fun DramaRepository.batchUpdateShotsProvider(
     episodeId: String,
@@ -298,23 +300,19 @@ suspend fun DramaRepository.batchUpdateShotsProvider(
     if (targetIds.isEmpty()) return 0
 
     val lockedIds = getLockedShotIds()
-    val shots = observeEpisodeShots(cleanEpisodeId).first()
-    val now = System.currentTimeMillis()
-    var updatedCount = 0
-
-    for (shot in shots) {
-        if (shot.id !in targetIds || shot.id in lockedIds) continue
-        if (shot.providerId == cleanProviderId && shot.modelName == cleanModelName) continue
-        saveShot(
-            shot.copy(
-                providerId = cleanProviderId,
-                modelName = cleanModelName,
-                updatedAt = now
-            )
-        )
-        updatedCount++
+    return runInRoomTransaction {
+        val editableStatuses = setOf(ShotStatus.DRAFT, ShotStatus.COMPLETED, ShotStatus.FAILED)
+        val now = System.currentTimeMillis()
+        val updates = dao.getEpisodeShots(cleanEpisodeId).mapNotNull { entity ->
+            val shot = entity.toDomain()
+            if (shot.id !in targetIds || shot.id in lockedIds || shot.status !in editableStatuses ||
+                (shot.providerId == cleanProviderId && shot.modelName == cleanModelName)
+            ) return@mapNotNull null
+            shot.copy(providerId = cleanProviderId, modelName = cleanModelName, updatedAt = now).toEntity()
+        }
+        if (updates.isNotEmpty()) dao.upsertShots(updates)
+        updates.size
     }
-    return updatedCount
 }
 
 /**
@@ -337,22 +335,14 @@ suspend fun DramaRepository.batchUpdateShotsDuration(
 
     val clampedDuration = durationSeconds.coerceIn(1, 30)
     val lockedIds = getLockedShotIds()
-    val shots = observeEpisodeShots(cleanEpisodeId).first()
-    val now = System.currentTimeMillis()
-    var updatedCount = 0
-
-    for (shot in shots) {
-        if (shot.id !in targetIds || shot.id in lockedIds) continue
-        if (shot.durationSeconds == clampedDuration) continue
-        saveShot(
-            shot.copy(
-                durationSeconds = clampedDuration,
-                updatedAt = now
-            )
-        )
-        updatedCount++
+    return runInRoomTransaction {
+        val now = System.currentTimeMillis()
+        val updates = dao.getEpisodeShots(cleanEpisodeId)
+            .filter { it.id in targetIds && it.id !in lockedIds && it.durationSeconds != clampedDuration }
+            .map { it.copy(durationSeconds = clampedDuration, updatedAt = now) }
+        if (updates.isNotEmpty()) dao.upsertShots(updates)
+        updates.size
     }
-    return updatedCount
 }
 
 /**

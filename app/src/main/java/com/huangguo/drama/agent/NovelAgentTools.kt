@@ -297,10 +297,12 @@ class RepositoryNovelToolExecutor(
             return errorResult("未能从文本中解析出有效章节内容")
         }
 
-        val existingProjectId = resolveProjectId(args, context)
-        val project = if (existingProjectId.isNotBlank()) {
-            repository.observeProject(existingProjectId).first()
-                ?: createCinemaProject(parsedBook.bookTitle, visualStyle)
+        // 工具契约：project_id 留空则新建项目。这里不能回退到当前会话绑定的项目，
+        // 否则在绑定小说 A 的会话里导入小说 B 会把 B 的章节追加进 A，并继续为 A 付费制作。
+        val explicitProjectId = args.str("project_id").trim()
+        val project = if (explicitProjectId.isNotBlank()) {
+            repository.observeProject(explicitProjectId).first()
+                ?: return errorResult("指定的 project_id=$explicitProjectId 不存在；如需新建项目请省略 project_id")
         } else {
             createCinemaProject(parsedBook.bookTitle, visualStyle)
         }

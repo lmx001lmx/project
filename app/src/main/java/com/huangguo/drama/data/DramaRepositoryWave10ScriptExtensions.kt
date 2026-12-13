@@ -297,15 +297,8 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
         ?: error("剧集不存在: $cleanEpisodeId")
     require(episode.projectId == cleanProjectId) { "章节不属于指定项目" }
 
-    val existingShots = dao.getEpisodeShots(cleanEpisodeId)
-        .map { it.toDomain() }
-        .sortedBy { it.shotIndex }
     val characters = dao.getCharacters(cleanProjectId).map { it.toDomain() }
     val scenes = dao.getScenes(cleanProjectId).map { it.toDomain() }
-    val lockedShotIds = existingShots
-        .filter { isShotLocked(it.id) }
-        .map { it.id }
-        .toSet()
 
     val decodedBlocks = StoryboardMarkdownCodec.decode(markdown)
     val targetBlock = decodedBlocks.firstOrNull { it.episodeId == cleanEpisodeId && it.rows.isNotEmpty() }
@@ -315,37 +308,41 @@ suspend fun DramaRepository.importStoryboardScriptMarkdown(
         "未能从 Markdown 中解析出有效分镜行，已中止导入以保护现有分镜"
     }
 
-    val preview = StoryboardMarkdownCodec.mergeIntoExistingShots(
-        projectId = cleanProjectId,
-        episodeId = cleanEpisodeId,
-        existingShots = existingShots,
-        parsedRows = parsedRows,
-        characters = characters,
-        scenes = scenes,
-        lockedShotIds = lockedShotIds,
-        defaultProviderId = project.defaultProviderId
-    )
+    // 章节锁协调结构编辑，Room 事务同时隔离后台生成的媒体写回与其他章节的 ID 变动。
+    episodeShotMutationLock(cleanEpisodeId).withLock {
+        runInRoomTransaction {
+            require(dao.getEpisode(cleanEpisodeId)?.projectId == cleanProjectId) { "目标章节已被删除或移出项目" }
+            val existingShots = dao.getEpisodeShots(cleanEpisodeId)
+                .map { it.toDomain() }
+                .sortedBy { it.shotIndex }
+            val lockedShotIds = getLockedShotIds()
+            val foreignShotIds = dao.getAllShotProjectRefs()
+                .filter { it.episodeId != cleanEpisodeId }
+                .mapTo(hashSetOf()) { it.id }
 
-    require(preview.updatedShots.isNotEmpty()) {
-        "Markdown 导入未产生任何有效分镜，已中止写入以保护现有分镜"
-    }
-
-    if (preview.addedCount > 0 ||
-        preview.updatedCount > 0 ||
-        preview.skippedLockedCount > 0 ||
-        preview.updatedShots != existingShots
-    ) {
-        runWave10Catching {
-            saveEpisodeSnapshot(
+            val preview = StoryboardMarkdownCodec.mergeIntoExistingShots(
                 projectId = cleanProjectId,
                 episodeId = cleanEpisodeId,
-                label = "Markdown脚本导入前备份"
+                existingShots = existingShots,
+                parsedRows = parsedRows,
+                characters = characters,
+                scenes = scenes,
+                lockedShotIds = lockedShotIds,
+                foreignShotIds = foreignShotIds,
+                defaultProviderId = project.defaultProviderId
             )
-        }
-        replaceEpisodeShotsAtomically(cleanEpisodeId, preview.updatedShots)
-    }
 
-    preview
+            require(preview.updatedShots.isNotEmpty()) {
+                "Markdown 导入未产生任何有效分镜，已中止写入以保护现有分镜"
+            }
+
+            if (preview.updatedShots != existingShots) {
+                saveEpisodeSnapshot(cleanProjectId, cleanEpisodeId, "Markdown脚本导入前备份")
+                replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, preview.updatedShots)
+            }
+            preview
+        }
+    }
 }
 
 /**

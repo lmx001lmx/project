@@ -492,6 +492,16 @@ class EpisodeMediaComposer(private val context: Context) {
                             probeDurationMs = { file, fallbackMs ->
                                 probeMediaInfo(file, fallbackMs = fallbackMs).durationMs
                             },
+                            // 音频槽位必须与视频轨循环计划的可实现时长一致，否则音画时间线会分叉。
+                            alignShotDurationMs = { index, baseVideoDurationMs, targetDurationMs ->
+                                val (trimStart, trimEnd) = trimRanges.getOrNull(index)
+                                    ?: (0L to baseVideoDurationMs)
+                                resolveAchievableClipTargetMs(
+                                    trimStartMs = trimStart,
+                                    trimEndMs = trimEnd,
+                                    targetDurationMs = targetDurationMs
+                                )
+                            },
                             checkCancelled = { ensureActive() }
                         )
                     } finally {
@@ -740,25 +750,6 @@ class EpisodeMediaComposer(private val context: Context) {
                         val chunkDurMs = (chunkTrimEndMs - chunkTrimStartMs).coerceAtLeast(1L)
                         chunkOffsetMs += chunkDurMs
 
-                        val hasEffectiveTrim = chunkTrimStartMs > 0L || chunkTrimEndMs < rawVideoDurMs
-                        val videoMediaItem = if (hasEffectiveTrim) {
-                            MediaItem.Builder()
-                                .setUri(Uri.fromFile(segment.videoFile))
-                                .setClippingConfiguration(
-                                    MediaItem.ClippingConfiguration.Builder()
-                                        .setStartPositionMs(chunkTrimStartMs)
-                                        .setEndPositionMs(chunkTrimEndMs)
-                                        .build()
-                                )
-                                .build()
-                        } else {
-                            MediaItem.fromUri(Uri.fromFile(segment.videoFile))
-                        }
-                        val itemBuilder = EditedMediaItem.Builder(videoMediaItem)
-                        if (hasAudioTrack) {
-                            itemBuilder.setRemoveAudio(true)
-                        }
-
                         val videoEffects = mutableListOf<Effect>()
                         if (shouldClampResolution) {
                             videoEffects += Presentation.createForWidthAndHeight(
@@ -989,10 +980,7 @@ class EpisodeMediaComposer(private val context: Context) {
                         if (overlays.isNotEmpty()) {
                             videoEffects += OverlayEffect(overlays)
                         }
-                        if (videoEffects.isNotEmpty()) {
-                            itemBuilder.setEffects(Effects(emptyList(), videoEffects))
-                        }
-                        itemBuilder.build()
+                        buildShotVideoItem(segment, rawVideoDurMs, chunkTrimStartMs, chunkTrimEndMs, videoEffects)
                     }
                 }
 
@@ -1064,13 +1052,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     }
                 }
 
-                val masterEffects = Effects(
-                    listOf(TruePeakLimiterAudioProcessor(ceilingDbtp = -1.0f)),
-                    emptyList()
-                )
-                Composition.Builder(sequences)
-                    .setEffects(masterEffects)
-                    .build()
+                buildEpisodeComposition(sequences)
             }
             timeoutMs = (totalVideoDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
             withContext(Dispatchers.Main) {
@@ -1208,6 +1190,33 @@ class EpisodeMediaComposer(private val context: Context) {
         }
         return completedFile
     }
+
+    internal fun buildShotVideoItem(
+        segment: ShotRenderSegment,
+        sourceDurationMs: Long,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        videoEffects: List<Effect> = emptyList()
+    ): EditedMediaItem {
+        val item = MediaItem.Builder().setUri(Uri.fromFile(segment.videoFile))
+        if (trimStartMs > 0L || trimEndMs < sourceDurationMs) {
+            item.setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(trimStartMs)
+                .setEndPositionMs(trimEndMs)
+                .build())
+        }
+        return EditedMediaItem.Builder(item.build())
+            .setRemoveAudio(segment.hasReplacementAudio())
+            .setEffects(Effects(emptyList(), videoEffects))
+            .build()
+    }
+
+    internal fun buildEpisodeComposition(sequences: List<EditedMediaItemSequence>): Composition =
+        Composition.Builder(sequences)
+            .setEffects(Effects(listOf(TruePeakLimiterAudioProcessor(ceilingDbtp = -1.0f)), emptyList()))
+            // Media3 1.5.1 requires a forced track when audio first appears after a silent clip.
+            .experimentalSetForceAudioTrack(true)
+            .build()
 
     private fun probeMediaInfo(file: File, fallbackMs: Long): MediaProbeInfo {
         val retriever = MediaMetadataRetriever()
@@ -1431,33 +1440,37 @@ class EpisodeMediaComposer(private val context: Context) {
 
     /**
      * 当有效分镜时长（因配音长于原视频而扩展）大于单次视频片段时长时，
-     * 通过循环衔接原视频裁剪区间并精确截断尾段，使视频轨总时长严格等于 [targetDurationMs]。
+     * 通过循环衔接原视频裁剪区间，使视频轨总时长等于可实现的目标时长。
+     *
+     * 时长规则集中在 [EpisodeTimelinePlanner]，字幕与剪辑工程导出复用同一套计算。
      */
     internal fun buildExtendedVideoClipPlan(
         trimStartMs: Long,
         trimEndMs: Long,
         targetDurationMs: Long
-    ): List<Pair<Long, Long>> {
-        val safeStart = trimStartMs.coerceAtLeast(0L)
-        val baseDurMs = (trimEndMs - safeStart).coerceAtLeast(1L)
-        val safeEnd = safeStart + baseDurMs
-        val safeTargetMs = targetDurationMs.coerceAtLeast(baseDurMs)
-        if (safeTargetMs <= baseDurMs) {
-            return listOf(safeStart to safeEnd)
-        }
-        val plan = mutableListOf<Pair<Long, Long>>()
-        var remainingMs = safeTargetMs
-        while (remainingMs > 0L) {
-            val chunkDurMs = minOf(baseDurMs, remainingMs)
-            if (chunkDurMs < MIN_TRIM_DURATION_MS && plan.isNotEmpty()) {
-                // Absorb tiny trailing chunk (< 200ms) instead of emitting a sub-frame clip that crashes Media3 Transformer.
-                break
-            }
-            plan += safeStart to (safeStart + chunkDurMs)
-            remainingMs -= chunkDurMs
-        }
-        return plan
-    }
+    ): List<Pair<Long, Long>> = EpisodeTimelinePlanner.buildClipPlan(
+        trimStartMs = trimStartMs,
+        trimEndMs = trimEndMs,
+        targetDurationMs = targetDurationMs
+    )
+
+    /**
+     * 在“每段都不短于最小裁剪时长、且不超过源裁剪区间”的约束下，
+     * 向上取整到可实现的视频轨时长。视频轨与音频轨必须使用同一个值。
+     */
+    internal fun resolveAchievableClipTargetMs(
+        trimStartMs: Long,
+        trimEndMs: Long,
+        targetDurationMs: Long
+    ): Long = EpisodeTimelinePlanner.resolveAchievableClipTargetMs(
+        trimStartMs = trimStartMs,
+        trimEndMs = trimEndMs,
+        targetDurationMs = targetDurationMs
+    )
+
+    /** 循环计划的实际总时长。 */
+    internal fun plannedClipDurationMs(plan: List<Pair<Long, Long>>): Long =
+        EpisodeTimelinePlanner.plannedDurationMs(plan)
 
     internal fun writeSilenceWav(file: File, durationMs: Long) =
         EpisodeAudioMixPipeline.writeSilenceWav(file = file, durationMs = durationMs)
@@ -1466,27 +1479,11 @@ class EpisodeMediaComposer(private val context: Context) {
         trimStartMs: Long,
         trimEndMs: Long,
         clipDurationMs: Long
-    ): Pair<Long, Long> {
-        if (clipDurationMs <= 0L) return 0L to 0L
-        if (clipDurationMs <= MIN_TRIM_DURATION_MS) return 0L to clipDurationMs
-
-        val safeStart = trimStartMs.coerceIn(0L, clipDurationMs)
-        val rawEnd = if (trimEndMs <= 0L) {
-            clipDurationMs
-        } else {
-            trimEndMs.coerceAtMost(clipDurationMs)
-        }
-
-        if (rawEnd - safeStart >= MIN_TRIM_DURATION_MS) {
-            return safeStart to rawEnd
-        }
-
-        return if (safeStart + MIN_TRIM_DURATION_MS <= clipDurationMs) {
-            safeStart to (safeStart + MIN_TRIM_DURATION_MS)
-        } else {
-            (clipDurationMs - MIN_TRIM_DURATION_MS) to clipDurationMs
-        }
-    }
+    ): Pair<Long, Long> = EpisodeTimelinePlanner.computeEffectiveTrimRange(
+        trimStartMs = trimStartMs,
+        trimEndMs = trimEndMs,
+        clipDurationMs = clipDurationMs
+    )
 
     internal fun applyAudioOffsetToWav(
         inputWav: File,
@@ -2184,7 +2181,6 @@ class EpisodeMediaComposer(private val context: Context) {
         private const val LANDSCAPE_VIDEO_HEIGHT = 720
         private const val CINEMA_VIDEO_WIDTH = 1280
         private const val CINEMA_VIDEO_HEIGHT = 540
-        private const val MIN_TRIM_DURATION_MS = 200L
         private const val MIN_EXPORT_TIMEOUT_MS = 180_000L
         private const val MAX_EXPORT_TIMEOUT_MS = 900_000L
 

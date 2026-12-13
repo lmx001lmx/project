@@ -483,5 +483,6 @@ data class ActualCostLedgerEntry(
     val projectId: String = "",
     val episodeId: String = "",
     val quantity: Double = 0.0,
-    val unit: String = "sec"
+    val unit: String = "sec",
+    val reservationId: String = ""
 )

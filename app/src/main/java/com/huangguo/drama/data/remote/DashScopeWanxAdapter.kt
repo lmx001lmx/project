@@ -17,6 +17,9 @@ class DashScopeWanxAdapter(
 
     override val providerType = VideoProviderType.WANX
 
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        if (requestedSeconds > 5) 10 else 5
+
     private fun rootUrl(baseUrl: String): String =
         support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/api/v1")
 
@@ -105,7 +108,7 @@ class DashScopeWanxAdapter(
         }
         val paramsObj = buildJsonObject {
             put("size", size)
-            put("duration", if (request.durationSeconds > 5) 10 else 5)
+            put("duration", resolveRequestedDurationSeconds(request.durationSeconds))
             put("prompt_extend", true)
             request.seed?.let { put("seed", it) }
         }

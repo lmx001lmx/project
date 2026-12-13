@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.LanOnlyCleartextInterceptor
+import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.data.local.toEntity
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
@@ -24,44 +26,66 @@ import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.domain.model.VideoTaskStatusResult
 import com.huangguo.drama.domain.model.VideoTaskSubmission
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import com.huangguo.drama.testutil.VideoDownloadServer
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
 import java.net.UnknownServiceException
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class Wave13CrashRecoveryAndLanPolicyTest {
-    @get:Rule
-    val videoServer = VideoDownloadServer()
-
     private lateinit var context: Context
     private lateinit var db: DramaDatabase
     private lateinit var configStore: SecureConfigStore
     private lateinit var testRootDir: File
     private lateinit var shotsDir: File
+    private val clipBytes = Buffer()
+        .writeInt(24)
+        .writeUtf8("ftypisom")
+        .writeInt(0)
+        .writeUtf8("isommp42")
+        .write(ByteArray(4096))
+        .readByteArray()
 
     @Before
     fun setUp() {
@@ -98,6 +122,78 @@ class Wave13CrashRecoveryAndLanPolicyTest {
                 .build()
         }
         .build()
+
+    private suspend fun seedShot(
+        provider: VideoProviderType = VideoProviderType.SEEDANCE,
+        durationSeconds: Int = 5
+    ): StoryboardShot {
+        val project = DramaProject("project", "Mock drama", DramaGenre.CYBER_SCI_FI, "Test coordinator")
+        val episode = Episode("episode", project.id, 1, "Episode 1", "Mock episode")
+        val shot = StoryboardShot(
+            id = "shot",
+            episodeId = episode.id,
+            projectId = project.id,
+            shotIndex = 1,
+            visualPrompt = "A rainy street",
+            dialogue = "Original dialogue",
+            providerId = provider.id,
+            durationSeconds = durationSeconds
+        )
+        val dao = db.dramaDao()
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(episode.toEntity())
+        dao.upsertShot(shot.toEntity())
+        return shot
+    }
+
+    private suspend fun saveProvider(provider: VideoProviderType): VideoModelConfig = VideoModelConfig(
+        providerType = provider,
+        baseUrl = "https://${provider.id}.example.test",
+        apiKey = "mock-${provider.id}-key",
+        maxPollAttempts = 1
+    ).also { configStore.saveProviderConfig(it) }
+
+    private fun coordinator(client: OkHttpClient, vararg adapters: VideoModelAdapter): VideoGenerationCoordinator =
+        VideoGenerationCoordinator(
+            dao = db.dramaDao(),
+            configStore = configStore,
+            adapterRegistry = VideoModelAdapterRegistry(adapters.toList()),
+            httpClient = client,
+            shotsDir = shotsDir,
+            circuitBreaker = ProviderCircuitBreaker()
+        )
+
+    private fun mockClient(respond: (Request) -> ResponseBody): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(respond(request))
+                .build()
+        }
+        .build()
+
+    private fun mockVideoBody(): ResponseBody = clipBytes.toResponseBody("video/mp4".toMediaType())
+
+    private fun ledgerEntries(): List<ActualCostLedgerEntry> = File(testRootDir, "actual_cost_ledger.jsonl")
+        .readLines()
+        .map { Json.decodeFromString<ActualCostLedgerEntry>(it) }
+
+    private class StubVideoAdapter(
+        override val providerType: VideoProviderType = VideoProviderType.SEEDANCE,
+        private val submit: suspend () -> VideoTaskSubmission,
+        private val poll: suspend (VideoTaskSubmission) -> VideoTaskStatusResult = { error("Unexpected mock poll") }
+    ) : VideoModelAdapter {
+        override suspend fun submitTask(config: VideoModelConfig, request: VideoGenerationRequest): VideoTaskSubmission = submit()
+
+        override suspend fun pollStatus(config: VideoModelConfig, submission: VideoTaskSubmission): VideoTaskStatusResult =
+            poll(submission)
+
+        override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult = error("Unexpected connection test")
+    }
 
     // ==================== 1. LanOnlyCleartextInterceptor ====================
 
@@ -142,104 +238,345 @@ class Wave13CrashRecoveryAndLanPolicyTest {
     // ==================== 2. DOWNLOADING Shot Crash Recovery Resume ====================
 
     @Test
-    fun `retrying DOWNLOADING shot with remoteTaskId resumes polling without re-submitting`() = runTest {
-        val project = DramaProject(
-            id = "proj_resume",
-            title = "断点恢复测试",
-            genre = DramaGenre.CYBER_SCI_FI,
-            logline = "验证 DOWNLOADING 状态断点续接"
-        )
-        val episode = Episode(
-            id = "ep_resume_1",
-            projectId = project.id,
-            episodeNumber = 1,
-            title = "第一集",
-            synopsis = "测试"
-        )
-        val shot = StoryboardShot(
-            id = "shot_downloading_1",
-            episodeId = episode.id,
-            projectId = project.id,
-            shotIndex = 1,
-            visualPrompt = "霓虹雨夜追逐",
-            dialogue = "",
-            providerId = VideoProviderType.SEEDANCE.id,
+    fun `retrying DOWNLOADING shot after provider switch polls original task with original credentials`() = runTest {
+        val original = saveProvider(VideoProviderType.SEEDANCE)
+        val replacement = saveProvider(VideoProviderType.WANX)
+        val pollUrl = "${original.baseUrl}/saved-tasks/task_existing_001"
+        val videoUrl = "https://media.example.test/resumed.mp4"
+        val shot = seedShot().copy(
+            modelName = "seedance-original-model",
             status = ShotStatus.DOWNLOADING,
             progressPercent = 92,
             remoteTaskId = "task_existing_001",
-            remotePollEndpoint = "https://api.example.com/tasks/task_existing_001"
+            remotePollEndpoint = pollUrl
         )
-        db.dramaDao().upsertProject(project.toEntity())
-        db.dramaDao().upsertEpisode(episode.toEntity())
         db.dramaDao().upsertShot(shot.toEntity())
+        configStore.setActiveDefaultProvider(replacement.providerType.id)
 
-        val submitCount = AtomicInteger(0)
-        val pollCount = AtomicInteger(0)
-        val polledTaskId = AtomicReference("")
-        val fakeVideoFile = File(shotsDir, "resumed_clip.mp4").apply {
-            writeBytes(ByteArray(128) { 1 })
+        val requests = CopyOnWriteArrayList<Request>()
+        val client = mockClient { request ->
+            requests.add(request)
+            when (request.url.toString()) {
+                pollUrl -> """{"status":"succeeded","content":{"video_url":"$videoUrl"}}""".toResponseBody()
+                videoUrl -> mockVideoBody()
+                else -> throw IOException("Unexpected mock URL ${request.url}")
+            }
+        }
+        val support = HttpAdapterSupport(client)
+        val coordinator = coordinator(client, VolcengineSeedanceAdapter(support), DashScopeWanxAdapter(support))
+        coordinator.projectVideoRoutingProvider = { projectId ->
+            assertEquals(shot.projectId, projectId)
+            ProjectModelRoutingConfig(
+                projectId = projectId,
+                videoProviderId = replacement.providerType.id,
+                videoModelName = "wanx-new-model"
+            )
         }
 
-        val seedanceConfig = VideoModelConfig(
-            providerType = VideoProviderType.SEEDANCE,
-            enabled = true,
-            baseUrl = "https://api.example.com/v1",
-            modelName = "seedance-1",
-            apiKey = "sk-test-key-001",
-            pollIntervalMs = 10L,
-            maxPollAttempts = 3
-        )
-        configStore.saveProviderConfig(seedanceConfig)
-        configStore.setActiveDefaultProvider(VideoProviderType.SEEDANCE.id)
+        val completed = coordinator.generateShot(shot.id).getOrThrow()
 
-        val adapter = object : VideoModelAdapter {
-            override val providerType: VideoProviderType = VideoProviderType.SEEDANCE
-            override suspend fun submitTask(
-                config: VideoModelConfig,
-                request: VideoGenerationRequest
-            ): VideoTaskSubmission {
-                submitCount.incrementAndGet()
-                return VideoTaskSubmission(taskId = "should_not_be_created")
+        assertEquals(listOf(pollUrl, videoUrl), requests.map { it.url.toString() })
+        assertTrue(requests.all { it.method == "GET" })
+        assertEquals(listOf("Bearer ${original.apiKey}", null), requests.map { it.header("Authorization") })
+        assertEquals(ShotStatus.COMPLETED, completed.status)
+        assertEquals(original.providerType.id, completed.providerId)
+        assertEquals(shot.modelName, completed.modelName)
+        assertEquals(shot.remoteTaskId, completed.remoteTaskId)
+        assertEquals(shot.remotePollEndpoint, completed.remotePollEndpoint)
+        assertFalse(File(testRootDir, "actual_cost_ledger.jsonl").exists())
+    }
+
+    @Test
+    fun `same shot cannot submit twice while first submit is waiting for task ID`() = runTest {
+        val shot = seedShot()
+        saveProvider(VideoProviderType.SEEDANCE)
+        val submitting = CompletableDeferred<Unit>()
+        val finishSubmit = CompletableDeferred<Unit>()
+        val submitCount = AtomicInteger()
+        val adapter = StubVideoAdapter(
+            submit = {
+                if (submitCount.incrementAndGet() == 1) {
+                    submitting.complete(Unit)
+                    finishSubmit.await()
+                }
+                VideoTaskSubmission(taskId = "claimed-task", immediateVideoUrl = "https://media.example.test/clip.mp4")
             }
+        )
+        val coordinator = coordinator(mockClient { mockVideoBody() }, adapter)
+        val first = async { coordinator.generateShot(shot.id) }
 
-            override suspend fun pollStatus(
-                config: VideoModelConfig,
-                submission: VideoTaskSubmission
-            ): VideoTaskStatusResult {
-                pollCount.incrementAndGet()
-                polledTaskId.set(submission.taskId)
-                return VideoTaskStatusResult(
-                    taskId = submission.taskId,
-                    phase = RemoteTaskPhase.SUCCEEDED,
-                    progressPercent = 100,
-                    videoUrl = videoServer.serve(fakeVideoFile)
+        try {
+            submitting.await()
+            val inFlight = checkNotNull(db.dramaDao().getShot(shot.id))
+            assertEquals(ShotStatus.SUBMITTING.name, inFlight.statusName)
+            assertTrue(inFlight.remoteTaskId.isBlank())
+            val duplicate = coordinator.generateShot(shot.id, forceNewSubmit = true)
+            assertTrue(duplicate.isFailure)
+            assertEquals(1, submitCount.get())
+        } finally {
+            finishSubmit.complete(Unit)
+        }
+        val completed = first.await().getOrThrow()
+        assertEquals("claimed-task", completed.remoteTaskId)
+        assertEquals(1, db.dramaDao().getShotTakes(shot.id).size)
+        assertEquals(listOf("claimed-task"), ledgerEntries().map { it.taskId })
+    }
+
+    @Test
+    fun `poll transport failure preserves accepted task and retry resumes without failover`() = runTest {
+        assertAcceptedTaskResumes(ShotStatus.POLLING)
+    }
+
+    @Test
+    fun `interrupted video download preserves accepted task and retry resumes without failover`() = runTest {
+        assertAcceptedTaskResumes(ShotStatus.DOWNLOADING)
+    }
+
+    @Test
+    fun `synchronous custom REST result resumes its saved download without a poll endpoint`() = runTest {
+        val shot = seedShot(VideoProviderType.CUSTOM_REST)
+        val provider = saveProvider(VideoProviderType.CUSTOM_REST)
+        val submitUrl = "${provider.baseUrl}${provider.customTemplate.submitPath}"
+        val videoUrl = "https://media.example.test/sync-result.mp4"
+        val requests = CopyOnWriteArrayList<Request>()
+        val downloads = AtomicInteger()
+        val client = mockClient { request ->
+            requests.add(request)
+            when (request.url.toString()) {
+                submitUrl -> """{"video_url":"$videoUrl"}""".toResponseBody()
+                videoUrl -> {
+                    if (downloads.incrementAndGet() == 1) throw IOException("Mock CDN disconnected")
+                    mockVideoBody()
+                }
+                else -> error("Unexpected request ${request.method} ${request.url}")
+            }
+        }
+        val coordinator = coordinator(client, CustomRestVideoAdapter(HttpAdapterSupport(client)))
+
+        assertTrue(coordinator.generateShot(shot.id).exceptionOrNull() is IOException)
+        val accepted = checkNotNull(db.dramaDao().getShot(shot.id))
+        assertEquals(ShotStatus.DOWNLOADING.name, accepted.statusName)
+        assertEquals(videoUrl, accepted.remoteVideoUrl)
+        assertTrue(accepted.remotePollEndpoint.isBlank())
+
+        val restored = coordinator.generateShot(shot.id).getOrThrow()
+        assertEquals(accepted.remoteTaskId, restored.remoteTaskId)
+        assertEquals(ShotStatus.COMPLETED, restored.status)
+        assertEquals(listOf(submitUrl, videoUrl, videoUrl), requests.map { it.url.toString() })
+        assertEquals(listOf(accepted.remoteTaskId), ledgerEntries().map { it.taskId })
+    }
+
+    private suspend fun assertAcceptedTaskResumes(failedAt: ShotStatus) {
+        val shot = seedShot()
+        val primary = saveProvider(VideoProviderType.SEEDANCE)
+        val backup = saveProvider(VideoProviderType.WANX)
+        val task = VideoTaskSubmission(
+            taskId = "accepted-task",
+            pollEndpointHint = "${primary.baseUrl}/tasks/accepted-task"
+        )
+        val submitCount = AtomicInteger()
+        val backupSubmitCount = AtomicInteger()
+        val polledTasks = mutableListOf<Pair<String, String>>()
+        MockWebServer().use { downloadServer ->
+            downloadServer.start(InetAddress.getByName("127.0.0.1"), 0)
+            val videoUrl = downloadServer.url("/clip.mp4").newBuilder().host("127.0.0.1").build().toString()
+            if (failedAt == ShotStatus.DOWNLOADING) {
+                downloadServer.enqueue(
+                    MockResponse().setBody(Buffer().write(clipBytes))
+                        .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
                 )
             }
+            val coordinator = coordinator(
+                OkHttpClient.Builder().retryOnConnectionFailure(false).build(),
+                StubVideoAdapter(
+                    submit = {
+                        submitCount.incrementAndGet()
+                        task
+                    },
+                    poll = { submission ->
+                        polledTasks.add(submission.taskId to submission.pollEndpointHint)
+                        if (failedAt == ShotStatus.POLLING && polledTasks.size == 1) {
+                            throw IOException("mock poll connection dropped")
+                        }
+                        VideoTaskStatusResult(submission.taskId, RemoteTaskPhase.SUCCEEDED, videoUrl = videoUrl)
+                    }
+                ),
+                StubVideoAdapter(backup.providerType, submit = {
+                    backupSubmitCount.incrementAndGet()
+                    error("Accepted tasks must never fail over after a transport error")
+                })
+            )
 
-            override suspend fun testConnection(config: VideoModelConfig): ConnectionTestResult =
-                ConnectionTestResult(true, 200, "ok", 5L)
+            val failed = coordinator.generateShot(shot.id)
+            assertTrue("Expected mock transport error, got ${failed.exceptionOrNull()}", failed.exceptionOrNull() is IOException)
+            val persisted = checkNotNull(db.dramaDao().getShot(shot.id))
+            assertEquals(failedAt.name, persisted.statusName)
+            assertEquals(primary.providerType.id, persisted.providerId)
+            assertEquals(task.taskId, persisted.remoteTaskId)
+            assertEquals(task.pollEndpointHint, persisted.remotePollEndpoint)
+            assertTrue(shotsDir.listFiles().orEmpty().isEmpty())
+
+            downloadServer.enqueue(MockResponse().setBody(Buffer().write(clipBytes)))
+            val completed = coordinator.generateShot(shot.id).getOrThrow()
+
+            assertEquals(ShotStatus.COMPLETED, completed.status)
+            assertEquals(task.taskId, completed.remoteTaskId)
+            assertArrayEquals(clipBytes, File(completed.localVideoPath).readBytes())
+            assertEquals(List(2) { task.taskId to task.pollEndpointHint }, polledTasks)
+            assertEquals(if (failedAt == ShotStatus.DOWNLOADING) 2 else 1, downloadServer.requestCount)
+            assertEquals(1, submitCount.get())
+            assertEquals(0, backupSubmitCount.get())
+            assertEquals(listOf(task.taskId), ledgerEntries().map { it.taskId })
+        }
+    }
+
+    @Test
+    fun `completion preserves dialogue edited during download`() = runTest {
+        val shot = seedShot()
+        val dao = db.dramaDao()
+        val completed = completeAfterConcurrentChange(shot.id) {
+            val downloading = checkNotNull(dao.getShot(shot.id))
+            assertEquals(ShotStatus.DOWNLOADING.name, downloading.statusName)
+            dao.upsertShot(downloading.copy(dialogue = "Edited dialogue", shotIndex = 2))
+        }.getOrThrow()
+
+        assertEquals("Edited dialogue", completed.dialogue)
+        assertEquals(2, completed.shotIndex)
+        assertEquals(ShotStatus.COMPLETED, completed.status)
+        val persisted = checkNotNull(dao.getShot(shot.id))
+        assertEquals(completed.dialogue, persisted.dialogue)
+        assertEquals(completed.shotIndex, persisted.shotIndex)
+        assertEquals(completed.localVideoPath, persisted.localVideoPath)
+        assertEquals(completed.localVideoPath, dao.getShotTakes(shot.id).single().localVideoPath)
+        assertArrayEquals(clipBytes, File(completed.localVideoPath).readBytes())
+    }
+
+    @Test
+    fun `completion after deletion leaves no shot take or downloaded video`() = runTest {
+        val shot = seedShot()
+        val dao = db.dramaDao()
+        val result = completeAfterConcurrentChange(shot.id) {
+            assertEquals(ShotStatus.DOWNLOADING.name, dao.getShot(shot.id)?.statusName)
+            dao.deleteShotCascade(shot.id)
         }
 
-        val coordinator = VideoGenerationCoordinator(
-            dao = db.dramaDao(),
-            configStore = configStore,
-            adapterRegistry = VideoModelAdapterRegistry(listOf(adapter)),
-            httpClient = OkHttpClient(),
-            shotsDir = shotsDir,
-            circuitBreaker = ProviderCircuitBreaker(failureThreshold = 2)
-        )
+        assertTrue(result.isFailure)
+        assertNull(dao.getShot(shot.id))
+        assertTrue(dao.getShotTakes(shot.id).isEmpty())
+        assertTrue(shotsDir.listFiles().orEmpty().isEmpty())
+    }
 
-        val result = coordinator.generateShot(
-            shotId = shot.id,
-            forceNewSubmit = false,
-            enableFailover = false
-        )
+    private suspend fun completeAfterConcurrentChange(
+        shotId: String,
+        change: suspend () -> Unit
+    ): Result<StoryboardShot> = coroutineScope {
+        saveProvider(VideoProviderType.SEEDANCE)
+        val downloadStarted = CompletableDeferred<Unit>()
+        val finishDownload = CountDownLatch(1)
+        val client = mockClient {
+            downloadStarted.complete(Unit)
+            assertTrue("Timed out waiting for concurrent shot change", finishDownload.await(15, TimeUnit.SECONDS))
+            mockVideoBody()
+        }
+        val adapter = StubVideoAdapter(submit = {
+            VideoTaskSubmission(taskId = "pending-clip", immediateVideoUrl = "https://media.example.test/clip.mp4")
+        })
+        val coordinator = coordinator(client, adapter)
+        val generation = async { coordinator.generateShot(shotId) }
+        try {
+            downloadStarted.await()
+            change()
+        } finally {
+            finishDownload.countDown()
+        }
+        generation.await()
+    }
 
-        assertTrue("Expected resumed DOWNLOADING shot to succeed", result.isSuccess)
-        assertEquals("Must not re-submit cloud task for DOWNLOADING shot", 0, submitCount.get())
-        assertEquals("Must poll existing remoteTaskId", 1, pollCount.get())
-        assertEquals("task_existing_001", polledTaskId.get())
-        assertEquals("task_existing_001", result.getOrThrow().remoteTaskId)
+    @Test
+    fun `WANX six second shot uses ten seconds for request guard reservation and settlement`() = runTest {
+        assertDurationTier(
+            provider = VideoProviderType.WANX,
+            requestedSeconds = 6,
+            expectedCost = 2.40,
+            submitResponse = """{"output":{"task_id":"tier-task"}}""",
+            pollResponse = { url -> """{"output":{"task_status":"SUCCEEDED","video_url":"$url"}}""" },
+            requestDuration = { body -> body.getValue("parameters").jsonObject.getValue("duration").jsonPrimitive.int },
+            createAdapter = ::DashScopeWanxAdapter
+        )
+    }
+
+    @Test
+    fun `Hailuo seven second shot uses ten seconds for request guard reservation and settlement`() = runTest {
+        assertDurationTier(
+            provider = VideoProviderType.HAILUO,
+            requestedSeconds = 7,
+            expectedCost = 4.00,
+            submitResponse = """{"task_id":"tier-task"}""",
+            pollResponse = { url -> """{"status":"Success","video_url":"$url"}""" },
+            requestDuration = { body -> body.getValue("duration").jsonPrimitive.int },
+            createAdapter = ::MiniMaxHailuoAdapter
+        )
+    }
+
+    private suspend fun assertDurationTier(
+        provider: VideoProviderType,
+        requestedSeconds: Int,
+        expectedCost: Double,
+        submitResponse: String,
+        pollResponse: (String) -> String,
+        requestDuration: (JsonObject) -> Int,
+        createAdapter: (HttpAdapterSupport) -> VideoModelAdapter
+    ) {
+        val shot = seedShot(provider, durationSeconds = requestedSeconds)
+        val config = saveProvider(provider)
+        val providerHost = config.baseUrl.toHttpUrl().host
+        val videoUrl = "https://media.example.test/tier.mp4"
+        val wireDuration = AtomicInteger()
+        val client = mockClient { request ->
+            when {
+                request.url.toString() == videoUrl -> mockVideoBody()
+                request.url.host != providerHost ->
+                    throw IOException("Unexpected mock host ${request.url.host}")
+                request.method == "POST" -> {
+                    val buffer = Buffer()
+                    checkNotNull(request.body).writeTo(buffer)
+                    val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+                    wireDuration.set(requestDuration(body))
+                    submitResponse.toResponseBody()
+                }
+                else -> pollResponse(videoUrl).toResponseBody()
+            }
+        }
+        val realAdapter = createAdapter(HttpAdapterSupport(client))
+        val ledger = File(testRootDir, "actual_cost_ledger.jsonl")
+        val adapter = object : VideoModelAdapter by realAdapter {
+            override suspend fun submitTask(config: VideoModelConfig, request: VideoGenerationRequest): VideoTaskSubmission {
+                val reservation = BudgetLedgerCoordinator.pendingReservations(ledger).single()
+                assertEquals(shot.projectId, reservation.projectId)
+                assertEquals(expectedCost, reservation.amountCny, 0.0001)
+                return realAdapter.submitTask(config, request)
+            }
+        }
+        val coordinator = coordinator(client, adapter)
+        val guards = mutableListOf<Triple<String, VideoProviderType, Int>>()
+        coordinator.shotBudgetGuard = { projectId, providerType, duration ->
+            guards.add(Triple(projectId, providerType, duration))
+        }
+
+        val completed = coordinator.generateShot(shot.id).getOrThrow()
+
+        assertEquals(requestedSeconds, completed.durationSeconds)
+        assertEquals(10, wireDuration.get())
+        assertEquals(listOf(Triple(shot.projectId, provider, 10)), guards)
+        val entry = ledgerEntries().single()
+        assertEquals("tier-task", entry.taskId)
+        assertEquals(provider.id, entry.providerId)
+        assertEquals(wireDuration.get(), entry.durationSeconds)
+        assertEquals(expectedCost, entry.amountCny, 0.0001)
+        assertTrue(BudgetLedgerCoordinator.pendingReservations(ledger).isEmpty())
+        val take = db.dramaDao().getShotTakes(shot.id).single()
+        assertTrue(take.note.contains("durationSec=10"))
+        assertTrue(take.note.contains("costCny=${String.format(Locale.US, "%.2f", expectedCost)}"))
     }
 
     // ==================== 3. RemoteTaskPhase.FAILED Does Not Trip Circuit Breaker ====================

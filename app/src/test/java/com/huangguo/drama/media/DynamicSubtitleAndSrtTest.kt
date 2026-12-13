@@ -328,10 +328,56 @@ class DynamicSubtitleAndSrtTest {
             trimEndMs = 5000L,
             targetDurationMs = extendedMs
         )
+        // 循环计划不再丢弃不足最小裁剪时长的尾段：总时长必须严格等于可实现目标时长，
+        // 且每一段都落在 [MIN_TRIM_DURATION_MS, base] 内。
+        val achievableMs = composer.resolveAchievableClipTargetMs(
+            trimStartMs = 0L,
+            trimEndMs = 5000L,
+            targetDurationMs = extendedMs
+        )
+        assertEquals(extendedMs, achievableMs)
         assertEquals(2, plan.size)
-        assertEquals(0L to 5000L, plan[0])
-        assertEquals(0L to 3650L, plan[1])
-        assertEquals(extendedMs, plan.sumOf { (s, e) -> e - s })
+        assertEquals(achievableMs, plan.sumOf { (s, e) -> e - s })
+        plan.forEach { (start, end) ->
+            val durationMs = end - start
+            assertTrue("段时长 $durationMs 应不小于最小裁剪时长", durationMs >= EpisodeTimelinePlanner.MIN_TRIM_DURATION_MS)
+            assertTrue("段时长 $durationMs 不应超过源裁剪区间", durationMs <= 5000L)
+            assertEquals(0L, start)
+        }
+    }
+
+    @Test
+    fun extendedClipPlanKeepsTailSegmentThatWasPreviouslyDropped() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val composer = EpisodeMediaComposer(context)
+
+        // 旧实现会把最后不足 200ms 的尾段丢掉，导致视频轨比音频轨短 150ms。
+        val plan = composer.buildExtendedVideoClipPlan(
+            trimStartMs = 0L,
+            trimEndMs = 5000L,
+            targetDurationMs = 10150L
+        )
+        assertEquals(3, plan.size)
+        assertEquals(10150L, plan.sumOf { (s, e) -> e - s })
+        plan.forEach { (start, end) ->
+            val durationMs = end - start
+            assertTrue(durationMs >= EpisodeTimelinePlanner.MIN_TRIM_DURATION_MS)
+            assertTrue(durationMs <= 5000L)
+            assertEquals(0L, start)
+        }
+
+        // 目标只比源区间多 50ms：旧实现同样会丢弃尾段。
+        val tinyTailPlan = composer.buildExtendedVideoClipPlan(
+            trimStartMs = 0L,
+            trimEndMs = 5000L,
+            targetDurationMs = 5050L
+        )
+        assertEquals(2, tinyTailPlan.size)
+        assertEquals(5050L, tinyTailPlan.sumOf { (s, e) -> e - s })
+        tinyTailPlan.forEach { (start, end) ->
+            assertTrue(end - start >= EpisodeTimelinePlanner.MIN_TRIM_DURATION_MS)
+            assertEquals(0L, start)
+        }
     }
 
     @Test

@@ -18,6 +18,9 @@ class MiniMaxHailuoAdapter(
 
     override val providerType = VideoProviderType.HAILUO
 
+    override fun resolveRequestedDurationSeconds(requestedSeconds: Int): Int =
+        if (requestedSeconds > 6) 10 else 6
+
     private fun rootUrl(baseUrl: String): String =
         support.stripPathSuffix(baseUrl.ifBlank { providerType.defaultBaseUrl }, "/v1")
 
@@ -38,7 +41,7 @@ class MiniMaxHailuoAdapter(
         val root = rootUrl(config.baseUrl)
         val endpoint = "$root/v1/video_generation"
         val resolvedResolution = request.resolution.ifBlank { config.defaultResolution }
-        val duration = if (request.durationSeconds > 6) 10 else 6
+        val duration = resolveRequestedDurationSeconds(request.durationSeconds)
         val resolution = if (resolvedResolution.contains("1080", true) && duration < 10) "1080P" else "768P"
 
         val validRefUrls = request.referenceImageUrls

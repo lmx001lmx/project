@@ -301,20 +301,31 @@ object SrtSubtitleExporter {
         shots: List<StoryboardShot>,
         durationResolverMs: (StoryboardShot) -> Long = { it.durationSeconds.coerceAtLeast(1) * 1000L },
         speakerResolver: (StoryboardShot) -> String = { "" },
-        outputFile: File
-    ): File {
+        outputFile: File,
+        startOffsetMs: Long = 0L
+    ): File = writeAtomically(
+        buildEpisodeSrt(shots, durationResolverMs, speakerResolver, startOffsetMs),
+        outputFile
+    )
+
+    internal fun buildEpisodeSrt(
+        shots: List<StoryboardShot>,
+        durationResolverMs: (StoryboardShot) -> Long,
+        speakerResolver: (StoryboardShot) -> String,
+        startOffsetMs: Long
+    ): String {
         val sortedShots = shots.sortedBy { it.shotIndex }
         val builder = StringBuilder()
         appendEpisodeShotsToBuilder(
             builder = builder,
             sortedShots = sortedShots,
-            baseOffsetMs = 0L,
+            baseOffsetMs = startOffsetMs.coerceAtLeast(0L),
             startingCueIndex = 1,
             maxChapterDurationMs = null,
             durationResolverMs = durationResolverMs,
             speakerResolver = speakerResolver
         )
-        return writeAtomically(builder.toString(), outputFile)
+        return builder.toString()
     }
 
     /**

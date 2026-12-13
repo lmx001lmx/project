@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -242,17 +243,10 @@ internal fun StudioRouteContent(
         var wave3ContinuityWarningSummary by remember(projectId) { mutableStateOf("") }
         var wave3PromptPresets by remember(projectId) { mutableStateOf<List<PromptPresetUiItem>>(emptyList()) }
         var wave3CharAnalyticsSummary by remember(projectId) { mutableStateOf("") }
-        var activeStudioEpisodeId by remember(projectId) { mutableStateOf(initialEpisodeId.orEmpty()) }
-        LaunchedEffect(projectId, initialEpisodeId) {
-            if (activeStudioEpisodeId.isBlank() && !initialEpisodeId.isNullOrBlank()) {
-                activeStudioEpisodeId = initialEpisodeId.orEmpty()
-            }
-        }
-        LaunchedEffect(projectId, eps) {
-            if (eps.isNotEmpty() && activeStudioEpisodeId.isNotBlank() && eps.none { it.id == activeStudioEpisodeId }) {
-                activeStudioEpisodeId = eps.first().id
-            }
-        }
+        var selectedStudioEpisodeId by rememberSaveable(projectId) { mutableStateOf("") }
+        val activeStudioEpisodeId = resolveActiveEpisodeIdForUndo(
+            selectedStudioEpisodeId.ifBlank { initialEpisodeId.orEmpty() }, eps
+        )
         var finishingSubtitleConfig by remember(projectId) { mutableStateOf(SubtitleBurnInConfig()) }
         var finishingTransitionPreset by remember(projectId) { mutableStateOf(TransitionDurationPreset.STANDARD) }
         var finishingWatermarkConfig by remember(projectId) { mutableStateOf(WatermarkConfig()) }
@@ -265,7 +259,7 @@ internal fun StudioRouteContent(
         var wave5PromptHighRiskCount by remember(projectId) { mutableIntStateOf(0) }
         var wave5PacingScore by remember(projectId) { mutableStateOf<Int?>(null) }
         var wave5PacingSummary by remember(projectId) { mutableStateOf("") }
-        val currentEpisodeIdForUndo = resolveActiveEpisodeIdForUndo(activeStudioEpisodeId, eps)
+        val currentEpisodeIdForUndo = activeStudioEpisodeId
         val undoRedoState = remember(currentEpisodeIdForUndo, undoStateVersion) {
             if (currentEpisodeIdForUndo.isNotBlank()) {
                 undoRedoManager.getState(currentEpisodeIdForUndo)
@@ -334,10 +328,10 @@ internal fun StudioRouteContent(
                         beforeShots = beforeShots,
                         afterShots = afterShots
                     )
-                    activeStudioEpisodeId = epId
                     undoStateVersion++
                 }
-                scope.launch { repository.saveShot(shot) }
+                // 编辑弹窗提交的是打开时的旧快照：按字段合并，避免回退后台刚写入的媒体与任务状态
+                scope.launch { repository.saveShotEditableFields(shot) }
             },
             onDeleteShot = { shotId ->
                 val target = shots.firstOrNull { it.id == shotId }
@@ -352,7 +346,6 @@ internal fun StudioRouteContent(
                             beforeShots = beforeShots,
                             afterShots = afterShots
                         )
-                        activeStudioEpisodeId = epId
                         undoStateVersion++
                     }
                 }
@@ -438,7 +431,6 @@ internal fun StudioRouteContent(
                                 beforeShots = beforeShots,
                                 afterShots = afterShots
                             )
-                            activeStudioEpisodeId = epId
                             undoStateVersion++
                         }
                     }
@@ -669,9 +661,10 @@ internal fun StudioRouteContent(
                 repository.exportPortableProjectZip(projId)
             },
             initialEpisodeId = initialEpisodeId,
+            activeEpisodeId = activeStudioEpisodeId,
             onActiveEpisodeChanged = { epId ->
+                selectedStudioEpisodeId = epId
                 if (activeStudioEpisodeId != epId) {
-                    activeStudioEpisodeId = epId
                     wave5PromptLintSummary = ""
                     wave5PromptRiskyCount = 0
                     wave5PromptHighRiskCount = 0
@@ -706,7 +699,6 @@ internal fun StudioRouteContent(
                                 beforeShots = beforeShots,
                                 afterShots = afterShots
                             )
-                            activeStudioEpisodeId = epId
                             undoStateVersion++
                         }
                     }
@@ -835,7 +827,6 @@ internal fun StudioRouteContent(
                 onSelectPublishPlatform = onSelectPublishPlatform,
                 onWave3Refresh = { wave3RefreshTick++ },
                 onTemplateRefresh = onTemplateRefresh,
-                onActiveStudioEpisodeChange = { activeStudioEpisodeId = it },
                 onUndoStateBump = { undoStateVersion++ },
                 wave5PromptLintSummary = wave5PromptLintSummary,
                 wave5PromptRiskyCount = wave5PromptRiskyCount,
@@ -1027,9 +1018,7 @@ internal fun StudioRouteContent(
                 onDismiss = { showProducerDashboard = false },
                 onJumpToTarget = { targetTab, episodeId, shotId ->
                     showProducerDashboard = false
-                    if (!episodeId.isNullOrBlank()) {
-                        activeStudioEpisodeId = episodeId
-                    }
+                    // 跳转由界面的 jumpToStudioTarget 统一处理并回写选择，这里不再直接改写。
                     producerJumpTarget = Triple(targetTab, episodeId, shotId)
                 }
             )
@@ -1136,7 +1125,6 @@ internal fun buildStudioWave3Actions(
     onSelectPublishPlatform: (PublishPlatformPreset) -> Unit,
     onWave3Refresh: () -> Unit,
     onTemplateRefresh: () -> Unit,
-    onActiveStudioEpisodeChange: (String) -> Unit,
     onUndoStateBump: () -> Unit,
     wave5PromptLintSummary: String,
     wave5PromptRiskyCount: Int,
@@ -1225,7 +1213,7 @@ internal fun buildStudioWave3Actions(
                 }
                 val beforeShots = shots.filter { it.episodeId == shot.episodeId }.sortedBy { it.shotIndex }
                 val updated = pStore.applyPresetToShot(shot, preset, isLocked = false)
-                repository.saveShot(updated)
+                repository.saveShotEditableFields(updated)
                 val afterShots = beforeShots.map { if (it.id == updated.id) updated else it }
                 if (beforeShots != afterShots) {
                     undoRedoManager.recordEdit(
@@ -1234,7 +1222,6 @@ internal fun buildStudioWave3Actions(
                         beforeShots = beforeShots,
                         afterShots = afterShots
                     )
-                    onActiveStudioEpisodeChange(shot.episodeId)
                     onUndoStateBump()
                 }
                 Result.success(updated)
@@ -1267,7 +1254,6 @@ internal fun buildStudioWave3Actions(
                             beforeShots = beforeShots,
                             afterShots = afterShots
                         )
-                        onActiveStudioEpisodeChange(epId)
                         onUndoStateBump()
                     }
                 }
@@ -1478,7 +1464,6 @@ internal fun buildStudioWave3Actions(
                 } else {
                     val (step, _) = undone
                     repository.replaceEpisodeShotsAtomically(epId, step.beforeShots)
-                    onActiveStudioEpisodeChange(epId)
                     onUndoStateBump()
                     Result.success("已撤销：${step.label}")
                 }
@@ -1496,7 +1481,6 @@ internal fun buildStudioWave3Actions(
                 } else {
                     val (step, _) = redone
                     repository.replaceEpisodeShotsAtomically(epId, step.afterShots)
-                    onActiveStudioEpisodeChange(epId)
                     onUndoStateBump()
                     Result.success("已重做：${step.label}")
                 }
@@ -1535,7 +1519,6 @@ internal fun buildStudioWave3Actions(
                             beforeShots = beforeShots,
                             afterShots = afterShots
                         )
-                        onActiveStudioEpisodeChange(epId)
                         onUndoStateBump()
                     }
                 }
@@ -1572,7 +1555,6 @@ internal fun buildStudioWave3Actions(
                             beforeShots = beforeShots,
                             afterShots = afterShots
                         )
-                        onActiveStudioEpisodeChange(epId)
                         onUndoStateBump()
                     }
                 }

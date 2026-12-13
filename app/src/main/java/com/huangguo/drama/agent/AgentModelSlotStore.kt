@@ -3,13 +3,13 @@ package com.huangguo.drama.agent
 import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.remote.BudgetHardStopBypass
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoProviderType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,7 +30,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
@@ -81,13 +80,6 @@ class AgentModelSlotStore(
     private var cachedSecrets: Map<String, String>? = null
 
     private val bootstrapDeferredRef = AtomicReference<CompletableDeferred<Unit>?>(null)
-
-    /**
-     * 记录由 [withBudgetHardStopBypassed] 激活的一次性预算放行重入计数。
-     * 计数大于 0 期间，即使工具链路内部再次触发 [syncBackToLegacyConfig]，
-     * 也不会将底层 `CostGovernanceConfig.hardStopEnabled` 重新写回 `true`，避免与 Agent 单次审批死锁。
-     */
-    private val activeBudgetBypassCount = AtomicInteger(0)
 
     private val initialStore: PersistedAgentModelStore = readPersistedStoreBlocking()
     private val initialSecrets: Map<String, String> = loadSecretsIntoCacheBlocking()
@@ -618,8 +610,8 @@ class AgentModelSlotStore(
      * 策略说明：
      * - 当 Agent 侧关闭 `pauseOnBudgetLimit` 或 `budgetCapCny <= 0.0` 时，必须返回 `false` 允许放行，
      *   避免底层硬停与 Agent 审批策略冲突。
-     * - 当处于一次性预算审批放行窗口（[bypassBudgetHardStop] 为 `true` 或正在 [withBudgetHardStopBypassed] 内执行）时，
-     *   返回 `false` 以确保用户刚刚批准的单次超预算操作不会被底层 `DramaRepository` 硬熔断立即打回。
+     * - [bypassBudgetHardStop] 仅用于调用方显式要求同步为关闭的场景；
+     *   Agent 的一次性审批放行走 [withBudgetHardStopBypassed] 的调用上下文，不再改写这里的全局值。
      */
     fun resolveLegacyHardStopEnabled(
         policy: AgentApprovalPolicy = _approvalPolicyState.value,
@@ -628,38 +620,25 @@ class AgentModelSlotStore(
         val safePolicy = policy.sanitized()
         if (!safePolicy.pauseOnBudgetLimit) return false
         if (safePolicy.budgetCapCny <= 0.0) return false
-        if (bypassBudgetHardStop || activeBudgetBypassCount.get() > 0) return false
+        if (bypassBudgetHardStop) return false
         return true
     }
 
     /**
-     * 在 Agent 侧用户一次性审批通过预算超限后执行受保护代码块：
-     * - 进入前临时关闭底层 `CostGovernanceConfig.hardStopEnabled`（保留 `projectBudgetCapCny` 供统计与展示），
-     *   且在 [block] 执行期间即使内部再次触发 [syncBackToLegacyConfig] 也不会重新开启硬停；
-     * - 退出后（无论成功或异常）自动按当前 [approvalPolicyState] 恢复底层预算治理同步。
+     * 在 Agent 侧用户一次性审批通过预算超限后执行受保护代码块。
+     *
+     * 放行只绑定本次调用上下文（[BudgetHardStopBypass] 协程上下文元素）：
+     * - 不再改写共享且持久化的 `CostGovernanceConfig.hardStopEnabled`；
+     * - 并发的其他项目、后台 Worker 不受影响；
+     * - 进程被杀也不会把“硬停已关闭”留在磁盘上。
+     *
+     * @param secureConfigStore 保留参数以兼容现有调用方；放行不再写入该存储。
      */
     suspend fun <T> withBudgetHardStopBypassed(
         secureConfigStore: SecureConfigStore,
         block: suspend () -> T
     ): T {
-        activeBudgetBypassCount.incrementAndGet()
-        try {
-            syncCostGovernanceToLegacy(
-                secureConfigStore = secureConfigStore,
-                policy = _approvalPolicyState.value.sanitized(),
-                bypassBudgetHardStop = true
-            )
-            return block()
-        } finally {
-            withContext(NonCancellable) {
-                activeBudgetBypassCount.decrementAndGet()
-                syncCostGovernanceToLegacy(
-                    secureConfigStore = secureConfigStore,
-                    policy = _approvalPolicyState.value.sanitized(),
-                    bypassBudgetHardStop = false
-                )
-            }
-        }
+        return withContext(BudgetHardStopBypass()) { block() }
     }
 
     /**
@@ -679,7 +658,8 @@ class AgentModelSlotStore(
      * - 仅当新旧配置的 `provider` 与归一化后的 `baseUrl` 完全一致，且用户未显式清空该 alias 时才保留旧密钥；
      *   否则当槽位密钥为空时必须明确写回 `""`。
      *
-     * @param bypassBudgetHardStop 为 `true` 时强制将底层 `hardStopEnabled` 置为 `false`，用于一次性预算审批放行。
+     * @param bypassBudgetHardStop 为 `true` 时把底层 `hardStopEnabled` 同步为 `false`。
+     *   仅供调用方显式要求关闭全局硬停时使用；Agent 的一次性审批放行不再走这条路径。
      */
     suspend fun syncBackToLegacyConfig(
         secureConfigStore: SecureConfigStore,

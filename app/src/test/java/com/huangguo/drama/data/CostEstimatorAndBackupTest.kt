@@ -561,7 +561,7 @@ class CostEstimatorAndBackupTest {
             submittedShotIds.add(request.shotId)
             if (!shotsDir.exists()) shotsDir.mkdirs()
             val outFile = File(shotsDir, "fake_${request.shotId}_${System.currentTimeMillis()}.mp4")
-            outFile.writeBytes(ByteArray(2048) { 7 })
+            outFile.writeBytes(com.huangguo.drama.testutil.mp4HeaderFixture(2048))
             return VideoTaskSubmission(
                 taskId = "fake_task_${request.shotId}",
                 immediateVideoUrl = outFile.absolutePath

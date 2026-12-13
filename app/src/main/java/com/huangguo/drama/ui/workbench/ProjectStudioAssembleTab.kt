@@ -188,7 +188,7 @@ internal fun ProjectStudioAssembleTabHost(
     onReframeEpisodeVideoWithMode: ((targetAspect: String, mode: ReframeMode) -> Unit)? = null,
     onExportFcpXmlPackageZip: () -> Unit = {},
     onEnqueueBackgroundAssemble: () -> Unit = {},
-    onEnqueueBackgroundMergeLongFilm: () -> Unit = {},
+    onEnqueueBackgroundMergeLongFilm: (List<String>) -> Unit = {},
     onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
     onUpdateEpisodeDefaultTransition: (suspend (episodeId: String, transitionType: String) -> Unit)? = null,
     onGenerateCoverPosterWithAspect: (suspend (episodeId: String, preset: CoverAspectPreset) -> Result<File>)? = null,
@@ -1470,7 +1470,7 @@ private fun AssembleAndPublishTab(
     lastWave8ExportLabel: String = "",
     onExportFcpXmlPackageZip: () -> Unit = {},
     onEnqueueBackgroundAssemble: () -> Unit = {},
-    onEnqueueBackgroundMergeLongFilm: () -> Unit = {},
+    onEnqueueBackgroundMergeLongFilm: (List<String>) -> Unit = {},
     onBatchAssembleAndArchiveEpisodes: (List<String>) -> Unit = {},
     onUpdateEpisodeDefaultTransition: ((episodeId: String, transitionType: String) -> Unit)? = null,
     onGenerateCoverPosterWithAspect: ((episodeId: String, preset: CoverAspectPreset) -> Unit)? = null,
@@ -1484,6 +1484,10 @@ private fun AssembleAndPublishTab(
     onFinishingStateChange: (AssembleFinishingUiState) -> Unit = {}
 ) {
     val currentEp = episodes.firstOrNull { it.id == selectedEpisodeId }
+    val exportedEpisodes = episodes.filter { it.exportedVideoPath.isNotBlank() }.sortedBy { it.episodeNumber }
+    val exportedEpisodeIds = exportedEpisodes.map { it.id }
+    var excludedMergeIds by remember(projectTitle) { mutableStateOf(emptySet<String>()) }
+    val selectedMergeIds = exportedEpisodeIds.filterNot { it in excludedMergeIds }
     var mediaReadiness by remember(currentEp?.id) { mutableStateOf(AssembleMediaReadinessSnapshot()) }
     LaunchedEffect(currentEp?.id, shots) {
         mediaReadiness = withContext(Dispatchers.IO) {
@@ -1721,6 +1725,11 @@ private fun AssembleAndPublishTab(
                 AssembleLongFilmAndCacheCard(
                     projectTitle = projectTitle,
                     episodes = episodes,
+                    exportedEpisodes = exportedEpisodes,
+                    selectedMergeIds = selectedMergeIds,
+                    onMergeSelectionChange = { selected ->
+                        excludedMergeIds = exportedEpisodeIds.toSet() - selected
+                    },
                     isMerging = isMerging,
                     isMergingLongFilm = isMergingLongFilm,
                     isBuildingChapterTimestamps = isBuildingChapterTimestamps,
@@ -2255,6 +2264,7 @@ private fun AssembleAndPublishTab(
                     lastWave8ExportLabel = lastWave8ExportLabel,
                     onExportFcpXmlPackageZip = onExportFcpXmlPackageZip,
                     onEnqueueBackgroundAssemble = onEnqueueBackgroundAssemble,
+                    selectedMergeIds = selectedMergeIds,
                     onEnqueueBackgroundMergeLongFilm = onEnqueueBackgroundMergeLongFilm,
                     showBatchArchiveDialog = showBatchArchiveDialog,
                     onOpenBatchArchiveDialog = { onFinishingStateChange(finishingState.copy(showBatchArchiveDialog = true)) },

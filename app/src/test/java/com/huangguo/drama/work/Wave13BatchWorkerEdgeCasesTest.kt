@@ -41,7 +41,7 @@ class Wave13BatchWorkerEdgeCasesTest {
     }
 
     @Test
-    fun safeTimeoutYield_resetsTransientFailureCountAndDoesNotExhaustRetryBudget() = runTest {
+    fun safeTimeoutYield_preservesTransientFailureCountAndStillExhaustsRetryBudget() = runTest {
         val tempDir: File = Files.createTempDirectory("wave13_timeout_retry_test").toFile()
         try {
             val store = WorkerCheckpointStore(tempDir)
@@ -60,7 +60,7 @@ class Wave13BatchWorkerEdgeCasesTest {
                 )
             )
 
-            // SafeTimeoutYieldException must reset transientFailureCount to 0 even at high runAttemptCount
+            // 安全超时只是让出执行权，不是有效进展：失败计数必须保留
             val yieldResult = BatchGenerationWorker.executeAutoProduceProjectWork(
                 projectId = "proj_50ch",
                 episodeIds = episodes,
@@ -72,7 +72,7 @@ class Wave13BatchWorkerEdgeCasesTest {
                 }
             )
             assertTrue(yieldResult is ListenableWorker.Result.Retry)
-            assertEquals(0, store.load(workName)?.transientFailureCount)
+            assertEquals(1, store.load(workName)?.transientFailureCount)
 
             // Even with runAttemptCount = 6 (> MAX_RETRY_ATTEMPTS), transient failures use transientFailureCount
             val retry1 = BatchGenerationWorker.executeAutoProduceProjectWork(
@@ -86,9 +86,9 @@ class Wave13BatchWorkerEdgeCasesTest {
                 }
             )
             assertTrue("First transient failure after safe-timeout yield must retry", retry1 is ListenableWorker.Result.Retry)
-            assertEquals(1, store.load(workName)?.transientFailureCount)
+            assertEquals(2, store.load(workName)?.transientFailureCount)
 
-            val retry2 = BatchGenerationWorker.executeAutoProduceProjectWork(
+            val fail2 = BatchGenerationWorker.executeAutoProduceProjectWork(
                 projectId = "proj_50ch",
                 episodeIds = episodes,
                 runAttemptCount = 7,
@@ -98,23 +98,13 @@ class Wave13BatchWorkerEdgeCasesTest {
                     Result.failure(SocketTimeoutException("transient read timeout #2"))
                 }
             )
-            assertTrue("Second transient failure must retry (transientFailureCount 1 < MAX_RETRY_ATTEMPTS=2)", retry2 is ListenableWorker.Result.Retry)
-            assertEquals(2, store.load(workName)?.transientFailureCount)
-
-            val fail3 = BatchGenerationWorker.executeAutoProduceProjectWork(
-                projectId = "proj_50ch",
-                episodeIds = episodes,
-                runAttemptCount = 8,
-                checkpointStore = store,
-                workName = workName,
-                producer = { _, _, _, _, _ ->
-                    Result.failure(SocketTimeoutException("transient read timeout #3"))
-                }
+            assertTrue(
+                "累计失败达到上限后必须停止重试（previous=2 不小于 MAX_RETRY_ATTEMPTS=2）",
+                fail2 is ListenableWorker.Result.Failure
             )
-            assertTrue("Third consecutive transient failure without progress must fail", fail3 is ListenableWorker.Result.Failure)
             assertEquals(3, store.load(workName)?.transientFailureCount)
 
-            // Another safe-timeout yield resets transientFailureCount back to 0
+            // 再次让出仍不得清零失败计数
             val yieldAgain = BatchGenerationWorker.executeAutoProduceProjectWork(
                 projectId = "proj_50ch",
                 episodeIds = episodes,
@@ -126,7 +116,96 @@ class Wave13BatchWorkerEdgeCasesTest {
                 }
             )
             assertTrue(yieldAgain is ListenableWorker.Result.Retry)
-            assertEquals(0, store.load(workName)?.transientFailureCount)
+            assertEquals(3, store.load(workName)?.transientFailureCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun allFailedMultiEpisodeBatch_preservesFailureCountAndStopsRetrying() = runTest {
+        val tempDir: File = Files.createTempDirectory("wave13_all_failed_test").toFile()
+        try {
+            val store = WorkerCheckpointStore(tempDir)
+            val workName = "auto_produce_project_all_failed"
+            val episodeIds = listOf("ep_1", "ep_2", "ep_3")
+            val attempted = mutableListOf<String>()
+
+            suspend fun runOnce(attempt: Int) = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
+                projectId = "proj_all_failed",
+                episodeIds = episodeIds,
+                runAttemptCount = attempt,
+                checkpointStore = store,
+                workName = workName,
+                produceEpisode = { epId, _, _, _ ->
+                    attempted += epId
+                    Result.failure(SocketTimeoutException("transient failure for $epId"))
+                }
+            )
+
+            // 整批全部失败：章节级断点不得清零失败计数
+            val first = runOnce(0)
+            assertTrue("第一次全失败应允许重试", first is ListenableWorker.Result.Retry)
+            assertEquals(1, store.load(workName)?.transientFailureCount)
+
+            val second = runOnce(1)
+            assertTrue("第二次全失败仍应重试", second is ListenableWorker.Result.Retry)
+            assertEquals(2, store.load(workName)?.transientFailureCount)
+
+            val third = runOnce(2)
+            assertTrue(
+                "全失败批次必须在重试上限后停止，不能无限重跑并重复调用供应商",
+                third is ListenableWorker.Result.Failure
+            )
+            assertEquals(3, store.load(workName)?.transientFailureCount)
+            assertTrue("每章都应被实际尝试过", attempted.containsAll(episodeIds))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun episodeWithRealProgress_resetsTransientFailureCount() = runTest {
+        val tempDir: File = Files.createTempDirectory("wave13_progress_reset_test").toFile()
+        try {
+            val store = WorkerCheckpointStore(tempDir)
+            val workName = "auto_produce_project_progress"
+            val episodeIds = listOf("ep_1", "ep_2")
+
+            store.save(
+                WorkerCheckpoint(
+                    workName = workName,
+                    mode = BatchGenerationWorker.MODE_AUTO_PRODUCE_PROJECT,
+                    projectId = "proj_progress",
+                    episodeIds = episodeIds,
+                    transientFailureCount = 2
+                )
+            )
+
+            val result = BatchGenerationWorker.runAutoProduceProjectWithCheckpoint(
+                projectId = "proj_progress",
+                episodeIds = episodeIds,
+                runAttemptCount = 5,
+                checkpointStore = store,
+                workName = workName,
+                produceEpisode = { epId, _, _, _ ->
+                    Result.success(
+                        AutoProductionSummary(
+                            totalShots = 2,
+                            audioGenerated = 2,
+                            keyframesReady = 2,
+                            videosSucceeded = 2,
+                            videosFailed = 0,
+                            exportedVideoPath = "/tmp/$epId.mp4"
+                        )
+                    )
+                }
+            )
+
+            assertTrue(result is ListenableWorker.Result.Success)
+            // 有真实进展（导出成片）时失败计数才允许清零；成功收尾时断点会被删除
+            val saved = store.load(workName)
+            assertTrue("成功收尾后断点应被删除或计数为 0", saved == null || saved.transientFailureCount == 0)
         } finally {
             tempDir.deleteRecursively()
         }

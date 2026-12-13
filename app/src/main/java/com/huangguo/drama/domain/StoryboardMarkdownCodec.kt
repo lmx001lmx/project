@@ -291,6 +291,7 @@ object StoryboardMarkdownCodec {
         characters: List<CharacterAsset> = emptyList(),
         scenes: List<SceneAsset> = emptyList(),
         lockedShotIds: Set<String> = emptySet(),
+        foreignShotIds: Set<String> = emptySet(),
         defaultProviderId: String = "local_demo",
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
@@ -306,6 +307,7 @@ object StoryboardMarkdownCodec {
             characters = characters,
             scenes = scenes,
             lockedShotIds = lockedShotIds,
+            foreignShotIds = foreignShotIds,
             defaultProviderId = defaultProviderId,
             nowMs = nowMs
         )
@@ -319,6 +321,7 @@ object StoryboardMarkdownCodec {
         characters: List<CharacterAsset> = emptyList(),
         scenes: List<SceneAsset> = emptyList(),
         lockedShotIds: Set<String> = emptySet(),
+        foreignShotIds: Set<String> = emptySet(),
         defaultProviderId: String = "local_demo",
         nowMs: Long = System.currentTimeMillis()
     ): MarkdownImportPreview {
@@ -466,9 +469,16 @@ object StoryboardMarkdownCodec {
                     ""
                 }
 
+                // 锚点里的 shotId 可能属于其他章节（或已删除后被复用）。
+                // 复用它会把别的章节的分镜行搬到本章节，造成跨章节数据串号，因此必须回退为新 ID。
                 val candidateId = row.shotId
                     ?.trim()
-                    ?.takeIf { it.isNotEmpty() && it !in existingById && mergedList.none { s -> s.id == it } }
+                    ?.takeIf {
+                        it.isNotEmpty() &&
+                            it !in existingById &&
+                            it !in foreignShotIds &&
+                            mergedList.none { s -> s.id == it }
+                    }
                     ?: "shot_${UUID.randomUUID().toString().take(8)}"
 
                 addedCount++
