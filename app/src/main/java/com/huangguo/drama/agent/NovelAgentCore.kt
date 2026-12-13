@@ -712,8 +712,7 @@ class NovelAgentCore(
                                 if (repo != null) throw err
                                 consecutiveFailures++
                                 lastFailureDetail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
-                                if ((consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
-                                        call.name == RepositoryNovelToolExecutor.TOOL_IMPORT_NOVEL_TEXT)) {
+                                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                                     tripCircuitBreaker(
                                         runGen = runGen,
                                         failureCount = consecutiveFailures,

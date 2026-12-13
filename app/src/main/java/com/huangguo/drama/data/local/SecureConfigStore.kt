@@ -633,16 +633,16 @@ class SecureConfigStore(
                 bundle.maxVideoConcurrency in MIN_MAX_VIDEO_CONCURRENCY..MAX_MAX_VIDEO_CONCURRENCY &&
                 "activeDefaultProviderId" in fields && "maxVideoConcurrency" in fields) { "视频路由备份不完整" }
             // A full encrypted snapshot replaces even blank keys. Never inherit credentials from the target device.
-            val encrypted = mapOf(
-                videoConfigsKey to cipher.encrypt(json.encodeToString(bundle.videoConfigs)),
-                llmConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.llmConfig))),
-                imageConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageConfig))),
-                ttsConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.ttsConfig))),
-                lipSyncConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.lipSyncConfig))),
-                imageHostConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageHostConfig))),
-                audioHostConfigKey to cipher.encrypt(json.encodeToString(requireNotNull(bundle.audioHostConfig))),
-                costGovernanceConfigKey to cipher.encrypt(budgetJson.encodeToString(budget))
-            )
+            val encrypted = buildMap<Preferences.Key<String>, String> {
+                put(videoConfigsKey, cipher.encrypt(json.encodeToString(bundle.videoConfigs)))
+                put(llmConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.llmConfig))))
+                put(imageConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageConfig))))
+                put(ttsConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.ttsConfig))))
+                put(lipSyncConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.lipSyncConfig))))
+                put(imageHostConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.imageHostConfig))))
+                put(audioHostConfigKey, cipher.encrypt(json.encodeToString(requireNotNull(bundle.audioHostConfig))))
+                put(costGovernanceConfigKey, cipher.encrypt(budgetJson.encodeToString(budget)))
+            }
             slots.restoreEncryptedBackup(agent) {
                 appContext.modelConfigDataStore.edit { prefs ->
                     encrypted.forEach { (key, value) -> prefs[key] = value }
