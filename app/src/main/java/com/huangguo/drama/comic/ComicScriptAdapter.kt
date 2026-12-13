@@ -1,0 +1,952 @@
+package com.huangguo.drama.comic
+
+import com.huangguo.drama.agent.AgentLlmMessage
+import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.SceneAsset
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.Locale
+
+/**
+ * 小说章节 -> 漫画分镜脚本适配器。
+ *
+ * 职责：
+ * 1. 构建面向漫画导演的 System / User Prompt（强约束严格 JSON 与纯画面 visual_prompt）。
+ * 2. 宽容解析 LLM 返回的 JSON（支持剥离 markdown 围栏、截取首个平衡 `{...}`、未知枚举容错、自动分页）。
+ * 3. 提供零 API Key 的确定性本地降级拆格器（提取中英文引号对白与旁白，稳定输出 6–12 格）。
+ * 4. 按条漫/页漫格式智能分配多样化页面布局模板。
+ */
+object ComicScriptAdapter {
+
+    private const val MAX_CHAPTER_TEXT_CHARS = 16_000
+    private const val MAX_BUBBLE_TEXT_CHARS = 48
+    private const val MAX_NARRATION_CHARS = 42
+
+    private val lenientJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    // 匹配中文双引号 “...” / 「...」 / 『...』 以及英文双引号 "..."
+    private val dialogueRegex = Regex(
+        pattern = """([“「『"])([^”」』"\n]{1,160})([”」』"])"""
+    )
+
+    // 提取引号前的说话人线索，如：沈砚冷声道：“……” / 林晚：“……” / Alex shouted: "..."
+    private val speakerPrefixRegex = Regex(
+        pattern = """([\u4e00-\u9fa5A-Za-z0-9]{1,8})(?:冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|说|道|问|喊|吼|叫|shouted|yelled|whispered|asked|said|thought)?\s*[：:,，]?\s*$""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val shoutCueRegex = Regex("""(喊|吼|咆哮|尖叫|喝道|怒喝|shout|yell|scream|roar)""", RegexOption.IGNORE_CASE)
+    private val thoughtCueRegex = Regex("""(心想|暗想|默念|心道|思索|心里|内心|thought|wondered|muttered internally)""", RegexOption.IGNORE_CASE)
+    private val sfxCueRegex = Regex("""(轰隆|轰|砰|咔嚓|哗啦|铛|刷|咚|嗡|呼啸)""")
+
+    fun buildComicScriptMessages(
+        chapterTitle: String,
+        chapterText: String,
+        artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
+        format: ComicFormat = ComicFormat.WEBTOON_STRIP,
+        characters: List<CharacterAsset> = emptyList(),
+        scenes: List<SceneAsset> = emptyList(),
+        targetPanelCountRange: IntRange = 12..20
+    ): List<AgentLlmMessage> {
+        val minPanels = targetPanelCountRange.first.coerceAtLeast(4)
+        val maxPanels = targetPanelCountRange.last.coerceAtLeast(minPanels)
+
+        val systemPrompt = buildString {
+            appendLine("你是顶级商业漫画导演、分镜编剧与视觉总监，擅长将小说章节改编为富有镜头感、情绪张力与商业阅读节奏的漫画分镜脚本。")
+            appendLine()
+            appendLine("【输出格式硬性要求】")
+            appendLine("1. 必须仅输出一个严格合法的 JSON 对象，不要输出任何开场白、解释、注释或额外文本。")
+            appendLine("2. 本章必须拆分为 $minPanels–$maxPanels 格（panels 数组长度在 $minPanels 到 $maxPanels 之间），兼顾开场定调、中景动作推进、关键情绪特写与章末悬念钩子。")
+            appendLine("3. 当前目标格式：${format.label}（${format.subtitle}）；当前目标画风：${artStyle.label}（${artStyle.subtitle}）。")
+            appendLine("4. 【铁律】每格的 `visual_prompt` 只能描述纯视觉画面（景别、构图、人物外貌与服装、动作神态、背景道具、光影色调与氛围），绝不能包含任何对白内容、文字、台词、气泡、字幕、拟声字或水印！所有可读文字必须且只能放在 `bubbles` 数组中。")
+            appendLine("5. 每格气泡数量建议 0–2 个，单条气泡文本精炼有力（建议 25 字以内），并结合画面构图在 `safe_zone_hint` 中指明留白位置，避免气泡遮挡人物面部。")
+            appendLine()
+            appendLine("【JSON Schema】")
+            appendLine(
+                """
+                {
+                  "chapter_title": "章节标题",
+                  "panels": [
+                    {
+                      "aspect": "WIDE_16_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | TALL_9_16",
+                      "camera_angle": "例如：广角俯拍全景 / 过肩中景 / 仰拍压迫近景 / 情绪大特写",
+                      "visual_prompt": "纯画面视觉描述，严禁出现任何文字、台词、对话气泡或拟声字",
+                      "safe_zone_hint": "例如：顶部左侧留白用于对白气泡",
+                      "characters": ["角色名1", "角色名2"],
+                      "scene": "场景名称",
+                      "bubbles": [
+                        {
+                          "speaker": "角色名（旁白或拟声词可留空）",
+                          "text": "对白、旁白或拟声词文本",
+                          "type": "SPEECH | SHOUT | THOUGHT | NARRATION | SFX",
+                          "anchor": "TOP_LEFT | TOP_CENTER | TOP_RIGHT | BOTTOM_LEFT | BOTTOM_CENTER | BOTTOM_RIGHT | CUSTOM"
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        }
+
+        val cleanText = chapterText.trim().take(MAX_CHAPTER_TEXT_CHARS)
+        val userPrompt = buildString {
+            appendLine("请将以下小说章节改编为漫画分镜脚本 JSON：")
+            appendLine("章节标题：${chapterTitle.trim().ifBlank { "未命名章节" }}")
+            appendLine("漫画格式：${format.label} (${format.name})")
+            appendLine("美术风格：${artStyle.label} (${artStyle.name})")
+            appendLine()
+            appendLine("【已有角色设定（请保持名称、外貌与服装连续性）】")
+            if (characters.isEmpty()) {
+                appendLine("- 暂无预置角色，请从正文中自动提炼主要角色并保持全章造型一致。")
+            } else {
+                characters.forEach { c ->
+                    val role = c.roleTag.trim().ifBlank { "角色" }
+                    val appearance = c.appearancePrompt.trim().ifBlank { "按原著外貌" }
+                    val wardrobe = c.wardrobePrompt.trim().ifBlank { "按原著服饰" }
+                    val outfit = c.outfitState.trim().takeIf { it.isNotEmpty() }?.let { "；当前着装状态：$it" }.orEmpty()
+                    appendLine("- ${c.name.trim()}（$role）：外貌[$appearance]；服装[$wardrobe]$outfit")
+                }
+            }
+            appendLine()
+            appendLine("【已有场景设定】")
+            if (scenes.isEmpty()) {
+                appendLine("- 暂无预置场景，请从正文中提取关键地点与氛围。")
+            } else {
+                scenes.forEach { s ->
+                    val env = s.environmentPrompt.trim().ifBlank { "按原著环境" }
+                    val lighting = s.lightingStyle.trim().ifBlank { "自然氛围光" }
+                    appendLine("- ${s.name.trim()}：环境[$env]；光影[$lighting]")
+                }
+            }
+            appendLine()
+            appendLine("【小说章节正文】")
+            appendLine(cleanText.ifBlank { "（本章正文为空，请根据标题创作连贯开篇分镜）" })
+            appendLine()
+            append("请严格输出符合上述 Schema 的 JSON 对象，确保 `visual_prompt` 绝对不包含任何文字或对白。")
+        }
+
+        return listOf(
+            AgentLlmMessage(role = "system", content = systemPrompt),
+            AgentLlmMessage(role = "user", content = userPrompt)
+        )
+    }
+
+    fun parseComicChapterFromLlmJson(
+        rawText: String,
+        projectId: String,
+        chapterId: String,
+        chapterTitle: String,
+        format: ComicFormat = ComicFormat.WEBTOON_STRIP,
+        artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
+        chapterNumber: Int = 1
+    ): ComicChapter {
+        val jsonPayload = extractFirstJsonObject(rawText)
+            ?: throw IllegalArgumentException("无法从模型输出中提取有效 JSON 对象")
+
+        val root = try {
+            lenientJson.parseToJsonElement(jsonPayload) as? JsonObject
+        } catch (err: Exception) {
+            throw IllegalArgumentException("漫画分镜 JSON 解析失败: ${err.message}", err)
+        } ?: throw IllegalArgumentException("漫画分镜 JSON 根节点不是对象")
+
+        val resolvedTitle = root.stringField("chapter_title", "chapterTitle", "title")
+            ?.takeIf { it.isNotBlank() }
+            ?: chapterTitle.trim().ifBlank { "第${chapterNumber}章" }
+
+        val panelsArray = (root["panels"] ?: root["frames"] ?: root["storyboard"]) as? JsonArray
+            ?: throw IllegalArgumentException("漫画分镜 JSON 缺少 panels 数组")
+
+        val rawPanels = panelsArray.mapIndexedNotNull { idx, elem ->
+            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            parsePanelObject(
+                obj = obj,
+                chapterId = chapterId,
+                index = idx,
+                format = format
+            )
+        }
+
+        if (rawPanels.isEmpty()) {
+            throw IllegalArgumentException("漫画分镜 JSON 解析后没有任何有效分格")
+        }
+
+        val pages = autoAssignPages(rawPanels, format)
+        val panels = syncPanelPageIndices(rawPanels, pages)
+        return ComicChapter(
+            id = chapterId,
+            projectId = projectId,
+            chapterNumber = chapterNumber,
+            title = resolvedTitle,
+            format = format,
+            artStyle = artStyle,
+            panels = panels,
+            pages = pages
+        )
+    }
+
+    fun buildFallbackComicChapter(
+        projectId: String,
+        chapterId: String,
+        chapterTitle: String,
+        chapterText: String,
+        format: ComicFormat = ComicFormat.WEBTOON_STRIP,
+        artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
+        characters: List<CharacterAsset> = emptyList(),
+        scenes: List<SceneAsset> = emptyList(),
+        chapterNumber: Int = 1,
+        minPanels: Int = 6,
+        maxPanels: Int = 12
+    ): ComicChapter {
+        val safeMin = minPanels.coerceAtLeast(1)
+        val safeMax = maxPanels.coerceAtLeast(safeMin)
+        val resolvedTitle = chapterTitle.trim().ifBlank { "第${chapterNumber}章" }
+        val segments = segmentChapterText(chapterText, safeMin, safeMax, resolvedTitle)
+
+        val rawPanels = segments.mapIndexed { index, rawSegment ->
+            val panelId = buildPanelId(chapterId, index)
+            val matchedChars = matchCharactersInSegment(rawSegment, characters)
+            val matchedScene = matchSceneInSegment(rawSegment, scenes)
+            val bubbles = extractBubblesFromSegment(
+                segment = rawSegment,
+                panelId = panelId,
+                knownCharacters = characters,
+                matchedCharacters = matchedChars
+            )
+            val visualPrompt = buildCleanVisualPrompt(
+                rawSegment = rawSegment,
+                index = index,
+                total = segments.size,
+                matchedCharacters = matchedChars,
+                matchedScene = matchedScene,
+                chapterTitle = resolvedTitle
+            )
+            val aspect = pickFallbackAspect(index, segments.size, format, bubbles)
+            val cameraAngle = pickFallbackCameraAngle(index, segments.size, bubbles)
+            val safeZoneHint = inferSafeZoneHint(bubbles)
+
+            ComicPanel(
+                id = panelId,
+                panelIndex = index,
+                pageIndex = index,
+                aspect = aspect,
+                visualPrompt = visualPrompt,
+                safeZoneHint = safeZoneHint,
+                cameraAngle = cameraAngle,
+                characterNames = matchedChars.map { it.name },
+                sceneName = matchedScene?.name.orEmpty(),
+                bubbles = bubbles,
+                imagePath = "",
+                status = ComicPanelStatus.PENDING,
+                revision = 1
+            )
+        }
+
+        val pages = autoAssignPages(rawPanels, format)
+        val panels = syncPanelPageIndices(rawPanels, pages)
+        return ComicChapter(
+            id = chapterId,
+            projectId = projectId,
+            chapterNumber = chapterNumber,
+            title = resolvedTitle,
+            format = format,
+            artStyle = artStyle,
+            panels = panels,
+            pages = pages
+        )
+    }
+
+    /**
+     * 按漫画阅读格式自动分页：
+     * - 条漫 (`WEBTOON_STRIP`): 每格独立流式垂直分镜单元 (`STRIP_VERTICAL`)。
+     * - 页漫 (`MANGA_PAGE`): 在 `HERO_TOP_3` / `CLASSIC_4_UNEVEN` / `GRID_2X2` / `HERO_BOTTOM_3` / `DYNAMIC_5`
+     *   之间智能轮换组合，确保相邻页模板不重复且尽量避免单格孤页。
+     */
+    fun autoAssignPages(
+        panels: List<ComicPanel>,
+        format: ComicFormat
+    ): List<ComicPage> {
+        if (panels.isEmpty()) return emptyList()
+
+        if (format == ComicFormat.WEBTOON_STRIP) {
+            return panels.mapIndexed { index, panel ->
+                ComicPage(
+                    pageIndex = index,
+                    layoutTemplate = ComicPageLayoutTemplate.STRIP_VERTICAL,
+                    panelIds = listOf(panel.id)
+                )
+            }
+        }
+
+        val pages = mutableListOf<ComicPage>()
+        var cursor = 0
+        var pageIndex = 0
+        var lastTemplate: ComicPageLayoutTemplate? = null
+
+        val templateCycle = listOf(
+            ComicPageLayoutTemplate.HERO_TOP_3 to 3,
+            ComicPageLayoutTemplate.CLASSIC_4_UNEVEN to 4,
+            ComicPageLayoutTemplate.DYNAMIC_5 to 5,
+            ComicPageLayoutTemplate.GRID_2X2 to 4,
+            ComicPageLayoutTemplate.HERO_BOTTOM_3 to 3
+        )
+
+        while (cursor < panels.size) {
+            val remaining = panels.size - cursor
+            val (template, takeCount) = chooseMangaPageTemplate(
+                remaining = remaining,
+                pageIndex = pageIndex,
+                lastTemplate = lastTemplate,
+                cycle = templateCycle
+            )
+            val slice = panels.subList(cursor, (cursor + takeCount).coerceAtMost(panels.size))
+            pages.add(
+                ComicPage(
+                    pageIndex = pageIndex,
+                    layoutTemplate = template,
+                    panelIds = slice.map { it.id }
+                )
+            )
+            lastTemplate = template
+            cursor += slice.size
+            pageIndex++
+        }
+
+        return pages
+    }
+
+    private fun syncPanelPageIndices(
+        panels: List<ComicPanel>,
+        pages: List<ComicPage>
+    ): List<ComicPanel> {
+        val pageIndexByPanelId = HashMap<String, Int>(panels.size)
+        pages.forEach { page ->
+            page.panelIds.forEach { panelId ->
+                pageIndexByPanelId[panelId] = page.pageIndex
+            }
+        }
+        return panels.map { panel ->
+            val assignedPage = pageIndexByPanelId[panel.id] ?: panel.pageIndex
+            if (assignedPage == panel.pageIndex) panel else panel.copy(pageIndex = assignedPage)
+        }
+    }
+
+    private fun chooseMangaPageTemplate(
+        remaining: Int,
+        pageIndex: Int,
+        lastTemplate: ComicPageLayoutTemplate?,
+        cycle: List<Pair<ComicPageLayoutTemplate, Int>>
+    ): Pair<ComicPageLayoutTemplate, Int> {
+        return when (remaining) {
+            1 -> (if (lastTemplate != ComicPageLayoutTemplate.STRIP_VERTICAL) {
+                ComicPageLayoutTemplate.STRIP_VERTICAL
+            } else {
+                ComicPageLayoutTemplate.HERO_TOP_3
+            }) to 1
+
+            2 -> (if (lastTemplate != ComicPageLayoutTemplate.HERO_TOP_3) {
+                ComicPageLayoutTemplate.HERO_TOP_3
+            } else {
+                ComicPageLayoutTemplate.HERO_BOTTOM_3
+            }) to 2
+
+            3 -> (if (lastTemplate != ComicPageLayoutTemplate.HERO_TOP_3) {
+                ComicPageLayoutTemplate.HERO_TOP_3
+            } else {
+                ComicPageLayoutTemplate.HERO_BOTTOM_3
+            }) to 3
+
+            4 -> (if (lastTemplate != ComicPageLayoutTemplate.CLASSIC_4_UNEVEN) {
+                ComicPageLayoutTemplate.CLASSIC_4_UNEVEN
+            } else {
+                ComicPageLayoutTemplate.GRID_2X2
+            }) to 4
+
+            5 -> if (lastTemplate != ComicPageLayoutTemplate.DYNAMIC_5) {
+                ComicPageLayoutTemplate.DYNAMIC_5 to 5
+            } else {
+                ComicPageLayoutTemplate.HERO_TOP_3 to 3
+            }
+
+            6 -> (if (lastTemplate != ComicPageLayoutTemplate.HERO_TOP_3) {
+                ComicPageLayoutTemplate.HERO_TOP_3
+            } else {
+                ComicPageLayoutTemplate.HERO_BOTTOM_3
+            }) to 3
+
+            7 -> (if (lastTemplate != ComicPageLayoutTemplate.CLASSIC_4_UNEVEN) {
+                ComicPageLayoutTemplate.CLASSIC_4_UNEVEN
+            } else {
+                ComicPageLayoutTemplate.GRID_2X2
+            }) to 4
+
+            else -> {
+                for (offset in cycle.indices) {
+                    val candidate = cycle[(pageIndex + offset) % cycle.size]
+                    val leftover = remaining - candidate.second
+                    if (candidate.first != lastTemplate && leftover != 1) {
+                        return candidate
+                    }
+                }
+                cycle[pageIndex % cycle.size]
+            }
+        }
+    }
+
+    internal fun extractFirstJsonObject(rawText: String): String? {
+        var cleaned = rawText.trim()
+        if (cleaned.isEmpty()) return null
+
+        // 去除推理模型可能输出的 <think>...</think>
+        cleaned = cleaned.replace(Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE), "").trim()
+
+        // 如果包含 markdown 代码围栏，优先提取围栏内的正文
+        val fenceRegex = Regex("""```(?:json)?\s*([\s\S]*?)\s*```""", RegexOption.IGNORE_CASE)
+        val fencedMatch = fenceRegex.find(cleaned)
+        val searchSpace = fencedMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() } ?: cleaned
+
+        return findFirstBalancedJsonObject(searchSpace) ?: findFirstBalancedJsonObject(cleaned)
+    }
+
+    private fun findFirstBalancedJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        if (start < 0) return null
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until text.length) {
+            val ch = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return text.substring(start, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parsePanelObject(
+        obj: JsonObject,
+        chapterId: String,
+        index: Int,
+        format: ComicFormat
+    ): ComicPanel {
+        val panelId = buildPanelId(chapterId, index)
+        val rawAspect = obj.stringField("aspect", "aspect_ratio", "aspectRatio")
+        val aspect = parsePanelAspect(rawAspect, format)
+        val cameraAngle = obj.stringField("camera_angle", "cameraAngle", "camera")
+            ?.takeIf { it.isNotBlank() }
+            ?: "中景平拍"
+        val rawVisualPrompt = obj.stringField("visual_prompt", "visualPrompt", "prompt", "description")
+            .orEmpty()
+            .trim()
+        val scene = obj.stringField("scene", "scene_name", "sceneName", "location").orEmpty().trim()
+        val characters = parseStringList(obj["characters"] ?: obj["character_names"] ?: obj["characterNames"])
+        val bubbles = parseBubbles(obj["bubbles"] ?: obj["dialogues"], panelId)
+        val safeZoneHint = obj.stringField("safe_zone_hint", "safeZoneHint", "safe_zone")
+            ?.takeIf { it.isNotBlank() }
+            ?: inferSafeZoneHint(bubbles)
+
+        val visualPrompt = rawVisualPrompt.ifBlank {
+            buildString {
+                if (scene.isNotEmpty()) append("场景：$scene，")
+                if (characters.isNotEmpty()) append("出镜角色：${characters.joinToString("、")}，")
+                append("$cameraAngle，电影级漫画构图，纯画面无文字")
+            }
+        }
+
+        return ComicPanel(
+            id = panelId,
+            panelIndex = index,
+            pageIndex = index,
+            aspect = aspect,
+            visualPrompt = visualPrompt,
+            safeZoneHint = safeZoneHint,
+            cameraAngle = cameraAngle,
+            characterNames = characters,
+            sceneName = scene,
+            bubbles = bubbles,
+            imagePath = "",
+            status = ComicPanelStatus.PENDING,
+            revision = 1
+        )
+    }
+
+    private fun parseBubbles(element: JsonElement?, panelId: String): List<ComicSpeechBubble> {
+        val arr = element as? JsonArray ?: return emptyList()
+        return arr.mapIndexedNotNull { idx, item ->
+            val obj = item as? JsonObject ?: return@mapIndexedNotNull null
+            val text = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
+            if (text.isEmpty()) return@mapIndexedNotNull null
+            val speaker = obj.stringField("speaker", "character", "name").orEmpty().trim()
+            val type = parseBubbleType(obj.stringField("type", "bubble_type", "bubbleType"))
+            val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx)
+            ComicSpeechBubble(
+                id = "${panelId}_b${idx + 1}",
+                speaker = speaker,
+                text = text,
+                type = type,
+                anchor = anchor
+            )
+        }
+    }
+
+    internal fun parsePanelAspect(raw: String?, format: ComicFormat): ComicPanelAspect {
+        val defaultAspect = if (format == ComicFormat.WEBTOON_STRIP) {
+            ComicPanelAspect.PORTRAIT_3_4
+        } else {
+            ComicPanelAspect.STANDARD_4_3
+        }
+        val normalized = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_').orEmpty()
+        if (normalized.isEmpty()) return defaultAspect
+
+        ComicPanelAspect.entries.firstOrNull { it.name == normalized }?.let { return it }
+
+        return when {
+            normalized.contains("16_9") || normalized.contains("16:9") || normalized.contains("WIDE") || normalized.contains("LANDSCAPE") ->
+                ComicPanelAspect.WIDE_16_9
+            normalized.contains("4_3") || normalized.contains("4:3") || normalized.contains("STANDARD") ->
+                ComicPanelAspect.STANDARD_4_3
+            normalized.contains("1_1") || normalized.contains("1:1") || normalized.contains("SQUARE") ->
+                ComicPanelAspect.SQUARE_1_1
+            normalized.contains("3_4") || normalized.contains("3:4") || normalized.contains("PORTRAIT") ->
+                ComicPanelAspect.PORTRAIT_3_4
+            normalized.contains("9_16") || normalized.contains("9:16") || normalized.contains("TALL") || normalized.contains("VERTICAL") ->
+                ComicPanelAspect.TALL_9_16
+            else -> defaultAspect
+        }
+    }
+
+    internal fun parseBubbleType(raw: String?): ComicBubbleType {
+        val normalized = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_').orEmpty()
+        if (normalized.isEmpty()) return ComicBubbleType.SPEECH
+
+        ComicBubbleType.entries.firstOrNull { it.name == normalized }?.let { return it }
+
+        return when {
+            normalized.contains("SHOUT") || normalized.contains("YELL") || normalized.contains("SCREAM") ||
+                normalized.contains("喊") || normalized.contains("吼") || normalized.contains("尖叫") ->
+                ComicBubbleType.SHOUT
+            normalized.contains("THOUGHT") || normalized.contains("INNER") || normalized.contains("MONOLOGUE") ||
+                normalized.contains("心理") || normalized.contains("内心") ->
+                ComicBubbleType.THOUGHT
+            normalized.contains("NARRAT") || normalized.contains("CAPTION") || normalized.contains("旁白") ->
+                ComicBubbleType.NARRATION
+            normalized.contains("SFX") || normalized.contains("SOUND") || normalized.contains("拟声") ||
+                normalized.contains("音效") ->
+                ComicBubbleType.SFX
+            else -> ComicBubbleType.SPEECH
+        }
+    }
+
+    internal fun parseBubbleAnchor(raw: String?, bubbleIndex: Int = 0): ComicBubbleAnchor {
+        val fallback = when (bubbleIndex % 4) {
+            0 -> ComicBubbleAnchor.TOP_LEFT
+            1 -> ComicBubbleAnchor.TOP_RIGHT
+            2 -> ComicBubbleAnchor.BOTTOM_LEFT
+            else -> ComicBubbleAnchor.BOTTOM_RIGHT
+        }
+        val normalized = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_').orEmpty()
+        if (normalized.isEmpty()) return fallback
+
+        ComicBubbleAnchor.entries.firstOrNull { it.name == normalized }?.let { return it }
+
+        return when {
+            normalized == "TL" || normalized.contains("左上") -> ComicBubbleAnchor.TOP_LEFT
+            normalized == "TC" || normalized == "TOP" || normalized.contains("中上") || normalized.contains("正上") || normalized.contains("顶部") ->
+                ComicBubbleAnchor.TOP_CENTER
+            normalized == "TR" || normalized.contains("右上") -> ComicBubbleAnchor.TOP_RIGHT
+            normalized == "BL" || normalized.contains("左下") -> ComicBubbleAnchor.BOTTOM_LEFT
+            normalized == "BC" || normalized == "BOTTOM" || normalized.contains("中下") || normalized.contains("正下") || normalized.contains("底部") ->
+                ComicBubbleAnchor.BOTTOM_CENTER
+            normalized == "BR" || normalized.contains("右下") -> ComicBubbleAnchor.BOTTOM_RIGHT
+            normalized.contains("CUSTOM") || normalized.contains("自定义") -> ComicBubbleAnchor.CUSTOM
+            else -> fallback
+        }
+    }
+
+    private fun segmentChapterText(
+        chapterText: String,
+        minPanels: Int,
+        maxPanels: Int,
+        chapterTitle: String
+    ): List<String> {
+        val normalized = chapterText
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .trim()
+
+        if (normalized.isEmpty()) {
+            val beats = listOf(
+                "$chapterTitle 开场全景，镜头缓慢推进氛围空间",
+                "主角现身于画面中央，神情凝重观察四周",
+                "细节特写，关键线索在光影中浮现",
+                "冲突骤起，画面张力瞬间拉满",
+                "情绪对峙近景，角色眼神坚定",
+                "章末悬念定格，暗流涌动"
+            )
+            return List(minPanels) { i -> beats[i % beats.size] }
+        }
+
+        val chunks = normalized
+            .split(Regex("""\n+"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+
+        while (chunks.size < minPanels) {
+            val longestIdx = chunks.indices.maxByOrNull { chunks[it].length } ?: break
+            val longest = chunks[longestIdx]
+            val splitParts = splitSentencesRespectingQuotes(longest)
+            if (splitParts.size > 1) {
+                chunks.removeAt(longestIdx)
+                chunks.addAll(longestIdx, splitParts)
+            } else {
+                val clauseParts = longest.split(Regex("""(?<=[，；,;])\s*"""))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (clauseParts.size > 1) {
+                    val mid = clauseParts.size / 2
+                    val left = clauseParts.subList(0, mid).joinToString("")
+                    val right = clauseParts.subList(mid, clauseParts.size).joinToString("")
+                    chunks.removeAt(longestIdx)
+                    chunks.add(longestIdx, right)
+                    chunks.add(longestIdx, left)
+                } else {
+                    break
+                }
+            }
+        }
+
+        while (chunks.size > maxPanels) {
+            var bestPairIdx = 0
+            var bestCombinedLen = Int.MAX_VALUE
+            for (i in 0 until chunks.size - 1) {
+                val combinedLen = chunks[i].length + chunks[i + 1].length
+                if (combinedLen < bestCombinedLen) {
+                    bestCombinedLen = combinedLen
+                    bestPairIdx = i
+                }
+            }
+            val merged = "${chunks[bestPairIdx]} ${chunks[bestPairIdx + 1]}"
+            chunks[bestPairIdx] = merged
+            chunks.removeAt(bestPairIdx + 1)
+        }
+
+        if (chunks.size < minPanels) {
+            val baseContext = chunks.first()
+            val extraBeats = listOf(
+                "环境氛围定场镜头：$baseContext",
+                "角色神情特写：$baseContext",
+                "动作推进与空间呼应：$baseContext",
+                "细节暗喻镜头：$baseContext",
+                "情绪转折近景：$baseContext",
+                "章末留白悬念：$baseContext"
+            )
+            var beatCursor = 0
+            while (chunks.size < minPanels) {
+                chunks.add(extraBeats[beatCursor % extraBeats.size])
+                beatCursor++
+            }
+        }
+
+        return chunks
+    }
+
+    private fun splitSentencesRespectingQuotes(text: String): List<String> {
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        var inDoubleQuote = false
+        var cnQuoteDepth = 0
+
+        for (i in text.indices) {
+            val ch = text[i]
+            current.append(ch)
+            when (ch) {
+                '“', '「', '『' -> cnQuoteDepth++
+                '”', '」', '』' -> if (cnQuoteDepth > 0) cnQuoteDepth--
+                '"' -> inDoubleQuote = !inDoubleQuote
+            }
+            val outsideQuotes = !inDoubleQuote && cnQuoteDepth == 0
+            if (outsideQuotes && ch in charArrayOf('。', '！', '？', '!', '?', '…')) {
+                val next = text.getOrNull(i + 1)
+                if (next == null || next !in charArrayOf('”', '」', '』', '"', '！', '？', '!', '?', '…')) {
+                    val piece = current.toString().trim()
+                    if (piece.isNotEmpty()) {
+                        result.add(piece)
+                    }
+                    current.setLength(0)
+                }
+            }
+        }
+        val tail = current.toString().trim()
+        if (tail.isNotEmpty()) {
+            result.add(tail)
+        }
+        return result
+    }
+
+    private fun extractBubblesFromSegment(
+        segment: String,
+        panelId: String,
+        knownCharacters: List<CharacterAsset>,
+        matchedCharacters: List<CharacterAsset>
+    ): List<ComicSpeechBubble> {
+        val bubbles = mutableListOf<ComicSpeechBubble>()
+        val matches = dialogueRegex.findAll(segment).toList()
+
+        matches.take(2).forEachIndexed { idx, match ->
+            val dialogueText = match.groupValues[2].trim().take(MAX_BUBBLE_TEXT_CHARS)
+            if (dialogueText.isEmpty()) return@forEachIndexed
+            val prefix = segment.substring(0, match.range.first).takeLast(32)
+            val speaker = inferSpeaker(prefix, knownCharacters, matchedCharacters)
+            val type = when {
+                thoughtCueRegex.containsMatchIn(prefix) -> ComicBubbleType.THOUGHT
+                dialogueText.endsWith("！") || dialogueText.endsWith("!") || shoutCueRegex.containsMatchIn(prefix) ->
+                    ComicBubbleType.SHOUT
+                else -> ComicBubbleType.SPEECH
+            }
+            val anchor = if (idx == 0) ComicBubbleAnchor.TOP_LEFT else ComicBubbleAnchor.TOP_RIGHT
+            bubbles.add(
+                ComicSpeechBubble(
+                    id = "${panelId}_b${bubbles.size + 1}",
+                    speaker = speaker,
+                    text = dialogueText,
+                    type = type,
+                    anchor = anchor
+                )
+            )
+        }
+
+        val narrativeOnly = stripDialogueQuotes(segment)
+        if (narrativeOnly.length >= 6 && bubbles.size < 2) {
+            val caption = narrativeOnly.take(MAX_NARRATION_CHARS).let {
+                if (narrativeOnly.length > MAX_NARRATION_CHARS) "$it…" else it
+            }
+            bubbles.add(
+                ComicSpeechBubble(
+                    id = "${panelId}_b${bubbles.size + 1}",
+                    speaker = "",
+                    text = caption,
+                    type = ComicBubbleType.NARRATION,
+                    anchor = if (bubbles.isEmpty()) ComicBubbleAnchor.TOP_CENTER else ComicBubbleAnchor.BOTTOM_RIGHT
+                )
+            )
+        }
+
+        val sfxMatch = sfxCueRegex.find(narrativeOnly)
+        if (sfxMatch != null && bubbles.size < 2) {
+            bubbles.add(
+                ComicSpeechBubble(
+                    id = "${panelId}_b${bubbles.size + 1}",
+                    speaker = "",
+                    text = "${sfxMatch.value}！",
+                    type = ComicBubbleType.SFX,
+                    anchor = ComicBubbleAnchor.BOTTOM_LEFT
+                )
+            )
+        }
+
+        return bubbles
+    }
+
+    private fun inferSpeaker(
+        prefix: String,
+        knownCharacters: List<CharacterAsset>,
+        matchedCharacters: List<CharacterAsset>
+    ): String {
+        val trimmed = prefix.trim()
+        val knownMatch = (knownCharacters + matchedCharacters)
+            .distinctBy { it.name }
+            .filter { it.name.isNotBlank() }
+            .mapNotNull { c ->
+                val pos = trimmed.lastIndexOf(c.name)
+                if (pos >= 0) pos to c.name else null
+            }
+            .maxByOrNull { it.first }
+            ?.second
+        if (!knownMatch.isNullOrBlank()) return knownMatch
+
+        val regexSpeaker = speakerPrefixRegex.find(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (regexSpeaker.isNotEmpty() && regexSpeaker !in setOf("他", "她", "它", "这", "那", "随后", "忽然", "突然")) {
+            return regexSpeaker
+        }
+        return matchedCharacters.firstOrNull()?.name.orEmpty()
+    }
+
+    private fun stripDialogueQuotes(segment: String): String {
+        return dialogueRegex.replace(segment, " ")
+            .replace(Regex("""[“”「」『』"]"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('，', '。', '：', ':', ';', '；', ',')
+    }
+
+    private fun buildCleanVisualPrompt(
+        rawSegment: String,
+        index: Int,
+        total: Int,
+        matchedCharacters: List<CharacterAsset>,
+        matchedScene: SceneAsset?,
+        chapterTitle: String
+    ): String {
+        val visualAction = stripDialogueQuotes(rawSegment).take(120)
+        return buildString {
+            if (matchedScene != null) {
+                append("场景：${matchedScene.name}")
+                if (matchedScene.environmentPrompt.isNotBlank()) {
+                    append("（${matchedScene.environmentPrompt.trim().take(60)}）")
+                }
+                if (matchedScene.lightingStyle.isNotBlank()) {
+                    append("，光影：${matchedScene.lightingStyle.trim().take(40)}")
+                }
+                append("。")
+            }
+            if (matchedCharacters.isNotEmpty()) {
+                val charDesc = matchedCharacters.take(2).joinToString("；") { c ->
+                    buildString {
+                        append(c.name.trim())
+                        if (c.appearancePrompt.isNotBlank()) append("，${c.appearancePrompt.trim().take(40)}")
+                        if (c.wardrobePrompt.isNotBlank()) append("，身穿${c.wardrobePrompt.trim().take(35)}")
+                    }
+                }
+                append("角色：$charDesc。")
+            }
+            if (visualAction.isNotEmpty()) {
+                append("画面动作与氛围：$visualAction。")
+            } else {
+                append("画面动作与氛围：围绕《$chapterTitle》第${index + 1}/${total}格的戏剧性表情与肢体张力。")
+            }
+            append("高表现力漫画分镜构图，纯画面无文字、无对白气泡、无水印。")
+        }
+    }
+
+    private fun matchCharactersInSegment(
+        segment: String,
+        characters: List<CharacterAsset>
+    ): List<CharacterAsset> {
+        if (characters.isEmpty()) return emptyList()
+        return characters.filter { c ->
+            val name = c.name.trim()
+            name.isNotEmpty() && segment.contains(name, ignoreCase = true)
+        }
+    }
+
+    private fun matchSceneInSegment(
+        segment: String,
+        scenes: List<SceneAsset>
+    ): SceneAsset? {
+        if (scenes.isEmpty()) return null
+        return scenes.firstOrNull { s ->
+            val name = s.name.trim()
+            name.isNotEmpty() && segment.contains(name, ignoreCase = true)
+        } ?: scenes.first()
+    }
+
+    private fun pickFallbackAspect(
+        index: Int,
+        total: Int,
+        format: ComicFormat,
+        bubbles: List<ComicSpeechBubble>
+    ): ComicPanelAspect {
+        if (index == 0) return ComicPanelAspect.WIDE_16_9
+        if (index == total - 1) {
+            return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.WIDE_16_9
+        }
+        val hasShout = bubbles.any { it.type == ComicBubbleType.SHOUT }
+        if (hasShout) return ComicPanelAspect.SQUARE_1_1
+        return if (format == ComicFormat.WEBTOON_STRIP) {
+            when (index % 3) {
+                0 -> ComicPanelAspect.PORTRAIT_3_4
+                1 -> ComicPanelAspect.TALL_9_16
+                else -> ComicPanelAspect.STANDARD_4_3
+            }
+        } else {
+            when (index % 3) {
+                0 -> ComicPanelAspect.STANDARD_4_3
+                1 -> ComicPanelAspect.PORTRAIT_3_4
+                else -> ComicPanelAspect.SQUARE_1_1
+            }
+        }
+    }
+
+    private fun pickFallbackCameraAngle(
+        index: Int,
+        total: Int,
+        bubbles: List<ComicSpeechBubble>
+    ): String {
+        if (index == 0) return "广角定场全景"
+        if (index == total - 1) return "悬念推近特写"
+        if (bubbles.any { it.type == ComicBubbleType.SHOUT }) return "低角度仰拍冲击近景"
+        if (bubbles.any { it.type == ComicBubbleType.THOUGHT }) return "眼神局部特写"
+        return when (index % 4) {
+            0 -> "中景人物互动"
+            1 -> "过肩对话镜头"
+            2 -> "动态斜角中近景"
+            else -> "俯拍空间调度"
+        }
+    }
+
+    private fun inferSafeZoneHint(bubbles: List<ComicSpeechBubble>): String {
+        val primary = bubbles.firstOrNull()?.anchor ?: return "顶部留白"
+        return when (primary) {
+            ComicBubbleAnchor.TOP_LEFT -> "左上角留白给对白气泡"
+            ComicBubbleAnchor.TOP_CENTER -> "顶部居中留白给旁白框"
+            ComicBubbleAnchor.TOP_RIGHT -> "右上角留白给对白气泡"
+            ComicBubbleAnchor.BOTTOM_LEFT -> "左下角留白给对白气泡"
+            ComicBubbleAnchor.BOTTOM_CENTER -> "底部居中留白给字幕或旁白"
+            ComicBubbleAnchor.BOTTOM_RIGHT -> "右下角留白给对白气泡"
+            ComicBubbleAnchor.CUSTOM -> "避开人物面部主体区域留白"
+        }
+    }
+
+    private fun buildPanelId(chapterId: String, index: Int): String {
+        val padded = (index + 1).toString().padStart(2, '0')
+        return "${chapterId}_p$padded"
+    }
+
+    private fun JsonObject.stringField(vararg keys: String): String? {
+        for (key in keys) {
+            val elem = this[key] ?: continue
+            val text = (elem as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!text.isNullOrEmpty()) return text
+        }
+        return null
+    }
+
+    private fun parseStringList(element: JsonElement?): List<String> {
+        return when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            is JsonPrimitive -> element.contentOrNull
+                ?.split(',', '，', '、', ';', '；')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            else -> emptyList()
+        }
+    }
+}

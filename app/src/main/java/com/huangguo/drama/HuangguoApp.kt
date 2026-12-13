@@ -58,6 +58,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicGenerationPipeline
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -90,6 +93,10 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     lateinit var agentSkillStore: AgentSkillStore
         private set
     lateinit var novelAgentClient: NovelAgentClient
+        private set
+    lateinit var comicBookStore: ComicBookStore
+        private set
+    lateinit var comicGenerationPipeline: ComicGenerationPipeline
         private set
     lateinit var novelAgentCore: NovelAgentCore
         private set
@@ -198,6 +205,18 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         agentSkillStore = AgentSkillStore(File(filesDir, "agent_skills"))
         novelAgentClient = NovelAgentClient(httpClient = okHttpClient)
         val agentClient = novelAgentClient
+        comicBookStore = ComicBookStore(filesDir)
+        comicGenerationPipeline = ComicGenerationPipeline(
+            comicStore = comicBookStore,
+            llmBackend = novelAgentClient,
+            panelImageGenerator = { panel, artStyle, referencePaths, outputFile ->
+                val activeImageConfig = configStore.imageConfigFlow.first()
+                ComicGenerationPipeline.createImageServicePanelGenerator(
+                    imageGenerationService = imageService,
+                    imageConfig = activeImageConfig
+                )(panel, artStyle, referencePaths, outputFile)
+            }
+        )
         val skillBackend = object : AgentSkillBackend {
             override suspend fun listSkills(includeDisabled: Boolean): List<SkillCatalogEntry> =
                 agentSkillStore.listSkills()

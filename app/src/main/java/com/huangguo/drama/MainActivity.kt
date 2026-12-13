@@ -82,6 +82,8 @@ import com.huangguo.drama.work.BatchGenerationWorker
 import com.huangguo.drama.agent.AgentModelSlotStore
 import com.huangguo.drama.agent.AgentSkillStore
 import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.agent.NovelAgentCore
 import com.huangguo.drama.ui.agent.AgentDirectorRouteHost
 import com.huangguo.drama.ui.agent.ExternalImportReview
@@ -166,6 +168,8 @@ class MainActivity : ComponentActivity() {
                     repository = app.repository,
                     agentCore = app.novelAgentCore,
                     agentClient = app.novelAgentClient,
+                    comicBookStore = app.comicBookStore,
+                    comicGenerationPipeline = app.comicGenerationPipeline,
                     agentModelSlotStore = app.agentModelSlotStore,
                     agentSkillStore = app.agentSkillStore,
                     onSpeakDialogue = { text -> app.ttsHelper.speakDialogue(text) },
@@ -415,6 +419,8 @@ fun HuangguoRootApp(
     onRenderingActiveChanged: (Boolean) -> Unit = {},
     agentCore: NovelAgentCore? = null,
     agentClient: NovelAgentClient? = null,
+    comicBookStore: ComicBookStore? = null,
+    comicGenerationPipeline: ComicGenerationPipeline? = null,
     agentModelSlotStore: AgentModelSlotStore? = null,
     agentSkillStore: AgentSkillStore? = null,
     onPreviewNarratorVoice: (String, String) -> Unit = { text, _ -> onSpeakDialogue(text) }
@@ -600,6 +606,8 @@ fun HuangguoRootApp(
                         repository = repository,
                         agentCore = agentCore,
                         agentClient = agentClient,
+                        comicBookStore = comicBookStore,
+                        comicGenerationPipeline = comicGenerationPipeline,
                         modelSlotStore = agentModelSlotStore,
                         skillStore = agentSkillStore,
                         projects = lifecycleRecords?.let { records ->

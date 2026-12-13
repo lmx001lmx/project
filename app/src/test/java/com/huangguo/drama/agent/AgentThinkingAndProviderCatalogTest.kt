@@ -65,6 +65,7 @@ class AgentThinkingAndProviderCatalogTest {
             providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
             modelName = "gpt-5",
+            apiKeyAlias = "key_openai_test",
             thinkingEnabled = false,
             thinkingEffort = AgentThinkingEffort.HIGH
         )
@@ -113,6 +114,7 @@ class AgentThinkingAndProviderCatalogTest {
             providerKind = AgentProviderKind.ANTHROPIC,
             baseUrl = "https://api.anthropic.com/v1",
             modelName = "claude-sonnet-4-5",
+            apiKeyAlias = "key_claude_test",
             temperature = 0.3,
             maxTokens = 4096,
             thinkingEnabled = false
@@ -152,6 +154,7 @@ class AgentThinkingAndProviderCatalogTest {
             providerKind = AgentProviderKind.GEMINI,
             baseUrl = "https://generativelanguage.googleapis.com",
             modelName = "gemini-2.5-pro",
+            apiKeyAlias = "key_gemini_test",
             thinkingEnabled = false
         )
         val offPayload = client.buildChatPayload(baseProfile, sampleMessages, emptyList())
@@ -276,7 +279,7 @@ class AgentThinkingAndProviderCatalogTest {
     }
 
     @Test
-    fun modelSlotStore_persistsThinkingModeAndEffortAcrossReload() {
+    fun modelSlotStore_persistsThinkingModeAndEffortAcrossReload() = runBlocking {
         val dir = tempFolder.newFolder("slot_store_thinking")
         val store1 = AgentModelSlotStore(dir)
         val profile = AgentModelProfile(

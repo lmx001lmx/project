@@ -101,6 +101,13 @@ import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentProviderProbeResult
+import com.huangguo.drama.comic.ComicArtStyle
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicChapterSummary
+import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.ui.comic.ComicCreationDialog
+import com.huangguo.drama.ui.comic.ComicReaderScreen
 import com.huangguo.drama.agent.AgentSessionState
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.ApprovalKind
@@ -123,7 +130,8 @@ private enum class AgentSubPage {
     NONE,
     SETTINGS_HUB,
     MODEL_SETTINGS,
-    SKILLS
+    SKILLS,
+    COMIC_READER
 }
 
 @Composable
@@ -170,6 +178,17 @@ fun AgentDirectorScreen(
     onDeleteSkill: (String) -> Unit = {},
     onResetBuiltInSkill: (String) -> Unit = {},
     onCompactContext: (() -> Unit)? = null,
+    comicChapters: List<ComicChapterSummary> = emptyList(),
+    activeComicChapter: ComicChapter? = null,
+    isComicBusy: Boolean = false,
+    comicStatusMessage: String = "",
+    onCreateComicChapter: (chapterNumber: Int, format: ComicFormat, artStyle: ComicArtStyle) -> Unit = { _, _, _ -> },
+    onSelectComicChapter: (String) -> Unit = {},
+    onToggleComicFormat: (ComicFormat) -> Unit = {},
+    onUpdateComicPanelBubbles: (panelId: String, bubbles: List<ComicSpeechBubble>) -> Unit = { _, _ -> },
+    onRegenerateComicPanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
+    onRenderMissingComicPanels: () -> Unit = {},
+    onExportComic: (exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _ -> },
     onUpdatePolicyAndRespondApproval: suspend (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
@@ -192,6 +211,7 @@ fun AgentDirectorScreen(
     val focusManager = LocalFocusManager.current
     var composerText by rememberSaveable { mutableStateOf("") }
     var showPlusMenuDialog by remember { mutableStateOf(false) }
+    var showComicCreationDialog by remember { mutableStateOf(false) }
 
     val openModelSettings: () -> Unit = {
         focusManager.clearFocus()
@@ -273,6 +293,7 @@ fun AgentDirectorScreen(
         activeSubPage = when (activeSubPage) {
             AgentSubPage.MODEL_SETTINGS -> modelSettingsParent
             AgentSubPage.SKILLS -> AgentSubPage.SETTINGS_HUB
+            AgentSubPage.COMIC_READER -> AgentSubPage.NONE
             AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
             AgentSubPage.NONE -> AgentSubPage.NONE
         }
@@ -386,6 +407,16 @@ fun AgentDirectorScreen(
                                     )
                                 }
                                 onUpdateApprovalPolicy(next)
+                            }
+                            WarmPaperSandChip(
+                                label = if (comicChapters.isNotEmpty()) "漫画(${comicChapters.size})" else "漫画",
+                                accentText = isComicBusy
+                            ) {
+                                if (activeComicChapter != null) {
+                                    activeSubPage = AgentSubPage.COMIC_READER
+                                } else {
+                                    showComicCreationDialog = true
+                                }
                             }
                             WarmPaperSandChip(label = "技能") {
                                 activeSubPage = AgentSubPage.SKILLS
@@ -684,6 +715,43 @@ fun AgentDirectorScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+
+        // 覆盖层：暖纸漫画阅读器与单格气泡编辑器（ComicReaderScreen）
+        if (activeSubPage == AgentSubPage.COMIC_READER && activeComicChapter != null) {
+            ComicReaderScreen(
+                chapter = activeComicChapter,
+                chapters = comicChapters,
+                isBusy = isComicBusy,
+                statusMessage = comicStatusMessage,
+                onBack = closeSubPage,
+                onSelectChapter = onSelectComicChapter,
+                onToggleFormat = onToggleComicFormat,
+                onUpdatePanelBubbles = onUpdateComicPanelBubbles,
+                onRegeneratePanel = onRegenerateComicPanel,
+                onRenderMissingPanels = onRenderMissingComicPanels,
+                onExportStrips = { onExportComic(false, false) },
+                onExportPdf = { onExportComic(true, false) },
+                onExportCbz = { onExportComic(false, true) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+
+    if (showComicCreationDialog) {
+        val availableNumbers = remember(episodes) {
+            episodes.map { it.episodeNumber }.distinct().sorted().ifEmpty { listOf(1) }
+        }
+        ComicCreationDialog(
+            projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle }
+                ?: sessionState.projectTitle.ifBlank { "当前小说" },
+            availableChapterNumbers = availableNumbers,
+            onDismiss = { showComicCreationDialog = false },
+            onConfirm = { chapterNumber, format, artStyle ->
+                showComicCreationDialog = false
+                onCreateComicChapter(chapterNumber, format, artStyle)
+                activeSubPage = AgentSubPage.COMIC_READER
+            }
+        )
     }
 
     if (showBibleSheet) {
@@ -774,6 +842,13 @@ fun AgentDirectorScreen(
                     ) {
                         showPlusMenuDialog = false
                         onCreateNewNovelChat()
+                    }
+                    WarmPaperOptionItem(
+                        title = "生成小说漫画（条漫 / 页漫）",
+                        subtitle = "将小说章节改编为多格漫画，支持矢量气泡编辑与 PDF / CBZ 导出"
+                    ) {
+                        showPlusMenuDialog = false
+                        showComicCreationDialog = true
                     }
                     WarmPaperOptionItem(
                         title = "模型与槽位设置",

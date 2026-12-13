@@ -1,0 +1,320 @@
+package com.huangguo.drama.comic
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
+
+class ComicLayoutMathAndCbzTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    // -------------------------------------------------------------------------
+    // 1. computePagePanelRects 全部 6 种模板的边界与无重叠验证
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun computePagePanelRects_allSixTemplates_withinBoundsAndNonOverlapping() {
+        val pageWidth = 1440f
+        val pageHeight = 2048f
+        val outerMargin = 36f
+        val gutter = 20f
+
+        val expectedCounts = mapOf(
+            ComicPageLayoutTemplate.STRIP_VERTICAL to 3,
+            ComicPageLayoutTemplate.GRID_2X2 to 4,
+            ComicPageLayoutTemplate.HERO_TOP_3 to 3,
+            ComicPageLayoutTemplate.HERO_BOTTOM_3 to 3,
+            ComicPageLayoutTemplate.CLASSIC_4_UNEVEN to 4,
+            ComicPageLayoutTemplate.DYNAMIC_5 to 5
+        )
+
+        assertEquals(
+            "应当覆盖 ComicPageLayoutTemplate 全部 6 种模板",
+            ComicPageLayoutTemplate.entries.size,
+            expectedCounts.size
+        )
+
+        for ((template, expectedCount) in expectedCounts) {
+            val rects = ComicLayoutEngine.computePagePanelRects(
+                template = template,
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                outerMargin = outerMargin,
+                gutter = gutter
+            )
+
+            assertEquals("模板 $template 分格数量不匹配", expectedCount, rects.size)
+
+            for ((idx, r) in rects.withIndex()) {
+                assertTrue("模板 $template 格 $idx 宽度必须大于 0", r.width > 10f)
+                assertTrue("模板 $template 格 $idx 高度必须大于 0", r.height > 10f)
+                assertTrue("模板 $template 格 $idx left 越界: ${r.left}", r.left >= outerMargin - 0.01f)
+                assertTrue("模板 $template 格 $idx top 越界: ${r.top}", r.top >= outerMargin - 0.01f)
+                assertTrue(
+                    "模板 $template 格 $idx right 越界: ${r.right}",
+                    r.right <= pageWidth - outerMargin + 0.01f
+                )
+                assertTrue(
+                    "模板 $template 格 $idx bottom 越界: ${r.bottom}",
+                    r.bottom <= pageHeight - outerMargin + 0.01f
+                )
+            }
+
+            // 两两无重叠
+            for (i in rects.indices) {
+                for (j in i + 1 until rects.size) {
+                    assertFalse(
+                        "模板 $template 格 $i 与格 $j 存在重叠: ${rects[i]} vs ${rects[j]}",
+                        rects[i].overlaps(rects[j])
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun computePagePanelRects_heroAndUnevenTemplates_preserveExpectedProportions() {
+        val heroTop = ComicLayoutEngine.computePagePanelRects(
+            ComicPageLayoutTemplate.HERO_TOP_3,
+            pageWidth = 1000f,
+            pageHeight = 1500f
+        )
+        assertTrue("HERO_TOP_3 顶部主格应宽于底部两格", heroTop[0].width > heroTop[1].width * 1.5f)
+        assertTrue("HERO_TOP_3 顶部主格应高于底部两格", heroTop[0].height > heroTop[1].height)
+
+        val heroBottom = ComicLayoutEngine.computePagePanelRects(
+            ComicPageLayoutTemplate.HERO_BOTTOM_3,
+            pageWidth = 1000f,
+            pageHeight = 1500f
+        )
+        assertTrue("HERO_BOTTOM_3 底部主格应宽于顶部两格", heroBottom[2].width > heroBottom[0].width * 1.5f)
+        assertTrue("HERO_BOTTOM_3 底部主格应高于顶部两格", heroBottom[2].height > heroBottom[0].height)
+
+        val uneven = ComicLayoutEngine.computePagePanelRects(
+            ComicPageLayoutTemplate.CLASSIC_4_UNEVEN,
+            pageWidth = 1000f,
+            pageHeight = 1500f
+        )
+        assertTrue("CLASSIC_4_UNEVEN 上排左宽右窄", uneven[0].width > uneven[1].width)
+        assertTrue("CLASSIC_4_UNEVEN 下排左窄右宽", uneven[3].width > uneven[2].width)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. resolveBubbleRects 多气泡碰撞避让与不越界验证
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun resolveBubbleRects_sameAnchorMultipleBubbles_avoidsOverlapAndStaysInBounds() {
+        val panelW = 1080f
+        val panelH = 1440f
+
+        val bubbles = listOf(
+            makeBubble(id = "b1", text = "快退后，结界马上就要破碎了！", type = ComicBubbleType.SHOUT, anchor = ComicBubbleAnchor.TOP_LEFT),
+            makeBubble(id = "b2", text = "不行，我不能丢下大家独自逃跑。", type = ComicBubbleType.SPEECH, anchor = ComicBubbleAnchor.TOP_LEFT),
+            makeBubble(id = "b3", text = "难道这就是古籍里提到的禁忌之力……", type = ComicBubbleType.THOUGHT, anchor = ComicBubbleAnchor.TOP_LEFT),
+            makeBubble(id = "b4", text = "就在那一瞬间，夜空被一道炽白雷光撕裂。", type = ComicBubbleType.NARRATION, anchor = ComicBubbleAnchor.TOP_LEFT)
+        )
+
+        val rects = ComicLayoutEngine.resolveBubbleRects(bubbles, panelW, panelH)
+        assertEquals(bubbles.size, rects.size)
+
+        for ((i, r) in rects.withIndex()) {
+            assertTrue("气泡 $i 宽度应大于 0", r.width > 0f)
+            assertTrue("气泡 $i 高度应大于 0", r.height > 0f)
+            assertTrue("气泡 $i left 越界: ${r.left}", r.left >= 0f)
+            assertTrue("气泡 $i top 越界: ${r.top}", r.top >= 0f)
+            assertTrue("气泡 $i right 越界: ${r.right}", r.right <= panelW)
+            assertTrue("气泡 $i bottom 越界: ${r.bottom}", r.bottom <= panelH)
+        }
+
+        for (i in rects.indices) {
+            for (j in i + 1 until rects.size) {
+                assertFalse(
+                    "同锚点气泡 $i 与 $j 不应互相遮挡: ${rects[i]} vs ${rects[j]}",
+                    rects[i].overlaps(rects[j])
+                )
+            }
+        }
+    }
+
+    @Test
+    fun resolveBubbleRects_crowdedPanelStressTest_zeroOverlapAndInBounds() {
+        val panelW = 720f
+        val panelH = 960f
+
+        val bubbles = (1..6).map { i ->
+            makeBubble(
+                id = "crowded-$i",
+                text = "第 $i 句长台词测试：在狭窄的分格里依然需要清晰排版与碰撞避让！",
+                type = ComicBubbleType.entries[i % ComicBubbleType.entries.size],
+                anchor = ComicBubbleAnchor.CUSTOM,
+                normalizedX = 0.5f,
+                normalizedY = 0.5f,
+                fontScale = 1.25f
+            )
+        }
+
+        val rects = ComicLayoutEngine.resolveBubbleRects(bubbles, panelW, panelH)
+        assertEquals(6, rects.size)
+
+        for ((i, r) in rects.withIndex()) {
+            assertTrue("拥挤场景气泡 $i 超出左边界", r.left >= 0f)
+            assertTrue("拥挤场景气泡 $i 超出上边界", r.top >= 0f)
+            assertTrue("拥挤场景气泡 $i 超出右边界", r.right <= panelW + 0.01f)
+            assertTrue("拥挤场景气泡 $i 超出下边界", r.bottom <= panelH + 0.01f)
+        }
+
+        for (i in rects.indices) {
+            for (j in i + 1 until rects.size) {
+                assertFalse(
+                    "拥挤场景气泡 $i 与 $j 发生重叠: ${rects[i]} vs ${rects[j]}",
+                    rects[i].overlaps(rects[j])
+                )
+            }
+        }
+    }
+
+    @Test
+    fun resolveBubbleRects_emptyList_returnsEmpty() {
+        assertTrue(ComicLayoutEngine.resolveBubbleRects(emptyList(), 1080f, 1440f).isEmpty())
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. sliceStripChunks 防 OOM 自动切分验证
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun sliceStripChunks_splitsByMaxChunkHeightAndCoversAllPanels() {
+        val heights = listOf(1400, 1400, 1400, 1400, 1400, 1400, 1400, 1400)
+        val gutter = 28
+        val maxHeight = 4500
+
+        val chunks = ComicLayoutEngine.sliceStripChunks(
+            panelHeights = heights,
+            gutterPx = gutter,
+            maxChunkHeightPx = maxHeight
+        )
+
+        // 3 * 1400 + 2 * 28 = 4256 <= 4500；4 格会超过 4500，因此应分为 3 段：[0..2], [3..5], [6..7]
+        assertEquals(listOf(0..2, 3..5, 6..7), chunks)
+
+        for (range in chunks) {
+            val totalH = range.sumOf { heights[it] } + (range.last - range.first) * gutter
+            assertTrue("分段 $range 高度 $totalH 不得超过上限 $maxHeight", totalH <= maxHeight)
+        }
+    }
+
+    @Test
+    fun sliceStripChunks_oversizedSinglePanel_isolatedWithoutDropping() {
+        val heights = listOf(2000, 9500, 1800, 1800)
+        val chunks = ComicLayoutEngine.sliceStripChunks(
+            panelHeights = heights,
+            gutterPx = 28,
+            maxChunkHeightPx = 8192
+        )
+
+        assertEquals(listOf(0..0, 1..1, 2..3), chunks)
+    }
+
+    @Test
+    fun sliceStripChunks_emptyList_returnsEmpty() {
+        assertTrue(ComicLayoutEngine.sliceStripChunks(emptyList()).isEmpty())
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. ComicExporter.exportImagesToCbz 真实 ZIP 与 ComicInfo.xml 校验
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun exportImagesToCbz_writesValidZipWithNumberedPagesAndComicInfoXml() {
+        val workDir = tempFolder.newFolder("cbz_test")
+        val img1Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
+        val img2Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02)
+        val img3Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x03)
+
+        val img1 = File(workDir, "page_a.png").apply { writeBytes(img1Bytes) }
+        val img2 = File(workDir, "page_b.png").apply { writeBytes(img2Bytes) }
+        val img3 = File(workDir, "page_c.png").apply { writeBytes(img3Bytes) }
+
+        val chapter = ComicChapter(
+            id = "ch-007",
+            projectId = "proj-001",
+            chapterNumber = 7,
+            title = "风雪夜归 & <古刹惊雷>",
+            format = ComicFormat.MANGA_PAGE,
+            artStyle = ComicArtStyle.entries.first(),
+            panels = emptyList(),
+            pages = emptyList(),
+            exportedStripPaths = emptyList(),
+            exportedPdfPath = "",
+            exportedCbzPath = "",
+            createdAtMs = 1_700_000_000_000L,
+            updatedAtMs = 1_700_000_001_000L
+        )
+
+        val outputCbz = File(workDir, "chapter_07.cbz")
+        val exported = ComicExporter.exportImagesToCbz(
+            chapter = chapter,
+            imageFiles = listOf(img1, img2, img3),
+            outputCbz = outputCbz
+        )
+
+        assertEquals(outputCbz.absolutePath, exported.absolutePath)
+        assertTrue("CBZ 文件必须存在且非空", exported.exists() && exported.length() > 0L)
+
+        ZipFile(exported).use { zip ->
+            val names = zip.entries().asSequence().map { it.name }.toList()
+            assertEquals(listOf("001.png", "002.png", "003.png", "ComicInfo.xml"), names)
+
+            assertArrayEquals(img1Bytes, zip.getInputStream(zip.getEntry("001.png")).readBytes())
+            assertArrayEquals(img2Bytes, zip.getInputStream(zip.getEntry("002.png")).readBytes())
+            assertArrayEquals(img3Bytes, zip.getInputStream(zip.getEntry("003.png")).readBytes())
+
+            val xmlEntry = zip.getEntry("ComicInfo.xml")
+            assertNotNull("必须包含 ComicInfo.xml 元数据文件", xmlEntry)
+            val xmlText = zip.getInputStream(xmlEntry).readBytes().toString(StandardCharsets.UTF_8)
+
+            assertTrue("ComicInfo.xml 必须声明 XML 头", xmlText.startsWith("<?xml version=\"1.0\" encoding=\"utf-8\"?>"))
+            assertTrue("ComicInfo.xml 必须包含正确转义后的标题", xmlText.contains("<Title>风雪夜归 &amp; &lt;古刹惊雷&gt;</Title>"))
+            assertTrue("ComicInfo.xml 必须包含章节号", xmlText.contains("<Number>7</Number>"))
+            assertTrue("ComicInfo.xml 必须包含精确页数", xmlText.contains("<PageCount>3</PageCount>"))
+            assertTrue("ComicInfo.xml 必须包含 Manga 标记", xmlText.contains("<Manga>Yes</Manga>"))
+            val expectedBw = if (chapter.artStyle.isMonochrome) "Yes" else "No"
+            assertTrue("ComicInfo.xml 必须包含黑白标记", xmlText.contains("<BlackAndWhite>$expectedBw</BlackAndWhite>"))
+        }
+    }
+
+    private fun makeBubble(
+        id: String,
+        text: String,
+        type: ComicBubbleType,
+        anchor: ComicBubbleAnchor,
+        normalizedX: Float = anchor.defaultX,
+        normalizedY: Float = anchor.defaultY,
+        tailTowardX: Float = 0.5f,
+        tailTowardY: Float = 0.55f,
+        fontScale: Float = 1.0f
+    ): ComicSpeechBubble {
+        return ComicSpeechBubble(
+            id = id,
+            speaker = "主角",
+            text = text,
+            type = type,
+            anchor = anchor,
+            normalizedX = normalizedX,
+            normalizedY = normalizedY,
+            tailTowardX = tailTowardX,
+            tailTowardY = tailTowardY,
+            fontScale = fontScale
+        )
+    }
+}
