@@ -29,6 +29,7 @@ internal fun ShotRenderSegment.hasSoundEffect(): Boolean = soundEffectParts(sfxC
 }
 
 /** Merged shots store simultaneous effects separated by ` + `. Mix at unity before applying shot gain/offset. */
+@OptIn(UnstableApi::class)
 internal fun renderMergedEffects(raw: String, output: File, checkCancelled: () -> Unit = {}): File? {
     val temp = java.nio.file.Files.createTempDirectory(output.parentFile!!.toPath(), "sfx_mix_").toFile()
     try {
