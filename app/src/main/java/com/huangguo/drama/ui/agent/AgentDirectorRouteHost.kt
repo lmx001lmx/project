@@ -376,7 +376,7 @@ fun AgentDirectorRouteHost(
                 val chapterTitle = targetEpisode?.title?.ifBlank { "第 $chapterNumber 话" } ?: "第 $chapterNumber 话"
                 val chapterText = targetEpisode?.sourceNovelText?.takeIf { it.isNotBlank() }
                     ?: targetEpisode?.synopsis?.takeIf { it.isNotBlank() }
-                    ?: activeProject?.synopsis?.takeIf { it.isNotBlank() }
+                    ?: activeProject?.logline?.takeIf { it.isNotBlank() }
                     ?: "《${activeProject?.title.orEmpty().ifBlank { "未命名小说" }}》第 $chapterNumber 章开篇剧情。"
                 val portraitMap = characters.mapNotNull { c ->
                     c.referenceImageUrl.trim().takeIf { it.isNotEmpty() }?.let { c.name to it }
@@ -411,7 +411,7 @@ fun AgentDirectorRouteHost(
                                 projectId = pid,
                                 chapterId = adapted.id,
                                 characterPortraitMap = portraitMap,
-                                onProgress = { done, total ->
+                                onProgress = { done, total, _ ->
                                     comicStatusMessage = "正在绘制漫画分格 ($done/$total)..."
                                 }
                             )
@@ -519,7 +519,7 @@ fun AgentDirectorRouteHost(
                                 projectId = current.projectId,
                                 chapterId = current.id,
                                 characterPortraitMap = portraitMap,
-                                onProgress = { done, total ->
+                                onProgress = { done, total, _ ->
                                     comicStatusMessage = "正在补绘分格 ($done/$total)..."
                                 }
                             )
