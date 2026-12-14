@@ -28,6 +28,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import com.huangguo.drama.ui.agent.ModelCenterScreen
+import com.huangguo.drama.ui.agent.AgentModelRoutingRoute
+import com.huangguo.drama.ui.queue.BackgroundTaskStrip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -281,14 +291,17 @@ internal fun shouldRequestNotificationPermission(
 }
 
 internal enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
+    DIRECTOR("agent_director", "总导演", HuangguoIcons.AutoAwesome),
     WORKBENCH("workbench", "工作台", HuangguoIcons.MovieCreation),
-    QUEUE("queue", "生成队列", HuangguoIcons.AutoAwesome),
-    MODELS("models", "模型引擎", HuangguoIcons.Tune)
+    QUEUE("queue", "队列", HuangguoIcons.CloudQueue),
+    MODELS("models", "模型", HuangguoIcons.Tune)
 }
 
-private const val ROUTE_AGENT_DIRECTOR = "agent_director"
+internal fun mainTabs(agentEnabled: Boolean) = TopTab.entries.filter { agentEnabled || it != TopTab.DIRECTOR }
+
+private const val ROUTE_ROLES = "model_roles"
+private const val ROUTE_ENGINES = "workbench_engines"
 private const val MAX_ENCRYPTED_CONFIG_BYTES = 8L * 1024 * 1024
-private val TOP_TAB_ROUTES: Set<String> = TopTab.entries.map { it.route }.toSet()
 
 internal fun buildPlayerRoute(dramaId: String, episodeNumber: Int? = null): String {
     val encodedId = Uri.encode(dramaId.trim())
@@ -501,7 +514,13 @@ fun HuangguoRootApp(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = currentRoute in TOP_TAB_ROUTES
+    val agentEnabled = agentCore != null && agentModelSlotStore != null
+    val tabs = remember(agentEnabled) { mainTabs(agentEnabled) }
+    val enginesRoute = if (agentEnabled) ROUTE_ENGINES else TopTab.MODELS.route
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val activeTasks = remember(queueTasks) { queueTasks.filter { it.isRunning } }
+    val showBottomBar = !keyboardOpen && currentRoute != TopTab.DIRECTOR.route && tabs.any { it.route == currentRoute }
+    val showStudioProgress = !keyboardOpen && currentRoute == "studio/{projectId}" && activeTasks.isNotEmpty()
     var isCreatingProject by remember { mutableStateOf(false) }
     var externalImportBanner by remember { mutableStateOf<String?>(null) }
     var backgroundNotice by remember { mutableStateOf<String?>(null) }
@@ -606,8 +625,8 @@ fun HuangguoRootApp(
             onSend = { novel ->
                 consume()
                 if (agentCore != null) {
-                    if (currentRoute != ROUTE_AGENT_DIRECTOR) {
-                        navController.navigate(ROUTE_AGENT_DIRECTOR) { launchSingleTop = true }
+                    if (currentRoute != TopTab.DIRECTOR.route) {
+                        navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)
                     }
                     scope.launch {
                         runCatchingCancellable {
@@ -625,6 +644,11 @@ fun HuangguoRootApp(
     }
 
     fun navigateTopTab(route: String) {
+        if (route == currentRoute) return
+        if (route == navController.graph.findStartDestination().route) {
+            navController.popBackStack(route, inclusive = false, saveState = true)
+            return
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
@@ -632,27 +656,66 @@ fun HuangguoRootApp(
         }
     }
 
+    fun pauseBatch(targetKey: String, onCheckpoints: (List<BatchCheckpointUiItem>) -> Unit = {}) {
+        val matchedWork = batchWorkInfos.firstOrNull { info ->
+            info.id.toString() == targetKey ||
+                BackgroundJobSpec.fromTags(info.tags)?.workName == targetKey ||
+                info.tags.contains(targetKey)
+        }
+        val fallbackSpec = matchedWork?.let { BackgroundJobSpec.fromTags(it.tags) }
+        val resolvedWorkName = fallbackSpec?.workName?.ifBlank { targetKey } ?: targetKey
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                val pauseResult = runCatchingCancellable {
+                    BatchGenerationScheduler.pauseWork(
+                        context = context,
+                        workName = resolvedWorkName,
+                        fallbackSpec = fallbackSpec
+                    )
+                }
+                pauseResult to runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
+            }
+            updated.second?.let(onCheckpoints)
+            backgroundNotice = if (updated.first.getOrNull() != null) {
+                "已暂停后台任务并保存断点：$resolvedWorkName"
+            } else {
+                "暂停任务失败：断点未能保存（$resolvedWorkName）"
+            }
+        }
+    }
+
+    @Composable
+    fun MainNavigation(route: String?) {
+        Column {
+            if (route != TopTab.QUEUE.route && activeTasks.isNotEmpty()) {
+                BackgroundTaskStrip(activeTasks, onPause = { pauseBatch(it) }, onQueue = { navigateTopTab(TopTab.QUEUE.route) })
+            }
+            HuangguoBottomBar(tabs, route, activeTasks.size) { navigateTopTab(it.route) }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = HuangguoColors.ObsidianBg,
         bottomBar = {
-            if (showBottomBar) {
-                HuangguoBottomBar(
-                    currentRoute = currentRoute,
-                    runningQueueCount = queueTasks.count { it.isRunning },
-                    onSelectTab = { navigateTopTab(it.route) }
-                )
+            if (showBottomBar) MainNavigation(currentRoute)
+            else if (showStudioProgress) {
+                Box(Modifier.navigationBarsPadding()) {
+                    BackgroundTaskStrip(activeTasks, onPause = { pauseBatch(it) }, onQueue = {
+                        navController.navigate(TopTab.QUEUE.route) { launchSingleTop = true }
+                    })
+                }
             }
         }
     ) { innerPadding ->
+        val bottom = if (showBottomBar || showStudioProgress) innerPadding.calculateBottomPadding() else 0.dp
         NavHost(
             navController = navController,
-            startDestination = if (agentCore != null && agentModelSlotStore != null) ROUTE_AGENT_DIRECTOR else TopTab.WORKBENCH.route,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
+            startDestination = tabs.first().route,
+            modifier = Modifier.fillMaxSize().padding(bottom = bottom)
+                .consumeWindowInsets(androidx.compose.foundation.layout.PaddingValues(bottom = bottom))
         ) {
-            composable(ROUTE_AGENT_DIRECTOR) {
+            composable(TopTab.DIRECTOR.route) {
                 if (agentCore != null && agentModelSlotStore != null) {
                     AgentDirectorRouteHost(
                         repository = repository,
@@ -670,25 +733,12 @@ fun HuangguoRootApp(
                                 .onFailure { externalImportBanner = "无法打开文件选择器" }
                         },
                         onOpenLegacyStudio = { activeProjectId ->
-                            val targetRoute = if (!activeProjectId.isNullOrBlank()) {
-                                buildStudioRoute(activeProjectId)
-                            } else {
-                                TopTab.WORKBENCH.route
-                            }
-                            navController.navigate(targetRoute) {
-                                launchSingleTop = true
-                            }
+                            if (activeProjectId.isNullOrBlank()) navigateTopTab(TopTab.WORKBENCH.route)
+                            else navController.navigate(buildStudioRoute(activeProjectId)) { launchSingleTop = true }
                         },
-                        onOpenQueue = {
-                            navController.navigate(TopTab.QUEUE.route) {
-                                launchSingleTop = true
-                            }
-                        },
-                        onOpenModelHub = {
-                            navController.navigate(TopTab.MODELS.route) {
-                                launchSingleTop = true
-                            }
-                        }
+                        onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
+                        onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
+                        bottomNavigation = { MainNavigation(TopTab.DIRECTOR.route) }
                     )
                 }
             }
@@ -706,7 +756,7 @@ fun HuangguoRootApp(
                     onDeleteProject = { id ->
                         scope.launch { deleteProjectOrNotify(id) }
                     },
-                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                    onGoToModelHub = { navController.navigate(enginesRoute) },
                     onImportProjectBackup = { backupFile ->
                         repository.importProjectBackupJson(backupFile)
                     },
@@ -838,15 +888,6 @@ fun HuangguoRootApp(
                             if (updated != null) lifecycleRecords = updated
                         }
                     },
-                    onBackToAgentDirector = if (agentCore != null) {
-                        {
-                            navController.navigate(ROUTE_AGENT_DIRECTOR) {
-                                launchSingleTop = true
-                            }
-                        }
-                    } else {
-                        null
-                    }
                 )
             }
 
@@ -895,7 +936,7 @@ fun HuangguoRootApp(
                     onOpenProject = { projectId ->
                         if (projectId.isNotBlank()) navController.navigate(buildStudioRoute(projectId))
                     },
-                    onGoToModelHub = { navigateTopTab(TopTab.MODELS.route) },
+                    onGoToModelHub = { navController.navigate(enginesRoute) },
                     onGoToWorkbench = { navigateTopTab(TopTab.WORKBENCH.route) },
                     onPruneCompletedWork = {
                         scope.launch {
@@ -930,33 +971,7 @@ fun HuangguoRootApp(
                         requeue(batchWorkInfos.filter { it.id.toString() == taskId && it.state == WorkInfo.State.FAILED })
                     },
                     pausedCheckpoints = checkpointItems,
-                    onPauseActiveBatch = { targetKey ->
-                        val matchedWork = batchWorkInfos.firstOrNull { info ->
-                            info.id.toString() == targetKey ||
-                                BackgroundJobSpec.fromTags(info.tags)?.workName == targetKey ||
-                                info.tags.contains(targetKey)
-                        }
-                        val fallbackSpec = matchedWork?.let { BackgroundJobSpec.fromTags(it.tags) }
-                        val resolvedWorkName = fallbackSpec?.workName?.ifBlank { targetKey } ?: targetKey
-                        scope.launch {
-                            val updated = withContext(Dispatchers.IO) {
-                                val pauseResult = runCatchingCancellable {
-                                    BatchGenerationScheduler.pauseWork(
-                                        context = context,
-                                        workName = resolvedWorkName,
-                                        fallbackSpec = fallbackSpec
-                                    )
-                                }
-                                pauseResult to runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
-                            }
-                            updated.second?.let { checkpointItems = it }
-                            backgroundNotice = if (updated.first.getOrNull() != null) {
-                                "已暂停后台任务并保存断点：$resolvedWorkName"
-                            } else {
-                                "暂停任务失败：断点未能保存（$resolvedWorkName）"
-                            }
-                        }
-                    },
+                    onPauseActiveBatch = { targetKey -> pauseBatch(targetKey) { checkpointItems = it } },
                     onResumeCheckpoint = { item ->
                         scope.launch {
                             val resumeResult = withContext(Dispatchers.IO) {
@@ -1046,13 +1061,30 @@ fun HuangguoRootApp(
                     onBack = { navController.popBackStack() },
                     onSpeakDialogue = onSpeakDialogue,
                     onPreviewNarratorVoice = onPreviewNarratorVoice,
-                    onGoToModelHub = { modelProjectId = studioId; navigateTopTab(TopTab.MODELS.route) },
+                    onGoToModelHub = { modelProjectId = studioId; navController.navigate(enginesRoute) },
                     onOpenTheater = { theaterEpisode = it },
                     onRenderingActiveChanged = onRenderingActiveChanged
                 )
             }
 
-            composable(TopTab.MODELS.route) {
+            if (agentCore != null && agentModelSlotStore != null) {
+                composable(TopTab.MODELS.route) {
+                    val registry by agentModelSlotStore.registryState.collectAsState()
+                    val aliases by agentModelSlotStore.configuredKeyAliasesState.collectAsState()
+                    ModelCenterScreen(
+                        registry = registry,
+                        aliases = aliases,
+                        onSetup = agentModelSlotStore::setupDirector,
+                        onDirector = { navigateTopTab(TopTab.DIRECTOR.route) },
+                        onRoles = { navController.navigate(ROUTE_ROLES) },
+                        onWorkbench = { navController.navigate(enginesRoute) }
+                    )
+                }
+                composable(ROUTE_ROLES) {
+                    AgentModelRoutingRoute(agentModelSlotStore, agentClient) { navController.popBackStack() }
+                }
+            }
+            composable(enginesRoute) {
                 var lastCrashLog by remember(context) { mutableStateOf("") }
                 LaunchedEffect(context) {
                     lastCrashLog = withContext(Dispatchers.IO) {
@@ -1154,6 +1186,8 @@ fun HuangguoRootApp(
                     }
                 }
                 ModelHubAndProfileScreen(
+                    modifier = Modifier.navigationBarsPadding(),
+                    onBack = if (agentEnabled) ({ navController.popBackStack(); Unit }) else null,
                     ledgerRepository = repository,
                     videoConfigs = videoConfigs,
                     activeDefaultProviderId = activeProviderId,
@@ -1437,6 +1471,7 @@ fun HuangguoRootApp(
 
 @Composable
 private fun HuangguoBottomBar(
+    tabs: List<TopTab>,
     currentRoute: String?,
     runningQueueCount: Int = 0,
     onSelectTab: (TopTab) -> Unit
@@ -1456,17 +1491,19 @@ private fun HuangguoBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(vertical = 7.dp, horizontal = 12.dp),
+                .selectableGroup()
+                .padding(vertical = 4.dp, horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TopTab.entries.forEach { tab ->
+            tabs.forEach { tab ->
                 val selected = currentRoute == tab.route
                 Column(
                     modifier = Modifier
+                        .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelectTab(tab) }
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .selectable(selected = selected, role = Role.Tab) { onSelectTab(tab) }
+                        .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -1481,7 +1518,7 @@ private fun HuangguoBottomBar(
                     ) {
                         Icon(
                             imageVector = tab.icon,
-                            contentDescription = tab.label,
+                            contentDescription = if (tab == TopTab.QUEUE && runningQueueCount > 0) "$runningQueueCount 个后台任务" else null,
                             tint = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
                             modifier = Modifier.size(21.dp)
                         )

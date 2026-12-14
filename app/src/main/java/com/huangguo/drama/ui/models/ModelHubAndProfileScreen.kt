@@ -148,7 +148,8 @@ fun ModelHubAndProfileScreen(
     storageAndDiagnosticsState: Wave8StorageAndDiagnosticsUiState = Wave8StorageAndDiagnosticsUiState(),
     onScanOrphanedStorage: () -> Unit = {},
     onCleanupOrphanedStorage: () -> Unit = {},
-    onExportDiagnosticBundle: () -> Unit = {}
+    onExportDiagnosticBundle: () -> Unit = {},
+    onBack: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -200,12 +201,15 @@ fun ModelHubAndProfileScreen(
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = "AI 模型引擎中心",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onBack != null) androidx.compose.material3.TextButton(onClick = onBack) { Text("返回") }
+                    Text(
+                        text = if (onBack == null) "AI 模型引擎中心" else "工作台引擎与诊断",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
                 Text(
                     text = "全链路体检 · 视频/生图/图床/TTS/口型/编剧 · AES-256-GCM 加密",
                     color = HuangguoColors.TextMuted,

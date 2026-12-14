@@ -228,6 +228,28 @@ class AgentModelSlotStore(
         }
     }
 
+    /** Save the new connection and its bindings together, retaining all existing profiles. */
+    internal suspend fun setupDirector(preset: AgentProviderPreset, key: String, includeScript: Boolean) {
+        require(preset in AgentProviderCatalog.PRESETS && key.isNotBlank() && '\n' !in key && '\r' !in key)
+        val profile = AgentProviderCatalog.buildTemplateProfileFromPreset(preset)
+        awaitBootstrap()
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = readPersistedStoreBlocking()
+                check(!registryCorrupted)
+                val assignments = current.registry.assignments.toMutableMap()
+                assignments[AgentModelSlot.DIRECTOR] = profile.id
+                if (includeScript) assignments[AgentModelSlot.SCRIPT] = profile.id
+                val registry = current.registry.copy(
+                    profiles = current.registry.profiles + profile,
+                    assignments = assignments
+                )
+                registry.requireValidBindings()
+                persistProfilesLocked(current, registry, profile.apiKeyAlias, key)
+            }
+        }
+    }
+
     suspend fun upsertProfile(
         profile: AgentModelProfile,
         apiKey: String? = null

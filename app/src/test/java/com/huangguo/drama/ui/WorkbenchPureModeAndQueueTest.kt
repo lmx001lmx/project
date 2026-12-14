@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.filterToOne
 import com.huangguo.drama.TopTab
+import com.huangguo.drama.mainTabs
 import com.huangguo.drama.buildPlayerRoute
 import com.huangguo.drama.buildStudioRoute
 import com.huangguo.drama.data.remote.PreflightCheckItem
@@ -222,11 +223,11 @@ class WorkbenchPureModeAndQueueTest {
     }
 
     @Test
-    fun topTabArchitectureIsPureWorkbenchThreeTabsWithoutTheaterOrFeed() {
-        val tabs = TopTab.entries
-        assertEquals(3, tabs.size)
-        assertEquals(listOf("workbench", "queue", "models"), tabs.map { it.route })
-        assertEquals(listOf("工作台", "生成队列", "模型引擎"), tabs.map { it.label })
+    fun mainNavigationIncludesDirectorOnlyWhenAvailable() {
+        val tabs = mainTabs(agentEnabled = true)
+        assertEquals(listOf("agent_director", "workbench", "queue", "models"), tabs.map { it.route })
+        assertEquals(listOf("总导演", "工作台", "队列", "模型"), tabs.map { it.label })
+        assertEquals(listOf(TopTab.WORKBENCH, TopTab.QUEUE, TopTab.MODELS), mainTabs(agentEnabled = false))
 
         assertFalse(tabs.any { it.label.contains("剧场") || it.label.contains("刷剧") })
         assertFalse(tabs.any { it.route == "theater" || it.route == "feed" })
@@ -870,12 +871,20 @@ class WorkbenchPureModeAndQueueTest {
 
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
+            .performScrollToNode(hasText("交付、质检与工程备份"))
+        composeRule.onNodeWithText("交付、质检与工程备份").performScrollTo().performClick()
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .onFirst()
             .performScrollToNode(hasText("导出分镜脚本 (.md)"))
         composeRule.onNodeWithText("导出分镜脚本 (.md)").performClick()
         composeRule.waitForIdle()
         assertEquals(project.id to ep.id, exportedMarkdownCall)
         composeRule.onNodeWithText("分镜脚本已导出：ep1_storyboard.md").assertIsDisplayed()
 
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .onFirst()
+            .performScrollToNode(hasText("画面、字幕与配乐"))
+        composeRule.onNodeWithText("画面、字幕与配乐").performScrollTo().performClick()
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("章节片头卡：开"))
@@ -1096,6 +1105,10 @@ class WorkbenchPureModeAndQueueTest {
         composeRule.waitForIdle()
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
+            .performScrollToNode(hasText("批量美术与配音"))
+        composeRule.onNodeWithText("批量美术与配音").performScrollTo().performClick()
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .onFirst()
             .performScrollToNode(hasText("一键智能分配角色音色"))
         composeRule.onNodeWithText("一键智能分配角色音色").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
@@ -1119,6 +1132,10 @@ class WorkbenchPureModeAndQueueTest {
         // 4. 合成发布 Tab：验证「导出跨设备工程包 (.zip)」与 onAssembleEpisodeFull 透传 includeChapterTitleCard = true
         composeRule.onNodeWithText("合成发布").performClick()
         composeRule.waitForIdle()
+        composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .onFirst()
+            .performScrollToNode(hasText("交付、质检与工程备份"))
+        composeRule.onNodeWithText("交付、质检与工程备份").performScrollTo().performClick()
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("导出跨设备工程包 (.zip)"))

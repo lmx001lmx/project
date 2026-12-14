@@ -20,7 +20,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -40,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.util.Locale
 
@@ -62,7 +62,6 @@ fun AgentSettingsHubScreen(
     totalSkillCount: Int = 0,
     onOpenQueue: (() -> Unit)? = null,
     onOpenLegacyStudio: (() -> Unit)? = null,
-    onOpenModelHub: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showApprovalDialog by remember { mutableStateOf(false) }
@@ -156,7 +155,7 @@ fun AgentSettingsHubScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             WarmPaperSettingRow(
-                title = "模型配置",
+                title = "模型与密钥",
                 subtitle = "总导演负责拆解与调度，绘图负责定妆与分镜图，视频负责出片，配音负责旁白对白；可分槽位独立配置。",
                 value = modelSummary,
                 onClick = onOpenModelSettings
@@ -193,15 +192,6 @@ fun AgentSettingsHubScreen(
                     subtitle = "进入多轨时间轴、逐镜重绘、角色圣经、音画合成与 FCPXML / 剪映专业导出。",
                     value = if (projectCount > 0) "共 $projectCount 部作品 · 进入工作台" else "进入工作台",
                     onClick = onOpenLegacyStudio
-                )
-            }
-
-            if (onOpenModelHub != null) {
-                WarmPaperSettingRow(
-                    title = "专业运维与扩展中心",
-                    subtitle = "图床上传、口型同步、熔断监控、加密配置换机备份与本地宿主机管理。",
-                    value = "打开中心",
-                    onClick = onOpenModelHub
                 )
             }
 
@@ -330,57 +320,45 @@ private fun ApprovalQuickSelectDialog(
         )
     )
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = HuangguoColors.SurfaceCard,
-        title = {
-            Text(
-                text = "审批模式",
-                color = HuangguoColors.TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                options.forEach { (label, desc, candidate) ->
-                    val isSelected = candidate.pauseAfterCharacterPortraits == currentPolicy.pauseAfterCharacterPortraits &&
-                        candidate.pauseOnBudgetLimit == currentPolicy.pauseOnBudgetLimit &&
-                        candidate.pauseAfterChapterStoryboard == currentPolicy.pauseAfterChapterStoryboard
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface)
-                            .border(
-                                width = 1.dp,
-                                color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { onSelect(candidate) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
+    StudioBottomSheet(onDismiss = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("审批模式", color = HuangguoColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            options.forEach { (label, desc, candidate) ->
+                val isSelected = candidate.pauseAfterCharacterPortraits == currentPolicy.pauseAfterCharacterPortraits &&
+                    candidate.pauseOnBudgetLimit == currentPolicy.pauseOnBudgetLimit &&
+                    candidate.pauseAfterChapterStoryboard == currentPolicy.pauseAfterChapterStoryboard
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface)
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                            shape = RoundedCornerShape(12.dp)
                         )
-                        Text(
-                            text = desc,
-                            color = HuangguoColors.TextMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        )
-                    }
+                        .clickable { onSelect(candidate) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = desc,
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭", color = HuangguoColors.TextSecondary)
-            }
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
         }
-    )
+    }
 }

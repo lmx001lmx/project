@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
@@ -326,7 +325,6 @@ fun WorkbenchProjectsScreen(
     onRestoreProject: (projectId: String) -> Unit = {},
     onPurgeTrashedProject: (projectId: String) -> Unit = {},
     onUpdateProjectTags: (projectId: String, tags: List<String>) -> Unit = { _, _ -> },
-    onBackToAgentDirector: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -480,36 +478,6 @@ fun WorkbenchProjectsScreen(
                         .statusBarsPadding()
                         .padding(16.dp)
                 ) {
-                    if (onBackToAgentDirector != null) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(HuangguoColors.AccentSoftBg)
-                                .border(
-                                    1.dp,
-                                    HuangguoColors.MangoGold.copy(alpha = 0.4f),
-                                    RoundedCornerShape(999.dp)
-                                )
-                                .clickable(onClick = onBackToAgentDirector)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回 AI 总导演",
-                                tint = HuangguoColors.MangoGold,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "返回 AI 总导演",
-                                color = HuangguoColors.MangoGold,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

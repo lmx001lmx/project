@@ -78,6 +78,7 @@ import com.huangguo.drama.media.WatermarkConfig
 import com.huangguo.drama.media.WatermarkCorner
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.MangoGradientButton
+import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1923,6 +1924,155 @@ private fun AssembleAndPublishTab(
                             }
                         }
                     }
+                }
+            }
+            item(key = "assemble_actions_${currentEp.id}") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isMerging || mergeProgress in 1..99) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { (mergeProgress / 100f).coerceIn(0f, 1f) },
+                                color = HuangguoColors.MangoGold,
+                                trackColor = HuangguoColors.SurfaceElevated,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (hasActiveExportJob) {
+                                ChipButton(
+                                    label = "取消导出",
+                                    selected = false,
+                                    enabled = true
+                                ) {
+                                    onCancelExport()
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .border(
+                                1.dp,
+                                if (reuseCachedIfUnchanged) HuangguoColors.MangoGold.copy(alpha = 0.4f) else HuangguoColors.BorderSubtle,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                val next = !reuseCachedIfUnchanged
+                                onFinishingStateChange(finishingState.copy(reuseCachedIfUnchanged = next))
+                                onStatusMessage(
+                                    if (next) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "复用未变更渲染缓存",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "输入未变时秒级复用上次成片",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        ChipButton(
+                            label = if (reuseCachedIfUnchanged) "已开启" else "已关闭",
+                            selected = reuseCachedIfUnchanged
+                        ) {
+                            val next = !reuseCachedIfUnchanged
+                            onFinishingStateChange(finishingState.copy(reuseCachedIfUnchanged = next))
+                            onStatusMessage(
+                                if (next) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
+                            )
+                        }
+                    }
+
+                    MangoGradientButton(
+                        text = if (isMerging) "合成导出中..." else "合成导出 MP4",
+                        enabled = readyClips.isNotEmpty() && !isMerging && !bgmBusy && assemblyRequest == null,
+                        onClick = { assemblyRequest = AssemblyRequest.EXPORT },
+                        icon = {
+                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.SurfaceElevated)
+                            .clickable(enabled = readyClips.isNotEmpty()) {
+                                onPreviewSequence(
+                                    StudioPreview(readyClips, selectedBgmFile?.absolutePath.orEmpty(), bgmVolume)
+                                )
+                            }
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(HuangguoIcons.VideoLibrary, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("时间轴连播预演", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    if (exportArtifacts.hasExportedMp4 && currentEp.exportedVideoPath.isNotBlank()) {
+                        Text(
+                            text = "已导出成片：${File(currentEp.exportedVideoPath).name}",
+                            color = HuangguoColors.EmeraldDone,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChipButton(
+                            label = if (isPublishing) "发布中…" else "发布到本机剧场",
+                            selected = false,
+                            enabled = !isPublishing && !isMerging && exportArtifacts.hasExportedMp4
+                        ) { onPublish(currentEp.id) }
+                        ChipButton(label = "打开影视剧场", selected = false) { onOpenTheater() }
+                    }
+                    if (qaReport != null) {
+                        AssembleQaReportCard(qaReport = qaReport)
+                    }
+
+                    if (lastProjectBackup != null) {
+                        Text(
+                            text = "最近工程备份：${lastProjectBackup.filePath}（${lastProjectBackup.episodeCount}集 · ${lastProjectBackup.shotCount}镜）",
+                            color = HuangguoColors.EmeraldDone,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            item(key = "appearance_${currentEp.id}") {
+                DirectorDisclosureCard(
+                    title = "画面、字幕与配乐",
+                    summary = "${selectedColorGrade.label} · ${if (burnSubtitles) "烧录字幕" else "无烧录字幕"} · " +
+                        "${if (watermarkText.isBlank()) "无水印" else "已加水印"} · ${if (selectedBgmFile == null) "无配乐" else "已选配乐"}"
+                ) {
                     OutlinedTextField(
                         value = watermarkText,
                         onValueChange = { onFinishingStateChange(finishingState.copy(watermarkText = it)) },
@@ -1989,6 +2139,35 @@ private fun AssembleAndPublishTab(
                             selected = selectedBgmFile != null,
                             enabled = !bgmBusy && assemblyRequest == null
                         ) { bgmPicker.launch(arrayOf("audio/*")) }
+                    }
+                    AssembleBgmAndVolumePanel(
+                        episodeId = currentEp.id,
+                        scope = scope,
+                        selectedBgmFile = selectedBgmFile,
+                        selectedBgmPreset = selectedBgmPreset,
+                        bgmVolume = bgmVolume,
+                        isCopyingBgm = isCopyingBgm || loadingBgm || assemblyRequest != null,
+                        isGeneratingBgm = isGeneratingBgm,
+                        onGeneratingBgmChange = { isGeneratingBgm = it },
+                        onBgmSelected = { file, preset ->
+                            if (currentEp.id == latestEpisodeId) {
+                                selectedBgmFile = file
+                                onFinishingStateChange(latestFinishingState.copy(selectedBgmPreset = preset))
+                            }
+                        },
+                        onBgmVolumeChange = { onFinishingStateChange(finishingState.copy(bgmVolume = it)) },
+                        onGenerateBuiltInBgm = onGenerateBuiltInBgm,
+                        onUpdateEpisodeBgmPath = onUpdateEpisodeBgmPath,
+                        onStatusMessage = onStatusMessage
+                    )
+                }
+            }
+            item(key = "delivery_tools_${currentEp.id}") {
+                DirectorDisclosureCard(
+                    title = "交付、质检与工程备份",
+                    summary = "分享成片、字幕文件、封面、剪映草稿与跨设备工程包"
+                ) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChipButton(
                             label = if (isExportingSrt) "导出SRT中..." else "导出 SRT 字幕",
                             selected = false,
@@ -2162,169 +2341,8 @@ private fun AssembleAndPublishTab(
                         isBuildingPublishKit = isBuildingPublishKit,
                         onBuildPublishMetadataKit = onBuildPublishMetadataKit
                     )
-                    AssembleBgmAndVolumePanel(
-                        episodeId = currentEp.id,
-                        scope = scope,
-                        selectedBgmFile = selectedBgmFile,
-                        selectedBgmPreset = selectedBgmPreset,
-                        bgmVolume = bgmVolume,
-                        isCopyingBgm = isCopyingBgm || loadingBgm || assemblyRequest != null,
-                        isGeneratingBgm = isGeneratingBgm,
-                        onGeneratingBgmChange = { isGeneratingBgm = it },
-                        onBgmSelected = { file, preset ->
-                            if (currentEp.id == latestEpisodeId) {
-                                selectedBgmFile = file
-                                onFinishingStateChange(latestFinishingState.copy(selectedBgmPreset = preset))
-                            }
-                        },
-                        onBgmVolumeChange = { onFinishingStateChange(finishingState.copy(bgmVolume = it)) },
-                        onGenerateBuiltInBgm = onGenerateBuiltInBgm,
-                        onUpdateEpisodeBgmPath = onUpdateEpisodeBgmPath,
-                        onStatusMessage = onStatusMessage
-                    )
                 }
             }
-            item(key = "assemble_actions_${currentEp.id}") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(HuangguoColors.SurfaceCard)
-                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (isMerging || mergeProgress in 1..99) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LinearProgressIndicator(
-                                progress = { (mergeProgress / 100f).coerceIn(0f, 1f) },
-                                color = HuangguoColors.MangoGold,
-                                trackColor = HuangguoColors.SurfaceElevated,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (hasActiveExportJob) {
-                                ChipButton(
-                                    label = "取消导出",
-                                    selected = false,
-                                    enabled = true
-                                ) {
-                                    onCancelExport()
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(HuangguoColors.InsetSurface)
-                            .border(
-                                1.dp,
-                                if (reuseCachedIfUnchanged) HuangguoColors.MangoGold.copy(alpha = 0.4f) else HuangguoColors.BorderSubtle,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                val next = !reuseCachedIfUnchanged
-                                onFinishingStateChange(finishingState.copy(reuseCachedIfUnchanged = next))
-                                onStatusMessage(
-                                    if (next) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
-                                )
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "复用未变更渲染缓存",
-                                color = HuangguoColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "输入未变时秒级复用上次成片",
-                                color = HuangguoColors.TextMuted,
-                                fontSize = 10.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        ChipButton(
-                            label = if (reuseCachedIfUnchanged) "已开启" else "已关闭",
-                            selected = reuseCachedIfUnchanged
-                        ) {
-                            val next = !reuseCachedIfUnchanged
-                            onFinishingStateChange(finishingState.copy(reuseCachedIfUnchanged = next))
-                            onStatusMessage(
-                                if (next) "已开启未变更渲染缓存复用" else "已关闭渲染缓存复用，本次将强制重渲"
-                            )
-                        }
-                    }
-
-                    MangoGradientButton(
-                        text = if (isMerging) "合成导出中..." else "合成导出 MP4",
-                        enabled = readyClips.isNotEmpty() && !isMerging && !bgmBusy && assemblyRequest == null,
-                        onClick = { assemblyRequest = AssemblyRequest.EXPORT },
-                        icon = {
-                            Icon(HuangguoIcons.MovieCreation, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(HuangguoColors.SurfaceElevated)
-                            .clickable(enabled = readyClips.isNotEmpty()) {
-                                onPreviewSequence(
-                                    StudioPreview(readyClips, selectedBgmFile?.absolutePath.orEmpty(), bgmVolume)
-                                )
-                            }
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(HuangguoIcons.VideoLibrary, contentDescription = null, tint = HuangguoColors.MangoGold, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("时间轴连播预演", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    if (exportArtifacts.hasExportedMp4 && currentEp.exportedVideoPath.isNotBlank()) {
-                        Text(
-                            text = "已导出成片：${File(currentEp.exportedVideoPath).name}",
-                            color = HuangguoColors.EmeraldDone,
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChipButton(
-                            label = if (isPublishing) "发布中…" else "发布到本机剧场",
-                            selected = false,
-                            enabled = !isPublishing && !isMerging && exportArtifacts.hasExportedMp4
-                        ) { onPublish(currentEp.id) }
-                        ChipButton(label = "打开影视剧场", selected = false) { onOpenTheater() }
-                    }
-                    if (qaReport != null) {
-                        AssembleQaReportCard(qaReport = qaReport)
-                    }
-
-                    if (lastProjectBackup != null) {
-                        Text(
-                            text = "最近工程备份：${lastProjectBackup.filePath}（${lastProjectBackup.episodeCount}集 · ${lastProjectBackup.shotCount}镜）",
-                            color = HuangguoColors.EmeraldDone,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-
             item(key = "advanced_post_production_disclosure_${currentEp.id}") {
                 AssembleAdvancedPostProductionDisclosureCard(
                     expanded = showFinishingControls,

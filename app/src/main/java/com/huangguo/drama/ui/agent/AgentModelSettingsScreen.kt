@@ -84,7 +84,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
@@ -112,12 +111,10 @@ private val ADVANCED_SLOTS = listOf(
 @Composable
 fun AgentModelSettingsScreen(
     registryState: AgentModelRegistryState,
-    @Suppress("UNUSED_PARAMETER") approvalPolicy: AgentApprovalPolicy,
     onBack: () -> Unit,
     onSaveProfile: suspend (AgentModelProfile, String?) -> Result<Unit>,
     onDeleteProfile: suspend (String) -> Result<Unit>,
     onAssignSlot: suspend (AgentModelSlot, String) -> Result<Unit>,
-    @Suppress("UNUSED_PARAMETER") onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
     modifier: Modifier = Modifier,
     configuredKeyAliases: Set<String> = emptySet(),
     onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null
@@ -187,7 +184,7 @@ fun AgentModelSettingsScreen(
                         )
                     }
                     Text(
-                        text = "模型与服务商",
+                        text = "导演与模型分工",
                         color = HuangguoColors.TextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,

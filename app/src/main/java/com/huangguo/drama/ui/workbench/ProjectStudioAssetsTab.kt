@@ -56,6 +56,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.ui.components.MangoGradientButton
+import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -845,43 +846,51 @@ private fun CharacterAssetsTab(
                 ) {
                     onBatchGenerateVisualAssets()
                 }
-                ChipButton(
-                    label = if (isBatchGeneratingAssets) "全员定妆+场景生图中..." else "一键全员定妆+场景图",
-                    selected = false,
-                    enabled = !isBatchGeneratingAssets && (characters.isNotEmpty() || scenes.isNotEmpty())
-                ) {
-                    onBatchGenerateCharactersAndScenes()
-                }
-                ChipButton(
-                    label = if (isAutoAssigningVoices) "分配音色中..." else "一键智能分配角色音色",
-                    selected = false,
-                    enabled = !isAutoAssigningVoices && characters.isNotEmpty()
-                ) {
-                    onAutoAssignCharacterVoices()
-                }
-                ChipButton(
-                    label = if (isAutoCastingVoices) "智能分角配音中..." else "一键智能分角配音",
-                    selected = false,
-                    enabled = !isAutoCastingVoices && characters.isNotEmpty()
-                ) {
-                    onAutoCastVoices()
-                }
-                if (onBatchGenerateTurnarounds != null) {
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            DirectorDisclosureCard(
+                title = "批量美术与配音",
+                summary = "${characters.size} 位角色 · ${scenes.size} 处场景 · 定妆、三视图与音色分配"
+            ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ChipButton(
-                        label = "一键补齐三视图",
+                        label = if (isBatchGeneratingAssets) "全员定妆+场景生图中..." else "一键全员定妆+场景图",
                         selected = false,
-                        enabled = !isBatchGeneratingAssets && characters.isNotEmpty()
+                        enabled = !isBatchGeneratingAssets && (characters.isNotEmpty() || scenes.isNotEmpty())
                     ) {
-                        onBatchGenerateTurnarounds()
+                        onBatchGenerateCharactersAndScenes()
                     }
-                }
-                if (onOpenGlobalAssetLibrary != null) {
                     ChipButton(
-                        label = "从全局库导入",
+                        label = if (isAutoAssigningVoices) "分配音色中..." else "一键智能分配角色音色",
                         selected = false,
-                        enabled = true
+                        enabled = !isAutoAssigningVoices && characters.isNotEmpty()
                     ) {
-                        onOpenGlobalAssetLibrary()
+                        onAutoAssignCharacterVoices()
+                    }
+                    ChipButton(
+                        label = if (isAutoCastingVoices) "智能分角配音中..." else "一键智能分角配音",
+                        selected = false,
+                        enabled = !isAutoCastingVoices && characters.isNotEmpty()
+                    ) {
+                        onAutoCastVoices()
+                    }
+                    if (onBatchGenerateTurnarounds != null) {
+                        ChipButton(
+                            label = "一键补齐三视图",
+                            selected = false,
+                            enabled = !isBatchGeneratingAssets && characters.isNotEmpty()
+                        ) {
+                            onBatchGenerateTurnarounds()
+                        }
+                    }
+                    if (onOpenGlobalAssetLibrary != null) {
+                        ChipButton(
+                            label = "从全局库导入",
+                            selected = false,
+                            enabled = true
+                        ) {
+                            onOpenGlobalAssetLibrary()
+                        }
                     }
                 }
             }

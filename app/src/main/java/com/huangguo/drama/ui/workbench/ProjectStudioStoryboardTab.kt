@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +71,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoModelConfig
 import com.huangguo.drama.ui.components.HuangguoIcons
 import com.huangguo.drama.ui.components.MangoGradientButton
+import com.huangguo.drama.ui.components.DirectorDisclosureCard
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1274,6 +1276,7 @@ internal fun ProjectStudioStoryboardTabHost(
 
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun StoryboardPipelineTab(
     enableAutoLipSync: Boolean,
@@ -1852,66 +1855,73 @@ private fun StoryboardPipelineTab(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    DirectorDisclosureCard(
+                        title = "自动制片与后台任务",
+                        summary = "自动对口型${if (enableAutoLipSync) "已开" else "已关"} · 本集制作、全剧连产与后台执行"
                     ) {
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(HuangguoColors.AccentSoftBg)
-                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
-                                    onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (isBatchGenerating) "全自动导演制片中..." else "一键全自动拍完本集 (配音→首尾帧→出片→质检→成片)",
-                                color = HuangguoColors.MangoGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.AccentSoftBg)
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isBatchGenerating && shots.isNotEmpty()) {
+                                        onAutoProduceEpisode(selectedEpisodeId, enableAutoLipSync)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isBatchGenerating) "全自动导演制片中..." else "自动制作本集 · 从配音到成片",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        ChipButton(
-                            label = if (isAutoProducingAll) "全剧连产中..." else "全剧多集连产",
-                            selected = !isAutoProducingAll,
-                            enabled = !isBatchGenerating && !isAutoProducingAll && episodes.isNotEmpty()
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ChipButton(
+                                label = if (isAutoProducingAll) "全剧连产中..." else "全剧多集连产",
+                                selected = !isAutoProducingAll,
+                                enabled = !isBatchGenerating && !isAutoProducingAll && episodes.isNotEmpty()
+                            ) {
+                                onAutoProduceAllEpisodes()
+                            }
+                            ChipButton(
+                                label = "后台挂起制片",
+                                selected = false,
+                                enabled = currentEp != null
+                            ) {
+                                currentEp?.let { ep -> onEnqueueBackgroundProduction(ep.id) }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            onAutoProduceAllEpisodes()
-                        }
-                        ChipButton(
-                            label = "后台挂起制片",
-                            selected = false,
-                            enabled = currentEp != null
-                        ) {
-                            currentEp?.let { ep -> onEnqueueBackgroundProduction(ep.id) }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ChipButton(
-                            label = if (enableAutoLipSync) "自动对口型：开" else "自动对口型：关",
-                            selected = enableAutoLipSync,
-                            enabled = !isBatchGenerating
-                        ) { onToggleAutoLipSync() }
-                        if (enableAutoLipSync) {
-                            Text(
-                                text = "自动为近景/特写台词镜触发口型同步",
-                                color = HuangguoColors.WarningInk,
-                                fontSize = 11.sp,
-                                modifier = Modifier.weight(1f)
-                            )
+                            ChipButton(
+                                label = if (enableAutoLipSync) "自动对口型：开" else "自动对口型：关",
+                                selected = enableAutoLipSync,
+                                enabled = !isBatchGenerating
+                            ) { onToggleAutoLipSync() }
+                            if (enableAutoLipSync) {
+                                Text(
+                                    text = "自动为近景/特写台词镜触发口型同步",
+                                    color = HuangguoColors.WarningInk,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }

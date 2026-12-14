@@ -540,6 +540,8 @@ class StudioMegaClosureUiTest {
         assertEquals("ep_1" to "林默夺得古剑并结识苏晚晴", savedMemoryPair)
 
         // Glossary card
+        scrollLazyListToText("高级剧本与卷轴工具")
+        composeRule.onNodeWithText("高级剧本与卷轴工具").performClick()
         scrollLazyListToText("读音词典 & 全局负向词")
         composeRule.onNodeWithText("展开配置").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -726,11 +728,15 @@ class StudioMegaClosureUiTest {
         scrollLazyListToText("720p 快速审片")
         composeRule.onNodeWithText("720p 快速审片").performClick()
         composeRule.waitForIdle()
+        scrollLazyListToText("画面、字幕与配乐")
+        composeRule.onNodeWithText("画面、字幕与配乐").performClick()
         scrollLazyListToText("角落水印文案（选填，如 @工作室名）")
         composeRule.onNodeWithText("角落水印文案（选填，如 @工作室名）").performTextInput("@黄果导演室")
         composeRule.waitForIdle()
 
         // AV sync inspect & calibrate
+        scrollLazyListToText("交付、质检与工程备份")
+        composeRule.onNodeWithText("交付、质检与工程备份").performClick()
         scrollLazyListToText("音画时长自检与校准")
         composeRule.onNodeWithText("音画时长自检与校准").performClick()
         composeRule.waitForIdle()

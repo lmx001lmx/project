@@ -143,7 +143,8 @@ fun AgentDirectorRouteHost(
     onImportNovelFile: () -> Unit,
     onOpenLegacyStudio: (projectId: String?) -> Unit,
     onOpenQueue: (() -> Unit)? = null,
-    onOpenModelHub: (() -> Unit)? = null
+    onOpenModelSettings: () -> Unit,
+    bottomNavigation: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -469,14 +470,12 @@ fun AgentDirectorRouteHost(
                 agentCore.createNewSession(projectId = "", projectTitle = "")
             }
         },
-        onOpenModelSettings = {
-            // Handled inline by AgentDirectorScreen's Scheme A dual-tab settings view
-        },
+        onOpenModelSettings = onOpenModelSettings,
+        bottomNavigation = bottomNavigation,
         onOpenLegacyStudio = {
             onOpenLegacyStudio(activeProject?.id)
         },
         onOpenQueue = onOpenQueue,
-        onOpenModelHub = onOpenModelHub,
         onPlayVideo = { rawPath ->
             val trimmed = rawPath.trim()
             val resolvedUri: Uri? = when {
@@ -567,33 +566,6 @@ fun AgentDirectorRouteHost(
                 agentCore.sendUserMessage(
                     text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。"
                 )
-            }
-        },
-        onSaveProfile = { profile, apiKey ->
-            runCatchingCancellable { modelSlotStore.upsertProfile(profile, apiKey); Unit }
-        },
-        onDeleteProfile = { profileId ->
-            runCatchingCancellable { modelSlotStore.deleteProfile(profileId); Unit }
-        },
-        onAssignSlot = { slot, profileId ->
-            runCatchingCancellable { modelSlotStore.assignSlot(slot, profileId); Unit }
-        },
-        onProbeProvider = agentClient?.let { client ->
-            { providerKind, baseUrl, rawKey, fallbackAlias ->
-                withContext(Dispatchers.IO) {
-                    val effectiveKey = rawKey?.trim()?.takeIf { it.isNotBlank() }
-                        ?: fallbackAlias?.trim()?.takeIf { alias ->
-                            alias.isNotBlank() && modelSlotStore.registryState.value.profiles.any {
-                                it.apiKeyAlias == alias && it.sameConnection(providerKind, baseUrl)
-                            }
-                        }?.let { modelSlotStore.getApiKey(it) }
-                        ?: ""
-                    client.probeProviderModels(
-                        providerKind = providerKind,
-                        baseUrl = baseUrl,
-                        apiKey = effectiveKey
-                    )
-                }
             }
         },
         onUpdateApprovalPolicy = { policy ->
@@ -1249,4 +1221,46 @@ internal suspend fun <T> withVideoExportSource(
         require(file.isFile && file.length() > 0) { "成片文件不存在或为空" }
         export(file, file.nameWithoutExtension.ifBlank { "HuangguoDrama" })
     }
+}
+
+@Composable
+internal fun AgentModelRoutingRoute(
+    modelSlotStore: AgentModelSlotStore,
+    agentClient: NovelAgentClient?,
+    onBack: () -> Unit
+) {
+    val registry by modelSlotStore.registryState.collectAsState()
+    val aliases by modelSlotStore.configuredKeyAliasesState.collectAsState()
+    AgentModelSettingsScreen(
+        registryState = registry,
+        configuredKeyAliases = aliases,
+        onBack = onBack,
+        onSaveProfile = { profile, apiKey ->
+            runCatchingCancellable { modelSlotStore.upsertProfile(profile, apiKey); Unit }
+        },
+        onDeleteProfile = { profileId ->
+            runCatchingCancellable { modelSlotStore.deleteProfile(profileId); Unit }
+        },
+        onAssignSlot = { slot, profileId ->
+            runCatchingCancellable { modelSlotStore.assignSlot(slot, profileId); Unit }
+        },
+        onProbeProvider = agentClient?.let { client ->
+            { providerKind, baseUrl, rawKey, fallbackAlias ->
+                withContext(Dispatchers.IO) {
+                    val effectiveKey = rawKey?.trim()?.takeIf { it.isNotBlank() }
+                        ?: fallbackAlias?.trim()?.takeIf { alias ->
+                            alias.isNotBlank() && modelSlotStore.registryState.value.profiles.any {
+                                it.apiKeyAlias == alias && it.sameConnection(providerKind, baseUrl)
+                            }
+                        }?.let { modelSlotStore.getApiKey(it) }
+                        ?: ""
+                    client.probeProviderModels(
+                        providerKind = providerKind,
+                        baseUrl = baseUrl,
+                        apiKey = effectiveKey
+                    )
+                }
+            }
+        },
+    )
 }

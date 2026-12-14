@@ -1,0 +1,61 @@
+package com.huangguo.drama.ui
+
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import com.huangguo.drama.agent.AgentModelRegistryState
+import com.huangguo.drama.ui.agent.ModelCenterScreen
+import com.huangguo.drama.ui.queue.BackgroundTaskStrip
+import com.huangguo.drama.ui.queue.QueueTaskItem
+import com.huangguo.drama.ui.theme.HuangguoTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w360dp-h740dp")
+class PhaseTwoNavigationTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun changingProviderClearsTheDraftKeyAndOmitsUnsupportedScriptBinding() {
+        val requests = mutableListOf<Triple<String, String, Boolean>>()
+        compose.setContent {
+            HuangguoTheme {
+                ModelCenterScreen(AgentModelRegistryState(), emptySet(), onSetup = { preset, key, share ->
+                    requests.add(Triple(preset.id, key, share))
+                }, onDirector = {}, onRoles = {}, onWorkbench = {})
+            }
+        }
+        compose.onNodeWithText("DeepSeek").performClick()
+        compose.onNodeWithText("DeepSeek API Key").performTextInput("draft-a")
+        compose.onNodeWithText("Gemini").performScrollTo().performClick()
+        compose.onNodeWithText("3  保存并启用总导演").assertIsNotEnabled()
+        compose.onNodeWithText("Gemini API Key").performTextInput("draft-b")
+        compose.onNodeWithText("3  保存并启用总导演").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf(Triple("preset_gemini", "draft-b", false)), requests) }
+    }
+
+    @Test fun progressSheetPausesTheChosenWorkAndCanOpenTheFullQueue() {
+        val tasks = listOf(
+            QueueTaskItem("1", "序章", "执行中", 45, true, workName = "first"),
+            QueueTaskItem("2", "第二章", "排队等待中", 0, true, workName = "second")
+        )
+        var paused = ""
+        var opened = false
+        compose.setContent {
+            HuangguoTheme { BackgroundTaskStrip(tasks, onPause = { paused = it }, onQueue = { opened = true }) }
+        }
+        compose.onNodeWithText("45%").performClick()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("暂停并保存断点"))[1].performClick()
+        compose.runOnIdle { assertEquals("second", paused) }
+        compose.onNodeWithText("45%").performClick()
+        compose.onNodeWithText("全部队列").performClick()
+        compose.runOnIdle { assertEquals(true, opened) }
+    }
+}

@@ -476,12 +476,16 @@ class HuangguoUiSmokeTest {
             }
 
             // Verify auto lip-sync toggle on Storyboard tab
+            scrollLazyListToText("自动制片与后台任务")
+            composeRule.onNodeWithText("自动制片与后台任务").performClick()
             composeRule.onNodeWithText("自动对口型：关").performClick()
             composeRule.onNodeWithText("自动对口型：开").assertIsDisplayed()
             composeRule.onNodeWithText("自动为近景/特写台词镜触发口型同步").assertIsDisplayed()
 
             // Switch to Assemble & Publish tab
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("画面、字幕与配乐")
+            composeRule.onNodeWithText("画面、字幕与配乐").performClick()
             scrollLazyListToText("BGM音量(人声闪避)")
             composeRule.onNodeWithText("BGM音量(人声闪避)").assertIsDisplayed()
             scrollLazyListToText("轻柔 20%")
@@ -490,6 +494,8 @@ class HuangguoUiSmokeTest {
             composeRule.onNodeWithText("浓郁 45%").assertIsDisplayed()
 
             // Export SRT
+            scrollLazyListToText("交付、质检与工程备份")
+            composeRule.onNodeWithText("交付、质检与工程备份").performClick()
             scrollLazyListToText("导出 SRT 字幕")
             composeRule.onNodeWithText("导出 SRT 字幕").performClick()
             composeRule.waitForIdle()
@@ -594,6 +600,8 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab triggers built-in mood BGM callback and updates status banner
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("画面、字幕与配乐")
+            composeRule.onNodeWithText("画面、字幕与配乐").performClick()
             scrollLazyListToText("内置情绪 BGM（免版权）")
             composeRule.onNodeWithText("内置情绪 BGM（免版权）").assertIsDisplayed()
             scrollLazyListToText("悬疑紧张")
@@ -785,6 +793,8 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab: cover poster generation + Jianying draft ZIP packaging
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("交付、质检与工程备份")
+            composeRule.onNodeWithText("交付、质检与工程备份").performClick()
             scrollLazyListToText("生成 16:9 封面海报")
             composeRule.onNodeWithText("生成 16:9 封面海报").performClick()
             composeRule.waitForIdle()
@@ -871,6 +881,8 @@ class HuangguoUiSmokeTest {
 
         // Switch to Assemble tab and pick a subtitle style preset
         composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("画面、字幕与配乐")
+        composeRule.onNodeWithText("画面、字幕与配乐").performClick()
         scrollLazyListToText("字幕：悬疑白字红底")
         composeRule.onNodeWithText("字幕：悬疑白字红底").performClick()
         composeRule.waitForIdle()
@@ -967,6 +979,8 @@ class HuangguoUiSmokeTest {
 
         // Assemble tab: trigger pre-publish QA and verify card summary
         composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("交付、质检与工程备份")
+        composeRule.onNodeWithText("交付、质检与工程备份").performClick()
         scrollLazyListToText("成片质检验收")
         composeRule.onNodeWithText("成片质检验收").performClick()
         composeRule.waitForIdle()
@@ -1118,6 +1132,8 @@ class HuangguoUiSmokeTest {
             }
 
             // Storyboard tab: trigger multi-episode auto production
+            scrollLazyListToText("自动制片与后台任务")
+            composeRule.onNodeWithText("自动制片与后台任务").performClick()
             composeRule.onNodeWithText("全剧多集连产").performClick()
             composeRule.waitForIdle()
             assertEquals(Triple(project.id, true, false), multiEpCall)
@@ -1125,6 +1141,8 @@ class HuangguoUiSmokeTest {
 
             // Character & Scene tab: batch generate portraits/scenes and audition voice
             composeRule.onNodeWithText("角色场景").performClick()
+            scrollLazyListToText("批量美术与配音")
+            composeRule.onNodeWithText("批量美术与配音").performClick()
             composeRule.onNodeWithText("一键全员定妆+场景图").performClick()
             composeRule.waitForIdle()
             assertEquals(project.id, batchArtProjectId)
@@ -1137,6 +1155,8 @@ class HuangguoUiSmokeTest {
 
             // Assemble & Publish tab: preview exported MP4
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("交付、质检与工程备份")
+            composeRule.onNodeWithText("交付、质检与工程备份").performClick()
             scrollLazyListToText("预览成片 MP4")
             composeRule.onNodeWithText("预览成片 MP4").performClick()
             composeRule.waitForIdle()
@@ -1248,6 +1268,8 @@ class HuangguoUiSmokeTest {
 
         // 2. 分镜出片 Tab：后台挂起制片 + 第 2 镜衔接上一镜尾帧 + 锁定尾帧
         composeRule.onNodeWithText("分镜出片").performClick()
+        scrollLazyListToText("自动制片与后台任务")
+        composeRule.onNodeWithText("自动制片与后台任务").performClick()
         composeRule.onNodeWithText("自动对口型：关").performClick()
         composeRule.onNodeWithText("后台挂起制片").performClick()
         composeRule.waitForIdle()
@@ -1273,6 +1295,8 @@ class HuangguoUiSmokeTest {
 
         // 3. 合成发布 Tab：片尾悬念尾卡与胶片调色快捷切换
         composeRule.onNodeWithText("合成发布").performClick()
+        scrollLazyListToText("画面、字幕与配乐")
+        composeRule.onNodeWithText("画面、字幕与配乐").performClick()
         scrollLazyListToText("片尾悬念尾卡", substring = true)
         composeRule.onNodeWithText("片尾悬念尾卡", substring = true).performClick()
         composeRule.waitForIdle()
@@ -1360,6 +1384,8 @@ class HuangguoUiSmokeTest {
             }
 
             composeRule.onNodeWithText("合成发布").performClick()
+            scrollLazyListToText("画面、字幕与配乐")
+            composeRule.onNodeWithText("画面、字幕与配乐").performClick()
             scrollLazyListToText("片尾悬念尾卡：关")
             composeRule.onNodeWithText("片尾悬念尾卡：关").performClick()
             composeRule.waitForIdle()
@@ -1489,6 +1515,8 @@ class HuangguoUiSmokeTest {
         }
 
         // 1. 分镜出片 Tab：触发「预估出片成本」并验证费用、耗时与明细展示
+        scrollLazyListToText("自动制片与后台任务")
+        composeRule.onNodeWithText("自动制片与后台任务").performClick()
         composeRule.onNodeWithText("自动对口型：关").performClick()
         composeRule.onNodeWithText("预估出片成本").performClick()
         composeRule.waitForIdle()
@@ -1504,6 +1532,8 @@ class HuangguoUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("可视化多轨时间轴").assertIsDisplayed()
 
+        scrollLazyListToText("交付、质检与工程备份")
+        composeRule.onNodeWithText("交付、质检与工程备份").performClick()
         composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .onFirst()
             .performScrollToNode(hasText("导出项目工程备份 (.json)"))
@@ -1664,6 +1694,8 @@ class HuangguoUiSmokeTest {
             // 1. 剧本拆解 Tab：展开「有声书自动切镜 (Audio-First)」，输入 SRT 字幕并触发建章
             composeRule.onNodeWithText("剧本拆解").performClick()
             composeRule.waitForIdle()
+            scrollLazyListToText("高级剧本与卷轴工具")
+            composeRule.onNodeWithText("高级剧本与卷轴工具").performClick()
             scrollLazyListToText("有声书自动切镜 (Audio-First)")
             composeRule.onNodeWithText("有声书自动切镜 (Audio-First)").performClick()
             composeRule.waitForIdle()

@@ -56,6 +56,27 @@ class AgentScopedRoutingBackupTest {
 
     @After fun cleanup() = runBlocking { config.clearAllForTest() }
 
+    @Test fun quickSetupPreservesOtherBindingsAndRejectsAnIncompatibleSharedModel() = runTest {
+        val dir = temp.newFolder()
+        val slots = AgentModelSlotStore(dir, cipher)
+        val originalRegistry = slots.bootstrapFromLegacyConfig(config)
+        val preset = AgentProviderCatalog.PRESETS.first { it.id == "preset_deepseek" }
+        slots.setupDirector(preset, "new-key", includeScript = false)
+        val saved = AgentModelSlotStore(dir, cipher)
+        val director = requireNotNull(saved.resolveProfile(AgentModelSlot.DIRECTOR))
+        assertEquals("new-key", saved.getApiKey(director.apiKeyAlias))
+        assertEquals(originalRegistry.assignments - AgentModelSlot.DIRECTOR,
+            saved.registryState.value.assignments - AgentModelSlot.DIRECTOR)
+        assertTrue(saved.registryState.value.profiles.containsAll(originalRegistry.profiles))
+        val gemini = AgentProviderCatalog.PRESETS.first { it.id == "preset_gemini" }
+        val failure = runCatching { saved.setupDirector(gemini, "unbound-key", includeScript = true) }
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(saved.registryState.value, AgentModelSlotStore(dir, cipher).registryState.value)
+        saved.setupDirector(preset, "shared-key", includeScript = true)
+        assertEquals(saved.resolveProfile(AgentModelSlot.DIRECTOR), saved.resolveProfile(AgentModelSlot.SCRIPT))
+        assertEquals("new-key", saved.getApiKey(director.apiKeyAlias))
+    }
+
     @Test fun `unassigned media slots stay local while accepted jobs keep their original route`() = runTest {
         val slots = AgentModelSlotStore(temp.newFolder(), cipher)
         val remote = VideoModelConfig(VideoProviderType.KLING, apiKey = "workbench-test", secondaryKey = "test")

@@ -37,14 +37,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.data.ProjectModelRoutingStore
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 const val ROUTING_STATUS_BADGE_TAG = "project_routing_status_badge"
@@ -306,18 +305,13 @@ fun ProjectModelRoutingDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    StudioBottomSheet(onDismiss = onDismiss) {
         Surface(
             color = HuangguoColors.SurfaceDark,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .testTag(ROUTING_DIALOG_SURFACE_TAG)
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 20.dp)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
                 .imePadding()
         ) {
             Column(
@@ -401,7 +395,7 @@ fun ProjectModelRoutingDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

@@ -39,10 +39,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.huangguo.drama.agent.AgentToolInvocation
 import com.huangguo.drama.agent.ToolCallStatus
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import org.json.JSONArray
 import org.json.JSONObject
@@ -117,18 +116,10 @@ fun AgentToolDetailDialog(
         }.trim()
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    StudioBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 560.dp)
-                .heightIn(max = 680.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(HuangguoColors.SurfaceCard)
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             // 顶部标题、内部名与关闭按钮

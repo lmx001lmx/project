@@ -12,9 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -51,10 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicFormat
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 
 /**
@@ -134,16 +131,10 @@ fun ComicCreationDialog(
         else -> "确认生成第 ${sortedSelectedChapters.first()} 章漫画"
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    StudioBottomSheet(onDismiss = onDismiss) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(vertical = 16.dp),
+                .fillMaxWidth().imePadding(),
             shape = RoundedCornerShape(24.dp),
             color = HuangguoColors.ObsidianBg,
             border = BorderStroke(1.dp, HuangguoColors.BorderSubtle)
@@ -197,7 +188,7 @@ fun ComicCreationDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 520.dp)
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)

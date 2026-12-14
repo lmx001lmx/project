@@ -68,6 +68,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.VideoAspectRatio
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.ui.components.HuangguoIcons
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1282,167 +1283,143 @@ internal fun CreateDramaProjectDialog(
     onDismiss: () -> Unit,
     onConfirmCreate: () -> Unit
 ) {
-    BackHandler { onDismiss() }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xB8000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() }
-            .padding(horizontal = 18.dp, vertical = 24.dp)
-            .imePadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            color = HuangguoColors.SurfaceDark,
-            shape = RoundedCornerShape(20.dp),
+    StudioBottomSheet(onDismiss = onDismiss) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(20.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
+                .imePadding().verticalScroll(rememberScrollState())
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Text("立项新小说项目", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+                value = draftTitle,
+                onValueChange = onDraftTitleChange,
+                label = { Text("小说项目名称") },
+                singleLine = true,
+                colors = workbenchFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (availableTemplates.isNotEmpty()) {
+                Text("可选风格模板", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "no_template") {
+                        val selected = selectedTemplateId == null
+                        Text(
+                            text = "自定义",
+                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                .clickable { onSelectedTemplateIdChange(null) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    items(availableTemplates, key = { it.first }) { (templateId, templateName) ->
+                        val selected = selectedTemplateId == templateId
+                        Text(
+                            text = templateName,
+                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                                .clickable { onSelectedTemplateIdChange(templateId) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+            Text("题材分类", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("立项新小说项目", color = HuangguoColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = draftTitle,
-                    onValueChange = onDraftTitleChange,
-                    label = { Text("小说项目名称") },
-                    singleLine = true,
-                    colors = workbenchFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (availableTemplates.isNotEmpty()) {
-                    Text("可选风格模板", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        item(key = "no_template") {
-                            val selected = selectedTemplateId == null
-                            Text(
-                                text = "自定义",
-                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
-                                    .clickable { onSelectedTemplateIdChange(null) }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                        items(availableTemplates, key = { it.first }) { (templateId, templateName) ->
-                            val selected = selectedTemplateId == templateId
-                            Text(
-                                text = templateName,
-                                color = if (selected) Color.White else HuangguoColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
-                                    .clickable { onSelectedTemplateIdChange(templateId) }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
+                val selectable = DramaGenre.entries.filter { it != DramaGenre.ALL && it != DramaGenre.MY_WORKS }
+                selectable.forEach { g ->
+                    val selected = g == draftGenre
+                    Text(
+                        text = g.label,
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                            .clickable { onDraftGenreChange(g) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
-                Text("题材分类", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val selectable = DramaGenre.entries.filter { it != DramaGenre.ALL && it != DramaGenre.MY_WORKS }
-                    selectable.forEach { g ->
-                        val selected = g == draftGenre
-                        Text(
-                            text = g.label,
-                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
-                                .clickable { onDraftGenreChange(g) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
+            }
+            OutlinedTextField(
+                value = draftLogline,
+                onValueChange = onDraftLoglineChange,
+                label = { Text("核心剧情梗概 / 故事主线") },
+                minLines = 2,
+                maxLines = 3,
+                colors = workbenchFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("成片画幅比例", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VideoAspectRatio.entries.forEach { ratio ->
+                    val selected = ratio == draftAspectRatio
+                    Text(
+                        text = ratio.displayName,
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { onDraftAspectRatioChange(ratio) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
-                OutlinedTextField(
-                    value = draftLogline,
-                    onValueChange = onDraftLoglineChange,
-                    label = { Text("核心剧情梗概 / 故事主线") },
-                    minLines = 2,
-                    maxLines = 3,
-                    colors = workbenchFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("成片画幅比例", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    VideoAspectRatio.entries.forEach { ratio ->
-                        val selected = ratio == draftAspectRatio
-                        Text(
-                            text = ratio.displayName,
-                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
-                                .clickable { onDraftAspectRatioChange(ratio) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
+            }
+            Text("默认第三方视频模型", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                VideoProviderType.entries.forEach { p ->
+                    val selected = p.id == draftProviderId
+                    Text(
+                        text = p.shortBadge,
+                        color = if (selected) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
+                            .clickable { onDraftProviderIdChange(p.id) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
-                Text("默认第三方视频模型", color = HuangguoColors.TextSecondary, fontSize = 12.sp)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    VideoProviderType.entries.forEach { p ->
-                        val selected = p.id == draftProviderId
-                        Text(
-                            text = p.shortBadge,
-                            color = if (selected) Color.White else HuangguoColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard)
-                                .clickable { onDraftProviderIdChange(p.id) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("取消", color = HuangguoColors.TextSecondary)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("取消", color = HuangguoColors.TextSecondary)
-                    }
-                    TextButton(onClick = onConfirmCreate) {
-                        Text("创建并进入工作台", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
-                    }
+                TextButton(onClick = onConfirmCreate) {
+                    Text("创建并进入工作台", color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
                 }
             }
         }

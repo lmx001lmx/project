@@ -18,11 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -97,11 +96,8 @@ import com.huangguo.drama.agent.AgentApprovalPolicy
 import com.huangguo.drama.agent.AgentApprovalRequest
 import com.huangguo.drama.agent.AgentChatMessage
 import com.huangguo.drama.agent.AgentMessageRole
-import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentModelRegistryState
 import com.huangguo.drama.agent.AgentModelSlot
-import com.huangguo.drama.agent.AgentProviderKind
-import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicChapterSummary
@@ -125,6 +121,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.ui.components.HuangguoIcons
+import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.runCatchingCancellable
 import kotlinx.coroutines.launch
@@ -173,7 +170,6 @@ internal class DirectorDrafts {
 private enum class AgentSubPage {
     NONE,
     SETTINGS_HUB,
-    MODEL_SETTINGS,
     SKILLS,
     COMIC_READER
 }
@@ -198,14 +194,11 @@ fun AgentDirectorScreen(
     onPlayVideo: (String) -> Unit,
     onExportVideo: (String) -> Unit,
     onMergeLongFilm: () -> Unit,
-    onSaveProfile: suspend (AgentModelProfile, String?) -> Result<Unit>,
-    onDeleteProfile: suspend (String) -> Result<Unit>,
-    onAssignSlot: suspend (AgentModelSlot, String) -> Result<Unit>,
+    bottomNavigation: @Composable () -> Unit,
     onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
     modifier: Modifier = Modifier,
     configuredKeyAliases: Set<String> = emptySet(),
     isImportingNovel: Boolean = false,
-    onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null,
     validExports: List<Episode>,
     verifyExport: suspend (Episode) -> Boolean,
     historyRevision: Long,
@@ -214,7 +207,6 @@ fun AgentDirectorScreen(
     onDeleteSessions: (List<String>) -> Unit,
     onNewProjectSession: () -> Unit,
     onOpenQueue: (() -> Unit)? = null,
-    onOpenModelHub: (() -> Unit)? = null,
     skills: List<AgentSkillUiItem> = emptyList(),
     onSaveSkill: (AgentSkillUiItem) -> Unit = {},
     onToggleSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
@@ -263,7 +255,6 @@ fun AgentDirectorScreen(
     var showPipelineSheet by rememberSaveable { mutableStateOf(false) }
     var inspectedToolInvocation by remember { mutableStateOf<AgentToolInvocation?>(null) }
     var activeSubPage by rememberSaveable(sessionState.projectId, sessionState.sessionId) { mutableStateOf(AgentSubPage.NONE) }
-    var modelSettingsParent by rememberSaveable { mutableStateOf(AgentSubPage.NONE) }
     val focusManager = LocalFocusManager.current
     val drafts = rememberSaveable(saver = DirectorDrafts.saver) { DirectorDrafts() }
     val draftKey = sessionState.projectId to sessionState.sessionId
@@ -274,8 +265,7 @@ fun AgentDirectorScreen(
 
     val openModelSettings: () -> Unit = {
         focusManager.clearFocus()
-        modelSettingsParent = activeSubPage
-        activeSubPage = AgentSubPage.MODEL_SETTINGS
+        activeSubPage = AgentSubPage.NONE
         onOpenModelSettings()
     }
     val openSettingsHub: () -> Unit = {
@@ -350,7 +340,6 @@ fun AgentDirectorScreen(
     val closeSubPage: () -> Unit = {
         focusManager.clearFocus()
         activeSubPage = when (activeSubPage) {
-            AgentSubPage.MODEL_SETTINGS -> modelSettingsParent
             AgentSubPage.SKILLS -> AgentSubPage.SETTINGS_HUB
             AgentSubPage.COMIC_READER -> AgentSubPage.NONE
             AgentSubPage.SETTINGS_HUB -> AgentSubPage.NONE
@@ -408,11 +397,10 @@ fun AgentDirectorScreen(
                                 ?: sessionState.projectTitle.ifBlank { "新对话" },
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onOpenBible = { showBibleSheet = true },
-                            onOpenLegacyStudio = onOpenLegacyStudio,
                             onOpenSettings = openSettingsHub
                         )
 
-                        // 2. 模型状态胶囊 Banner（点击直达双标签模型设置）
+                        // 2. 模型状态胶囊 Banner（点击直达模型与密钥）
                         Text(
                             text = modelBannerSummary,
                             color = if (isDirectorReady) HuangguoColors.TextMuted else HuangguoColors.WarningInk,
@@ -488,9 +476,6 @@ fun AgentDirectorScreen(
                                 }
                             ) {
                                 showPipelineSheet = true
-                            }
-                            if (onOpenQueue != null) {
-                                WarmPaperSandChip(label = "队列") { onOpenQueue() }
                             }
                             if (onCompactContext != null && sessionState.messages.size >= 4) {
                                 WarmPaperSandChip(label = "压缩") { onCompactContext() }
@@ -570,34 +555,37 @@ fun AgentDirectorScreen(
                     }
                 },
                 bottomBar = {
-                    AgentComposerBar(
-                        text = composerText,
-                        onTextChange = { drafts[draftKey] = it },
-                        isRunning = sessionState.isRunning,
-                        isImportingNovel = isImportingNovel,
-                        hasProject = activeProject != null,
-                        hasCompletedEpisodes = completedEpisodes.isNotEmpty(),
-                        onOpenPlusMenu = { showPlusMenuDialog = true },
-                        onImportNovelFile = onImportNovelFile,
-                        onQuickPrompt = { prompt ->
-                            if (sessionState.isRunning) {
-                                Toast.makeText(context, "当前正在执行，请稍候", Toast.LENGTH_SHORT).show()
-                            } else if (!isDirectorReady) {
-                                Toast.makeText(context, "请先配置总导演 API Key", Toast.LENGTH_SHORT).show()
-                                openModelSettings()
-                            } else {
-                                onSendMessage(prompt)
-                            }
-                        },
-                        onSend = {
-                            val trimmed = drafts[draftKey].trim()
-                            if (trimmed.isNotEmpty()) {
-                                onSendMessage(trimmed)
-                                drafts[draftKey] = ""
-                            }
-                        },
-                        onPauseRun = onPauseRun
-                    )
+                    Column {
+                        AgentComposerBar(
+                            text = composerText,
+                            onTextChange = { drafts[draftKey] = it },
+                            isRunning = sessionState.isRunning,
+                            isImportingNovel = isImportingNovel,
+                            hasProject = activeProject != null,
+                            hasCompletedEpisodes = completedEpisodes.isNotEmpty(),
+                            onOpenPlusMenu = { showPlusMenuDialog = true },
+                            onImportNovelFile = onImportNovelFile,
+                            onQuickPrompt = { prompt ->
+                                if (sessionState.isRunning) {
+                                    Toast.makeText(context, "当前正在执行，请稍候", Toast.LENGTH_SHORT).show()
+                                } else if (!isDirectorReady) {
+                                    Toast.makeText(context, "请先配置总导演 API Key", Toast.LENGTH_SHORT).show()
+                                    openModelSettings()
+                                } else {
+                                    onSendMessage(prompt)
+                                }
+                            },
+                            onSend = {
+                                val trimmed = drafts[draftKey].trim()
+                                if (trimmed.isNotEmpty()) {
+                                    onSendMessage(trimmed)
+                                    drafts[draftKey] = ""
+                                }
+                            },
+                            onPauseRun = onPauseRun
+                        )
+                        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) bottomNavigation()
+                    }
                 }
             ) { innerPadding ->
                 val pendingApproval = sessionState.pendingApproval
@@ -759,29 +747,7 @@ fun AgentDirectorScreen(
                         openS()
                     }
                 },
-                onOpenModelHub = onOpenModelHub?.let { openH ->
-                    {
-                        activeSubPage = AgentSubPage.NONE
-                        openH()
-                    }
-                },
                 modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // 覆盖层：方案 A 双标签模型设置页（ModelSettingsActivity 架构）
-        if (activeSubPage == AgentSubPage.MODEL_SETTINGS) {
-            AgentModelSettingsScreen(
-                registryState = registryState,
-                approvalPolicy = sessionState.approvalPolicy,
-                onBack = closeSubPage,
-                onSaveProfile = onSaveProfile,
-                onDeleteProfile = onDeleteProfile,
-                onAssignSlot = onAssignSlot,
-                onUpdateApprovalPolicy = onUpdateApprovalPolicy,
-                modifier = Modifier.fillMaxSize(),
-                configuredKeyAliases = configuredKeyAliases,
-                onProbeProvider = onProbeProvider
             )
         }
 
@@ -999,64 +965,52 @@ fun AgentDirectorScreen(
     }
 
     if (showPlusMenuDialog) {
-        AlertDialog(
-            onDismissRequest = { showPlusMenuDialog = false },
-            containerColor = HuangguoColors.SurfaceCard,
-            title = {
-                Text(
-                    text = "快捷操作",
-                    color = HuangguoColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StudioBottomSheet(onDismiss = { showPlusMenuDialog = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("快捷操作", color = HuangguoColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                WarmPaperOptionItem(
+                    title = "导入小说文件",
+                    subtitle = "支持 TXT / EPUB / DOCX / MD，自动解析章节"
+                ) {
+                    showPlusMenuDialog = false
+                    onImportNovelFile()
+                }
+                WarmPaperOptionItem(
+                    title = "新建小说影视对话",
+                    subtitle = "保留已有作品，开启新的长篇改编会话"
+                ) {
+                    showPlusMenuDialog = false
+                    onCreateNewNovelChat()
+                }
+                WarmPaperOptionItem(
+                    title = "生成小说漫画（条漫 / 页漫）",
+                    subtitle = "将小说章节改编为多格漫画，支持矢量气泡编辑与 PDF / CBZ 导出"
+                ) {
+                    showPlusMenuDialog = false
+                    showComicCreationDialog = true
+                }
+                WarmPaperOptionItem(
+                    title = "模型与密钥",
+                    subtitle = "配置总导演、绘图、视频与配音模型"
+                ) {
+                    showPlusMenuDialog = false
+                    openModelSettings()
+                }
+                if (onOpenLegacyStudio != null) {
                     WarmPaperOptionItem(
-                        title = "导入小说文件",
-                        subtitle = "支持 TXT / EPUB / DOCX / MD，自动解析章节"
+                        title = "打开专业精细工作台",
+                        subtitle = "进入时间轴、分镜微调与专业工程导出"
                     ) {
                         showPlusMenuDialog = false
-                        onImportNovelFile()
-                    }
-                    WarmPaperOptionItem(
-                        title = "新建小说影视对话",
-                        subtitle = "保留已有作品，开启新的长篇改编会话"
-                    ) {
-                        showPlusMenuDialog = false
-                        onCreateNewNovelChat()
-                    }
-                    WarmPaperOptionItem(
-                        title = "生成小说漫画（条漫 / 页漫）",
-                        subtitle = "将小说章节改编为多格漫画，支持矢量气泡编辑与 PDF / CBZ 导出"
-                    ) {
-                        showPlusMenuDialog = false
-                        showComicCreationDialog = true
-                    }
-                    WarmPaperOptionItem(
-                        title = "模型与槽位设置",
-                        subtitle = "配置总导演、绘图、视频与配音模型"
-                    ) {
-                        showPlusMenuDialog = false
-                        openModelSettings()
-                    }
-                    if (onOpenLegacyStudio != null) {
-                        WarmPaperOptionItem(
-                            title = "打开专业精细工作台",
-                            subtitle = "进入时间轴、分镜微调与专业工程导出"
-                        ) {
-                            showPlusMenuDialog = false
-                            onOpenLegacyStudio()
-                        }
+                        onOpenLegacyStudio()
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPlusMenuDialog = false }) {
-                    Text("关闭", color = HuangguoColors.TextSecondary)
-                }
+                TextButton(onClick = { showPlusMenuDialog = false }, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
             }
-        )
+        }
     }
 }
 
@@ -1181,7 +1135,6 @@ private fun AgentDirectorTopBar(
     title: String,
     onOpenDrawer: () -> Unit,
     onOpenBible: () -> Unit,
-    onOpenLegacyStudio: (() -> Unit)?,
     onOpenSettings: () -> Unit
 ) {
     Row(
@@ -1221,10 +1174,7 @@ private fun AgentDirectorTopBar(
                 .padding(horizontal = 4.dp, vertical = 4.dp)
         )
 
-        TopBarActionPill(label = "设定", onClick = onOpenBible)
-        if (onOpenLegacyStudio != null) {
-            TopBarActionPill(label = "工作台", onClick = onOpenLegacyStudio)
-        }
+        TopBarActionPill(label = "设定集", onClick = onOpenBible)
         TopBarActionPill(label = "设置", onClick = onOpenSettings)
     }
 }
@@ -2436,7 +2386,7 @@ private fun AgentComposerBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(HuangguoColors.ObsidianBg)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .windowInsetsPadding(WindowInsets.ime)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
