@@ -13,7 +13,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -239,10 +241,15 @@ class StudioMegaClosureUiTest {
             val chapterMutation = repo.episodeShotMutationLock(first.id)
             runBlocking { chapterMutation.lock() }
             try {
-                scrollLazyListToText("下移")
-                composeRule.onAllNodes(hasText("下移") and isEnabled()).onFirst().performClick()
+                // Hold the mutation until the header action has started, then switch chapters.
+                val moveFirst = hasText("下移") and hasAnyAncestor(hasTestTag("shot_order_${firstShot.id}"))
+                composeRule.onAllNodes(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+                    .onFirst().performScrollToNode(moveFirst)
+                composeRule.onNode(moveFirst).performScrollTo().assertIsDisplayed().assertIsEnabled()
+                    .performSemanticsAction(SemanticsActions.OnClick)
+                composeRule.onNode(moveFirst).assertIsNotEnabled()
                 scrollLazyListToText("跳至首个未成片章")
-                composeRule.onNodeWithText("跳至首个未成片章").performClick()
+                composeRule.onNodeWithText("跳至首个未成片章").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
                 scrollLazyListToText("第二章编辑后")
                 composeRule.onNodeWithText("第二章编辑后").assertIsDisplayed()
             } finally {
