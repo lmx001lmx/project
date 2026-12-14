@@ -143,29 +143,31 @@ class LipSyncService(
         val normalizedVideoUrl = videoUrl.trim()
         val normalizedAudioUrl = audioUrl.trim()
 
-        return when (config.providerType) {
-            LipSyncProviderType.KLING_LIPSYNC -> {
-                applyKlingLipSync(config, normalizedVideoUrl, normalizedAudioUrl, shotId, pollIntervalMs, maxAttempts)
-            }
+        return withRedactedErrors(config.apiKey, config.secondaryKey) {
+            when (config.providerType) {
+                LipSyncProviderType.KLING_LIPSYNC -> {
+                    applyKlingLipSync(config, normalizedVideoUrl, normalizedAudioUrl, shotId, pollIntervalMs, maxAttempts)
+                }
 
-            LipSyncProviderType.MUSETALK_COMPAT -> {
-                applyMuseTalkCompat(config, normalizedVideoUrl, normalizedAudioUrl, shotId, pollIntervalMs, maxAttempts)
-            }
+                LipSyncProviderType.MUSETALK_COMPAT -> {
+                    applyMuseTalkCompat(config, normalizedVideoUrl, normalizedAudioUrl, shotId, pollIntervalMs, maxAttempts)
+                }
 
-            LipSyncProviderType.FAL_LATENTSYNC -> {
-                applyFalLatentSync(
-                    config = config,
-                    videoUrl = normalizedVideoUrl,
-                    audioUrl = normalizedAudioUrl,
-                    shotId = shotId,
-                    pollIntervalMs = pollIntervalMs,
-                    maxAttempts = maxAttempts,
-                    audioDurationSeconds = audioDurationSeconds
-                )
-            }
+                LipSyncProviderType.FAL_LATENTSYNC -> {
+                    applyFalLatentSync(
+                        config = config,
+                        videoUrl = normalizedVideoUrl,
+                        audioUrl = normalizedAudioUrl,
+                        shotId = shotId,
+                        pollIntervalMs = pollIntervalMs,
+                        maxAttempts = maxAttempts,
+                        audioDurationSeconds = audioDurationSeconds
+                    )
+                }
 
-            LipSyncProviderType.DISABLED -> {
-                throw IllegalStateException("对口型服务未启用")
+                LipSyncProviderType.DISABLED -> {
+                    throw IllegalStateException("对口型服务未启用")
+                }
             }
         }
     }

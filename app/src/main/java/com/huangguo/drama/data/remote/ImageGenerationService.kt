@@ -399,32 +399,34 @@ class ImageGenerationService(
             )
         }
 
-        return when (effectiveConfig.providerType) {
-            ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
-                config = effectiveConfig,
-                prompt = prompt,
-                outputFile = outputFile,
-                referenceImageUrls = remoteRefUrls,
-                seed = seed
-            )
-            ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
-                config = effectiveConfig,
-                prompt = prompt,
-                outputFile = outputFile,
-                referenceImageUrls = remoteRefUrls,
-                seed = seed,
-                negativePrompt = negativePrompt
-            )
-            ImageProviderType.LOCAL_KEYFRAME -> {
-                renderLocalKeyframe(
-                    outputFile = outputFile,
+        return withRedactedErrors(effectiveConfig.apiKey) {
+            when (effectiveConfig.providerType) {
+                ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
+                    config = effectiveConfig,
                     prompt = prompt,
-                    shotLabel = shotLabel,
-                    accentColor = accentColor,
-                    secondaryColor = secondaryColor,
-                    isLandscape = isLandscape
+                    outputFile = outputFile,
+                    referenceImageUrls = remoteRefUrls,
+                    seed = seed
                 )
-                GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
+                ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
+                    config = effectiveConfig,
+                    prompt = prompt,
+                    outputFile = outputFile,
+                    referenceImageUrls = remoteRefUrls,
+                    seed = seed,
+                    negativePrompt = negativePrompt
+                )
+                ImageProviderType.LOCAL_KEYFRAME -> {
+                    renderLocalKeyframe(
+                        outputFile = outputFile,
+                        prompt = prompt,
+                        shotLabel = shotLabel,
+                        accentColor = accentColor,
+                        secondaryColor = secondaryColor,
+                        isLandscape = isLandscape
+                    )
+                    GeneratedKeyframeResult(localFile = outputFile, remoteUrl = "", usedRemote = false)
+                }
             }
         }
     }

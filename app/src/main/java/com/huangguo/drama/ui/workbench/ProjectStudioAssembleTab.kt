@@ -1666,13 +1666,9 @@ private fun AssembleAndPublishTab(
             previewPositionMs = 0L
         }
     }
-    val resolvedCurrentShotId = remember(shots, previewPositionMs, selectedTimelineShotId) {
-        resolveShotIdAtPositionMs(
-            shots = shots,
-            positionMs = previewPositionMs,
-            fallbackShotId = selectedTimelineShotId
-        )
-    }
+    fun editingShotAt(positionMs: Long): String? = if (film != null) {
+        film.locate(positionMs)?.shotId ?: selectedTimelineShotId
+    } else resolveShotIdAtPositionMs(shots, positionMs, selectedTimelineShotId)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(currentEp?.id) {
@@ -1805,16 +1801,13 @@ private fun AssembleAndPublishTab(
                     } else {
                         "第${currentEp.episodeNumber}集 ${currentEp.title}"
                     },
-                    currentShotId = resolvedCurrentShotId,
+                    currentShotId = film?.locate(previewPositionMs)?.shotId.orEmpty(),
                     clips = previewClips,
                     onAddQuickReviewNote = onAddQuickReviewNote,
                     seekRequest = inlineSeekRequest,
                     onPositionChanged = { posMs ->
                         previewPositionMs = posMs
-                        // Approximate only the editing selection. Reviews and capture require a real film position.
-                        selectedTimelineShotId = film?.locate(posMs)?.shotId
-                            ?: if (film == null) resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
-                            else selectedTimelineShotId
+                        selectedTimelineShotId = editingShotAt(posMs)
                     },
                     onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
                     reviewNotes = reviewNotes,
@@ -1867,10 +1860,10 @@ private fun AssembleAndPublishTab(
                         },
                         lockedShotIds = lockedShotIds,
                         currentPositionMs = previewPositionMs,
+                        film = film,
                         onSeekToMs = { posMs ->
                             previewPositionMs = posMs
-                            selectedTimelineShotId = film?.locate(posMs)?.shotId
-                                ?: resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
+                            selectedTimelineShotId = editingShotAt(posMs)
                             inlineSeekToken += 1L
                             inlineSeekRequest = posMs to inlineSeekToken
                         },

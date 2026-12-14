@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.data.FilmPlayback
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -158,12 +159,14 @@ internal fun resolveSnappedTrimMs(
 /**
  * 构建与 `EpisodeMediaComposer` / `BgmDucking` 同口径的全集人声闪避时间区间列表。
  */
-internal fun buildTimelineDuckingIntervals(shots: List<StoryboardShot>): List<DuckingInterval> {
+internal fun buildTimelineDuckingIntervals(
+    shots: List<StoryboardShot>, durations: List<Long> = shots.map(::effectiveShotDurationMs)
+): List<DuckingInterval> {
     if (shots.isEmpty()) return emptyList()
     val rawIntervals = mutableListOf<DuckingInterval>()
     var cursorMs = 0L
-    for (shot in shots) {
-        val segDurMs = effectiveShotDurationMs(shot).coerceAtLeast(0L)
+    for ((index, shot) in shots.withIndex()) {
+        val segDurMs = durations[index].coerceAtLeast(0L)
         val segStartMs = cursorMs
         val segEndMs = cursorMs + segDurMs
         val hasVoice = shot.localAudioPath.isNotBlank()
@@ -380,11 +383,19 @@ fun VisualTimelineCard(
     onSeekToMs: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
     bgmFile: File? = null,
-    bgmVolume: Float = 0.30f
+    bgmVolume: Float = 0.30f,
+    film: FilmPlayback? = null
 ) {
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
     var waveformMap by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
-    val effectiveDurations = remember(shots) { shots.map { effectiveShotDurationMs(it) } }
+    // The editor begins at the first shot. The exported file may have an intro and repeated ranges.
+    val rendered = remember(shots, film) {
+        film?.plan?.shots?.takeIf { plan -> plan.map { it.id } == shots.map { it.id } }
+    }
+    val filmOffset = rendered?.firstOrNull()?.startMs ?: 0L
+    val effectiveDurations = remember(shots, rendered) {
+        rendered?.map { it.durationMs } ?: shots.map(::effectiveShotDurationMs)
+    }
     val totalDurationMs = remember(effectiveDurations) { effectiveDurations.sum() }
     val blockWidths = remember(effectiveDurations, zoomScale) {
         effectiveDurations.map { shotBlockWidth(it, zoomScale) }
@@ -588,10 +599,10 @@ fun VisualTimelineCard(
             bgmVolume = bgmVolume,
             waveformMap = waveformMap,
             lockedShotIds = lockedShotIds,
-            currentPositionMs = currentPositionMs,
+            currentPositionMs = (currentPositionMs - filmOffset).coerceAtLeast(0L),
             onSelectShot = onSelectShot,
             onUpdateTrimAndOffset = onUpdateTrimAndOffset,
-            onSeekToMs = onSeekToMs
+            onSeekToMs = { onSeekToMs(it + filmOffset) }
         )
 
         VisualTimelineActiveShotPanel(
@@ -647,7 +658,7 @@ private fun VisualTimelineTracksSection(
         }
         starts
     }
-    val duckingIntervals = remember(shots) { buildTimelineDuckingIntervals(shots) }
+    val duckingIntervals = remember(shots, effectiveDurations) { buildTimelineDuckingIntervals(shots, effectiveDurations) }
 
     val displayPlayheadMs = (if (isDraggingPlayhead) dragPositionMs else currentPositionMs)
         .coerceIn(0L, totalDurationMs.coerceAtLeast(0L))

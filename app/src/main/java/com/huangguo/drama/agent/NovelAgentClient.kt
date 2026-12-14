@@ -1551,6 +1551,7 @@ class NovelAgentClient(
         return withContext(Dispatchers.IO) {
             try {
                 val client = httpClient.newBuilder()
+                    .lanOnlyCleartext()
                     .followRedirects(false)
                     .callTimeout(20L, TimeUnit.SECONDS)
                     .readTimeout(20L, TimeUnit.SECONDS)

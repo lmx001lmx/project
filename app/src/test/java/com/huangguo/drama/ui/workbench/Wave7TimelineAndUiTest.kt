@@ -117,6 +117,28 @@ class Wave7TimelineAndUiTest {
     }
 
     @Test
+    fun rulerSeeksIntoTheRenderedShotAfterTheIntro() {
+        val rendered = FilmShotPlan("looped", 1L, 2_000L, 0L, 2_000L,
+            listOf(0L to 2_000L, 0L to 2_000L), 4_000L, 3_000L)
+        val playback = FilmPlayback("ep_wave7", 1L, FilmPlan("movie", 1, 1,
+            listOf(rendered), "intro" to 3_000L, null))
+        val seeks = mutableListOf<Long>()
+        composeRule.setContent {
+            HuangguoTheme {
+                VisualTimelineCard(
+                    shots = listOf(sampleShot("looped", 1, durationSeconds = 2)),
+                    selectedShotId = "looped", hasBgm = false, onSelectShot = {},
+                    onUpdateTrimAndOffset = { _, _, _, _ -> }, onMoveShot = { _, _ -> },
+                    film = playback, onSeekToMs = { seeks += it }
+                )
+            }
+        }
+        composeRule.onNodeWithTag(TIMELINE_TIME_RULER_TAG).performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue("Expected middle of rendered shot, got $seeks", abs(seeks.last() - 5_000L) <= 50L)
+    }
+
+    @Test
     fun lipSyncedShotLocksAudioOffsetButtonsAndDisplaysHint() {
         var shots by mutableStateOf(
             listOf(

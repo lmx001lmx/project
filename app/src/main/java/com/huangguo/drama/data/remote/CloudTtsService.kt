@@ -317,7 +317,7 @@ class CloudTtsService(
         }
         try {
             val result = tryReadFromCache(fingerprint, safeBaseName, cleanedText, isRemoteProvider)
-                ?: synthesize().also { saveToCacheAndPrune(fingerprint, it.audioFile) }
+                ?: withRedactedErrors(config.apiKey) { synthesize() }.also { saveToCacheAndPrune(fingerprint, it.audioFile) }
             mine.complete(result)
             return result
         } catch (failure: Throwable) {
@@ -1243,7 +1243,7 @@ class CloudTtsService(
 
         val audioBytes = httpSupport.executeCancellable(request) { response ->
             val rawBody = response.body?.boundedText().orEmpty()
-            val safeRawBody = redactSensitiveText(rawBody)
+            val safeRawBody = SecretRedactor.redactKnown(rawBody, trimmedKey)
             if (!response.isSuccessful) {
                 throw AdapterException(
                     httpCode = response.code,
@@ -1463,7 +1463,7 @@ class CloudTtsService(
         val trimmed = rawUrl.trim()
         val parsed = trimmed.toHttpUrlOrNull()
         if (parsed == null || (!parsed.scheme.equals("http", ignoreCase = true) && !parsed.scheme.equals("https", ignoreCase = true))) {
-            throw AdapterException(0, "$label 请求地址格式非法: ${redactSensitiveText(trimmed)}")
+            throw AdapterException(0, "$label 请求地址格式非法")
         }
         return parsed
     }
@@ -1480,7 +1480,7 @@ class CloudTtsService(
                 .apply(configure)
                 .build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "$label 请求构造失败: ${redactSensitiveText(e.message.orEmpty())}")
+            throw AdapterException(0, "$label 请求构造失败，请检查地址和鉴权头")
         }
     }
 

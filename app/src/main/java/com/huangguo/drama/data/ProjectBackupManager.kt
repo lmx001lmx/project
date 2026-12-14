@@ -1116,6 +1116,7 @@ object ProjectBackupManager {
                                 emptyErrorMessage = null,
                                 corruptErrorPrefix = "工程包 sidecar 清单格式损坏"
                             )
+                            requireNotNull(manifest) { "工程包完整性校验失败：附属清单为空" }
                             val hashes = linkedMapOf<String, String>()
                             for ((path, hash) in manifest.entrySha256) {
                                 val name = path.trim().replace('\\', '/')
