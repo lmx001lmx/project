@@ -398,7 +398,8 @@ class HuangguoUiSmokeTest {
 
         // Switch to character & scene tab and trigger portrait / concept art callbacks
         composeRule.onNodeWithText("角色场景").performClick()
-        composeRule.onNodeWithText("一键定妆照").performClick()
+        scrollLazyListToText("一键定妆照")
+        composeRule.onNodeWithText("一键定妆照").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals("char_1", portraitRequestedId)
         composeRule.onNodeWithText("角色「陆沉舟」定妆照已生成！").assertIsDisplayed()
@@ -1148,7 +1149,8 @@ class HuangguoUiSmokeTest {
             assertEquals(project.id, batchArtProjectId)
             composeRule.onNodeWithText("已完成批量生图：角色定妆照 1 张、场景概念图 1 张").assertIsDisplayed()
 
-            composeRule.onNodeWithText("试听声纹").performClick()
+            scrollLazyListToText("试听声纹")
+            composeRule.onNodeWithText("试听声纹").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
             assertEquals(lead.id to "", voiceAuditionCall)
             composeRule.onNodeWithText("已生成角色「顾言」声纹试听").assertIsDisplayed()
@@ -1524,7 +1526,8 @@ class HuangguoUiSmokeTest {
         assertEquals(true, estimatedLipSync)
         composeRule.onNodeWithText("Seedance 2.0 · 预估费用 ¥12.50 · 预计耗时 1分35秒").assertIsDisplayed()
         composeRule.onNodeWithText("• 视频生成 2镜：¥10.00").assertIsDisplayed()
-        composeRule.onNodeWithText("自动对口型：开").performClick()
+        scrollLazyListToText("自动对口型：开")
+        composeRule.onNodeWithText("自动对口型：开").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("• 视频生成 2镜：¥10.00").assertDoesNotExist()
 
         // 2. 合成发布 Tab：渲染「可视化多轨时间轴」并滚动触发「导出项目工程备份 (.json)」

@@ -7,6 +7,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import com.huangguo.drama.data.ProjectModelRoutingConfig
 import com.huangguo.drama.domain.model.LipSyncProviderType
 import com.huangguo.drama.domain.model.TtsProviderType
@@ -214,11 +217,14 @@ class ProjectModelRoutingUiTest {
         composeRule.onNodeWithText("全局默认模式").assertIsDisplayed()
 
         // Select Kling video provider and 1080p resolution
-        composeRule.onNodeWithText(VideoProviderType.KLING.shortBadge).performClick()
-        composeRule.onNodeWithText("1080p").performClick()
+        composeRule.onNodeWithText(VideoProviderType.KLING.shortBadge).performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithText("1080p").performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
 
         // Save
-        composeRule.onNodeWithTag(ROUTING_SAVE_BUTTON_TAG).assertIsEnabled().performClick()
+        composeRule.onNodeWithTag(ROUTING_SAVE_BUTTON_TAG).assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
 
         assertNotNull(saved)
@@ -228,8 +234,8 @@ class ProjectModelRoutingUiTest {
         assertTrue(saved!!.hasAnyOverride())
 
         // Clear & Cancel
-        composeRule.onNodeWithTag(ROUTING_CLEAR_BUTTON_TAG).performClick()
-        composeRule.onNodeWithTag(ROUTING_CANCEL_BUTTON_TAG).performClick()
+        composeRule.onNodeWithTag(ROUTING_CLEAR_BUTTON_TAG).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithTag(ROUTING_CANCEL_BUTTON_TAG).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         assertTrue(cleared)
         assertTrue(dismissed)
     }

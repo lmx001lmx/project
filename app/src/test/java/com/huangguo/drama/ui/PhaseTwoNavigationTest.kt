@@ -1,6 +1,9 @@
 package com.huangguo.drama.ui
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -52,10 +55,11 @@ class PhaseTwoNavigationTest {
             HuangguoTheme { BackgroundTaskStrip(tasks, onPause = { paused = it }, onQueue = { opened = true }) }
         }
         compose.onNodeWithText("45%").performClick()
-        compose.onAllNodes(androidx.compose.ui.test.hasText("暂停并保存断点"))[1].performClick()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("暂停并保存断点"))[1]
+            .assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals("second", paused) }
         compose.onNodeWithText("45%").performClick()
-        compose.onNodeWithText("全部队列").performClick()
+        compose.onNodeWithText("全部队列").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals(true, opened) }
     }
 }

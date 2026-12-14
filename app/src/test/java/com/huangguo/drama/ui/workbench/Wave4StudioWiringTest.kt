@@ -9,6 +9,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -193,11 +196,12 @@ class Wave4StudioWiringTest {
 
         composeRule.onAllNodesWithText(matchedLabel!!, substring = true)
             .onFirst()
-            .performClick()
+            .performScrollTo().assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
 
         if (selectedTemplate == null) {
-            composeRule.onNodeWithText("一键套用").performClick()
+            composeRule.onNodeWithText("一键套用").performScrollTo().assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.OnClick)
             composeRule.waitForIdle()
         }
 
