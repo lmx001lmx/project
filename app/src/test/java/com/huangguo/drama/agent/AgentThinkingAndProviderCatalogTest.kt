@@ -51,7 +51,7 @@ class AgentThinkingAndProviderCatalogTest {
         val decoded = json.decodeFromString<AgentModelProfile>(legacyJson)
         assertFalse(decoded.thinkingEnabled)
         assertEquals(AgentThinkingEffort.MEDIUM, decoded.thinkingEffort)
-        assertTrue(decoded.supportsThinkingConfig)
+        assertFalse(decoded.supportsThinkingConfig)
     }
 
     @Test
@@ -72,7 +72,10 @@ class AgentThinkingAndProviderCatalogTest {
         val disabledPayload = client.buildChatPayload(disabledProfile, sampleMessages, emptyList())
         assertNull(disabledPayload["reasoning_effort"])
 
-        // Official OpenAI + MAX -> falls back to "high" to avoid 400, raises max_tokens >= 16384
+        assertNull(disabledPayload["temperature"])
+        assertNull(disabledPayload["max_tokens"])
+        assertNotNull(disabledPayload["max_completion_tokens"])
+
         val officialMax = disabledProfile.copy(
             id = "p_official_max",
             thinkingEnabled = true,
@@ -81,16 +84,29 @@ class AgentThinkingAndProviderCatalogTest {
         )
         val officialMaxPayload = client.buildChatPayload(officialMax, sampleMessages, emptyList())
         assertEquals("high", officialMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
-        assertTrue((officialMaxPayload["max_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 16384)
+        assertTrue((officialMaxPayload["max_completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0) >= 16384)
 
-        // Proxy / OpenRouter + MAX -> emits "max"
+        for (model in listOf("gpt-4o", "gpt-4.1", "gpt-5-chat-latest", "unknown-gateway-model")) {
+            val regular = client.buildChatPayload(officialMax.copy(modelName = model), sampleMessages, emptyList())
+            assertNotNull(regular["temperature"])
+            assertNotNull(regular["max_tokens"])
+            assertNull(regular["max_completion_tokens"])
+            assertNull(regular["reasoning_effort"])
+        }
+        for (model in listOf("o4-mini", "o3", "gpt-5-mini", "openai/gpt-5")) {
+            val reasoning = client.buildChatPayload(officialMax.copy(modelName = model), sampleMessages, emptyList())
+            assertNotNull(reasoning["max_completion_tokens"])
+            assertNull(reasoning["temperature"])
+            assertNull(reasoning["max_tokens"])
+        }
+
         val proxyMax = officialMax.copy(
             id = "p_proxy_max",
             baseUrl = "https://openrouter.ai/api/v1",
             modelName = "openai/gpt-5"
         )
         val proxyMaxPayload = client.buildChatPayload(proxyMax, sampleMessages, emptyList())
-        assertEquals("max", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("high", proxyMaxPayload["reasoning_effort"]?.jsonPrimitive?.contentOrNull)
 
         // LOW / MEDIUM / HIGH wire values
         listOf(
@@ -167,6 +183,7 @@ class AgentThinkingAndProviderCatalogTest {
                 sampleMessages,
                 emptyList()
             )
+            assertTrue(onPayload["generationConfig"]!!.jsonObject["maxOutputTokens"]!!.jsonPrimitive.intOrNull!! >= effort.budgetTokens + 2048)
             val thinkingConfig = onPayload["generationConfig"]?.jsonObject?.get("thinkingConfig")?.jsonObject
             assertNotNull("Expected thinkingConfig for $effort", thinkingConfig)
             assertEquals(true, thinkingConfig?.get("includeThoughts")?.jsonPrimitive?.booleanOrNull)
@@ -216,7 +233,22 @@ class AgentThinkingAndProviderCatalogTest {
             assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-pro"), geminiRes.models)
             assertEquals("/v1beta/models", server.takeRequest().path)
 
-            // 4. HTTP 401 redacts secret key if echoed by upstream
+            server.enqueue(MockResponse().setBody("""{"data":[{"type":"model","id":"claude-sonnet-4-5"}]}"""))
+            val claude = client.probeProviderModels(AgentProviderKind.ANTHROPIC, server.url("/v1/messages").toString(), "ant-test")
+            assertEquals(listOf("claude-sonnet-4-5"), claude.models)
+            val request = server.takeRequest()
+            assertEquals("/v1/models", request.path)
+            assertEquals("ant-test", request.getHeader("x-api-key"))
+            assertNotNull(request.getHeader("anthropic-version"))
+            val beforeUnsupported = server.requestCount
+            assertFalse(client.probeProviderModels(AgentProviderKind.CLOUD_TTS, server.url("/").toString(), "key").ok)
+            assertEquals(beforeUnsupported, server.requestCount)
+            for (body in listOf("<html>ok</html>", "{}", """{"data":[]}""", """{"data":[{"id":42}]}""",
+                """{"error":"denied","data":[{"id":"fake"}]}""", """{"data":[{"id":"fake"}]}""" + " ".repeat(2097152))) {
+                server.enqueue(MockResponse().setChunkedBody(body, 8192))
+                assertFalse(client.probeProviderModels(AgentProviderKind.OPENAI_COMPATIBLE, server.url("/v1").toString(), "key").ok)
+            }
+            // HTTP 401 redacts secret key if echoed by upstream
             val leakedSecret = "sk-live-secret-999999999"
             server.enqueue(
                 MockResponse()
@@ -274,8 +306,8 @@ class AgentThinkingAndProviderCatalogTest {
         assertEquals("key_openrouter", sibling.apiKeyAlias)
         assertEquals(group.baseUrl, sibling.baseUrl)
         assertEquals(AgentProviderKind.OPENAI_COMPATIBLE, sibling.providerKind)
-        assertTrue(sibling.thinkingEnabled)
-        assertEquals(AgentThinkingEffort.HIGH, sibling.thinkingEffort)
+        assertFalse(sibling.thinkingEnabled)
+        assertEquals(AgentThinkingEffort.MEDIUM, sibling.thinkingEffort)
     }
 
     @Test

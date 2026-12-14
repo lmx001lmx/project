@@ -11,11 +11,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipFile
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ComicPageRendererEnhancedTest {
 
     @get:Rule
@@ -145,9 +147,7 @@ class ComicPageRendererEnhancedTest {
     @Test
     fun exportImagesToCbz_rightToLeft_embedsYesAndRightToLeftComicInfo() {
         val workDir = tempFolder.newFolder("cbz_rtl")
-        val p1 = File(workDir, "page_001.png").apply {
-            writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01))
-        }
+        val p1 = writeComicTestPng(File(workDir, "page_001.png"))
         val chapter = ComicChapter(
             id = "ch-rtl-cbz",
             projectId = "series-01",
@@ -188,6 +188,7 @@ class ComicPageRendererEnhancedTest {
             maxCharsPerColumn = 3
         )
         assertEquals(listOf("「风起", "云涌」", "剑指苍", "穹—…"), cols)
+        assertEquals(listOf("甲😀", "𠀀乙"), ComicLayoutEngine.layoutVerticalColumns("甲😀𠀀乙", 2))
     }
 
     @Test
@@ -199,6 +200,7 @@ class ComicPageRendererEnhancedTest {
             aspect = ComicPanelAspect.PORTRAIT_3_4,
             visualPrompt = "dramatic sword clash in rain",
             sceneName = "古寺雨夜",
+            imagePath = writeComicTestPng(tempFolder.newFile("speech.png")).path,
             status = ComicPanelStatus.READY,
             bubbles = listOf(
                 ComicSpeechBubble(
@@ -277,6 +279,7 @@ class ComicPageRendererEnhancedTest {
                 panelIndex = idx,
                 aspect = ComicPanelAspect.PORTRAIT_3_4,
                 visualPrompt = "scene $idx",
+                imagePath = writeComicTestPng(tempFolder.newFile("strip-$idx.png")).path,
                 status = ComicPanelStatus.READY
             )
         }
@@ -315,6 +318,13 @@ class ComicPageRendererEnhancedTest {
         )
         assertTrue(smallMaxFiles.all { it.exists() && it.length() > 0L && it.extension == "jpg" })
         assertTrue(defaultMaxFiles.all { it.exists() && it.length() > 0L && it.extension == "png" })
+        smallMaxFiles.forEach {
+            assertEquals("jpg", ComicExporter.imageExtension(it))
+            assertTrue(javax.imageio.ImageIO.read(it).height <= 1800)
+        }
+        val limited = renderer.renderWebtoonStrips(chapter.copy(panels = listOf(panels.first().copy(
+            aspect = ComicPanelAspect.TALL_9_16))), tempFolder.newFolder("limited"), stripWidth = 800, maxStripHeightPx = 640)
+        assertTrue(javax.imageio.ImageIO.read(limited.single()).height <= 640)
     }
 
     // -------------------------------------------------------------------------
@@ -331,7 +341,8 @@ class ComicPageRendererEnhancedTest {
                 aspect = ComicPanelAspect.PORTRAIT_3_4,
                 visualPrompt = "manga scene $idx",
                 sceneName = "场景 $idx",
-                status = if (idx == 1) ComicPanelStatus.READY else ComicPanelStatus.PENDING,
+                status = ComicPanelStatus.READY,
+                imagePath = writeComicTestPng(tempFolder.newFile("cover-$idx.png")).path,
                 bubbles = listOf(
                     ComicSpeechBubble(
                         id = "mb-$idx",
@@ -372,6 +383,42 @@ class ComicPageRendererEnhancedTest {
     }
 
     @Test
+    fun rtlPageKeepsBothEdgeBubblesWhenTallArtFillsAWideSlot() = kotlinx.coroutines.runBlocking {
+        val store = ComicBookStore(tempFolder.root)
+        val source = writeComicTestPng(tempFolder.newFile("portrait.png"))
+        val hero = ComicPanel("hero", 0, aspect = ComicPanelAspect.TALL_9_16, visualPrompt = "night",
+            status = ComicPanelStatus.READY, imagePath = source.path, bubbles = listOf(
+                ComicSpeechBubble("top", text = "你好", anchor = ComicBubbleAnchor.TOP_LEFT),
+                ComicSpeechBubble("bottom", text = "再见", anchor = ComicBubbleAnchor.BOTTOM_RIGHT)))
+        val second = hero.copy(id = "second", panelIndex = 1, bubbles = emptyList())
+        val chapter = store.saveChapter(ComicChapter("rtl", "project", 1, "夜", ComicFormat.MANGA_PAGE,
+            panels = listOf(hero, second), readingDirection = ComicReadingDirection.RTL,
+            pages = listOf(ComicPage(0, ComicPageLayoutTemplate.HERO_TOP_3, listOf(hero.id, second.id)))))
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("unexpected render") })
+        val result = pipeline.composeAndExportChapter(chapter.projectId, chapter.id, exportCbz = true,
+            options = ComicRenderOptions(includeCoverPage = true, authorWatermark = "Studio"))
+        assertEquals(listOf(result.exportedCoverPath, result.pages.single().renderedPagePath), result.renderedImagePaths())
+        assertTrue(ComicShareHelper.isSafeExportFile(File(result.exportedCbzPath)))
+        val image = javax.imageio.ImageIO.read(File(result.pages.single().renderedPagePath))
+        val slots = ComicLayoutEngine.computePagePanelRects(ComicPageLayoutTemplate.HERO_TOP_3,
+            1440f, 2048f * 0.975f, 1440f * 0.032f, 1440f * 0.016f, rightToLeft = true)
+        fun isLight(x: Float, y: Float) = (image.getRGB(x.toInt(), y.toInt()) and 0xff) > 200
+        val slot = slots.first()
+        for (bubble in ComicLayoutEngine.resolveBubbleRects(hero.bubbles, slot.width, slot.height)) {
+            val bright = (bubble.top.toInt() until bubble.bottom.toInt()).sumOf { y ->
+                (bubble.left.toInt() until bubble.right.toInt()).count { x -> isLight(slot.left + x, slot.top + y) }
+            }
+            assertTrue("对话气泡在最终槽位中必须可见", bright > bubble.width * bubble.height * 0.2f)
+        }
+        assertFalse(isLight(slots[1].centerX, slots[1].centerY))
+        assertTrue(isLight(slots[2].centerX, slots[2].centerY))
+        ZipFile(result.exportedCbzPath).use { zip ->
+            assertTrue(zip.getInputStream(zip.getEntry("001.png")).use { it.readBytes() }.contentEquals(File(result.exportedCoverPath).readBytes()))
+            assertTrue(zip.getInputStream(zip.getEntry("ComicInfo.xml")).bufferedReader().readText().contains("YesAndRightToLeft"))
+        }
+    }
+
+    @Test
     fun renderSinglePanelWithBubbles_writesValidOutputFile() {
         val renderer = ComicPageRenderer()
         val panel = ComicPanel(
@@ -380,6 +427,7 @@ class ComicPageRendererEnhancedTest {
             aspect = ComicPanelAspect.SQUARE_1_1,
             visualPrompt = "hero close-up",
             sceneName = "决战前夜",
+            imagePath = writeComicTestPng(tempFolder.newFile("single.png")).path,
             status = ComicPanelStatus.READY,
             bubbles = listOf(
                 ComicSpeechBubble(

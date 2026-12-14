@@ -219,7 +219,14 @@ data class ComicPanel(
     val errorMessage: String = "",
     val revision: Int = 1,
     val seed: Long? = null,
-    val historyImagePaths: List<String> = emptyList()
+    val historyImagePaths: List<String> = emptyList(),
+    val isPlaceholder: Boolean = false,
+    val usedRemote: Boolean? = null,
+    val qualityStatus: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
+    val originalScore: Int? = null,
+    val repairPrompt: String = "",
+    val recheckResult: ComicPanelQualityReport? = null,
+    val failureReason: String = ""
 )
 
 @Serializable
@@ -249,8 +256,46 @@ data class ComicChapter(
     val authorName: String = "",
     val seed: Long? = null,
     val lastReadPageIndex: Int = 0,
-    val bookmarkedPageIndices: List<Int> = emptyList()
+    val bookmarkedPageIndices: List<Int> = emptyList(),
+    val contentVersion: Long = 0,
+    val exportedVersion: Long? = null,
+    val fidelityReport: ComicFidelityReport? = null,
+    val processedChars: Int = 0,
+    val truncated: Boolean = false,
+    val exportedCoverPath: String = ""
 ) {
+    val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
+
+    fun renderedImagePaths(): List<String> = if (exportedVersion != contentVersion) emptyList() else buildList {
+        if (exportedCoverPath.isNotBlank()) add(exportedCoverPath)
+        if (format == ComicFormat.WEBTOON_STRIP) addAll(exportedStripPaths)
+        else addAll(pages.sortedBy { it.pageIndex }.map { it.renderedPagePath })
+    }
+
+    fun exportPaths(): List<String> = if (exportedVersion != contentVersion) emptyList() else buildList {
+        addAll(renderedImagePaths())
+        add(exportedPdfPath)
+        add(exportedCbzPath)
+    }.filter { it.isNotBlank() }
+
+    internal fun mediaPaths(): List<String> = buildList {
+        panels.forEach { add(it.imagePath); add(it.renderedPath); addAll(it.historyImagePaths) }
+        pages.forEach { add(it.renderedPagePath) }
+        add(exportedCoverPath)
+        addAll(exportedStripPaths)
+        add(exportedPdfPath)
+        add(exportedCbzPath)
+    }.filter { it.isNotBlank() }
+
+    internal fun checkedPages(): List<ComicPage> {
+        val result = pages.ifEmpty { ComicScriptAdapter.autoAssignPages(panels, format) }.sortedBy { it.pageIndex }
+        val ids = panels.map { it.id }
+        val placed = result.flatMap { it.panelIds }
+        require(ids.distinct().size == ids.size && placed.size == ids.size && placed.toSet() == ids.toSet() &&
+            result.map { it.pageIndex }.distinct().size == result.size &&
+            result.all { it.panelIds.size in 1..it.layoutTemplate.panelCount }) { "漫画分页缺格、重复或超出模板容量" }
+        return result
+    }
     fun toSummary(): ComicChapterSummary = ComicChapterSummary(
         id = id,
         projectId = projectId,

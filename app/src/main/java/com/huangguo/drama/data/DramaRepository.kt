@@ -1,5 +1,10 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicMotionBridge
+import com.huangguo.drama.comic.ComicMotionConflict
+
 import com.huangguo.drama.data.local.DramaDao
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.data.local.ProjectShotProgressRow
@@ -428,15 +433,93 @@ class DramaRepository(
 
     internal fun isVideoGenerating(shotId: String): Boolean = coordinator.isGenerating(shotId)
 
+    suspend fun comicDeletionProtectedPaths(): Set<String> = collectAllReferencedCanonicalPathsWave7(includeComics = false)
+
+    suspend fun inspectComicMotionConflict(projectId: String, episodeId: String): ComicMotionConflict? =
+        requireRoomTransaction {
+            val episode = dao.getEpisode(episodeId)?.toDomain() ?: return@requireRoomTransaction null
+            require(episode.projectId == projectId) { "分集不属于当前工程" }
+            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }
+            val takes = shots.flatMap { shot -> dao.getShotTakes(shot.id).map { it.toDomain() } }
+            ComicMotionConflict(episode, shots, takes)
+        }
+
+    /** Only a confirmed snapshot authorizes replacement. Number collisions always allocate another episode. */
+    suspend fun importComicMotion(
+        chapter: ComicChapter,
+        overwrite: ComicMotionConflict? = null,
+        beforeCommit: suspend () -> Unit = {}
+    ): Episode = withContext(Dispatchers.IO) {
+        val projectId = chapter.projectId
+        requireProductionAllowed(projectId)
+        require(chapter.panels.isNotEmpty()) { "本话没有可转换的分格" }
+        val store = ComicBookStore(primarySidecarStoreDir())
+        fun verifySource() {
+            val live = checkNotNull(store.loadChapter(projectId, chapter.id)) { "漫画已删除" }
+            check(live.createdAtMs == chapter.createdAtMs && live.contentVersion == chapter.contentVersion &&
+                live.panels == chapter.panels) { "漫画已修改，请重新确认" }
+        }
+        verifySource()
+        val caller = currentCoroutineContext()
+        val (episode, shots) = ComicMotionBridge.buildMotionEpisodeAndShots(chapter, projectId,
+            chapter.chapterNumber, targetKeyframesDir = keyframesDir, checkActive = { caller.ensureActive() })
+        var committed = false
+        try {
+            val requestedId = overwrite?.episode?.id ?: episode.id
+            episodeShotMutationLock(requestedId).withLock {
+                beforeCommit()
+                requireProductionAllowed(projectId)
+                verifySource()
+                caller.ensureActive()
+                // Finish the transaction and set the ownership flag together, even on prompt cancellation.
+                withContext(NonCancellable) {
+                    val saved = requireRoomTransaction {
+                        caller.ensureActive()
+                        check(dao.getProject(projectId) != null) { "工程已删除" }
+                        val target = if (overwrite == null) {
+                            val id = if (dao.getEpisode(requestedId) == null) requestedId else "motion_${UUID.randomUUID()}"
+                            val number = (dao.getProjectEpisodes(projectId).maxOfOrNull { it.episodeNumber } ?: 0) + 1
+                            episode.copy(id = id, episodeNumber = number, title = "动态漫 · ${episode.title}")
+                                .also { dao.insertImportedEpisodes(listOf(it.toEntity())) }
+                        } else {
+                            val live = inspectComicMotionConflict(projectId, requestedId)
+                            check(live != null && live.episode == overwrite.episode && live.shots == overwrite.shots &&
+                                live.takes.sortedBy { it.id } == overwrite.takes.sortedBy { it.id }) { "分集、分镜或拍摄记录已变更，请重新确认" }
+                            saveSnapshotWithTakes(projectId, requestedId, "动态漫覆盖前", live.shots)
+                            live.episode
+                        }
+                        val converted = shots.map { it.copy(id = UUID.randomUUID().toString(), episodeId = target.id) }
+                        caller.ensureActive()
+                        replaceEpisodeShotsAtomicallyLocked(target.id, converted, overwrite?.shots.orEmpty())
+                        checkNotNull(dao.getEpisode(target.id)).toDomain()
+                    }
+                    committed = true
+                    saved
+                }
+            }
+        } finally {
+            if (!committed) shots.map { it.keyframeLocalPath }.filter { it.isNotBlank() }.forEach { File(it).delete() }
+        }
+    }
+
     suspend fun replaceEpisodeShotsAtomically(
         episodeId: String,
         targetShots: List<StoryboardShot>,
-        expectedShots: List<StoryboardShot>? = null
+        expectedShots: List<StoryboardShot>? = null,
+        snapshotBeforeReplace: Boolean = false
     ) {
         val cleanEpisodeId = episodeId.trim()
         if (cleanEpisodeId.isEmpty()) return
         episodeShotMutationLock(cleanEpisodeId).withLock {
-            replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, targetShots, expectedShots)
+            if (snapshotBeforeReplace) {
+                requireNotNull(expectedShots) { "覆盖前必须确认原分镜" }
+                requireRoomTransaction {
+                    val episode = checkNotNull(dao.getEpisode(cleanEpisodeId)) { "分集已删除" }
+                    check(dao.getEpisodeShots(cleanEpisodeId).map { it.toDomain() } == expectedShots) { "分镜已变更" }
+                    saveSnapshotWithTakes(episode.projectId, cleanEpisodeId, "替换分镜前", expectedShots)
+                    replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, targetShots, expectedShots)
+                }
+            } else replaceEpisodeShotsAtomicallyLocked(cleanEpisodeId, targetShots, expectedShots)
         }
     }
 

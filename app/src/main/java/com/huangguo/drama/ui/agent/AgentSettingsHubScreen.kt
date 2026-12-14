@@ -70,7 +70,7 @@ fun AgentSettingsHubScreen(
     val modelSummary = remember(registryState, configuredKeyAliases) {
         fun slotLabel(slot: AgentModelSlot): String {
             val profile = registryState.profileFor(slot) ?: return "未配置"
-            val ready = !profile.requiresApiKey || profile.apiKeyAlias in configuredKeyAliases
+            val ready = profile.credentialsReady(configuredKeyAliases)
             val name = profile.name.ifBlank { profile.modelName }.ifBlank { "未命名" }
             val thinkingTag = if (slot == AgentModelSlot.DIRECTOR && profile.thinkingEnabled && profile.supportsThinkingConfig) {
                 " · 思考 ${profile.thinkingEffort.shortLabel}"

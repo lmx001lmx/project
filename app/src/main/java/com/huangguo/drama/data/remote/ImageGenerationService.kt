@@ -54,6 +54,15 @@ data class GeneratedKeyframeResult(
 
 typealias ImageGenerationResult = GeneratedKeyframeResult
 
+internal fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
+    "4:3" -> "1024x768"
+    "3:4" -> "768x1024"
+    "1:1" -> "1024x1024"
+    "16:9" -> "1280x720"
+    "9:16" -> "720x1280"
+    else -> null
+}
+
 class ImageGenerationService(
     private val support: HttpAdapterSupport,
     private val keyframesDir: File
@@ -333,11 +342,15 @@ class ImageGenerationService(
             return rawSize.ifBlank { DEFAULT_IMAGE_SIZE }
         }
         return if (isDefaultOrBlank) {
-            VideoAspectRatio.fromRatio(ratioTrimmed).imageSize
+            comicImageSize(ratioTrimmed) ?: VideoAspectRatio.fromRatio(ratioTrimmed).imageSize
         } else {
             rawSize
         }
     }
+
+    // A comic candidate belongs to a task-specific staging directory, never the shared video cache.
+    private var comicStaging = false
+    internal fun forComicStaging(directory: File) = ImageGenerationService(support, directory).also { it.comicStaging = true }
 
     suspend fun generateKeyframe(
         config: ImageModelConfig,
@@ -360,10 +373,12 @@ class ImageGenerationService(
         val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
         val outputFile = File(keyframesDir, fileName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
-        val effectiveSize = resolveEffectiveSize(config, aspectRatio)
+        val effectiveSize = if (comicStaging) requireNotNull(comicImageSize(aspectRatio.orEmpty()))
+            else resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         val isLandscape = aspectRatio?.takeIf { it.isNotBlank() }
-            ?.let { VideoAspectRatio.fromRatio(it).isLandscape }
+            ?.let { ratio -> comicImageSize(ratio)?.let { !isSquareOrPortraitSize(it) }
+                ?: VideoAspectRatio.fromRatio(ratio).isLandscape }
             ?: true
 
         if (effectiveConfig.providerType == ImageProviderType.LOCAL_KEYFRAME || effectiveConfig.apiKey.isBlank()) {
@@ -452,6 +467,9 @@ class ImageGenerationService(
             support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+        }
+        if (comicStaging && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
+            throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
         }
         if (!resp.isSuccessful && remoteRefUrls.size > 1 && resp.code in listOf(400, 422)) {
             resp = try {
@@ -577,6 +595,9 @@ class ImageGenerationService(
             support.postJson(submitEndpoint, buildDashBody(includeMultiRefImages = true), submitHeaders)
         } catch (e: IllegalArgumentException) {
             throw AdapterException(0, "通义万相文生图接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
+        }
+        if (comicStaging && remoteRefUrls.isNotEmpty() && submitResp.code in listOf(400, 422)) {
+            throw AdapterException(submitResp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
         }
         if (!submitResp.isSuccessful && remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422)) {
             submitResp = try {

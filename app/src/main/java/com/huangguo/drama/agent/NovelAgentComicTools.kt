@@ -16,6 +16,16 @@ import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.isProjectTrashed
+import com.huangguo.drama.data.estimateImageCallCostCny
+import com.huangguo.drama.data.estimateModelRequestCny
+import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.comic.isUsable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
@@ -50,6 +60,9 @@ object NovelAgentComicTools {
     const val TOOL_EXPORT_COMIC_CHAPTER = "export_comic_chapter"
 
     const val DEFAULT_COMIC_PROJECT_ID = "default_comic_project"
+
+    val PAID_TOOLS = setOf(TOOL_ADAPT_COMIC_CHAPTER, TOOL_RENDER_COMIC_PANELS,
+        TOOL_REGENERATE_COMIC_PANEL, TOOL_INSPECT_COMIC_QUALITY)
 
     val TOOL_NAMES: Set<String> = setOf(
         TOOL_LIST_COMIC_CHAPTERS,
@@ -127,7 +140,7 @@ object NovelAgentComicTools {
                     },
                     "chapter_id": {
                       "type": "string",
-                      "description": "可选，自定义漫画话次 ID（仅字母数字与._-）；留空则自动生成 comic_ch_<chapter_number>"
+                      "description": "可选，自定义漫画话次 ID（仅字母数字与._-）；留空新建唯一版本，覆盖已有版本须用户审批"
                     },
                     "format": {
                       "type": "string",
@@ -137,6 +150,7 @@ object NovelAgentComicTools {
                       "type": "string",
                       "description": "漫画画风，支持 ANIME_CEL / MANHWA_PAINTED / GUOFENG_INK / BW_MANGA_TONE / AMERICAN_COMIC / CINEMATIC_REALISM 及中文别名（韩漫/日漫/国风/黑白/美漫/写实），默认 MANHWA_PAINTED"
                     },
+                    "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 36 },
                     "custom_text": {
                       "type": "string",
                       "description": "可选，直接指定待改编的小说正文；留空时自动读取项目中对应章节的原著正文"
@@ -372,7 +386,7 @@ object NovelAgentComicTools {
         AgentToolSpec(
             name = TOOL_DELETE_COMIC_CHAPTER,
             displayTitle = "删除漫画话次",
-            description = "校验标识安全性后彻底删除指定漫画话次及其本地媒体与导出文件。",
+            description = "经用户审批后彻底删除指定漫画话次及其本地媒体与导出文件。",
             parametersSchemaJson = """
                 {
                   "type": "object",
@@ -430,6 +444,33 @@ object NovelAgentComicTools {
     )
 }
 
+/** Inherited by every concurrent panel, repair and vision request. */
+internal class ComicCallBudget(
+    private val repository: DramaRepository,
+    val projectId: String,
+    private val isCurrent: () -> Boolean,
+    private val verifySnapshot: suspend () -> Unit = {}
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ComicCallBudget>
+
+    fun withSnapshot(check: suspend () -> Unit) = ComicCallBudget(repository, projectId, isCurrent) {
+        verifySnapshot()
+        check()
+    }
+
+    suspend fun verify() {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) throw CancellationException("漫画工程已切换")
+        verifySnapshot()
+        if (projectId != NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID) {
+            check(repository.observeProject(projectId).first()?.id == projectId && !repository.isProjectTrashed(projectId)) {
+                "漫画工程已删除或移入回收站"
+            }
+        }
+    }
+
+}
+
 /**
  * 「小说生成漫画」10 项标准化工具执行器。
  */
@@ -453,7 +494,8 @@ class NovelAgentComicToolExecutor(
     suspend fun execute(
         toolName: String,
         argumentsJson: String,
-        context: ToolExecutionContext
+        context: ToolExecutionContext,
+        budgetOwner: RepositoryNovelToolExecutor? = null
     ): AgentToolExecutionResult {
         if (!supports(toolName)) {
             return AgentToolExecutionResult(
@@ -469,33 +511,22 @@ class NovelAgentComicToolExecutor(
             return errorResult("工具 $toolName 参数 JSON 无效：${sanitizeMessage(err.message.orEmpty())}")
         }
 
-        val repoProjectId = args.optionalStr("project_id").trim().ifBlank { context.projectId.trim() }
-        if (repoProjectId.isNotBlank() && repository?.isProjectTrashed(repoProjectId) == true) {
-            return errorResult("该项目已在回收站中，无法执行漫画工具操作")
-        }
-
         return try {
-            when (toolName) {
+            val pid = resolveProjectId(args, context)
+            val live = repository?.let { ComicCallBudget(it, pid, context.isCurrentProject) }
+            live?.verify()
+            if (toolName in NovelAgentComicTools.PAID_TOOLS) {
+                return executePaid(toolName, args, context, budgetOwner, live)
+            }
+            withContext(live ?: kotlin.coroutines.EmptyCoroutineContext) { when (toolName) {
                 NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS ->
                     handleListComicChapters(args, context)
 
                 NovelAgentComicTools.TOOL_GET_COMIC_CHAPTER ->
                     handleGetComicChapter(args, context)
 
-                NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER ->
-                    handleAdaptComicChapter(args, context)
-
-                NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS ->
-                    handleRenderComicPanels(args, context)
-
                 NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES ->
                     handleEditComicPanelBubbles(args, context)
-
-                NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL ->
-                    handleRegenerateComicPanel(args, context)
-
-                NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY ->
-                    handleInspectComicQuality(args, context)
 
                 NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE ->
                     handleEditComicStructure(args, context)
@@ -507,7 +538,7 @@ class NovelAgentComicToolExecutor(
                     handleExportComicChapter(args, context)
 
                 else -> errorResult("未知漫画工具: $toolName")
-            }
+            } }
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: IllegalArgumentException) {
@@ -516,6 +547,144 @@ class NovelAgentComicToolExecutor(
             val msg = sanitizeMessage(err.message.orEmpty().ifBlank { err.javaClass.simpleName })
             errorResult("执行 $toolName 失败：$msg")
         }
+    }
+
+    private fun comicScope(vararg fields: Any?): String = UUID.nameUUIDFromBytes(
+        JsonArray(fields.map { JsonPrimitive(it?.toString()) }).toString().toByteArray()
+    ).toString()
+
+    private fun mutationPause(chapter: ComicChapter, scope: String, title: String): AgentToolExecutionResult {
+        val metadata = buildJsonObject {
+            put("comic_scope", scope)
+            put("project_id", chapter.projectId)
+            put("chapter_id", chapter.id)
+            put("updated_at_ms", chapter.updatedAtMs)
+        }.toString()
+        return AgentToolExecutionResult(true, "等待用户确认$title", metadata, approvalRequest = AgentApprovalRequest(
+            id = "comic_${UUID.randomUUID()}", kind = ApprovalKind.COMIC_MUTATION, title = title,
+            description = "第 ${chapter.chapterNumber} 话《${chapter.title}》（${chapter.id}），共 ${chapter.panels.size} 格。操作会永久移除当前版本，请确认。",
+            metadataJson = metadata
+        ))
+    }
+
+    private suspend fun executePaid(
+        tool: String, args: JsonObject, context: ToolExecutionContext,
+        owner: RepositoryNovelToolExecutor?, live: ComicCallBudget?
+    ): AgentToolExecutionResult {
+        val pid = resolveProjectId(args, context)
+        val adapt = tool == NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
+        val explicitId = args.optionalStr("chapter_id").trim()
+        val chapter = if (adapt && explicitId.isBlank()) null else resolveChapter(pid, args)
+        if (adapt && chapter == null && context.approvedComicScope != null) {
+            return errorResult("待覆盖的漫画话次已删除，原审批已失效")
+        }
+        if (!adapt && chapter == null) return errorResult("未找到目标漫画章节，请提供有效的 chapter_id 或 chapter_number")
+        val number = chapter?.chapterNumber ?: args.int("chapter_number") ?: 1
+        val target = if (tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL ||
+            (tool == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY &&
+                (args.optionalStr("panel_id").isNotBlank() || args.int("panel_index") != null))) {
+            resolvePanel(requireNotNull(chapter), args).getOrThrow()
+        } else null
+        val panels = target?.let { listOf(it) } ?: chapter?.panels.orEmpty()
+        fun imageVersions(items: List<ComicPanel>) = items.map { listOf(it.id, it.revision, it.imagePath, it.visualPrompt) }
+        val version = imageVersions(panels)
+        val chapterKey = chapter?.id ?: explicitId.ifBlank { "new:$number" }
+        val canonical = JsonObject(args.toSortedMap())
+        // Resolve selectors before billing. The first successful draw changes the image revision
+        // even if a second call in the same turn addresses the same panel by a different selector.
+        val targetKey = comicScope(pid, tool, chapterKey, target?.id, if (adapt) canonical else null)
+        if (!context.claimComicTarget(targetKey)) return errorResult("该漫画操作已提交，已阻止重复调用")
+        val image = repository?.resolveImageConfigForProject(pid)
+        val script = if (adapt) resolveComicLlmSlot() else null
+        val visionSlot = if (tool == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY) resolveComicVisionSlot() else null
+        val sourceEpisode = if (adapt && args.optionalStr("custom_text").isBlank()) {
+            repository?.observeEpisodes(pid)?.first()?.singleOrNull { it.episodeNumber == number }
+        } else null
+        val characters = if (adapt) repository?.observeCharacters(pid)?.first().orEmpty().filter { it.projectId == pid } else emptyList()
+        val scenes = if (adapt) repository?.observeScenes(pid)?.first().orEmpty().filter { it.projectId == pid } else emptyList()
+        val scope = comicScope(pid, tool, chapterKey, chapter?.contentVersion, chapter?.createdAtMs, version, canonical,
+            image?.modelName, image?.providerType, image?.baseUrl, script?.first, visionSlot?.first, sourceEpisode, characters, scenes)
+        val mutation = adapt && chapter != null
+        if (mutation && !context.consumeComicApproval(scope)) {
+            return mutationPause(requireNotNull(chapter), scope, "覆盖漫画话次")
+        }
+        val resolvedArgs = if (chapter != null) JsonObject(args + buildJsonObject {
+            put("chapter_id", chapter.id)
+            put("chapter_number", number)
+            if (target != null) put("panel_id", target.id)
+        }) else args
+        fun verifyChapter() {
+            if (chapter == null && explicitId.isBlank()) return
+            val current = comicBookStore.loadChapter(pid, chapter?.id ?: explicitId)
+            check(if (chapter == null) current == null else current != null &&
+                current.createdAtMs == chapter.createdAtMs && current.contentVersion == chapter.contentVersion &&
+                current.panels == chapter.panels) { "漫画版本已变化，请重新确认" }
+        }
+        suspend fun perform(): AgentToolExecutionResult {
+            live?.verify()
+            verifyChapter()
+            check(repository?.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新核价" }
+            if (adapt) check(resolveComicLlmSlot() == script) { "编剧模型已变更，请重新核价" }
+            if (tool == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY) {
+                check(resolveComicVisionSlot() == visionSlot) { "视觉模型已变更，请重新核价" }
+            }
+            val redraw = tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL
+            val prompt = if (redraw) {
+                args.optionalStr("prompt_override").trim().ifBlank { target?.visualPrompt.orEmpty().trim() }
+            } else null
+            val identity = comicScope(targetKey, chapter?.createdAtMs, version, prompt)
+            if (!context.claimComicOperation(identity)) return errorResult("该漫画版本已提交，已阻止重复调用")
+            return when (tool) {
+                NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER -> handleAdaptComicChapter(resolvedArgs, context, sourceEpisode, script, chapter, characters, scenes)
+                NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS -> handleRenderComicPanels(resolvedArgs, context)
+                NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL -> handleRegenerateComicPanel(resolvedArgs, context) { output ->
+                    // The same request in the next planning turn sees the revision it just produced.
+                    context.claimComicOperation(comicScope(targetKey, chapter?.createdAtMs, imageVersions(listOf(output)), output.visualPrompt.trim()))
+                }
+                else -> handleInspectComicQuality(resolvedArgs, context, visionSlot)
+            }
+        }
+        val repo = repository ?: return perform()
+        requireNotNull(owner) { "漫画付费操作需要预算执行器" }
+        val imageCost = repo.estimateImageCallCostCny(checkNotNull(image))
+        val estimate = when (tool) {
+            NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER -> {
+                val source = args.optionalStr("custom_text").ifBlank {
+                    sourceEpisode?.sourceNovelText.orEmpty().ifBlank { sourceEpisode?.synopsis.orEmpty() }
+                }
+                if (script == null || !script.first.requiresApiKey || script.second.isBlank()) 0.0 else {
+                    ComicScriptAdapter.splitLongChapterText(source).sumOf { text ->
+                        val messages = ComicScriptAdapter.buildComicScriptMessages(args.optionalStr("title").ifBlank { sourceEpisode?.title.orEmpty() }, text,
+                            characters = characters, scenes = scenes, targetPanelCount = args.int("target_panel_count"))
+                        estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 256)
+                    }
+                }
+            }
+            NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS -> imageCost * 2 * panels.count { !it.isUsable() }
+            NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL -> imageCost * 2
+            else -> {
+                val vision = if (visionSlot?.first?.requiresApiKey != true || visionSlot.second.isBlank()) 0.0 else panels.sumOf {
+                    estimateModelRequestCny(it.visualPrompt.length + it.cameraAngle.length + it.sceneName.length + it.characterNames.sumOf { name -> name.length + 1 } + 512)
+                }
+                if (args.bool("auto_regenerate") == true) 2 * vision + imageCost * panels.size else vision
+            }
+        }
+        val label = "第 $number 话 ${target?.let { "第 ${it.panelIndex + 1} 格" }.orEmpty()} $tool（含重试上限）"
+        val result = owner.runBudgeted(pid, scope, tool, label, estimate, context, number) {
+            val guard = requireNotNull(live).withSnapshot {
+                if (adapt) verifyChapter()
+                else check(repo.resolveImageConfigForProject(pid) == image) { "绘图模型已变更，请重新核价" }
+            }
+            withContext(guard) { perform() }
+        }
+        val approval = result.approvalRequest ?: return result
+        val metadata = buildJsonObject {
+            parseArgsObject(approval.metadataJson).forEach { (key, value) -> put(key, value) }
+            put("chapter_id", chapterKey)
+            target?.let { put("panel_id", it.id) }
+            if (mutation) put("comic_scope", scope)
+        }
+        return result.copy(approvalRequest = approval.copy(metadataJson = metadata.toString()))
     }
 
     private fun handleListComicChapters(
@@ -699,7 +868,12 @@ class NovelAgentComicToolExecutor(
 
     private suspend fun handleAdaptComicChapter(
         args: JsonObject,
-        context: ToolExecutionContext
+        context: ToolExecutionContext,
+        matchedEpisode: Episode?,
+        resolvedLlm: Pair<AgentModelProfile, String>?,
+        replaced: ComicChapter?,
+        characters: List<CharacterAsset>,
+        scenes: List<SceneAsset>
     ): AgentToolExecutionResult {
         val projectId = resolveProjectId(args, context)
         val chapterNumber = args.int("chapter_number") ?: 1
@@ -730,18 +904,6 @@ class NovelAgentComicToolExecutor(
         val customTitle = args.optionalStr("title").trim()
         val explicitChapterId = args.optionalStr("chapter_id").trim()
 
-        var matchedEpisode: Episode? = null
-        var characters: List<CharacterAsset> = emptyList()
-        var scenes: List<SceneAsset> = emptyList()
-
-        val repoProjectId = args.optionalStr("project_id").trim().ifBlank { context.projectId.trim() }
-        if (repository != null && repoProjectId.isNotBlank()) {
-            val episodes = repository.observeEpisodes(repoProjectId).first()
-            matchedEpisode = episodes.firstOrNull { it.episodeNumber == chapterNumber }
-            characters = repository.observeCharacters(repoProjectId).first()
-            scenes = repository.observeScenes(repoProjectId).first()
-        }
-
         val chapterText = customText.ifBlank {
             val ep = matchedEpisode
             ep?.sourceNovelText?.trim().orEmpty().ifBlank { ep?.synopsis?.trim().orEmpty() }
@@ -755,16 +917,26 @@ class NovelAgentComicToolExecutor(
         val resolvedTitle = customTitle
             .ifBlank { matchedEpisode?.title?.trim().orEmpty() }
             .ifBlank { "第 $chapterNumber 话" }
-        val resolvedChapterId = explicitChapterId.ifBlank { "comic_ch_$chapterNumber" }
+        val resolvedChapterId = explicitChapterId.ifBlank { "comic_ch_${chapterNumber}_${UUID.randomUUID()}" }
         validateSafeIdentifier(projectId, "project_id")
         validateSafeIdentifier(resolvedChapterId, "chapter_id")
 
-        val resolvedLlm = resolveComicLlmSlot()
+        args.int("target_panel_count")?.let { require(it in 4..36) { "target_panel_count 必须为 4 到 36" } }
 
         context.onStatusUpdate(
             "正在将第 $chapterNumber 话《$resolvedTitle》改编为${artStyle.label}${format.label}分镜..."
         )
 
+        currentCoroutineContext()[ComicCallBudget]?.verify()
+        // The store protects media referenced by another chapter when the original is removed.
+        val backup = replaced?.let { previous ->
+            comicBookStore.saveChapter(previous.copy(
+                id = "backup_${UUID.randomUUID()}", title = "${previous.title}（改编前备份）",
+                panels = previous.panels.map { it.copy(renderedPath = "") },
+                pages = previous.pages.map { it.copy(renderedPagePath = "") },
+                exportedStripPaths = emptyList(), exportedPdfPath = "", exportedCbzPath = "", exportedCoverPath = "", exportedVersion = null
+            ))
+        }
         val chapter = comicGenerationPipeline.adaptChapter(
             projectId = projectId,
             chapterId = resolvedChapterId,
@@ -776,11 +948,13 @@ class NovelAgentComicToolExecutor(
             scenes = scenes,
             llmProfile = resolvedLlm?.first,
             apiKey = resolvedLlm?.second.orEmpty(),
-            chapterNumber = chapterNumber
+            chapterNumber = chapterNumber,
+            targetPanelCount = args.int("target_panel_count") ?: 0
         )
 
         val previewPanels = chapter.panels.sortedBy { it.panelIndex }.take(3)
         val payload = buildJsonObject {
+            if (backup != null) put("backup_chapter_id", backup.id)
             put("project_id", chapter.projectId)
             put("chapter_id", chapter.id)
             put("chapter_number", chapter.chapterNumber)
@@ -791,6 +965,24 @@ class NovelAgentComicToolExecutor(
             put("art_style_label", chapter.artStyle.label)
             put("panel_count", chapter.panels.size)
             put("page_count", chapter.pages.size)
+            put("truncated", chapter.truncated)
+            put("processed_chars", chapter.processedChars)
+            chapter.fidelityReport?.let { fidelity ->
+                put(
+                    "fidelity_report",
+                    buildJsonObject {
+                        put("total_novel_dialogues", fidelity.totalNovelDialogues)
+                        put("covered_dialogues", fidelity.coveredDialogues)
+                        put("coverage_ratio", fidelity.coverageRatio)
+                        put(
+                            "missing_snippets",
+                            buildJsonArray {
+                                fidelity.missingSnippets.forEach { add(JsonPrimitive(it)) }
+                            }
+                        )
+                    }
+                )
+            }
             put(
                 "preview_panels",
                 buildJsonArray {
@@ -825,9 +1017,24 @@ class NovelAgentComicToolExecutor(
             )
         }
 
+        val adaptationNotes = buildList {
+            if (backup != null) add("原稿已保存为《${backup.title}》")
+            if (chapter.truncated) add("原文过长已截断处理（前 ${chapter.processedChars} 字）")
+            chapter.fidelityReport?.let { report ->
+                if (report.missingSnippets.isNotEmpty()) {
+                    add("对白覆盖 ${report.coveredDialogues}/${report.totalNovelDialogues}，${report.missingSnippets.size} 条对白待补充")
+                }
+            }
+        }
         return AgentToolExecutionResult(
             ok = true,
-            summary = "已将第 ${chapter.chapterNumber} 话《${chapter.title}》改编为${chapter.artStyle.label}${chapter.format.label}分镜（共 ${chapter.panels.size} 格）",
+            summary = buildString {
+                append("已将第 ${chapter.chapterNumber} 话《${chapter.title}》改编为${chapter.artStyle.label}${chapter.format.label}分镜（共 ${chapter.panels.size} 格）")
+                if (adaptationNotes.isNotEmpty()) {
+                    append("；")
+                    append(adaptationNotes.joinToString("，"))
+                }
+            },
             payloadJson = payload.toString()
         )
     }
@@ -860,8 +1067,7 @@ class NovelAgentComicToolExecutor(
         )
 
         val orderedPanels = rendered.panels.sortedBy { it.panelIndex }
-        val readyPanels = orderedPanels.filter { it.status == ComicPanelStatus.READY }
-        val failedPanels = orderedPanels.filter { it.status == ComicPanelStatus.FAILED }
+        val (readyPanels, failedPanels) = orderedPanels.partition { it.isUsable() }
         val previewArtifacts = readyPanels
             .mapNotNull { it.imagePath.trim().takeIf(String::isNotEmpty) }
             .take(4)
@@ -872,6 +1078,13 @@ class NovelAgentComicToolExecutor(
             put("chapter_number", rendered.chapterNumber)
             put("title", rendered.title)
             put("total_panels", orderedPanels.size)
+            put("preview_panels", buildJsonArray {
+                readyPanels.take(4).forEach { panel -> add(buildJsonObject {
+                    put("panel_id", panel.id)
+                    put("panel_index", panel.panelIndex + 1)
+                    put("image_path", panel.imagePath)
+                }) }
+            })
             put("ready_panel_count", readyPanels.size)
             put("failed_panel_count", failedPanels.size)
             put(
@@ -888,7 +1101,7 @@ class NovelAgentComicToolExecutor(
             )
         }
 
-        val allFailed = orderedPanels.isNotEmpty() && readyPanels.isEmpty()
+        val allFailed = readyPanels.isEmpty()
         val summaryText = if (failedPanels.isEmpty()) {
             "《${rendered.title}》漫画分格绘制完成：已就绪 ${readyPanels.size}/${orderedPanels.size} 格"
         } else {
@@ -983,26 +1196,10 @@ class NovelAgentComicToolExecutor(
             bubbles = parsedBubbles
         ) ?: return errorResult("更新分格气泡失败：未找到章节 ${chapter.id} 或分格 ${panel.id}")
 
-        // 清理包含已编辑分格的页漫缓存路径，使页漫阅读器立即重新合成最新气泡
-        val needsPageCacheClear = bubblesUpdated.pages.any { page ->
-            panel.id in page.panelIds && page.renderedPagePath.isNotBlank()
-        }
-        val updatedChapter = if (needsPageCacheClear) {
-            val refreshedPages = bubblesUpdated.pages.map { page ->
-                if (panel.id in page.panelIds && page.renderedPagePath.isNotBlank()) {
-                    page.copy(renderedPagePath = "")
-                } else {
-                    page
-                }
-            }
-            comicBookStore.saveChapter(
-                bubblesUpdated.copy(
-                    pages = refreshedPages,
-                    updatedAtMs = System.currentTimeMillis()
-                )
-            )
-        } else {
-            bubblesUpdated
+        val updatedChapter = bubblesUpdated
+        val needsPageCacheClear = chapter.pages.any { page ->
+            panel.id in page.panelIds && page.renderedPagePath.isNotBlank() &&
+                updatedChapter.pages.none { it.renderedPagePath == page.renderedPagePath }
         }
 
         val updatedPanel = updatedChapter.panels.first { it.id == panel.id }
@@ -1036,7 +1233,8 @@ class NovelAgentComicToolExecutor(
 
     private suspend fun handleRegenerateComicPanel(
         args: JsonObject,
-        context: ToolExecutionContext
+        context: ToolExecutionContext,
+        onRedrawn: (ComicPanel) -> Unit
     ): AgentToolExecutionResult {
         val projectId = resolveProjectId(args, context)
         val chapter = resolveChapter(projectId, args)
@@ -1060,7 +1258,8 @@ class NovelAgentComicToolExecutor(
         )
 
         val updatedPanel = updatedChapter.panels.first { it.id == panel.id }
-        val succeeded = updatedPanel.status == ComicPanelStatus.READY && updatedPanel.imagePath.isNotBlank()
+        val succeeded = updatedPanel.isUsable() && updatedPanel.revision > panel.revision && updatedPanel.failureReason.isBlank()
+        if (succeeded) onRedrawn(updatedPanel)
 
         val payload = buildJsonObject {
             put("project_id", updatedChapter.projectId)
@@ -1073,16 +1272,15 @@ class NovelAgentComicToolExecutor(
             put("status", updatedPanel.status.name)
             put("visual_prompt", updatedPanel.visualPrompt)
             put("image_path", updatedPanel.imagePath)
-            put("prompt_override_applied", promptOverride != null)
-            if (updatedPanel.errorMessage.isNotBlank()) {
-                put("error", sanitizeMessage(updatedPanel.errorMessage))
-            }
+            put("redraw_succeeded", succeeded)
+            put("prompt_override_applied", succeeded && promptOverride != null)
+            if (!succeeded) put("error", sanitizeMessage(updatedPanel.failureReason.ifBlank { updatedPanel.errorMessage }.ifBlank { "未生成新图片" }))
         }
 
         val summaryText = if (succeeded) {
             "《${updatedChapter.title}》第 ${updatedPanel.panelIndex + 1} 格重绘完成（revision=${updatedPanel.revision}）"
         } else {
-            val reason = sanitizeMessage(updatedPanel.errorMessage.ifBlank { "单格重绘失败" })
+            val reason = sanitizeMessage(updatedPanel.failureReason.ifBlank { updatedPanel.errorMessage }.ifBlank { "单格重绘失败" })
             "《${updatedChapter.title}》第 ${updatedPanel.panelIndex + 1} 格重绘失败：$reason"
         }
 
@@ -1096,7 +1294,8 @@ class NovelAgentComicToolExecutor(
 
     private suspend fun handleInspectComicQuality(
         args: JsonObject,
-        context: ToolExecutionContext
+        context: ToolExecutionContext,
+        visionSlot: Pair<AgentModelProfile, String>?
     ): AgentToolExecutionResult {
         val projectId = resolveProjectId(args, context)
         var chapter = resolveChapter(projectId, args)
@@ -1118,7 +1317,6 @@ class NovelAgentComicToolExecutor(
 
         val autoRegenerate = args.bool("auto_regenerate") ?: false
         val gate = qualityGate ?: ComicQualityGate(llmBackend = null)
-        val visionSlot = resolveComicVisionSlot()
         val visionProfile = visionSlot?.first
         val visionApiKey = visionSlot?.second.orEmpty()
 
@@ -1130,7 +1328,8 @@ class NovelAgentComicToolExecutor(
                 panel = panel,
                 artStyle = chapter.artStyle,
                 visionProfile = visionProfile,
-                apiKey = visionApiKey
+                apiKey = visionApiKey,
+                visionCall = comicGenerationPipeline.visionCall(projectId, chapter.id)
             )
             reportByPanelId[panel.id] = report
         }
@@ -1138,14 +1337,16 @@ class NovelAgentComicToolExecutor(
         // 先将初检得分持久化至 ComicChapter
         chapter = persistQualityScores(chapter, reportByPanelId)
 
+        val retriedPanelIds = linkedSetOf<String>()
         val regeneratedPanelIds = mutableListOf<String>()
         val regeneratedArtifacts = mutableListOf<String>()
 
         if (autoRegenerate) {
-            val failedInitial = reportByPanelId.values.filterNot { it.passed }
+            val failedInitial = reportByPanelId.values.filter {
+                !it.passed && it.status != ComicQualityStatus.VISION_ERROR && it.suggestedPromptFix.isNotBlank()
+            }
             if (failedInitial.isNotEmpty()) {
                 val portraitMap = loadCharacterPortraitMap(args, context)
-                val retriedPanelIds = HashSet<String>()
                 for (failedReport in failedInitial) {
                     // 每格严格上限 1 次自动重绘
                     if (!retriedPanelIds.add(failedReport.panelId)) continue
@@ -1157,38 +1358,42 @@ class NovelAgentComicToolExecutor(
                     context.onStatusUpdate(
                         "正在自动返修《${chapter.title}》第 ${currentPanel.panelIndex + 1} 格..."
                     )
+                    check(comicBookStore.loadChapter(projectId, chapter.id)?.panels?.singleOrNull { it.id == currentPanel.id } == currentPanel) {
+                        "返修前分格已变更，请重新质检"
+                    }
                     chapter = comicGenerationPipeline.regenerateSinglePanel(
                         projectId = projectId,
                         chapterId = chapter.id,
                         panelId = currentPanel.id,
                         promptOverride = promptOverride,
-                        characterPortraitMap = portraitMap
+                        characterPortraitMap = portraitMap,
+                        maxRetriesPerPanel = 0
                     )
-                    regeneratedPanelIds += currentPanel.id
                     val regeneratedPanel = chapter.panels.firstOrNull { it.id == currentPanel.id }
-                    if (regeneratedPanel != null) {
-                        if (regeneratedPanel.status == ComicPanelStatus.READY &&
-                            regeneratedPanel.imagePath.isNotBlank()
-                        ) {
-                            regeneratedArtifacts += regeneratedPanel.imagePath
-                        }
+                    if (regeneratedPanel != null && regeneratedPanel.revision > currentPanel.revision &&
+                        regeneratedPanel.failureReason.isBlank() && regeneratedPanel.isUsable()) {
+                        regeneratedPanelIds += currentPanel.id
+                        regeneratedArtifacts += regeneratedPanel.imagePath
                         val recheckReport = gate.inspectPanel(
                             panel = regeneratedPanel,
                             artStyle = chapter.artStyle,
                             visionProfile = visionProfile,
-                            apiKey = visionApiKey
+                            apiKey = visionApiKey,
+                            visionCall = comicGenerationPipeline.visionCall(projectId, chapter.id)
                         )
                         reportByPanelId[regeneratedPanel.id] = recheckReport
+                        chapter = persistQualityScores(chapter, mapOf(regeneratedPanel.id to recheckReport))
                     }
                 }
-                chapter = persistQualityScores(chapter, reportByPanelId)
             }
         }
 
         val finalReports = targetPanels.mapNotNull { reportByPanelId[it.id] }
-        val passedCount = finalReports.count { it.passed }
+        val passedCount = finalReports.count { it.status == ComicQualityStatus.VISION_PASSED && it.passed }
+        val localCount = finalReports.count { it.status == ComicQualityStatus.LOCAL_ONLY }
+        val visionErrors = finalReports.count { it.status == ComicQualityStatus.VISION_ERROR }
         val failedReports = finalReports.filterNot { it.passed }
-        val allPassed = finalReports.isNotEmpty() && failedReports.isEmpty()
+        val allPassed = finalReports.isNotEmpty() && passedCount == finalReports.size
         val averageScore = if (finalReports.isEmpty()) {
             0
         } else {
@@ -1203,9 +1408,14 @@ class NovelAgentComicToolExecutor(
             put("passed", allPassed)
             put("inspected_panels", finalReports.size)
             put("passed_panels", passedCount)
+            put("local_only_count", localCount)
+            put("vision_error_count", visionErrors)
+            put("vision_failed_count", finalReports.count { it.status == ComicQualityStatus.VISION_FAILED })
+            put("not_checked_count", finalReports.count { it.status == ComicQualityStatus.NOT_CHECKED })
             put("failed_panel_count", failedReports.size)
             put("average_score", averageScore)
             put("auto_regenerate", autoRegenerate)
+            put("repair_attempted_panel_ids", buildJsonArray { retriedPanelIds.forEach { add(JsonPrimitive(it)) } })
             put(
                 "regenerated_panel_ids",
                 buildJsonArray {
@@ -1230,15 +1440,15 @@ class NovelAgentComicToolExecutor(
             )
         }
 
-        val regenSuffix = if (regeneratedPanelIds.isNotEmpty()) {
-            "，已自动返修 ${regeneratedPanelIds.size} 格"
+        val regenSuffix = if (retriedPanelIds.isNotEmpty()) {
+            "，尝试返修 ${retriedPanelIds.size} 格，生成新图 ${regeneratedArtifacts.size} 格"
         } else {
             ""
         }
         val summaryText = if (allPassed) {
             "《${chapter.title}》漫画质检通过（${passedCount}/${finalReports.size} 格通过，平均分 $averageScore$regenSuffix）"
         } else {
-            "《${chapter.title}》漫画质检完成：通过 ${passedCount}/${finalReports.size} 格，未通过 ${failedReports.size} 格（平均分 $averageScore$regenSuffix）"
+            "《${chapter.title}》漫画质检完成：视觉通过 ${passedCount}/${finalReports.size} 格，仅本地 $localCount 格，视觉异常 $visionErrors 格，未通过 ${failedReports.size} 格（平均分 $averageScore$regenSuffix）"
         }
 
         return AgentToolExecutionResult(
@@ -1249,7 +1459,7 @@ class NovelAgentComicToolExecutor(
         )
     }
 
-    private fun handleEditComicStructure(
+    private suspend fun handleEditComicStructure(
         args: JsonObject,
         context: ToolExecutionContext
     ): AgentToolExecutionResult {
@@ -1266,7 +1476,13 @@ class NovelAgentComicToolExecutor(
 
         return when (action) {
             "rename_chapter" -> handleRenameChapterStructure(chapter, args)
-            "delete_panel" -> handleDeletePanelStructure(chapter, args)
+            "delete_panel" -> {
+                val panel = resolvePanel(chapter, args).getOrThrow()
+                val scope = comicScope(projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion, action, panel)
+                if (!context.consumeComicApproval(scope)) return mutationPause(chapter, scope, "删除第 ${panel.panelIndex + 1} 格")
+                currentCoroutineContext()[ComicCallBudget]?.verify()
+                handleDeletePanelStructure(chapter, args)
+            }
             "reorder_panels" -> handleReorderPanelsStructure(chapter, args)
             "update_page_layout" -> handleUpdatePageLayoutStructure(chapter, args)
             else -> errorResult(
@@ -1285,12 +1501,7 @@ class NovelAgentComicToolExecutor(
             return errorResult("参数校验失败：rename_chapter 需要非空的 new_title")
         }
 
-        val updated = comicBookStore.saveChapter(
-            chapter.copy(
-                title = newTitle,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
+        val updated = checkNotNull(comicBookStore.renameChapter(chapter.projectId, chapter.id, newTitle)) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1316,49 +1527,14 @@ class NovelAgentComicToolExecutor(
             return errorResult(err.message.orEmpty().ifBlank { "未找到待删除分格" })
         }
 
-        val remainingPanels = chapter.panels
-            .sortedBy { it.panelIndex }
-            .filterNot { it.id == targetPanel.id }
-            .mapIndexed { idx, panel -> panel.copy(panelIndex = idx) }
-
-        val updatedPages = if (chapter.pages.isEmpty()) {
-            ComicScriptAdapter.autoAssignPages(remainingPanels, chapter.format)
-        } else {
-            val pruned = chapter.pages
-                .sortedBy { it.pageIndex }
-                .mapNotNull { page ->
-                    val filteredIds = page.panelIds.filterNot { it == targetPanel.id }
-                    if (filteredIds.isEmpty()) {
-                        null
-                    } else {
-                        val modified = filteredIds.size != page.panelIds.size
-                        page.copy(
-                            panelIds = filteredIds,
-                            renderedPagePath = if (modified) "" else page.renderedPagePath
-                        )
-                    }
-                }
-                .mapIndexed { newIdx, page ->
-                    val shifted = newIdx != page.pageIndex
-                    page.copy(
-                        pageIndex = newIdx,
-                        renderedPagePath = if (shifted) "" else page.renderedPagePath
-                    )
-                }
-            pruned
-        }
-
-        val syncedPanels = syncPanelsWithPages(remainingPanels, updatedPages)
-        val updated = comicBookStore.saveChapter(
-            chapter.copy(
-                panels = syncedPanels,
-                pages = updatedPages,
-                exportedStripPaths = emptyList(),
-                exportedPdfPath = "",
-                exportedCbzPath = "",
-                updatedAtMs = System.currentTimeMillis()
+        val updated = checkNotNull(
+            comicBookStore.deletePanel(
+                chapter.projectId,
+                chapter.id,
+                targetPanel.id,
+                expectedChapter = chapter
             )
-        )
+        ) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1402,40 +1578,7 @@ class NovelAgentComicToolExecutor(
             )
         }
 
-        val panelById = chapter.panels.associateBy { it.id }
-        val reorderedPanels = requestedOrder.mapIndexed { idx, id ->
-            panelById.getValue(id).copy(panelIndex = idx)
-        }
-
-        val existingPages = chapter.pages.sortedBy { it.pageIndex }
-        val totalIdsInPages = existingPages.sumOf { it.panelIds.size }
-        val updatedPages = if (existingPages.isNotEmpty() && totalIdsInPages == reorderedPanels.size) {
-            var cursor = 0
-            existingPages.mapIndexed { idx, page ->
-                val count = page.panelIds.size
-                val sliceIds = reorderedPanels.subList(cursor, cursor + count).map { it.id }
-                cursor += count
-                page.copy(
-                    pageIndex = idx,
-                    panelIds = sliceIds,
-                    renderedPagePath = ""
-                )
-            }
-        } else {
-            ComicScriptAdapter.autoAssignPages(reorderedPanels, chapter.format)
-        }
-
-        val syncedPanels = syncPanelsWithPages(reorderedPanels, updatedPages)
-        val updated = comicBookStore.saveChapter(
-            chapter.copy(
-                panels = syncedPanels,
-                pages = updatedPages,
-                exportedStripPaths = emptyList(),
-                exportedPdfPath = "",
-                exportedCbzPath = "",
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
+        val updated = checkNotNull(comicBookStore.reorderPanels(chapter.projectId, chapter.id, requestedOrder)) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1481,25 +1624,7 @@ class NovelAgentComicToolExecutor(
         }
 
         val targetIdx = pageIndex1Based - 1
-        val updatedPages = basePages.mapIndexed { idx, page ->
-            if (idx == targetIdx) {
-                page.copy(
-                    layoutTemplate = template,
-                    renderedPagePath = ""
-                )
-            } else {
-                page
-            }
-        }
-
-        val updated = comicBookStore.saveChapter(
-            chapter.copy(
-                pages = updatedPages,
-                exportedPdfPath = "",
-                exportedCbzPath = "",
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
+        val updated = checkNotNull(comicBookStore.updatePageLayout(chapter.projectId, chapter.id, basePages[targetIdx].pageIndex, template)) { "漫画或分格已删除" }
 
         val payload = buildJsonObject {
             put("project_id", updated.projectId)
@@ -1518,7 +1643,7 @@ class NovelAgentComicToolExecutor(
         )
     }
 
-    private fun handleDeleteComicChapter(
+    private suspend fun handleDeleteComicChapter(
         args: JsonObject,
         context: ToolExecutionContext
     ): AgentToolExecutionResult {
@@ -1541,7 +1666,16 @@ class NovelAgentComicToolExecutor(
             ?: return errorResult("未找到目标漫画章节，无法删除")
         validateSafeIdentifier(existing.id, "chapter_id")
 
-        val deleted = comicBookStore.deleteChapter(projectId, existing.id)
+        val scope = comicScope(projectId, NovelAgentComicTools.TOOL_DELETE_COMIC_CHAPTER, existing.id, existing.createdAtMs, existing.contentVersion, existing.panels)
+        if (!context.consumeComicApproval(scope)) return mutationPause(existing, scope, "永久删除漫画话次")
+        val protectedPaths = repository?.comicDeletionProtectedPaths().orEmpty()
+        currentCoroutineContext()[ComicCallBudget]?.verify()
+        val deleted = comicBookStore.deleteChapter(
+            projectId = projectId,
+            chapterId = existing.id,
+            protectedPaths = protectedPaths,
+            expectedChapter = existing
+        )
         if (!deleted) {
             return errorResult("删除漫画章节失败：${existing.id}")
         }
@@ -1581,17 +1715,14 @@ class NovelAgentComicToolExecutor(
             exportCbz = exportCbz
         )
 
+        check(exported.contentVersion == exported.exportedVersion && (!exportPdf || exported.exportedPdfPath.isNotBlank()) &&
+            (!exportCbz || exported.exportedCbzPath.isNotBlank())) { "未生成所请求的当前版本成品" }
         val stripPaths = exported.exportedStripPaths.map { it.trim() }.filter { it.isNotEmpty() }
-        val pagePaths = exported.pages.mapNotNull { it.renderedPagePath.trim().takeIf(String::isNotEmpty) }
+        val pagePaths = exported.pages.sortedBy { it.pageIndex }.mapNotNull { it.renderedPagePath.trim().takeIf(String::isNotEmpty) }
         val pdfPath = exported.exportedPdfPath.trim()
         val cbzPath = exported.exportedCbzPath.trim()
 
-        val allArtifactPaths = buildList {
-            addAll(stripPaths)
-            addAll(pagePaths)
-            if (pdfPath.isNotEmpty()) add(pdfPath)
-            if (cbzPath.isNotEmpty()) add(cbzPath)
-        }.distinct()
+        val allArtifactPaths = exported.exportPaths().distinct()
 
         val payload = buildJsonObject {
             put("project_id", exported.projectId)
@@ -1599,6 +1730,7 @@ class NovelAgentComicToolExecutor(
             put("chapter_number", exported.chapterNumber)
             put("title", exported.title)
             put("format", exported.format.name)
+            put("exported_cover_path", exported.exportedCoverPath)
             put(
                 "exported_strip_paths",
                 buildJsonArray { stripPaths.forEach { add(JsonPrimitive(it)) } }
@@ -1634,37 +1766,20 @@ class NovelAgentComicToolExecutor(
         )
     }
 
-    private fun persistQualityScores(
+    private suspend fun persistQualityScores(
         chapter: ComicChapter,
         reportByPanelId: Map<String, ComicPanelQualityReport>
     ): ComicChapter {
-        if (reportByPanelId.isEmpty()) return chapter
-        val updatedPanels = chapter.panels.map { panel ->
-            val report = reportByPanelId[panel.id] ?: return@map panel
-            panel.copy(qualityScore = report.score)
+        var live = chapter
+        for (expected in chapter.panels) {
+            val report = reportByPanelId[expected.id] ?: continue
+            currentCoroutineContext()[ComicCallBudget]?.verify()
+            live = checkNotNull(comicBookStore.updatePanel(chapter.projectId, chapter.id, expected.id) { panel ->
+                check(panel == expected) { "质检期间分格已修改，请重新质检" }
+                panel.copy(qualityScore = report.score, qualityStatus = report.status)
+            }) { "质检期间漫画或分格已删除" }
         }
-        return comicBookStore.saveChapter(
-            chapter.copy(
-                panels = updatedPanels,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
-    }
-
-    private fun syncPanelsWithPages(
-        panels: List<ComicPanel>,
-        pages: List<com.huangguo.drama.comic.ComicPage>
-    ): List<ComicPanel> {
-        val pageIndexByPanelId = HashMap<String, Int>(panels.size)
-        pages.forEach { page ->
-            page.panelIds.forEach { panelId ->
-                pageIndexByPanelId[panelId] = page.pageIndex
-            }
-        }
-        return panels.map { panel ->
-            val assignedPage = pageIndexByPanelId[panel.id] ?: panel.pageIndex
-            if (assignedPage == panel.pageIndex) panel else panel.copy(pageIndex = assignedPage)
-        }
+        return live
     }
 
     private fun serializeBubble(b: ComicSpeechBubble): JsonObject = buildJsonObject {
@@ -1684,6 +1799,8 @@ class NovelAgentComicToolExecutor(
         put("panel_id", report.panelId)
         put("panel_index", report.panelIndex + 1)
         put("passed", report.passed)
+        put("quality_status", report.status.name)
+        put("used_vision_backend", report.usedVisionBackend)
         put("score", report.score)
         put("summary", sanitizeMessage(report.summary))
         put(
@@ -1709,10 +1826,13 @@ class NovelAgentComicToolExecutor(
         }
     }
 
-    private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String =
-        args.optionalStr("project_id").trim()
-            .ifBlank { context.projectId.trim() }
-            .ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }
+    private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String {
+        val bound = context.projectId.trim().ifBlank { NovelAgentComicTools.DEFAULT_COMIC_PROJECT_ID }
+        val requested = args.optionalStr("project_id").trim().ifBlank { bound }
+        require(requested == bound) { "project_id 与当前会话工程不一致" }
+        validateSafeIdentifier(requested, "project_id")
+        return requested
+    }
 
     private fun resolveChapter(projectId: String, args: JsonObject): ComicChapter? {
         val chapterId = args.optionalStr("chapter_id").trim()
@@ -1721,11 +1841,16 @@ class NovelAgentComicToolExecutor(
             throw IllegalArgumentException("chapter_number 必须是大于等于 1 的整数")
         }
         if (chapterId.isNotEmpty()) {
-            return comicBookStore.loadChapter(projectId, chapterId)
+            return comicBookStore.loadChapter(projectId, chapterId)?.also {
+                require(it.projectId == projectId && it.id == chapterId && (chapterNumber == null || it.chapterNumber == chapterNumber)) {
+                    "章节归属或话号与请求不一致"
+                }
+            }
         }
         if (chapterNumber != null) {
-            return comicBookStore.listChapters(projectId)
-                .lastOrNull { it.chapterNumber == chapterNumber }
+            val matches = comicBookStore.listChapters(projectId).filter { it.chapterNumber == chapterNumber }
+            require(matches.size <= 1) { "同一话存在多个版本，请指定准确的 chapter_id" }
+            return matches.singleOrNull()?.also { require(it.projectId == projectId) }
         }
         return null
     }
@@ -1735,7 +1860,10 @@ class NovelAgentComicToolExecutor(
         val panelIndex = args.int("panel_index")
 
         if (panelId.isNotEmpty()) {
-            val found = chapter.panels.firstOrNull { it.id == panelId }
+            val found = chapter.panels.singleOrNull { it.id == panelId }
+            if (found != null && panelIndex != null && found.panelIndex + 1 != panelIndex) {
+                return Result.failure(IllegalArgumentException("panel_id 与 panel_index 不匹配"))
+            }
             return if (found != null) {
                 Result.success(found)
             } else {
@@ -1766,7 +1894,7 @@ class NovelAgentComicToolExecutor(
         return try {
             repo.observeCharacters(repoProjectId).first()
                 .asSequence()
-                .filter { it.name.isNotBlank() && it.referenceImageUrl.isNotBlank() }
+                .filter { it.projectId == repoProjectId && it.name.isNotBlank() && it.referenceImageUrl.isNotBlank() }
                 .associate { it.name.trim() to it.referenceImageUrl.trim() }
         } catch (ce: CancellationException) {
             throw ce
@@ -1790,11 +1918,7 @@ class NovelAgentComicToolExecutor(
 
     private fun resolveComicVisionSlot(): Pair<AgentModelProfile, String>? {
         val store = modelSlotStore ?: return null
-        val vision = store.resolveProfileWithApiKey(AgentModelSlot.VISION)
-        if (vision != null && (!vision.first.requiresApiKey || vision.second.isNotBlank())) {
-            return vision
-        }
-        return null
+        return store.resolveProfileWithApiKey(AgentModelSlot.VISION)
     }
 
     private fun validateSafeIdentifier(value: String, fieldName: String) {

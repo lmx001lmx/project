@@ -16,6 +16,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
+import java.util.zip.ZipFile
 
 /**
  * 漫画导出文件（长图/页漫 PNG、PDF、CBZ）的系统相册保存、公共下载目录落盘与安全分享工具：
@@ -113,15 +115,52 @@ object ComicShareHelper {
     }
 
     /**
-     * 校验待导出/分享文件是否安全可用：路径非空且不含空字节、文件存在、是普通文件、可读且大小 > 0。
+     * 只允许当前章节清单中的成品，或明确选择并重新排字的单格图。
      */
     fun isSafeExportFile(file: File): Boolean = runCatching {
-        val rawPath = file.path
-        if (rawPath.isBlank() || rawPath.indexOf('\u0000') >= 0) {
-            return@runCatching false
+        val source = file.canonicalFile
+        if (!source.isFile || !source.canRead() || source.length() <= 0 || file.name != source.name) return@runCatching false
+        val exports = generateSequence(source.parentFile) { it.parentFile }.firstOrNull { it.name == "exports" }
+            ?: return@runCatching false
+        val folder = exports.parentFile ?: return@runCatching false
+        val project = folder.parentFile ?: return@runCatching false
+        val root = project.parentFile ?: return@runCatching false
+        if (root.name != "agent_comics") return@runCatching false
+        val chapter = ComicBookStore(checkNotNull(root.parentFile)).loadChapter(project.name, folder.name)
+            ?: return@runCatching false
+        if (chapter.projectId != project.name || chapter.id != folder.name) return@runCatching false
+        val singlePanel = source.parentFile == exports && chapter.panels.any {
+            source.name == "share_${it.id}_${chapter.contentVersion}.png" && it.isUsable()
         }
-        file.exists() && file.isFile && file.canRead() && file.length() > 0L
+        if (!singlePanel && chapter.exportPaths().none { File(it).canonicalFile == source }) return@runCatching false
+        when (resolveComicMimeType(source.name)) {
+            MIME_PNG, MIME_JPEG, MIME_WEBP -> ComicExporter.imageExtension(source) ==
+                source.extension.lowercase().replace("jpeg", "jpg") && ComicExporter.isDecodableImage(source)
+            MIME_PDF -> java.io.RandomAccessFile(source, "r").use { input ->
+                val start = input.readLine().orEmpty()
+                val end = ByteArray(16)
+                input.seek(input.length() - end.size)
+                input.readFully(end)
+                start.startsWith("%PDF-") && String(end, Charsets.US_ASCII).trimEnd().endsWith("%%EOF")
+            }
+            MIME_CBZ -> ZipFile(source).use { zip ->
+                val count = chapter.renderedImagePaths().size
+                count > 0 && zip.size() == count + 1 && zip.getEntry("ComicInfo.xml") != null && (1..count).all { page ->
+                    listOf("png", "jpg", "webp").any { ext ->
+                        (zip.getEntry(String.format(Locale.ROOT, "%03d.%s", page, ext))?.size ?: 0L) > 0
+                    }
+                }
+            }
+            else -> false
+        }
     }.getOrDefault(false)
+
+    private fun requireCurrentExport(context: Context, file: File): File {
+        val root = File(context.filesDir, "agent_comics").canonicalFile.toPath()
+        val source = file.canonicalFile
+        require(source.toPath().startsWith(root) && isSafeExportFile(source)) { "请重新导出当前版本的漫画" }
+        return root.relativize(source.toPath()).subpath(0, 2).toFile()
+    }
 
     /**
      * 将漫画图片（长图/页漫 PNG、JPG、WebP）保存到系统相册 `Pictures/<albumSubDir>`。
@@ -134,9 +173,8 @@ object ComicShareHelper {
         albumSubDir: String = "HuangguoComic",
         displayName: String = imageFile.name
     ): Result<String> = runCatching {
-        require(isSafeExportFile(imageFile)) {
-            "待保存漫画图片不存在或为空: ${imageFile.absolutePath}"
-        }
+        requireCurrentExport(context, imageFile)
+        require(resolveComicMimeType(imageFile.name).startsWith("image/"))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, imageFile.name)
         val cleanSubDir = validateRelativeSubDir(albumSubDir, "相册子目录")
         val mimeType = resolveImageMimeType(safeDisplayName, imageFile.name)
@@ -164,12 +202,13 @@ object ComicShareHelper {
                         }
                     }
                 } ?: error("无法打开系统相册输出流: $itemUri")
-                check(written > 0L) { "写入系统相册失败，字节数为 0" }
+                requireCurrentExport(context, imageFile)
+                check(written == imageFile.length() && written > 0L) { "写入系统相册不完整" }
 
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }
-                resolver.update(itemUri, completedValues, null, null)
+                check(resolver.update(itemUri, completedValues, null, null) == 1) { "系统相册发布失败" }
                 itemUri.toString()
             } catch (t: Throwable) {
                 runCatching { resolver.delete(itemUri, null, null) }
@@ -211,9 +250,8 @@ object ComicShareHelper {
         subDir: String = "HuangguoComic",
         displayName: String = docFile.name
     ): Result<String> = runCatching {
-        require(isSafeExportFile(docFile)) {
-            "待保存漫画文档不存在或为空: ${docFile.absolutePath}"
-        }
+        requireCurrentExport(context, docFile)
+        require(resolveComicMimeType(docFile.name) in setOf(MIME_PDF, MIME_CBZ))
         val safeDisplayName = sanitizeDeliveryFileName(displayName, docFile.name)
         val cleanSubDir = validateRelativeSubDir(subDir, "下载子目录")
         val mimeType = resolveComicMimeType(safeDisplayName).let { candidate ->
@@ -243,12 +281,13 @@ object ComicShareHelper {
                         }
                     }
                 } ?: error("无法打开系统下载目录输出流: $itemUri")
-                check(written > 0L) { "写入系统下载目录失败，字节数为 0" }
+                requireCurrentExport(context, docFile)
+                check(written == docFile.length() && written > 0L) { "写入系统下载目录不完整" }
 
                 val completedValues = ContentValues().apply {
                     put(MediaStore.Downloads.IS_PENDING, 0)
                 }
-                resolver.update(itemUri, completedValues, null, null)
+                check(resolver.update(itemUri, completedValues, null, null) == 1) { "系统下载发布失败" }
                 itemUri.toString()
             } catch (t: Throwable) {
                 runCatching { resolver.delete(itemUri, null, null) }
@@ -282,15 +321,26 @@ object ComicShareHelper {
         chooserTitle: String = "分享漫画作品"
     ): Result<Intent> = runCatching {
         require(files.isNotEmpty()) { "待分享文件列表不能为空" }
-        files.forEach { file ->
-            require(isSafeExportFile(file)) {
-                "待分享文件不存在或为空: ${file.absolutePath}"
-            }
-        }
+        require(files.map { requireCurrentExport(context, it) }.distinct().size == 1) { "不能跨章节分享" }
+        val shareRoot = File(context.cacheDir, "comic_share")
+        val shareDir = File(shareRoot, UUID.randomUUID().toString())
+        check(shareDir.mkdirs()) { "无法创建漫画分享目录" }
 
         val authority = "${context.packageName}.fileprovider"
-        val uris = files.map { file ->
-            FileProvider.getUriForFile(context, authority, file)
+        val uris = try {
+            require(files.distinctBy { it.name }.size == files.size) { "分享文件名重复" }
+            files.map { file ->
+                val copy = File(shareDir, file.name)
+                ComicExporter.writeFileAtomically(copy) { output ->
+                    val written = file.inputStream().use { it.copyTo(output) }
+                    check(written == file.length() && written > 0L) { "漫画分享文件复制不完整" }
+                }
+                requireCurrentExport(context, file)
+                FileProvider.getUriForFile(context, authority, copy)
+            }
+        } catch (error: Throwable) {
+            shareDir.deleteRecursively()
+            throw error
         }
 
         val shareIntent = if (uris.size == 1) {
@@ -428,8 +478,7 @@ object ComicShareHelper {
         if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.isDirectory && publicDir.canWrite()) {
             return publicDir
         }
-        return context.getExternalFilesDir(directoryType)
-            ?: File(context.filesDir, fallbackDirName)
+        error("公共目录 $fallbackDirName 不可写，未保存文件")
     }
 
     private fun writeFileAtomicallyToSubDir(
@@ -461,13 +510,8 @@ object ComicShareHelper {
                     check(written > 0L) { "写入目标文件失败，字节数为 0" }
                 }
             }
-            if (destFile.exists()) {
-                destFile.delete()
-            }
-            if (!tmpFile.renameTo(destFile)) {
-                tmpFile.copyTo(destFile, overwrite = true)
-                runCatching { tmpFile.delete() }
-            }
+            check(isSafeExportFile(sourceFile) && tmpFile.length() == sourceFile.length()) { "漫画成品已变更" }
+            check(tmpFile.renameTo(destFile)) { "无法原子发布到公共目录" }
             return destFile
         } finally {
             if (tmpFile.exists()) {

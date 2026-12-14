@@ -386,7 +386,7 @@ class ComicScriptAdapterTest {
             receivedRefs.add(refs)
             receivedPrompts.add(panel.visualPrompt)
             outputFile.parentFile?.mkdirs()
-            outputFile.writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, panel.revision.toByte()))
+            writeComicTestPng(outputFile, panel.revision)
             Result.success(outputFile)
         }
 
@@ -470,6 +470,7 @@ class ComicScriptAdapterTest {
         assertEquals(ComicPanelStatus.READY, updatedPanel.status)
         assertTrue(File(updatedPanel.imagePath).exists())
         assertNotEquals("重绘后应生成新版本文件路径", oldImagePath, updatedPanel.imagePath)
+        assertEquals(listOf(oldImagePath), updatedPanel.historyImagePaths)
 
         assertEquals(1, regenerated.panels[0].revision)
     }
@@ -568,6 +569,30 @@ class ComicScriptAdapterTest {
         } catch (_: CancellationException) {
             // expected
         }
+    }
+
+    @Test
+    fun pipelineChunksTextAndPreservesDialogueInsideCommas() = runTest {
+        val pipeline = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, out -> Result.success(out) })
+        val quote = "先别走，听我解释；等一等。"
+        val text = "雨".repeat(18000) + "\n沈砚说：“$quote”"
+        val chapter = pipeline.adaptChapter("project", "ch", "long", text, targetPanelCount = 16)
+        assertEquals(16, chapter.panels.size)
+        assertEquals(text.length, chapter.processedChars)
+        assertEquals(1, chapter.fidelityReport?.coveredDialogues)
+        val short = pipeline.adaptChapter("project", "ch2", "short", "沈砚说：“$quote”")
+        assertEquals(1, short.panels.flatMap { it.bubbles }.count { it.text == quote })
+        assertTrue(short.panels.none { it.visualPrompt.contains("听我解释") })
+        val capped = pipeline.adaptChapter("project", "ch3", "capped", "雨".repeat(49000) + "“结局”", targetPanelCount = 4)
+        assertTrue(capped.truncated)
+        assertEquals(48000, capped.processedChars)
+        assertEquals(4, capped.panels.size)
+        assertEquals(listOf("结局"), capped.fidelityReport?.missingSnippets)
+        val boundary = pipeline.adaptChapter("project", "ch4", "boundary", "雨".repeat(47998) + "“别走，听我解释。”")
+        assertTrue(boundary.truncated)
+        assertEquals(47998, boundary.processedChars)
+        assertEquals(listOf("别走，听我解释。"), boundary.fidelityReport?.missingSnippets)
+        assertTrue(boundary.panels.none { it.visualPrompt.contains("别走") })
     }
 
     @Test

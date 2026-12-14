@@ -217,7 +217,8 @@ class ComicModelsAndStoreTest {
 
         val updated = original.copy(title = "修订版", updatedAtMs = original.updatedAtMs + 1000L)
         store.saveChapter(updated)
-        assertEquals(updated, store.loadChapter("proj_1", "ch_01"))
+        assertEquals(updated.copy(contentVersion = 1), store.loadChapter("proj_1", "ch_01"))
+        assertTrue(chapterDir.listFiles().orEmpty().none { it.extension == "tmp" })
         assertNull(store.loadChapter("proj_1", "nonexistent"))
     }
 
@@ -326,7 +327,7 @@ class ComicModelsAndStoreTest {
         assertNotNull(reloaded)
         assertEquals(ComicPanelStatus.READY, reloaded!!.panels[0].status)
         assertEquals(newBubbles, reloaded.panels[1].bubbles)
-        assertEquals("/tmp/page_0.png", reloaded.pages[0].renderedPagePath)
+        assertEquals("", reloaded.pages[0].renderedPagePath)
         assertEquals("", reloaded.pages[1].renderedPagePath)
 
         assertNull(store.updatePanel("proj_edit", "ch_edit", "missing_panel") { it })
@@ -387,7 +388,8 @@ class ComicModelsAndStoreTest {
         assertNotNull(afterInsert)
         assertEquals(listOf("p1", "p_mid", "p2", "p3", "p4"), afterInsert!!.panels.map { it.id })
         assertEquals(listOf(0, 1, 2, 3, 4), afterInsert.panels.map { it.panelIndex })
-        assertEquals(listOf("p1", "p_mid", "p2", "p3"), afterInsert.pages[0].panelIds)
+        assertEquals(listOf("p1", "p_mid", "p2"), afterInsert.pages[0].panelIds)
+        assertEquals(afterInsert.panels.map { it.id }, afterInsert.checkedPages().flatMap { it.panelIds })
         assertEquals(0, afterInsert.panels[1].pageIndex)
 
         // Duplicate panel ID should throw.
@@ -463,6 +465,26 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun deletePanelRejectsStaleExpectedChapterAtomically() {
+        val store = ComicBookStore(tempFolder.root)
+        val initial = store.saveChapter(
+            sampleChapter(
+                id = "ch_del_atomic",
+                projectId = "proj_del_atomic",
+                chapterNumber = 1,
+                title = "原子删格",
+                statuses = listOf(ComicPanelStatus.READY, ComicPanelStatus.READY)
+            )
+        )
+        store.saveChapter(initial.copy(title = "外部已修改"))
+
+        assertThrowsIllegalState {
+            store.deletePanel("proj_del_atomic", "ch_del_atomic", "p1", expectedChapter = initial)
+        }
+        assertEquals(listOf("p1", "p2"), store.loadChapter("proj_del_atomic", "ch_del_atomic")!!.panels.map { it.id })
+    }
+
+    @Test
     fun reorderPanelsValidatesIdsReindexesAndInvalidatesRenderedPages() {
         val store = ComicBookStore(tempFolder.root)
         val chapter = sampleChapter(
@@ -521,7 +543,7 @@ class ComicModelsAndStoreTest {
         assertNotNull(layoutUpdated)
         assertEquals(ComicPageLayoutTemplate.DYNAMIC_5, layoutUpdated!!.pages[0].layoutTemplate)
         assertEquals("", layoutUpdated.pages[0].renderedPagePath)
-        assertEquals("/tmp/page1.png", layoutUpdated.pages[1].renderedPagePath)
+        assertEquals("", layoutUpdated.pages[1].renderedPagePath)
         assertNull(store.updatePageLayout("proj_layout", "ch_layout", pageIndex = 9, template = ComicPageLayoutTemplate.GRID_2X2))
 
         val invalidated = store.invalidateRenderedPages("proj_layout", "ch_layout")
@@ -577,7 +599,7 @@ class ComicModelsAndStoreTest {
     @Test
     fun revertPanelRevisionSwapsImageAndInvalidatesPageCache() {
         val store = ComicBookStore(tempFolder.root)
-        val p1r1 = store.panelImageFile("proj_rev", "ch_rev", "p1", 1).apply { writeBytes(byteArrayOf(1)) }
+        val p1r1 = writeComicTestPng(store.panelImageFile("proj_rev", "ch_rev", "p1", 1))
         val p1r2 = store.panelImageFile("proj_rev", "ch_rev", "p1", 2).apply { writeBytes(byteArrayOf(2)) }
         val p1r3 = store.panelImageFile("proj_rev", "ch_rev", "p1", 3).apply { writeBytes(byteArrayOf(3)) }
 
@@ -618,7 +640,8 @@ class ComicModelsAndStoreTest {
         assertEquals(3, panel1.revision)
         assertEquals(listOf(p1r2.absolutePath, p1r3.absolutePath), panel1.historyImagePaths)
         assertEquals("", reverted.pages[0].renderedPagePath)
-        assertEquals("/tmp/pg1.png", reverted.pages[1].renderedPagePath)
+        assertEquals("", reverted.pages[1].renderedPagePath)
+        assertNull(store.revertPanelRevision("proj_rev", "ch_rev", "p1", p1r2.path))
 
         // Unknown target image path returns null.
         assertNull(store.revertPanelRevision("proj_rev", "ch_rev", "p1", "/tmp/unknown_r9.png"))
@@ -705,6 +728,32 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun deleteChapterRejectsStaleExpectedChapterWithoutDeletingFiles() {
+        val store = ComicBookStore(tempFolder.root)
+        val initial = store.saveChapter(
+            sampleChapter(id = "ch_del_stale", projectId = "proj_del_stale", chapterNumber = 1, title = "待校验")
+        )
+        val panelFile = store.panelImageFile("proj_del_stale", "ch_del_stale", "p1", 1).apply {
+            writeBytes(byteArrayOf(7, 8, 9))
+        }
+        val exportsDir = store.exportsDir("proj_del_stale", "ch_del_stale")
+        val pdfFile = File(exportsDir, "chapter.pdf").apply { writeText("pdf") }
+        val latest = store.saveChapter(initial.copy(title = "已更新"))
+
+        assertThrowsIllegalState {
+            store.deleteChapter("proj_del_stale", "ch_del_stale", expectedChapter = initial)
+        }
+        assertNotNull(store.loadChapter("proj_del_stale", "ch_del_stale"))
+        assertTrue(panelFile.isFile)
+        assertTrue(pdfFile.isFile)
+
+        assertTrue(store.deleteChapter("proj_del_stale", "ch_del_stale", expectedChapter = latest))
+        assertNull(store.loadChapter("proj_del_stale", "ch_del_stale"))
+        assertFalse(panelFile.exists())
+        assertFalse(pdfFile.exists())
+    }
+
+    @Test
     fun pathTraversalSegmentsAreRejected() {
         val store = ComicBookStore(tempFolder.root)
         val maliciousIds = listOf(
@@ -760,7 +809,7 @@ class ComicModelsAndStoreTest {
             for (idx in 1..panelCount) {
                 executor.submit {
                     try {
-                        store.updatePanel("proj_concurrent", "ch_concurrent", "p$idx") { panel ->
+                        ComicBookStore(tempFolder.root).updatePanel("proj_concurrent", "ch_concurrent", "p$idx") { panel ->
                             panel.copy(status = ComicPanelStatus.READY, qualityScore = 80 + idx)
                         }
                     } finally {
@@ -776,6 +825,22 @@ class ComicModelsAndStoreTest {
         val reloaded = store.loadChapter("proj_concurrent", "ch_concurrent")
         assertNotNull(reloaded)
         assertEquals(panelCount, reloaded!!.panels.count { it.status == ComicPanelStatus.READY })
+    }
+
+    @Test
+    fun shrinkingTemplateSplitsPageAndClearsEveryDerivedFileButReadingProgressDoesNot() {
+        val store = ComicBookStore(tempFolder.root)
+        val original = sampleChapter("ch", "project", 1, "test", List(5) { ComicPanelStatus.READY })
+        val page = ComicPage(0, ComicPageLayoutTemplate.DYNAMIC_5, original.panels.map { it.id }, "page.png")
+        store.saveChapter(original.copy(format = ComicFormat.MANGA_PAGE, pages = listOf(page),
+            exportedStripPaths = listOf("strip.png"), exportedPdfPath = "a.pdf", exportedCbzPath = "a.cbz", exportedVersion = 0))
+        assertEquals("a.pdf", store.updateReadingProgress("project", "ch", 0)!!.exportedPdfPath)
+        val shrunk = store.updatePageLayout("project", "ch", 0, ComicPageLayoutTemplate.HERO_TOP_3)!!
+        assertEquals(listOf(3, 2), shrunk.checkedPages().map { it.panelIds.size })
+        assertEquals(page.panelIds, shrunk.pages.flatMap { it.panelIds })
+        assertEquals(listOf(0, 0, 0, 1, 1), shrunk.panels.map { it.pageIndex })
+        assertTrue(shrunk.exportedStripPaths.isEmpty() && shrunk.exportedPdfPath.isEmpty() && shrunk.exportedCbzPath.isEmpty())
+        assertTrue(shrunk.contentVersion > original.contentVersion)
     }
 
     private fun sampleChapter(
@@ -812,5 +877,15 @@ class ComicModelsAndStoreTest {
             threw = true
         }
         assertTrue("Expected IllegalArgumentException", threw)
+    }
+
+    private fun assertThrowsIllegalState(block: () -> Unit) {
+        var threw = false
+        try {
+            block()
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+        assertTrue("Expected IllegalStateException", threw)
     }
 }

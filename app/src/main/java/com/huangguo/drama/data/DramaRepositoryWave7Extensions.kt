@@ -673,9 +673,15 @@ private suspend fun DramaRepository.findShotByIdWave7(shotId: String): Storyboar
 }
 
 internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7(
-    excludedShotId: String? = null
+    excludedShotId: String? = null,
+    includeComics: Boolean = true
 ): Set<String> {
     val referenced = HashSet<String>()
+    if (includeComics) {
+        for (root in listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }) {
+            referenced += com.huangguo.drama.comic.ComicBookStore(root).allMediaPaths()
+        }
+    }
 
     fun recordIfLocal(rawPath: String?) {
         val trimmed = rawPath?.trim().orEmpty()

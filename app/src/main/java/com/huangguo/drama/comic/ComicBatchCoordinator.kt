@@ -9,8 +9,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.UUID
 
 /**
  * 批量漫画生成任务中的单章输入。
@@ -32,8 +35,13 @@ data class ComicBatchProgress(
     val currentChapterNumber: Int = 0,
     val currentStage: String = "",
     val failedChapterNumbers: List<Int> = emptyList(),
-    val completedChapterIds: List<String> = emptyList()
+    val completedChapterIds: List<String> = emptyList(),
+    val taskId: String = ""
 )
+
+@Serializable
+private data class ComicBatchManifest(val fingerprint: String, val chapterIds: List<String>,
+                                      val completed: Map<Int, String> = emptyMap())
 
 /**
  * 管理多章漫画顺序批量生成与取消协调：
@@ -41,7 +49,10 @@ data class ComicBatchProgress(
  * - 单章非取消异常会被捕获并记录到 [ComicBatchProgress.failedChapterNumbers]，不中断后续章节。
  * - 严格透传 [CancellationException]，支持通过 [cancelCurrentBatch] 随时干净中止当前批次。
  */
-class ComicBatchCoordinator {
+class ComicBatchCoordinator(
+    private val manifestFile: File? = null,
+    private val isChapterComplete: (String) -> Boolean = { true }
+) {
 
     private val _progress = MutableStateFlow(ComicBatchProgress())
     val progress: StateFlow<ComicBatchProgress> = _progress.asStateFlow()
@@ -54,23 +65,14 @@ class ComicBatchCoordinator {
     /**
      * 取消当前正在运行的批量生成任务。
      */
-    fun cancelCurrentBatch() {
+    fun cancelCurrentBatch(taskId: String? = null) {
         val jobToCancel = synchronized(jobLock) {
+            if (taskId != null && taskId != _progress.value.taskId) return
             val current = activeJob
-            activeJob = null
+            if (current != null && _progress.value.isRunning) _progress.value = _progress.value.copy(currentStage = "正在取消")
             current
         }
         jobToCancel?.cancel(CancellationException("用户取消批量漫画生成"))
-        _progress.update { current ->
-            if (current.isRunning) {
-                current.copy(
-                    isRunning = false,
-                    currentStage = "已取消"
-                )
-            } else {
-                current
-            }
-        }
     }
 
     /**
@@ -108,142 +110,84 @@ class ComicBatchCoordinator {
             reportStage: (String) -> Unit
         ) -> String
     ): ComicBatchProgress {
-        if (chapters.isEmpty()) {
-            val emptyProgress = ComicBatchProgress(
-                isRunning = false,
-                totalChapters = 0,
-                completedChapters = 0,
-                currentChapterNumber = 0,
-                currentStage = "无待生成章节",
-                failedChapterNumbers = emptyList(),
-                completedChapterIds = emptyList()
-            )
-            _progress.value = emptyProgress
-            return emptyProgress
-        }
-
         return coroutineScope {
-            val batchJob = coroutineContext[Job]
-            val previousJob = synchronized(jobLock) {
-                val prev = activeJob
-                activeJob = batchJob
-                prev
+            val job = checkNotNull(coroutineContext[Job])
+            val taskId = UUID.randomUUID().toString()
+            val previous = synchronized(jobLock) {
+                val old = activeJob
+                activeJob = job
+                _progress.value = ComicBatchProgress(isRunning = true, totalChapters = chapters.size,
+                    currentStage = "准备批量生成", taskId = taskId)
+                old
             }
-            previousJob?.cancel(CancellationException("新批量任务启动，取消旧批次"))
-
-            val failedNumbers = mutableListOf<Int>()
-            val completedIds = mutableListOf<String>()
-
-            _progress.value = ComicBatchProgress(
-                isRunning = true,
-                totalChapters = chapters.size,
-                completedChapters = 0,
-                currentChapterNumber = chapters.first().chapterNumber,
-                currentStage = "准备批量生成",
-                failedChapterNumbers = emptyList(),
-                completedChapterIds = emptyList()
-            )
-
+            previous?.cancel(CancellationException("新批量任务已启动"))
+            fun publish(update: (ComicBatchProgress) -> ComicBatchProgress) = synchronized(jobLock) {
+                job.ensureActive()
+                if (activeJob !== job || _progress.value.taskId != taskId) throw CancellationException("批次已替换")
+                update(_progress.value).also { _progress.value = it }
+            }
             try {
-                for (input in chapters) {
-                    currentCoroutineContext().ensureActive()
-
-                    updateStage(
-                        chapterNumber = input.chapterNumber,
-                        stage = "开始处理第${input.chapterNumber}章",
-                        onStageUpdate = onStageUpdate
-                    )
-
-                    try {
-                        val chapterId = processChapter(input) { stage ->
-                            updateStage(
-                                chapterNumber = input.chapterNumber,
-                                stage = stage,
-                                onStageUpdate = onStageUpdate
-                            )
-                        }
-                        currentCoroutineContext().ensureActive()
-                        completedIds += chapterId
-                        _progress.update { current ->
-                            current.copy(
-                                isRunning = true,
-                                completedChapters = completedIds.size,
-                                currentChapterNumber = input.chapterNumber,
-                                currentStage = "第${input.chapterNumber}章已完成",
-                                completedChapterIds = completedIds.toList(),
-                                failedChapterNumbers = failedNumbers.toList()
-                            )
-                        }
-                    } catch (ce: CancellationException) {
-                        _progress.update { current ->
-                            current.copy(
-                                isRunning = false,
-                                currentChapterNumber = input.chapterNumber,
-                                currentStage = "已取消",
-                                completedChapters = completedIds.size,
-                                completedChapterIds = completedIds.toList(),
-                                failedChapterNumbers = failedNumbers.toList()
-                            )
-                        }
-                        throw ce
-                    } catch (error: Throwable) {
-                        failedNumbers += input.chapterNumber
-                        val reason = error.message?.takeIf { it.isNotBlank() } ?: "未知错误"
-                        _progress.update { current ->
-                            current.copy(
-                                isRunning = true,
-                                currentChapterNumber = input.chapterNumber,
-                                currentStage = "第${input.chapterNumber}章失败：$reason",
-                                completedChapters = completedIds.size,
-                                completedChapterIds = completedIds.toList(),
-                                failedChapterNumbers = failedNumbers.toList()
-                            )
-                        }
+                previous?.join()
+                job.ensureActive()
+                val fingerprint = UUID.nameUUIDFromBytes(chapters.joinToString("\u0000") {
+                    "${it.chapterNumber}:${it.chapterId}:${it.title.length}:${it.title}:${it.text}"
+                }.toByteArray()).toString()
+                val prior = manifestFile?.takeIf { it.isFile }?.let {
+                    Json.decodeFromString(ComicBatchManifest.serializer(), it.readText())
+                }?.takeIf { it.fingerprint == fingerprint && it.chapterIds.size == chapters.size }
+                var manifest = prior ?: ComicBatchManifest(fingerprint, chapters.map {
+                    it.chapterId.ifBlank { "comic_${UUID.randomUUID()}" }
+                })
+                val completed = manifest.completed.filterValues(isChapterComplete).toMutableMap()
+                val failed = mutableListOf<Int>()
+                fun checkpoint() = publish { state ->
+                    manifest = manifest.copy(completed = completed.toMap())
+                    manifestFile?.let { file ->
+                        val bytes = Json.encodeToString(ComicBatchManifest.serializer(), manifest).toByteArray()
+                        ComicExporter.writeFileAtomically(file) { it.write(bytes) }
                     }
+                    state.copy(completedChapters = completed.size, completedChapterIds = completed.toSortedMap().values.toList(),
+                        failedChapterNumbers = failed.toList())
                 }
-
-                val finalStage = if (failedNumbers.isEmpty()) {
-                    "全部完成"
-                } else {
-                    "批量完成（失败 ${failedNumbers.size} 章）"
+                checkpoint()
+                chapters.forEachIndexed { index, raw ->
+                    currentCoroutineContext().ensureActive()
+                    if (index in completed) return@forEachIndexed
+                    val input = if (manifestFile == null) raw else raw.copy(chapterId = manifest.chapterIds[index])
+                    fun stage(message: String) {
+                        publish { it.copy(currentChapterNumber = input.chapterNumber, currentStage = message) }
+                        onStageUpdate?.invoke(input.chapterNumber, message)
+                    }
+                    stage("开始处理第${input.chapterNumber}章")
+                    try {
+                        val id = processChapter(input, ::stage)
+                        currentCoroutineContext().ensureActive()
+                        require(id.isNotBlank()) { "批次返回空漫画 ID" }
+                        completed[index] = id
+                    } catch (error: Exception) {
+                        error.rethrowComicStop()
+                        failed += input.chapterNumber
+                        stage("第${input.chapterNumber}章失败：${error.message.orEmpty()}")
+                    }
+                    checkpoint()
                 }
-
-                val finalProgress = ComicBatchProgress(
-                    isRunning = false,
-                    totalChapters = chapters.size,
-                    completedChapters = completedIds.size,
-                    currentChapterNumber = chapters.last().chapterNumber,
-                    currentStage = finalStage,
-                    failedChapterNumbers = failedNumbers.toList(),
-                    completedChapterIds = completedIds.toList()
-                )
-                _progress.value = finalProgress
-                finalProgress
+                publish { it.copy(isRunning = false, currentChapterNumber = chapters.lastOrNull()?.chapterNumber ?: 0,
+                    currentStage = when {
+                        chapters.isEmpty() -> "无待生成章节"
+                        failed.isEmpty() -> "全部完成"
+                        else -> "批量完成（失败 ${failed.size} 章）"
+                    }) }
+            } catch (error: Throwable) {
+                synchronized(jobLock) {
+                    if (activeJob === job) _progress.value = _progress.value.copy(isRunning = false,
+                        currentStage = if (error is CancellationException) "已取消" else "已停止：${error.message.orEmpty()}")
+                }
+                throw error
             } finally {
                 synchronized(jobLock) {
-                    if (activeJob === batchJob) {
-                        activeJob = null
-                    }
-                }
-                _progress.update { current ->
-                    if (current.isRunning) current.copy(isRunning = false) else current
+                    if (activeJob === job) activeJob = null
                 }
             }
         }
-    }
-
-    private fun updateStage(
-        chapterNumber: Int,
-        stage: String,
-        onStageUpdate: ((chapterNumber: Int, stage: String) -> Unit)?
-    ) {
-        _progress.update { current ->
-            current.copy(
-                isRunning = true,
-                currentChapterNumber = chapterNumber,
-                currentStage = stage
-            )
-        }
-        onStageUpdate?.invoke(chapterNumber, stage)
     }
 }

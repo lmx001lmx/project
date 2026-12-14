@@ -1,5 +1,8 @@
 package com.huangguo.drama.ui.comic
 
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicChapterSummary
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,6 +62,25 @@ import kotlinx.serialization.json.intOrNull
 /**
  * 对话流中「漫画产物内联预览卡片」的数据模型。
  */
+data class ComicThumbnail(
+    val chapterId: String,
+    val path: String,
+    val panelId: String = "",
+    val panelIndex: Int? = null,
+    val pageIndex: Int? = null,
+    val kind: String = "chapter"
+) {
+    fun resolvePanelIndex(chapter: ComicChapter): Int? {
+        if (chapter.id != chapterId) return null
+        val id = when {
+            panelId.isNotBlank() -> panelId
+            pageIndex != null -> chapter.pages.firstOrNull { it.pageIndex == pageIndex }?.panelIds?.firstOrNull() ?: return null
+            else -> return chapter.panels.firstOrNull { it.panelIndex == panelIndex }?.panelIndex
+        }
+        return chapter.panels.singleOrNull { it.id == id }?.panelIndex
+    }
+}
+
 data class ComicChatCardModel(
     val chapterId: String,
     val chapterNumber: Int,
@@ -73,8 +95,17 @@ data class ComicChatCardModel(
     val qualityScore: Int? = null,
     val qualityPassed: Boolean? = null,
     val failedPanelCount: Int = 0,
-    val shareablePaths: List<String> = emptyList()
-)
+    val localOnlyCount: Int = 0,
+    val visionErrorCount: Int = 0,
+    val uncheckedCount: Int = 0,
+    val shareablePaths: List<String> = emptyList(),
+    val projectId: String = "",
+    val thumbnails: List<ComicThumbnail> = emptyList()
+) {
+    fun isAvailable(chapters: List<ComicChapterSummary>) = chapters.any {
+        it.id == chapterId && (projectId.isBlank() || it.projectId == projectId)
+    }
+}
 
 private val COMIC_TOOL_NAMES: Set<String> = setOf(
     "adapt_comic_chapter",
@@ -235,7 +266,27 @@ fun parseComicCardSummaryFromToolPayload(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
-    val previewImagePaths = (jsonImageCandidates + cleanedArtifactPaths)
+    val locators = buildList {
+        fun addPanel(objects: List<JsonObject>, fallback: Int? = null) {
+            val path = objects.firstNonBlankString("image_path", "imagePath", "panel_image_path", "panelImagePath")
+            if (!path.isSupportedComicImagePath()) return
+            val panelId = objects.firstNonBlankString("panel_id", "panelId")
+            val index = objects.firstInt("panel_index", "panelIndex")?.takeIf { it > 0 }?.minus(1) ?: fallback
+            add(ComicThumbnail(chapterId, path, panelId, index, kind = "panel"))
+        }
+        lookupChain.firstArray("preview_panels")?.forEach { item ->
+            if (item is JsonObject) addPanel(listOf(item))
+        }
+        addPanel(lookupChain)
+        panelsArray?.forEachIndexed { index, item -> if (item is JsonObject) addPanel(listOf(item), index) }
+        lookupChain.collectStringList("exported_page_paths", "exportedPagePaths").forEachIndexed { index, path ->
+            add(ComicThumbnail(chapterId, path, pageIndex = index, kind = "page"))
+        }
+        lookupChain.collectStringList("exported_strip_paths", "exportedStripPaths").forEach { path ->
+            add(ComicThumbnail(chapterId, path, kind = "strip"))
+        }
+    }
+    val previewImagePaths = (jsonImageCandidates + locators.map { it.path } + cleanedArtifactPaths)
         .map { it.trim() }
         .filter { it.isSupportedComicImagePath() }
         .distinct()
@@ -288,6 +339,10 @@ fun parseComicCardSummaryFromToolPayload(
     }
 
     return ComicChatCardModel(
+        projectId = lookupChain.firstNonBlankString("project_id", "projectId"),
+        thumbnails = previewImagePaths.map { path ->
+            locators.firstOrNull { it.path == path } ?: ComicThumbnail(chapterId, path)
+        },
         chapterId = chapterId,
         chapterNumber = chapterNumber,
         title = resolvedTitle,
@@ -301,6 +356,9 @@ fun parseComicCardSummaryFromToolPayload(
         qualityScore = qualityScore,
         qualityPassed = qualityPassed,
         failedPanelCount = failedPanelCount,
+        localOnlyCount = lookupChain.firstInt("local_only_count") ?: 0,
+        visionErrorCount = lookupChain.firstInt("vision_error_count") ?: 0,
+        uncheckedCount = lookupChain.firstInt("not_checked_count") ?: 0,
         shareablePaths = shareablePaths
     )
 }
@@ -315,7 +373,7 @@ fun ComicChatResultCard(
     onOpenReader: (chapterId: String) -> Unit,
     onExportPdf: ((chapterId: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    onOpenPanel: (chapterId: String, panelIndex: Int) -> Unit = { id, _ -> onOpenReader(id) },
+    onOpenPanel: (ComicThumbnail) -> Unit = { onOpenReader(it.chapterId) },
     onShareComic: ((chapterId: String, paths: List<String>) -> Unit)? = null,
     onConvertToMotionComic: ((chapterId: String) -> Unit)? = null
 ) {
@@ -401,14 +459,20 @@ fun ComicChatResultCard(
                     )
                 }
                 if (model.qualityScore != null) {
-                    val isQualityPassed = (model.qualityPassed ?: (model.failedPanelCount == 0)) &&
-                        model.failedPanelCount == 0
+                    val isQualityPassed = model.qualityPassed == true && model.failedPanelCount == 0 &&
+                        model.localOnlyCount == 0 && model.visionErrorCount == 0 && model.uncheckedCount == 0
                     val qualityText = if (isQualityPassed) {
-                        "质检 ${model.qualityScore}分 ✓"
+                        "视觉通过 ${model.qualityScore}分 ✓"
+                    } else if (model.visionErrorCount > 0) {
+                        "视觉调用异常 ${model.visionErrorCount}格"
+                    } else if (model.uncheckedCount > 0) {
+                        "未完成质检 ${model.uncheckedCount}格"
+                    } else if (model.localOnlyCount > 0 && model.failedPanelCount == 0) {
+                        "仅本地检查 ${model.localOnlyCount}格"
                     } else if (model.failedPanelCount > 0) {
                         "质检待修 ${model.failedPanelCount}格"
                     } else {
-                        "质检待修 ${model.qualityScore}分"
+                        "质检 ${model.qualityScore}分"
                     }
                     ComicMetaCapsule(
                         text = qualityText,
@@ -460,7 +524,8 @@ fun ComicChatResultCard(
                             .background(HuangguoColors.InsetSurface)
                             .border(1.dp, HuangguoColors.BorderSubtle, thumbShape)
                             .clickable(enabled = canOpenReader) {
-                                onOpenPanel(model.chapterId, index)
+                                val target = model.thumbnails.firstOrNull { it.path == path }
+                                if (target == null) onOpenReader(model.chapterId) else onOpenPanel(target)
                             }
                     ) {
                         AsyncImage(

@@ -20,6 +20,7 @@ import java.util.Locale
  * 3. 提供零 API Key 的确定性本地降级拆格器（提取中英文引号对白与旁白，稳定输出 6–12 格）。
  * 4. 按条漫/页漫格式智能分配多样化页面布局模板。
  */
+@kotlinx.serialization.Serializable
 data class ComicFidelityReport(
     val totalNovelDialogues: Int,
     val coveredDialogues: Int,
@@ -36,7 +37,6 @@ data class ComicAdaptationOutcome(
 
 object ComicScriptAdapter {
 
-    private const val MAX_CHAPTER_TEXT_CHARS = 16_000
     private const val DEFAULT_CHUNK_MAX_CHARS = 12_000
     private const val MAX_CHAPTER_CHUNKS = 4
     private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
@@ -44,7 +44,6 @@ object ComicScriptAdapter {
     private const val MAX_LLM_PANELS = 36
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_LLM_BUBBLE_TEXT_CHARS = 60
-    private const val MAX_BUBBLE_TEXT_CHARS = 48
     private const val MAX_NARRATION_CHARS = 42
 
     private val lenientJson = Json {
@@ -55,8 +54,14 @@ object ComicScriptAdapter {
 
     // 匹配中文双引号 “...” / 「...」 / 『...』 以及英文双引号 "..."
     private val dialogueRegex = Regex(
-        pattern = """([“「『"])([^”」』"\n]{1,160})([”」』"])"""
+        pattern = """([“「『"])([^”」』"]+)([”」』"])"""
     )
+
+    private fun String.safePrefix(length: Int) = take(length).dropLastWhile { it.isHighSurrogate() }
+
+    private fun paragraphsOutsideDialogue(text: String): List<String> = dialogueRegex.replace(text) {
+        it.value.replace('\n', ' ')
+    }.split(Regex("""\n+""")).map { it.trim() }.filter { it.isNotEmpty() }
 
     // 提取引号前的说话人线索，如：沈砚冷声道：“……” / 林晚：“……” / Alex shouted: "..."
     private val speakerPrefixRegex = Regex(
@@ -76,9 +81,10 @@ object ComicScriptAdapter {
         characters: List<CharacterAsset> = emptyList(),
         scenes: List<SceneAsset> = emptyList(),
         targetPanelCountRange: IntRange = 12..20,
-        targetPanelCount: Int? = null
+        targetPanelCount: Int? = null,
+        chunkAllocation: Boolean = false
     ): List<AgentLlmMessage> {
-        val clampedTarget = targetPanelCount?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
+        val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(if (chunkAllocation) 1 else MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
         val maxPanels = clampedTarget ?: targetPanelCountRange.last.coerceAtLeast(minPanels)
 
@@ -124,7 +130,7 @@ object ComicScriptAdapter {
             )
         }
 
-        val cleanText = chapterText.trim().take(MAX_CHAPTER_TEXT_CHARS)
+        val cleanText = chapterText.trim()
         val userPrompt = buildString {
             appendLine("请将以下小说章节改编为漫画分镜脚本 JSON：")
             appendLine("章节标题：${chapterTitle.trim().ifBlank { "未命名章节" }}")
@@ -262,7 +268,7 @@ object ComicScriptAdapter {
         maxPanels: Int = 12,
         targetPanelCount: Int? = null
     ): ComicChapter {
-        val clampedTarget = targetPanelCount?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
+        val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val safeMin = clampedTarget ?: minPanels.coerceAtLeast(1)
         val safeMax = clampedTarget ?: maxPanels.coerceAtLeast(safeMin)
         val resolvedTitle = chapterTitle.trim().ifBlank { "第${chapterNumber}章" }
@@ -337,13 +343,15 @@ object ComicScriptAdapter {
             .trim()
         if (normalized.isEmpty()) return emptyList()
 
-        val capped = normalized.take(MAX_TOTAL_CHUNKED_CHARS)
+        // Never feed a dangling half of a quotation to the visual prompt builder at the hard cap.
+        val crossing = if (normalized.length > MAX_TOTAL_CHUNKED_CHARS) dialogueRegex.findAll(normalized)
+            .takeWhile { it.range.first < MAX_TOTAL_CHUNKED_CHARS }
+            .firstOrNull { it.range.last >= MAX_TOTAL_CHUNKED_CHARS } else null
+        val capped = normalized.safePrefix(crossing?.range?.first ?: MAX_TOTAL_CHUNKED_CHARS)
+        require(capped.isNotBlank()) { "首段对白超出漫画改编字数上限，请拆分后重试" }
         if (capped.length <= safeMaxChunk) return listOf(capped)
 
-        val paragraphs = capped
-            .split(Regex("""\n+"""))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        val paragraphs = paragraphsOutsideDialogue(capped)
 
         val chunks = mutableListOf<String>()
         val current = StringBuilder()
@@ -363,7 +371,15 @@ object ComicScriptAdapter {
                 if (chunks.size >= MAX_CHAPTER_CHUNKS) break
                 var offset = 0
                 while (offset < para.length && chunks.size < MAX_CHAPTER_CHUNKS) {
-                    val end = (offset + safeMaxChunk).coerceAtMost(para.length)
+                    var end = (offset + safeMaxChunk).coerceAtMost(para.length)
+                    if (end < para.length) {
+                        val quote = dialogueRegex.findAll(para, offset).firstOrNull { end in it.range }
+                        if (quote != null) {
+                            require(quote.range.first != offset) { "单段对白超过 $safeMaxChunk 字，请拆分后重试" }
+                            end = quote.range.first
+                        }
+                        if (para[end - 1].isHighSurrogate()) end = if (end == offset + 1) end + 1 else end - 1
+                    }
                     chunks.add(para.substring(offset, end))
                     offset = end
                 }
@@ -461,7 +477,7 @@ object ComicScriptAdapter {
             if (isCovered) {
                 covered++
             } else {
-                val snippet = if (dialogue.length > 40) dialogue.take(40) + "…" else dialogue
+                val snippet = if (dialogue.length > 40) dialogue.safePrefix(40) + "…" else dialogue
                 missing.add(snippet)
             }
         }
@@ -491,7 +507,7 @@ object ComicScriptAdapter {
         }
         if (normBubble.isEmpty()) return false
         if (normBubble.contains(normDialogue)) return true
-        if (normBubble.length >= 4 && normDialogue.contains(normBubble)) return true
+        if (normDialogue.contains(normBubble)) return false
         if (normDialogue.length >= 4 && normBubble.length >= 4) {
             return bigramRecall(normDialogue, normBubble) >= 0.6f
         }
@@ -753,7 +769,7 @@ object ComicScriptAdapter {
             val rawText = obj.stringField("text", "content", "dialogue", "line").orEmpty().trim()
             if (rawText.isEmpty()) return@mapIndexedNotNull null
             val text = if (rawText.length > MAX_LLM_BUBBLE_TEXT_CHARS) {
-                rawText.take(MAX_LLM_BUBBLE_TEXT_CHARS - 1) + "…"
+                rawText.safePrefix(MAX_LLM_BUBBLE_TEXT_CHARS - 1) + "…"
             } else {
                 rawText
             }
@@ -851,7 +867,6 @@ object ComicScriptAdapter {
         chapterTitle: String
     ): List<String> {
         val normalized = chapterText
-            .take(MAX_CHAPTER_TEXT_CHARS)
             .replace("\r\n", "\n")
             .replace("\r", "\n")
             .trim()
@@ -868,11 +883,7 @@ object ComicScriptAdapter {
             return List(minPanels) { i -> beats[i % beats.size] }
         }
 
-        val chunks = normalized
-            .split(Regex("""\n+"""))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toMutableList()
+        val chunks = paragraphsOutsideDialogue(normalized).toMutableList()
 
         while (chunks.size < minPanels) {
             val longestIdx = chunks.indices.maxByOrNull { chunks[it].length } ?: break
@@ -882,9 +893,7 @@ object ComicScriptAdapter {
                 chunks.removeAt(longestIdx)
                 chunks.addAll(longestIdx, splitParts)
             } else {
-                val clauseParts = longest.split(Regex("""(?<=[，；,;])\s*"""))
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
+                val clauseParts = splitSentencesRespectingQuotes(longest, clauses = true)
                 if (clauseParts.size > 1) {
                     val mid = clauseParts.size / 2
                     val left = clauseParts.subList(0, mid).joinToString("")
@@ -914,7 +923,7 @@ object ComicScriptAdapter {
         }
 
         if (chunks.size < minPanels) {
-            val baseContext = chunks.first()
+            val baseContext = stripDialogueQuotes(chunks.first()).safePrefix(120)
             val extraBeats = listOf(
                 "环境氛围定场镜头：$baseContext",
                 "角色神情特写：$baseContext",
@@ -933,7 +942,7 @@ object ComicScriptAdapter {
         return chunks
     }
 
-    private fun splitSentencesRespectingQuotes(text: String): List<String> {
+    private fun splitSentencesRespectingQuotes(text: String, clauses: Boolean = false): List<String> {
         val result = mutableListOf<String>()
         val current = StringBuilder()
         var inDoubleQuote = false
@@ -948,7 +957,7 @@ object ComicScriptAdapter {
                 '"' -> inDoubleQuote = !inDoubleQuote
             }
             val outsideQuotes = !inDoubleQuote && cnQuoteDepth == 0
-            if (outsideQuotes && ch in charArrayOf('。', '！', '？', '!', '?', '…')) {
+            if (outsideQuotes && (ch in "。！？!?…”」』\"" || (clauses && ch in "，；,;"))) {
                 val next = text.getOrNull(i + 1)
                 if (next == null || next !in charArrayOf('”', '」', '』', '"', '！', '？', '!', '?', '…')) {
                     val piece = current.toString().trim()
@@ -975,8 +984,8 @@ object ComicScriptAdapter {
         val bubbles = mutableListOf<ComicSpeechBubble>()
         val matches = dialogueRegex.findAll(segment).toList()
 
-        matches.take(2).forEachIndexed { idx, match ->
-            val dialogueText = match.groupValues[2].trim().take(MAX_BUBBLE_TEXT_CHARS)
+        matches.take(MAX_LLM_BUBBLES_PER_PANEL).forEachIndexed { idx, match ->
+            val dialogueText = match.groupValues[2].trim().safePrefix(240)
             if (dialogueText.isEmpty()) return@forEachIndexed
             val prefix = segment.substring(0, match.range.first).takeLast(32)
             val speaker = inferSpeaker(prefix, knownCharacters, matchedCharacters)
@@ -1000,7 +1009,7 @@ object ComicScriptAdapter {
 
         val narrativeOnly = stripDialogueQuotes(segment)
         if (narrativeOnly.length >= 6 && bubbles.size < 2) {
-            val caption = narrativeOnly.take(MAX_NARRATION_CHARS).let {
+            val caption = narrativeOnly.safePrefix(MAX_NARRATION_CHARS).let {
                 if (narrativeOnly.length > MAX_NARRATION_CHARS) "$it…" else it
             }
             bubbles.add(
@@ -1070,7 +1079,7 @@ object ComicScriptAdapter {
         matchedScene: SceneAsset?,
         chapterTitle: String
     ): String {
-        val visualAction = stripDialogueQuotes(rawSegment).take(120)
+        val visualAction = stripDialogueQuotes(rawSegment).safePrefix(120)
         return buildString {
             if (matchedScene != null) {
                 append("场景：${matchedScene.name}")

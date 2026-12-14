@@ -1,6 +1,8 @@
 package com.huangguo.drama
 
 import android.app.Application
+import com.huangguo.drama.agent.ComicCallBudget
+import kotlinx.coroutines.currentCoroutineContext
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -210,7 +212,7 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         val comicReferenceUploader: suspend (File) -> String? = { file ->
             val hostCfg = configStore.getImageHostConfig()
             if (repository.isImageHostReady(hostCfg)) {
-                runCatching { imageHostUploader.uploadImage(hostCfg, file) }.getOrNull()
+                runCatchingCancellable { imageHostUploader.uploadImage(hostCfg, file) }.getOrNull()
             } else {
                 null
             }
@@ -219,14 +221,22 @@ class HuangguoApp : Application(), ImageLoaderFactory {
             comicStore = comicBookStore,
             llmBackend = novelAgentClient,
             panelImageGenerator = { panel, artStyle, referencePaths, outputFile ->
-                val activeImageConfig = configStore.imageConfigFlow.first()
+                val task = checkNotNull(currentCoroutineContext()[ComicCallBudget]) { "漫画任务缺少工程预算" }
+                val activeImageConfig = repository.resolveImageConfigForProject(task.projectId)
                 ComicGenerationPipeline.createImageServicePanelGenerator(
                     imageGenerationService = imageService,
                     imageConfig = activeImageConfig,
                     referenceImageUploader = comicReferenceUploader
                 )(panel, artStyle, referencePaths, outputFile)
             },
-            referenceImageUploader = comicReferenceUploader
+            referenceImageUploader = comicReferenceUploader,
+            budgetRepository = repository,
+            projectActiveCheck = { pid ->
+                currentCoroutineContext()[ComicCallBudget]?.let { task ->
+                    check(task.projectId == pid) { "漫画工程不匹配" }
+                    task.verify()
+                }
+            }
         )
         val skillBackend = object : AgentSkillBackend {
             override suspend fun listSkills(includeDisabled: Boolean): List<SkillCatalogEntry> =

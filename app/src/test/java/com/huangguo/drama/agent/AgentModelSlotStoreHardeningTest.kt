@@ -81,6 +81,58 @@ class AgentModelSlotStoreHardeningTest {
     }
 
     @Test
+    fun sharedSecretsStayBoundToProviderAndCaseSensitiveTenantUntilSaved() = runTest {
+        val cipher = FakeSecretCipher()
+        val store = AgentModelSlotStore(tempDir, cipher)
+        val original = AgentModelProfile("original", "one", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://EXAMPLE.com/v1/Tenant/", "gpt-4o", "shared")
+        store.upsertProfile(original, "stored")
+        val sibling = original.copy(id = "sibling", baseUrl = "https://example.com/v1/Tenant", modelName = "gpt-5")
+        store.upsertProfile(sibling)
+        for (bad in listOf(sibling.copy(baseUrl = "https://example.com/v1/tenant"),
+            sibling.copy(providerKind = AgentProviderKind.ANTHROPIC))) {
+            try {
+                store.upsertProfile(bad, "")
+                fail("A foreign connection must not clear a shared key")
+            } catch (_: IllegalArgumentException) { }
+            try {
+                store.saveRegistry(AgentModelRegistryState(profiles = listOf(bad)))
+                fail("Replacing the registry must preserve credential ownership")
+            } catch (_: IllegalArgumentException) { }
+            assertEquals("stored", AgentModelSlotStore(tempDir, cipher).getApiKey("shared"))
+        }
+        store.upsertProfile(sibling.copy(baseUrl = "https://new.example/v1", apiKeyAlias = "independent"))
+        assertFalse(store.hasApiKey("independent"))
+        assertEquals("stored", store.getApiKey("shared"))
+        store.upsertProfile(original, "")
+        assertFalse(AgentModelSlotStore(tempDir, cipher).hasApiKey("shared"))
+        store.upsertProfile(original, "replacement")
+        store.saveRegistry(AgentModelRegistryState())
+        val reopened = AgentModelSlotStore(tempDir, cipher)
+        reopened.upsertProfile(original.copy(baseUrl = "https://other.example/v1"))
+        assertFalse(reopened.hasApiKey("shared"))
+    }
+
+    @Test
+    fun fishLanProtocolSurvivesSiblingCreationAndAcceptsOptionalCredentials() = runTest {
+        val store = AgentModelSlotStore(tempDir, FakeSecretCipher())
+        val profile = AgentModelProfile("voice", "fish", AgentProviderKind.CLOUD_TTS,
+            "http://192.168.0.10:8080", "fish", "voice-key",
+            voiceProvider = com.huangguo.drama.domain.model.TtsProviderType.FISH_SPEECH)
+        val group = AgentProviderCatalog.groupProfilesByConnection(listOf(profile), emptySet()).single()
+        assertEquals(profile.voiceProvider, AgentProviderCatalog.buildSiblingProfileForConnection(group).voiceProvider)
+        assertTrue(store.isProfileConfigured(profile))
+        assertFalse(store.isProfileConfigured(profile.copy(baseUrl = "https://example.com")))
+        assertFalse(store.isProfileConfigured(profile.copy(voiceProvider = null)))
+        store.upsertProfile(profile, "optional")
+        store.assignSlot(AgentModelSlot.VOICE, profile.id)
+        store.withExecutionConfig(legacyConfigStore) {
+            assertEquals("optional", legacyConfigStore.getTtsConfig().apiKey)
+            assertEquals(profile.voiceProvider, legacyConfigStore.getTtsConfig().providerType)
+        }
+    }
+
+    @Test
     fun `syncBackToLegacyConfig never leaks old provider api key when switching provider or baseUrl`() = runTest {
         // Legacy store holds sensitive keys for previous providers
         legacyConfigStore.saveLlmConfig(

@@ -4,10 +4,22 @@ import com.huangguo.drama.agent.AgentLlmBackend
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.VisionInspectionResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
+
+@Serializable
+enum class ComicQualityStatus { NOT_CHECKED, LOCAL_ONLY, VISION_PASSED, VISION_FAILED, VISION_ERROR }
+
+internal fun ComicPanel.isUsable(): Boolean = status == ComicPanelStatus.READY && !isPlaceholder &&
+    usedRemote != false && qualityStatus != ComicQualityStatus.VISION_ERROR &&
+    qualityStatus != ComicQualityStatus.VISION_FAILED && ComicExporter.isDecodableImage(File(imagePath))
+
+typealias ComicVisionCall = suspend (AgentModelProfile, String, suspend () -> VisionInspectionResult) -> VisionInspectionResult
 
 @Serializable
 data class ComicPanelQualityReport(
@@ -17,7 +29,9 @@ data class ComicPanelQualityReport(
     val score: Int,
     val summary: String,
     val issues: List<String> = emptyList(),
-    val suggestedPromptFix: String = ""
+    val suggestedPromptFix: String = "",
+    val status: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
+    val usedVisionBackend: Boolean = false
 )
 
 @Serializable
@@ -41,8 +55,10 @@ class ComicQualityGate(
         panel: ComicPanel,
         artStyle: ComicArtStyle,
         visionProfile: AgentModelProfile? = null,
-        apiKey: String = ""
+        apiKey: String = "",
+        visionCall: ComicVisionCall? = null
     ): ComicPanelQualityReport {
+        currentCoroutineContext().ensureActive()
         val localFailure = runLocalHardCheck(panel)
         if (localFailure != null) {
             return localFailure
@@ -50,18 +66,16 @@ class ComicQualityGate(
 
         val backend = llmBackend
         if (backend == null || visionProfile == null || (visionProfile.requiresApiKey && apiKey.isBlank())) {
-            val reason = when {
-                backend == null || visionProfile == null -> "未启用视觉模型抽检"
-                else -> "缺少视觉模型 API Key，未启用视觉模型抽检"
-            }
+            val local = visionProfile == null
+            val reason = if (local) "仅本地图片检查，未启用视觉模型抽检" else "缺少视觉后端或 API Key，无法执行视觉审核"
             return ComicPanelQualityReport(
                 panelId = panel.id,
                 panelIndex = panel.panelIndex,
-                passed = true,
-                score = LOCAL_FALLBACK_SCORE,
-                summary = "本地图片体检通过（$reason）",
-                issues = emptyList(),
-                suggestedPromptFix = ""
+                passed = local && LOCAL_FALLBACK_SCORE >= effectivePassThreshold,
+                score = if (local) LOCAL_FALLBACK_SCORE else 0,
+                summary = reason,
+                issues = if (local) emptyList() else listOf(reason),
+                status = if (local) ComicQualityStatus.LOCAL_ONLY else ComicQualityStatus.VISION_ERROR
             )
         }
 
@@ -69,25 +83,22 @@ class ComicQualityGate(
         val expectedDescription = buildExpectedDescription(panel, artStyle)
 
         val visionResult = try {
-            backend.inspectImage(
-                profile = visionProfile,
-                apiKey = apiKey,
-                imagePath = cleanPath,
-                expectedDescription = expectedDescription
-            )
+            val request: suspend () -> VisionInspectionResult = {
+                backend.inspectImage(visionProfile, apiKey, cleanPath, expectedDescription)
+            }
+            visionCall?.invoke(visionProfile, expectedDescription, request) ?: request()
         } catch (ce: CancellationException) {
             throw ce
+        } catch (stop: BudgetExceededException) {
+            throw stop
         } catch (err: Exception) {
             val briefReason = err.message.orEmpty().trim().take(80)
                 .ifBlank { err::class.simpleName ?: "未知异常" }
             return ComicPanelQualityReport(
                 panelId = panel.id,
                 panelIndex = panel.panelIndex,
-                passed = true,
-                score = LOCAL_FALLBACK_SCORE,
-                summary = "本地图片体检通过（未启用视觉模型抽检：视觉审核调用异常已降级 - $briefReason）",
-                issues = emptyList(),
-                suggestedPromptFix = ""
+                passed = false, score = 0, status = ComicQualityStatus.VISION_ERROR, usedVisionBackend = true,
+                summary = "视觉审核调用异常：$briefReason", issues = listOf(briefReason)
             )
         }
 
@@ -98,7 +109,8 @@ class ComicQualityGate(
         chapter: ComicChapter,
         visionProfile: AgentModelProfile? = null,
         apiKey: String = "",
-        maxPanelsToInspect: Int = Int.MAX_VALUE
+        maxPanelsToInspect: Int = Int.MAX_VALUE,
+        visionCall: ComicVisionCall? = null
     ): ComicChapterQualitySummary {
         val limit = maxPanelsToInspect.coerceAtLeast(0)
         val panelsToInspect = chapter.panels.take(limit)
@@ -107,7 +119,7 @@ class ComicQualityGate(
                 panel = panel,
                 artStyle = chapter.artStyle,
                 visionProfile = visionProfile,
-                apiKey = apiKey
+                apiKey = apiKey, visionCall = visionCall
             )
         }
 
@@ -158,14 +170,15 @@ class ComicQualityGate(
         }
 
         val fileLength = imageFile.length()
-        if (fileLength < MIN_VALID_IMAGE_BYTES) {
+        if (panel.status != ComicPanelStatus.READY || panel.isPlaceholder || panel.usedRemote == false ||
+            !ComicExporter.isDecodableImage(imageFile)) {
             return ComicPanelQualityReport(
                 panelId = panel.id,
                 panelIndex = panel.panelIndex,
                 passed = false,
                 score = 0,
-                summary = "分格图片文件过小或已损坏（${fileLength} 字节，低于 ${MIN_VALID_IMAGE_BYTES} 字节下限）",
-                issues = listOf("图片文件体积异常（${fileLength} 字节），可能为空文件或损坏文件"),
+                summary = "分格尚未完成、为占位图或无法解码（${fileLength} 字节）",
+                issues = listOf("图片不可用（${fileLength} 字节），请检查生成状态及图片内容"),
                 suggestedPromptFix = "请重新生成该分格图像，避免下载中断或编码损坏。"
             )
         }
@@ -241,7 +254,8 @@ class ComicQualityGate(
             score = normalizedScore,
             summary = summary,
             issues = cleanedIssues,
-            suggestedPromptFix = suggestedFix
+            suggestedPromptFix = suggestedFix, usedVisionBackend = true,
+            status = if (passed) ComicQualityStatus.VISION_PASSED else ComicQualityStatus.VISION_FAILED
         )
     }
 
@@ -288,6 +302,7 @@ class ComicQualityGate(
 
     companion object {
         const val DEFAULT_PASS_THRESHOLD: Int = 72
+        @Deprecated("Use actual image decoding for validation")
         const val MIN_VALID_IMAGE_BYTES: Long = 1024L
         const val LOCAL_FALLBACK_SCORE: Int = 80
 

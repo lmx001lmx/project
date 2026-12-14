@@ -79,7 +79,7 @@ class ComicQualityGateTest {
 
     private fun createValidImageFile(name: String, sizeBytes: Int = 2048): File {
         val file = tempFolder.newFile(name)
-        file.writeBytes(ByteArray(sizeBytes) { (it % 251).toByte() })
+        writeComicTestPng(file, sizeBytes % 251)
         return file
     }
 
@@ -96,6 +96,7 @@ class ComicQualityGateTest {
         characterNames = characterNames,
         sceneName = "月夜竹林",
         cameraAngle = "medium shot",
+        status = ComicPanelStatus.READY,
         imagePath = imagePath
     )
 
@@ -236,9 +237,10 @@ class ComicQualityGateTest {
             visionProfile = testVisionProfile(AgentProviderKind.OPENAI_COMPATIBLE),
             apiKey = ""
         )
-        assertTrue(noKeyReport.passed)
-        assertEquals(80, noKeyReport.score)
-        assertTrue(noKeyReport.summary.contains("未启用视觉模型抽检"))
+        assertFalse(noKeyReport.passed)
+        assertEquals(0, noKeyReport.score)
+        assertEquals(ComicQualityStatus.VISION_ERROR, noKeyReport.status)
+        assertFalse(noKeyReport.usedVisionBackend)
         assertEquals(0, keyedBackend.inspectCalls)
 
         // 3. LOCAL_BUILTIN 免 Key 模型允许空 apiKey 调用后端
@@ -263,10 +265,28 @@ class ComicQualityGateTest {
             visionProfile = testVisionProfile(),
             apiKey = "sk-test"
         )
-        assertTrue(fallbackReport.passed)
-        assertEquals(80, fallbackReport.score)
-        assertTrue(fallbackReport.summary.contains("未启用视觉模型抽检"))
+        assertFalse(fallbackReport.passed)
+        assertEquals(0, fallbackReport.score)
+        assertTrue(fallbackReport.usedVisionBackend)
+        assertEquals(ComicQualityStatus.VISION_ERROR, fallbackReport.status)
         assertEquals(1, failingBackend.inspectCalls)
+    }
+
+    @Test
+    fun highThresholdMissingBackendAndFakeImageDoNotPass() = runBlocking {
+        val image = createValidImageFile("real.png")
+        val panel = samplePanel(imagePath = image.path)
+        val gate = ComicQualityGate(passThreshold = 90)
+        val local = gate.inspectPanel(panel, ComicArtStyle.ANIME_CEL)
+        assertFalse(local.passed)
+        assertEquals(ComicQualityStatus.LOCAL_ONLY, local.status)
+        val unavailable = gate.inspectPanel(panel, ComicArtStyle.ANIME_CEL, testVisionProfile(), "key")
+        assertFalse(unavailable.passed)
+        assertEquals(ComicQualityStatus.VISION_ERROR, unavailable.status)
+        assertFalse(ComicQualityGate().inspectPanel(panel.copy(usedRemote = false), ComicArtStyle.ANIME_CEL).passed)
+        assertFalse(ComicQualityGate().inspectPanel(panel.copy(status = ComicPanelStatus.FAILED), ComicArtStyle.ANIME_CEL).passed)
+        image.writeBytes(ByteArray(4096) { 33 })
+        assertFalse(ComicQualityGate().inspectPanel(panel, ComicArtStyle.ANIME_CEL).passed)
     }
 
     @Test

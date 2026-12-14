@@ -5,6 +5,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -76,6 +78,47 @@ class NovelAgentClientProtocolTest {
             content = """{"status":"ok","shot_count":12}"""
         )
     )
+
+    @Test
+    fun nativeSignaturesSurviveSessionSerializationAndSecondToolResultPost() = runBlocking {
+        for (provider in listOf(AgentProviderKind.ANTHROPIC, AgentProviderKind.GEMINI)) {
+            val anthropic = provider == AgentProviderKind.ANTHROPIC
+            val blocks = if (anthropic) """[{"type":"thinking","thinking":"analysis","signature":"sig-A"},
+                {"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"plan"},
+                {"type":"tool_use","id":"call-A","name":"adapt_chapter_storyboard","input":{"chapter_number":1}}]"""
+            else """[{"thought":true,"text":"analysis","thoughtSignature":"sig-B"},{"text":"plan"},
+                {"functionCall":{"name":"adapt_chapter_storyboard","args":{"chapter_number":1},"id":"call-A"},"thoughtSignature":"sig-C"}]"""
+            val first = if (anthropic) """{"content":$blocks,"stop_reason":"tool_use"}"""
+                else """{"candidates":[{"content":{"role":"model","parts":$blocks}}]}"""
+            val last = if (anthropic) """{"content":[{"type":"text","text":"done"}]}"""
+                else """{"candidates":[{"content":{"parts":[{"text":"done"}]}}]}"""
+            val server = MockWebServer()
+            server.start()
+            try {
+                server.enqueue(MockResponse().setBody(first))
+                server.enqueue(MockResponse().setBody(last))
+                val client = NovelAgentClient(OkHttpClient())
+                val profile = AgentModelProfile("native", "native", provider, server.url("/").toString(),
+                    if (anthropic) "claude-sonnet-4-5" else "gemini-2.5-pro", "k", thinkingEnabled = true)
+                val initial = sampleConversation.take(2)
+                val turn = client.completeWithTools(profile, "test-key", initial, listOf(sampleToolSpec))
+                assertEquals("plan", turn.content)
+                val call = turn.toolCalls.single()
+                val replay = json.decodeFromString(AgentNativeReplay.serializer(),
+                    json.encodeToString(AgentNativeReplay.serializer(), requireNotNull(turn.nativeReplay)))
+                val history = initial + AgentLlmMessage("assistant", turn.content, turn.toolCalls, nativeReplay = replay) +
+                    AgentLlmMessage("tool", """{"ok":true}""", toolCallId = call.id, name = call.name)
+                assertEquals("done", client.completeWithTools(profile, "test-key", history, listOf(sampleToolSpec)).content)
+                server.takeRequest()
+                val body = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                val messages = body[if (anthropic) "messages" else "contents"]!!.jsonArray
+                val field = if (anthropic) "content" else "parts"
+                assertEquals(json.parseToJsonElement(blocks), messages[1].jsonObject[field])
+                val result = messages[2].jsonObject[field]!!.jsonArray.single().jsonObject
+                assertEquals(JsonPrimitive("call-A"), if (anthropic) result["tool_use_id"] else result["functionResponse"]!!.jsonObject["id"])
+            } finally { server.shutdown() }
+        }
+    }
 
     @Test
     fun openAiCompatible_buildsRequestAndParsesToolCalls() = runBlocking {

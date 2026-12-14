@@ -541,7 +541,7 @@ class AgentSkillStore(
                     3. **并行批量出图渲染**：调用 `render_comic_panels` 基于角色锁脸参考与统一画风约束并行生成各分格纯画面底图。
                     4. **视觉质检与单格定点自愈闭环**：`render_comic_panels` 完成后，必须调用 `inspect_comic_quality` 逐格核查画面干净度（无乱码文字或自绘气泡）与角色外观一致性；仅针对质检未通过的故障分格，携带质检返回的 `suggested_prompt_fix` 调用 `regenerate_comic_panel` 执行单格定点重绘，**禁止整话重跑或覆盖已达标分格**。
                     5. **矢量气泡精确零费用微调**：需要修改台词文案、增删对话气泡、修正说话人归属，或精调气泡位置（`normalized_x`/`normalized_y`）与尾巴指向（`tail_toward_x`/`tail_toward_y`）时，必须优先调用 `edit_comic_panel_bubbles` 直接编辑矢量气泡层（0 费用、即时生效），**严禁为了改字、调气泡或修文案而重绘图片**。
-                    6. **漫画结构零重绘编辑与章节清理**：需要调整话名或分格结构时，调用 `edit_comic_structure` 执行 `rename_chapter`、`delete_panel`、`reorder_panels` 或 `update_page_layout`，所有结构调整均复用已有底图、无需重绘图片；当用户明确要求移除废弃漫画话时，调用 `delete_comic_chapter` 执行清理。
+                    6. **漫画结构零重绘编辑与章节清理**：需要调整话名或分格结构时，调用 `edit_comic_structure` 执行 `rename_chapter`、`delete_panel`、`reorder_panels` 或 `update_page_layout`，所有结构调整均复用已有底图、无需重绘图片；当用户明确要求移除废弃漫画话时，指定准确的 `chapter_id` 调用 `delete_comic_chapter` 并等待用户审批。改编默认新建版本，禁止擅自覆盖。删除或覆盖仅限已获批准的版本；预算审批后按原参数继续一次，禁止重复付费生产。
                     7. **成稿复核与 PDF/CBZ 导出**：确认全话分格画面、矢量气泡与排版结构无误后，调用 `export_comic_chapter` 合成并导出目标格式的成品漫画（PDF 或 CBZ），核对导出文件存在且非空后再向用户交付。
                 """.trimIndent(),
                 enabled = true,

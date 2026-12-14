@@ -1,5 +1,8 @@
 package com.huangguo.drama.ui.agent
 
+import com.huangguo.drama.runCatchingCancellable
+import com.huangguo.drama.domain.model.TtsProviderType
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -111,13 +114,12 @@ fun AgentModelSettingsScreen(
     registryState: AgentModelRegistryState,
     @Suppress("UNUSED_PARAMETER") approvalPolicy: AgentApprovalPolicy,
     onBack: () -> Unit,
-    onSaveProfile: (AgentModelProfile, String?) -> Unit,
-    onDeleteProfile: (String) -> Unit,
-    onAssignSlot: (AgentModelSlot, String) -> Unit,
+    onSaveProfile: suspend (AgentModelProfile, String?) -> Result<Unit>,
+    onDeleteProfile: suspend (String) -> Result<Unit>,
+    onAssignSlot: suspend (AgentModelSlot, String) -> Result<Unit>,
     @Suppress("UNUSED_PARAMETER") onUpdateApprovalPolicy: (AgentApprovalPolicy) -> Unit,
     modifier: Modifier = Modifier,
     configuredKeyAliases: Set<String> = emptySet(),
-    onClearApiKey: (String) -> Unit = {},
     onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)? = null
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -125,6 +127,26 @@ fun AgentModelSettingsScreen(
     var isCreatingNewProfile by remember { mutableStateOf(false) }
     var draftTemplateProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
     var pendingDeleteProfile by remember { mutableStateOf<AgentModelProfile?>(null) }
+
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var savedRevision by remember { mutableIntStateOf(0) }
+    fun submit(action: suspend () -> Result<Unit>, success: () -> Unit = {}) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            try {
+                runCatchingCancellable { action().getOrThrow() }.fold({
+                    savedRevision++
+                    success()
+                }, { err ->
+                    failure = if (err is IllegalArgumentException) "模型或连接与槽位不兼容，请检查协议和地址。"
+                        else "保存失败，请检查密钥库和存储空间，草稿已保留。"
+                })
+            } finally { saving = false }
+        }
+    }
 
     val profileById = remember(registryState.profiles) {
         registryState.profiles.associateBy { it.id }
@@ -243,15 +265,9 @@ fun AgentModelSettingsScreen(
                 registryState = registryState,
                 profileById = profileById,
                 configuredKeyAliases = configuredKeyAliases,
-                onAssignSlot = onAssignSlot,
+                onAssignSlot = { slot, id -> submit({ onAssignSlot(slot, id) }) },
                 onUpdateProfileThinking = { profile, enabled, effort ->
-                    onSaveProfile(
-                        profile.copy(
-                            thinkingEnabled = enabled,
-                            thinkingEffort = effort
-                        ),
-                        null
-                    )
+                    submit({ onSaveProfile(profile.copy(thinkingEnabled = enabled, thinkingEffort = effort), null) })
                 },
                 onEditProfile = { profile ->
                     editingProfile = profile
@@ -265,6 +281,7 @@ fun AgentModelSettingsScreen(
             )
         } else {
             ProviderConnectionsTabContent(
+                savedRevision = savedRevision,
                 registryState = registryState,
                 connectionGroups = connectionGroups,
                 onAddFromPreset = { preset ->
@@ -316,20 +333,22 @@ fun AgentModelSettingsScreen(
             } else {
                 emptySet()
             },
-            hasStoredKey = hasStoredKey,
+            seedHasKey = hasStoredKey,
+            saving = saving,
+            siblings = registryState.profiles.filter {
+                it.id != currentEditing?.id && it.apiKeyAlias.isNotBlank() && it.apiKeyAlias == seedProfile?.apiKeyAlias
+            }.map { it.name },
             onDismiss = {
                 isCreatingNewProfile = false
                 editingProfile = null
                 draftTemplateProfile = null
             },
             onConfirm = { profile, newApiKey ->
-                onSaveProfile(profile, newApiKey)
-                isCreatingNewProfile = false
-                editingProfile = null
-                draftTemplateProfile = null
-            },
-            onClearKey = { alias ->
-                onClearApiKey(alias)
+                submit({ onSaveProfile(profile, newApiKey) }) {
+                    isCreatingNewProfile = false
+                    editingProfile = null
+                    draftTemplateProfile = null
+                }
             },
             onProbeProvider = onProbeProvider
         )
@@ -339,7 +358,7 @@ fun AgentModelSettingsScreen(
     if (deleteTarget != null) {
         val usedBySlots = registryState.assignments.filterValues { it == deleteTarget.id }.keys
         AlertDialog(
-            onDismissRequest = { pendingDeleteProfile = null },
+            onDismissRequest = { if (!saving) pendingDeleteProfile = null },
             containerColor = HuangguoColors.SurfaceCard,
             title = {
                 Text(
@@ -363,20 +382,24 @@ fun AgentModelSettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteProfile(deleteTarget.id)
-                        pendingDeleteProfile = null
+                        submit({ onDeleteProfile(deleteTarget.id) }) { pendingDeleteProfile = null }
                     },
+                    enabled = !saving,
                     colors = ButtonDefaults.buttonColors(containerColor = HuangguoColors.CrimsonHot)
                 ) {
                     Text("确认删除")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteProfile = null }) {
+                TextButton(onClick = { if (!saving) pendingDeleteProfile = null }) {
                     Text("取消", color = HuangguoColors.TextSecondary)
                 }
             }
         )
+    }
+    failure?.let { message ->
+        AlertDialog(onDismissRequest = { failure = null }, title = { Text("配置未提交") },
+            text = { Text(message) }, confirmButton = { TextButton(onClick = { failure = null }) { Text("返回修改") } })
     }
 }
 
@@ -565,7 +588,7 @@ private fun SlotRoutingTabContent(
 }
 
 private fun AgentModelProfile.readyFor(slot: AgentModelSlot, aliases: Set<String>): Boolean =
-    supportsSlot(slot) && (!requiresApiKey || apiKeyAlias in aliases)
+    supportsSlot(slot) && credentialsReady(aliases)
 
 @Composable
 private fun SlotRoutingCard(
@@ -908,6 +931,7 @@ internal fun ThinkingModeControlPanel(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderConnectionsTabContent(
+    savedRevision: Int,
     registryState: AgentModelRegistryState,
     connectionGroups: List<AgentProviderConnectionGroup>,
     onAddFromPreset: (com.huangguo.drama.agent.AgentProviderPreset) -> Unit,
@@ -918,8 +942,8 @@ private fun ProviderConnectionsTabContent(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val probeResults = remember { mutableStateMapOf<String, AgentProviderProbeResult>() }
-    val probingKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val probeResults = remember(savedRevision) { mutableStateMapOf<String, AgentProviderProbeResult>() }
+    val probingKeys = remember(savedRevision) { mutableStateMapOf<String, Boolean>() }
 
     LazyColumn(
         modifier = modifier,
@@ -1005,10 +1029,10 @@ private fun ProviderConnectionsTabContent(
                         if (isProbing) return@ProviderConnectionCard
                         probingKeys[group.connectionKey] = true
                         scope.launch {
-                            val result = runCatching {
+                            val result = runCatchingCancellable {
                                 prober(group.providerKind, group.baseUrl, null, group.apiKeyAlias)
                             }.getOrElse { err ->
-                                AgentProviderProbeResult(ok = false, message = "检测失败：${err.message ?: "未知错误"}")
+                                AgentProviderProbeResult(ok = false, message = "检测失败，请检查连接及密钥")
                             }
                             probeResults[group.connectionKey] = result
                             probingKeys[group.connectionKey] = false
@@ -1319,10 +1343,11 @@ private fun AgentModelProfileEditorDialog(
     initialProfile: AgentModelProfile?,
     templateProfile: AgentModelProfile?,
     boundSlots: Set<AgentModelSlot>,
-    hasStoredKey: Boolean,
+    seedHasKey: Boolean,
+    siblings: List<String>,
+    saving: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (AgentModelProfile, String?) -> Unit,
-    onClearKey: (String) -> Unit,
     onProbeProvider: (suspend (AgentProviderKind, String, String?, String?) -> AgentProviderProbeResult)?
 ) {
     val seed = initialProfile ?: templateProfile
@@ -1333,9 +1358,13 @@ private fun AgentModelProfileEditorDialog(
     var providerKind by remember { mutableStateOf(seed?.providerKind ?: AgentProviderKind.OPENAI_COMPATIBLE) }
     var baseUrl by remember { mutableStateOf(seed?.baseUrl ?: "https://api.openai.com/v1") }
     var modelName by remember { mutableStateOf(seed?.modelName ?: "") }
-    var apiKeyInput by remember { mutableStateOf("") }
+    val connection = providerKind to AgentProviderCatalog.normalizeConnectionUrl(baseUrl)
+    val sameConnection = seed?.sameConnection(providerKind, baseUrl) == true
+    val hasStoredKey = sameConnection && seedHasKey
+    var voiceProvider by remember(providerKind) { mutableStateOf(seed?.voiceProvider.takeIf { seed?.providerKind == providerKind }) }
+    var apiKeyInput by remember(connection) { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
-    var clearedExistingKey by remember { mutableStateOf(false) }
+    var clearedExistingKey by remember(connection) { mutableStateOf(false) }
 
     var thinkingEnabled by remember { mutableStateOf(seed?.thinkingEnabled ?: false) }
     var thinkingEffort by remember { mutableStateOf(seed?.thinkingEffort ?: AgentThinkingEffort.MEDIUM) }
@@ -1348,26 +1377,26 @@ private fun AgentModelProfileEditorDialog(
     var showAdvanced by remember { mutableStateOf(false) }
     var providerMenuExpanded by remember { mutableStateOf(false) }
 
-    var isProbing by remember { mutableStateOf(false) }
-    var probeResult by remember { mutableStateOf<AgentProviderProbeResult?>(null) }
+    var isProbing by remember(connection, apiKeyInput, clearedExistingKey) { mutableStateOf(false) }
+    var probeResult by remember(connection, apiKeyInput, clearedExistingKey) { mutableStateOf<AgentProviderProbeResult?>(null) }
 
-    val availableKinds = remember(boundSlots) {
+    val availableKinds = remember(boundSlots, baseUrl) {
         if (boundSlots.isEmpty()) AgentProviderKind.entries
         else AgentProviderKind.entries.filter { kind ->
             val probe = AgentModelProfile(
                 id = "probe",
                 name = "",
                 providerKind = kind,
-                baseUrl = if (kind == AgentProviderKind.LOCAL_BUILTIN) "" else "https://example.com/v1",
+                baseUrl = if (kind == AgentProviderKind.LOCAL_BUILTIN) "" else baseUrl.trim(),
                 modelName = "m",
                 apiKeyAlias = ""
             )
             boundSlots.all { slot -> probe.supportsSlot(slot) }
-        }.ifEmpty { AgentProviderKind.entries }
+        }
     }
 
     val requiresApiKey = providerKind != AgentProviderKind.LOCAL_BUILTIN
-    val supportsThinking = providerKind == AgentProviderKind.OPENAI_COMPATIBLE ||
+    val supportsThinking = (providerKind == AgentProviderKind.OPENAI_COMPATIBLE && AgentProviderCatalog.isReasoningChatModel(modelName)) ||
         providerKind == AgentProviderKind.GEMINI ||
         providerKind == AgentProviderKind.ANTHROPIC
 
@@ -1386,7 +1415,7 @@ private fun AgentModelProfileEditorDialog(
     val parsedMaxTokens = maxTokensText.trim().toIntOrNull()
     val isMaxTokensOutOfRange = parsedMaxTokens == null || parsedMaxTokens !in 256..131072
 
-    val canSave = name.isNotBlank() &&
+    val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
         !isBaseUrlInvalid &&
         (!requiresApiKey || trimmedBaseUrl.isNotBlank()) &&
@@ -1396,9 +1425,9 @@ private fun AgentModelProfileEditorDialog(
         !isTempOutOfRange &&
         !isMaxTokensOutOfRange
 
-    val effectiveAlias = remember(seed) {
-        seed?.apiKeyAlias?.takeIf { it.isNotBlank() }
-            ?: "key_custom_${System.currentTimeMillis().toString(36)}"
+    val effectiveAlias = remember(seed, connection) {
+        seed?.apiKeyAlias?.takeIf { sameConnection && it.isNotBlank() }
+            ?: "key_custom_${java.util.UUID.randomUUID()}"
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -1410,7 +1439,7 @@ private fun AgentModelProfileEditorDialog(
     )
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -1438,7 +1467,7 @@ private fun AgentModelProfileEditorDialog(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = onDismiss, enabled = !saving) {
                         Text("关闭", color = HuangguoColors.TextMuted)
                     }
                 }
@@ -1544,6 +1573,14 @@ private fun AgentModelProfileEditorDialog(
                         }
                     }
 
+                    if (providerKind == AgentProviderKind.CLOUD_TTS) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Fish Speech / OpenAudio 协议", modifier = Modifier.weight(1f))
+                            Switch(checked = voiceProvider == TtsProviderType.FISH_SPEECH,
+                                onCheckedChange = { voiceProvider = if (it) TtsProviderType.FISH_SPEECH else TtsProviderType.OPENAI_COMPAT_TTS })
+                        }
+                    }
+                    if (providerKind !in availableKinds) Text("当前地址与已绑定槽位不兼容", color = HuangguoColors.CrimsonHot)
                     if (requiresApiKey) {
                         OutlinedTextField(
                             value = baseUrl,
@@ -1558,6 +1595,12 @@ private fun AgentModelProfileEditorDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        if (sameConnection && siblings.isNotEmpty()) {
+                            Text("修改或清除密钥将在保存后影响共享模型：${siblings.joinToString("、")}", color = HuangguoColors.WarningInk)
+                        } else if (seedHasKey && !sameConnection) {
+                            Text("连接已经改变，请重新填写此连接的密钥。", color = HuangguoColors.WarningInk)
+                        }
+                        if (clearedExistingKey) Text("保存后将清除密钥", color = HuangguoColors.WarningInk)
                         OutlinedTextField(
                             value = apiKeyInput,
                             onValueChange = {
@@ -1589,7 +1632,6 @@ private fun AgentModelProfileEditorDialog(
                                             onClick = {
                                                 clearedExistingKey = true
                                                 apiKeyInput = ""
-                                                onClearKey(effectiveAlias)
                                             }
                                         ) {
                                             Text("清除", color = HuangguoColors.CrimsonHot, fontSize = 12.sp)
@@ -1613,13 +1655,14 @@ private fun AgentModelProfileEditorDialog(
                                 onClick = {
                                     if (isProbing) return@OutlinedButton
                                     isProbing = true
+                                    val rawKey = apiKeyInput.trim().takeIf { it.isNotEmpty() }
+                                    val fallback = if (hasStoredKey && !clearedExistingKey) effectiveAlias else null
+                                    val kind = providerKind
                                     scope.launch {
-                                        val rawKey = apiKeyInput.trim().takeIf { it.isNotEmpty() }
-                                        val fallback = if (hasStoredKey && !clearedExistingKey) effectiveAlias else null
-                                        probeResult = runCatching {
-                                            onProbeProvider(providerKind, baseUrl.trim(), rawKey, fallback)
+                                        probeResult = runCatchingCancellable {
+                                            onProbeProvider(kind, trimmedBaseUrl, rawKey, fallback)
                                         }.getOrElse { err ->
-                                            AgentProviderProbeResult(ok = false, message = "检测失败：${err.message ?: "未知错误"}")
+                                            AgentProviderProbeResult(ok = false, message = "检测失败，请检查连接及密钥")
                                         }
                                         isProbing = false
                                     }
@@ -1826,7 +1869,7 @@ private fun AgentModelProfileEditorDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = onDismiss, enabled = !saving) {
                         Text("取消", color = HuangguoColors.TextSecondary)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1834,7 +1877,7 @@ private fun AgentModelProfileEditorDialog(
                         onClick = {
                             val finalId = initialProfile?.id
                                 ?: templateProfile?.id
-                                ?: "profile_${System.currentTimeMillis().toString(36)}"
+                                ?: "profile_${java.util.UUID.randomUUID()}"
                             val finalAlias = if (requiresApiKey) effectiveAlias else ""
                             val updatedProfile = AgentModelProfile(
                                 id = finalId,
@@ -1848,7 +1891,7 @@ private fun AgentModelProfileEditorDialog(
                                 timeoutSec = (parsedTimeout ?: 120).coerceIn(15, 600),
                                 temperature = (parsedTemp ?: 0.2).coerceIn(0.0, 2.0),
                                 maxTokens = (parsedMaxTokens ?: 8192).coerceIn(256, 131072),
-                                voiceProvider = initialProfile?.voiceProvider ?: templateProfile?.voiceProvider,
+                                voiceProvider = voiceProvider.takeIf { providerKind == AgentProviderKind.CLOUD_TTS },
                                 thinkingEnabled = supportsThinking && thinkingEnabled,
                                 thinkingEffort = thinkingEffort
                             )

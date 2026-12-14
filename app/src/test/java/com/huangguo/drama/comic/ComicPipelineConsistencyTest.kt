@@ -8,6 +8,11 @@ import com.huangguo.drama.agent.AgentProviderKind
 import com.huangguo.drama.agent.AgentToolSpec
 import com.huangguo.drama.agent.VisionInspectionResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import com.huangguo.drama.data.OperationCosts
+import com.huangguo.drama.data.remote.BudgetExceededException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,25 +26,23 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
+internal fun writeComicTestPng(file: File, marker: Int = 1): File {
+    file.parentFile?.mkdirs()
+    val image = java.awt.image.BufferedImage(64, 48, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    for (y in 0 until image.height) for (x in 0 until image.width) {
+        image.setRGB(x, y, (marker shl 16) or (x shl 8) or y)
+    }
+    check(javax.imageio.ImageIO.write(image, "png", file))
+    return file
+}
+
 class ComicPipelineConsistencyTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
 
     private fun writeValidPng(file: File, markerByte: Int = 1): File {
-        file.parentFile?.mkdirs()
-        val payload = ByteArray(2048) { idx ->
-            when (idx) {
-                0 -> 0x89.toByte()
-                1 -> 0x50
-                2 -> 0x4E
-                3 -> 0x47
-                4 -> markerByte.toByte()
-                else -> ((idx + markerByte) % 251).toByte()
-            }
-        }
-        file.writeBytes(payload)
-        return file
+        return writeComicTestPng(file, markerByte)
     }
 
     private fun testVisionProfile(): AgentModelProfile = AgentModelProfile(
@@ -82,6 +85,11 @@ class ComicPipelineConsistencyTest {
         assertEquals("16:9", ComicGenerationPipeline.mapPanelAspectToRatio(ComicPanelAspect.WIDE_16_9))
         assertEquals("9:16", ComicGenerationPipeline.mapPanelAspectToRatio(ComicPanelAspect.TALL_9_16))
         assertEquals("1:1", ComicGenerationPipeline.mapPanelAspectToRatio(ComicPanelAspect.SQUARE_1_1))
+        for (aspect in ComicPanelAspect.entries) {
+            val size = checkNotNull(com.huangguo.drama.data.remote.comicImageSize(aspect.ratioLabel))
+            val (w, h) = size.split('x').map { it.toFloat() }
+            assertEquals(aspect.aspectRatio, w / h, 0.001f)
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -299,10 +307,12 @@ class ComicPipelineConsistencyTest {
         assertTrue("重绘应包含覆写提示词", p1RegenPrompt.contains("暴雨中特写转身拔剑"))
         assertTrue("提示词覆写后外貌锚定仍需保留", p1RegenPrompt.contains("ink-blue embroidered robe"))
         assertEquals(998877L, receivedSeeds["p1_r2"])
+        val redrawn = regenerated.panels.first { it.id == "p1" }
+        assertTrue(redrawn.failureReason, redrawn.isUsable() && redrawn.revision == 2)
         assertEquals(
             "落盘 visualPrompt 保持干净覆写文本，避免多次叠加重复锚定",
             "暴雨中特写转身拔剑",
-            regenerated.panels.first { it.id == "p1" }.visualPrompt
+            redrawn.visualPrompt
         )
     }
 
@@ -484,8 +494,12 @@ class ComicPipelineConsistencyTest {
         }
 
         val qualityGate = ComicQualityGate(llmBackend = fakeVisionBackend, passThreshold = 75)
+        val reserved = mutableListOf<String>()
+        val charged = mutableListOf<String>()
         val pipeline = ComicGenerationPipeline(
             comicStore = store,
+            budgetCheck = { _, _, stage -> reserved += stage },
+            actualCostRecorder = { charged += it.stage },
             panelImageGenerator = { panel, _, _, out ->
                 genCalls.incrementAndGet()
                 genPrompts += panel.visualPrompt
@@ -506,8 +520,13 @@ class ComicPipelineConsistencyTest {
         val panel = rendered.panels.first()
         assertEquals("应触发首次出图 + 1 次定向自愈重绘", 2, genCalls.get())
         assertEquals("质检应覆盖初版与自愈版", 2, inspectCalls.get())
+        assertEquals(listOf("IMAGE", "VISION", "IMAGE", "VISION"), reserved)
+        assertEquals(reserved, charged)
         assertEquals(2, panel.revision)
         assertEquals(91, panel.qualityScore)
+        assertEquals(ComicQualityStatus.VISION_PASSED, panel.recheckResult?.status)
+        assertTrue(ComicExporter.isDecodableImage(File(panel.historyImagePaths.single())))
+        assertTrue(panel.visualPrompt == panel.repairPrompt && panel.repairPrompt.contains("Quality fix:"))
         assertEquals(ComicPanelStatus.READY, panel.status)
         assertTrue("自愈重绘提示词应携带 suggestedPromptFix", genPrompts[1].contains("Quality fix:"))
         assertTrue("自愈重绘仍应保留角色外貌锚定", genPrompts[1].contains("dark indigo robe, jade sword"))
@@ -566,6 +585,7 @@ class ComicPipelineConsistencyTest {
 
         assertEquals(1, genCalls.get())
         assertEquals(52, rendered.panels.first().qualityScore)
+        assertEquals(ComicPanelStatus.FAILED, rendered.panels.single().status)
         assertEquals(1, rendered.panels.first().revision)
     }
 
@@ -589,7 +609,9 @@ class ComicPipelineConsistencyTest {
                 chapterNumber = 1,
                 title = "第一章 初雪",
                 format = ComicFormat.WEBTOON_STRIP,
-                exportedStripPaths = listOf(ch1Page1.absolutePath, ch1Page2.absolutePath)
+                exportedStripPaths = listOf(ch1Page1.absolutePath, ch1Page2.absolutePath), exportedVersion = 0,
+                readingDirection = ComicReadingDirection.RTL,
+                panels = listOf(ComicPanel("p1", 0, visualPrompt = "snow", imagePath = ch1Page1.path, status = ComicPanelStatus.READY))
             )
         )
         store.saveChapter(
@@ -599,9 +621,12 @@ class ComicPipelineConsistencyTest {
                 chapterNumber = 2,
                 title = "第二章 决战",
                 format = ComicFormat.MANGA_PAGE,
+                readingDirection = ComicReadingDirection.RTL, exportedVersion = 0,
+                panels = listOf(ComicPanel("p2", 0, visualPrompt = "rain", imagePath = ch2Page1.path, status = ComicPanelStatus.READY)),
                 pages = listOf(
                     ComicPage(
                         pageIndex = 0,
+                        panelIds = listOf("p2"),
                         layoutTemplate = ComicPageLayoutTemplate.GRID_2X2,
                         renderedPagePath = ch2Page1.absolutePath
                     )
@@ -615,9 +640,7 @@ class ComicPipelineConsistencyTest {
             panelImageGenerator = { _, _, _, out -> Result.success(writeValidPng(out)) },
             pdfExporter = { files, outputPdf ->
                 pdfReceivedFiles += files
-                outputPdf.parentFile?.mkdirs()
-                outputPdf.writeText("%PDF-1.4\n%test-omnibus\n")
-                outputPdf
+                ComicExporter.exportImagesToPdf(files, outputPdf)
             }
         )
 
@@ -656,12 +679,132 @@ class ComicPipelineConsistencyTest {
 
             val entry1Bytes = zip.getInputStream(zip.getEntry("001.png")).readBytes()
             val entry3Bytes = zip.getInputStream(zip.getEntry("003.png")).readBytes()
-            assertEquals("第 1 页应对应 ch_01 第 1 张长图", 101.toByte(), entry1Bytes[4])
-            assertEquals("第 3 页应对应 ch_02 第 1 页", 201.toByte(), entry3Bytes[4])
+            assertTrue(entry1Bytes.contentEquals(ch1Page1.readBytes()))
+            assertTrue(entry3Bytes.contentEquals(ch2Page1.readBytes()))
 
             val comicInfoXml = zip.getInputStream(zip.getEntry("ComicInfo.xml")).bufferedReader().readText()
             assertTrue("ComicInfo.xml 应包含合集标题", comicInfoXml.contains("风雪长安_第一卷"))
             assertTrue("ComicInfo.xml 应包含总页数 3", comicInfoXml.contains("<PageCount>3</PageCount>"))
+            assertTrue(comicInfoXml.contains("YesAndRightToLeft"))
         }
+        assertTrue(pdfFile.readText(Charsets.ISO_8859_1).contains("/Direction /R2L"))
+        val interrupted = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, _ -> error("unexpected") },
+            pdfExporter = { files, output ->
+                ComicExporter.exportImagesToPdf(files, output).also { store.renameChapter(projectId, "ch_01", "edited") }
+            })
+        assertTrue(runCatching { interrupted.composeOmnibusExport(projectId, omnibus.chapterIds, "new") }.isFailure)
+        assertEquals(setOf(pdfFile, cbzFile), pdfFile.parentFile?.listFiles()?.toSet())
+    }
+
+    @Test
+    fun samePanelAndRevisionInConcurrentProjectsNeverShareStagingOrPixels() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val arrived = CompletableDeferred<Unit>()
+        val paths = mutableSetOf<File>()
+        val jobs = (1..2).map { marker ->
+            val chapter = createChapterWithPanels(store, projectId = "proj_$marker",
+                panels = listOf(ComicPanel("panel", 0, visualPrompt = "rain")))
+            val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, out ->
+                paths += out
+                writeValidPng(out, marker)
+                if (paths.size == 2) arrived.complete(Unit)
+                arrived.await()
+                Result.success(out)
+            })
+            async { pipeline.renderChapterPanels(chapter.projectId, chapter.id) }
+        }
+        jobs.forEachIndexed { index, job ->
+            val image = File(job.await().panels.single().imagePath)
+            assertEquals(index + 1, (javax.imageio.ImageIO.read(image).getRGB(0, 0) shr 16) and 255)
+        }
+        assertEquals(2, paths.map { it.parent }.distinct().size)
+        assertTrue(paths.none { it.parentFile?.exists() == true })
+    }
+
+    @Test
+    fun concurrentAttemptsRespectOneOperationLimitAndDoNotDowngradeBudgetStops() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = createChapterWithPanels(store, panels = List(2) { ComicPanel("p$it", it, visualPrompt = "rain") })
+        val operation = OperationCosts(maxCostCny = 0.15)
+        val calls = mutableListOf<String>()
+        val backend = object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult =
+                throw AssertionError("script was dispatched")
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult =
+                throw AssertionError("vision was dispatched")
+        }
+        val pipeline = ComicGenerationPipeline(store, llmBackend = backend, panelImageGenerator = { panel, _, _, out ->
+            calls += panel.id
+            kotlinx.coroutines.yield()
+            Result.success(writeValidPng(out))
+        })
+        withContext(operation) {
+            val render = runCatching { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 2) }
+            assertTrue(render.exceptionOrNull() is BudgetExceededException)
+            val script = runCatching { pipeline.adaptChapter(chapter.projectId, "new", "title", "rain",
+                llmProfile = testVisionProfile(), apiKey = "test") }
+            assertTrue(script.exceptionOrNull() is BudgetExceededException)
+            assertTrue(store.loadChapter(chapter.projectId, "new") == null)
+            val panel = chapter.panels.first().copy(status = ComicPanelStatus.READY,
+                imagePath = writeValidPng(tempFolder.newFile("inspection.png")).path)
+            val vision = runCatching { ComicQualityGate(backend).inspectPanel(panel, chapter.artStyle,
+                testVisionProfile(), "test", pipeline.visionCall(chapter.projectId, chapter.id)) }
+            assertTrue(vision.exceptionOrNull() is BudgetExceededException)
+        }
+        assertEquals(1, calls.size)
+        assertEquals(0.15, operation.amountCny(), 0.00001)
+    }
+
+    @Test
+    fun stopsBeforeOverBudgetAttemptAndOnlyRecordsCompletedCalls() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = createChapterWithPanels(store, panels = List(2) { ComicPanel("p$it", it, visualPrompt = "scene") })
+        var attempts = 0
+        val receipts = mutableListOf<Double>()
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { _, _, _, out ->
+            attempts++
+            if (attempts == 1) Result.failure(java.io.IOException("retry")) else Result.success(writeValidPng(out))
+        }, actualCostRecorder = { receipts.add(it.amountCny) })
+        val operation = OperationCosts(maxCostCny = 0.15)
+        try {
+            withContext(operation) { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 1) }
+            fail("budget stop expected")
+        } catch (_: BudgetExceededException) { }
+        assertEquals(2, attempts)
+        assertEquals(listOf(0.15), receipts)
+        assertEquals(0.15, operation.amountCny(), 0.00001)
+    }
+
+    @Test
+    fun concurrentBubbleEditAndDeletionSurviveRedrawAndCancelledCandidate() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val other = ComicBookStore(tempFolder.root)
+        val old = writeValidPng(tempFolder.newFile("old.png"))
+        val chapter = createChapterWithPanels(store, panels = listOf(ComicPanel("a", 0, visualPrompt = "old",
+            seed = 41, status = ComicPanelStatus.READY, imagePath = old.path)))
+        val edited = listOf(ComicSpeechBubble("b", text = "新对白"))
+        var phase = 0
+        val pipeline = ComicGenerationPipeline(store, seededGenerator = PanelImageGenerator { _, _, _, out, seed ->
+            assertEquals(41L, seed)
+            when (++phase) {
+                1 -> other.updatePanelBubbles(chapter.projectId, chapter.id, "a", edited)
+                2 -> throw CancellationException("cancelled")
+                3 -> other.deleteChapter(chapter.projectId, chapter.id)
+            }
+            Result.success(writeValidPng(out))
+        })
+        val result = pipeline.regenerateSinglePanel(chapter.projectId, chapter.id, "a", "new")
+        assertEquals(edited, result.panels.single().bubbles)
+        assertEquals(listOf(old.path), result.panels.single().historyImagePaths)
+        repeat(2) { index ->
+            try {
+                pipeline.regenerateSinglePanel(chapter.projectId, chapter.id, "a", "candidate")
+                fail("candidate should not commit")
+            } catch (_: CancellationException) { }
+            assertEquals(if (index == 0) result else null, store.loadChapter(chapter.projectId, chapter.id))
+        }
+        assertFalse(File(tempFolder.root, "agent_comics/${chapter.projectId}/${chapter.id}").exists())
     }
 }

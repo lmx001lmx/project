@@ -264,6 +264,66 @@ class NovelAgentCoreTest {
     }
 
     @Test
+    fun signedComicCallsExecuteOnceAndKeepBothResultsWithoutBindingDefaultProject() = runTest {
+        val files = tempFolder.newFolder("signed-comic")
+        val tool = NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL
+        val calls = listOf(AgentLlmToolCall("a", tool, """{"chapter_id":"c","panel_index":4}"""),
+            AgentLlmToolCall("b", tool, """{"panel_index":4, "chapter_id":"c"}"""))
+        val replay = AgentNativeReplay(AgentProviderKind.GEMINI, calls.map { call -> buildJsonObject {
+            put("thoughtSignature", "opaque-${call.id}")
+            put("functionCall", buildJsonObject { put("id", call.id); put("name", tool) })
+        } })
+        val llm = ScriptedLlmBackend(ArrayDeque(listOf(AgentLlmTurnResult("", toolCalls = calls, nativeReplay = replay))))
+        val executor = object : NovelToolExecutor {
+            var count = 0
+            override fun toolSpecs() = NovelAgentComicTools.toolSpecs()
+            override suspend fun execute(toolName: String, argsJson: String, context: ToolExecutionContext): AgentToolExecutionResult {
+                count++
+                return AgentToolExecutionResult(true, "已完成", """{"project_id":"default_comic_project"}""", costDeltaCny = 0.15)
+            }
+        }
+        val core = NovelAgentCore(setupSlotStoreWithDirectorKey(files), AgentSessionStore(files), llm, executor,
+            ioDispatcher = StandardTestDispatcher(testScheduler), contextCompactor = { messages, _ -> messages.take(1) })
+        core.sendUserMessage("重绘第 4 格")
+        assertEquals(1, executor.count)
+        assertEquals("", core.sessionState.value.projectId)
+        assertEquals(0.15, core.sessionState.value.spentCny, 1e-6)
+        val history = llm.recordedMessages.last()
+        assertEquals(replay, history.single { it.role == "assistant" }.nativeReplay)
+        assertEquals(listOf("a", "b"), history.filter { it.role == "tool" }.map { it.toolCallId })
+    }
+
+    @Test
+    fun comicApprovalResumesOriginalInvocationBeforeNextDirectorTurn() = runTest {
+        val files = tempFolder.newFolder("comic-approval")
+        val call = AgentLlmToolCall("request", NovelAgentComicTools.TOOL_DELETE_COMIC_CHAPTER, """{"chapter_id":"exact"}""")
+        val llm = ScriptedLlmBackend(ArrayDeque(listOf(AgentLlmTurnResult("", toolCalls = listOf(call)))))
+        val executor = object : NovelToolExecutor {
+            var deletes = 0
+            override fun toolSpecs() = NovelAgentComicTools.toolSpecs()
+            override suspend fun execute(toolName: String, argsJson: String, context: ToolExecutionContext): AgentToolExecutionResult {
+                assertEquals(1, llm.recordedMessages.size)
+                assertEquals(call.argumentsJson, argsJson)
+                if (!context.consumeComicApproval("exact-v1")) return AgentToolExecutionResult(true, "等待", "{}",
+                    approvalRequest = AgentApprovalRequest("approval", ApprovalKind.COMIC_MUTATION, "删除", "第 1 话",
+                        metadataJson = """{"comic_scope":"exact-v1"}"""))
+                assertFalse(context.consumeComicApproval("exact-v1"))
+                deletes++
+                return AgentToolExecutionResult(true, "已删除", """{"deleted":true}""")
+            }
+        }
+        val core = NovelAgentCore(setupSlotStoreWithDirectorKey(files), AgentSessionStore(files), llm, executor,
+            ioDispatcher = StandardTestDispatcher(testScheduler))
+        core.sendUserMessage("删除这一话")
+        assertEquals(0, executor.deletes)
+        core.respondToApproval("approval", true)
+        core.respondToApproval("approval", true)
+        assertEquals(1, executor.deletes)
+        assertNull(core.sessionState.value.pendingApproval)
+        assertEquals(ToolCallStatus.SUCCEEDED, core.sessionState.value.messages.flatMap { it.toolInvocations }.single().status)
+    }
+
+    @Test
     fun toolSchemas_neverExposeBypassParams_andExposeRevisionFeedback() {
         val specs = RepositoryNovelToolExecutor.DEFAULT_TOOL_SPECS
         assertTrue(specs.isNotEmpty())

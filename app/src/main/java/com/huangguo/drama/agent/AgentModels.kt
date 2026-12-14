@@ -114,8 +114,23 @@ data class AgentModelProfile(
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN
 
+    val allowsKeylessVoice: Boolean
+        get() = providerKind == AgentProviderKind.CLOUD_TTS &&
+            voiceProvider == com.huangguo.drama.domain.model.TtsProviderType.FISH_SPEECH &&
+            com.huangguo.drama.LanOnlyCleartextInterceptor.isLanOrLocalUrl(baseUrl.trim())
+
+    fun credentialsReady(aliases: Set<String>): Boolean =
+        !requiresApiKey || allowsKeylessVoice || (apiKeyAlias.isNotBlank() && apiKeyAlias.trim() in aliases)
+
+    fun sameConnection(kind: AgentProviderKind, url: String): Boolean = providerKind == kind &&
+        AgentProviderCatalog.normalizeConnectionUrl(baseUrl) == AgentProviderCatalog.normalizeConnectionUrl(url)
+
+    val usesReasoningChatProtocol: Boolean
+        get() = providerKind == AgentProviderKind.OPENAI_COMPATIBLE &&
+            AgentProviderCatalog.isReasoningChatModel(modelName)
+
     val supportsThinkingConfig: Boolean
-        get() = providerKind == AgentProviderKind.OPENAI_COMPATIBLE ||
+        get() = usesReasoningChatProtocol ||
             providerKind == AgentProviderKind.GEMINI ||
             providerKind == AgentProviderKind.ANTHROPIC
 }
@@ -164,7 +179,8 @@ enum class ToolCallStatus {
 enum class ApprovalKind {
     CHARACTER_PORTRAITS,
     BUDGET_LIMIT,
-    STORYBOARD_REVIEW
+    STORYBOARD_REVIEW,
+    COMIC_MUTATION
 }
 
 @Serializable
@@ -205,6 +221,13 @@ data class AgentApprovalRequest(
     )
 }
 
+/** Keep signed provider blocks separate from display text and compacted tool summaries. */
+@Serializable
+data class AgentNativeReplay(
+    val provider: AgentProviderKind,
+    val blocks: List<kotlinx.serialization.json.JsonObject>
+)
+
 @Serializable
 data class AgentChatMessage(
     val id: String,
@@ -214,7 +237,8 @@ data class AgentChatMessage(
     val toolInvocations: List<AgentToolInvocation> = emptyList(),
     val previewVideoPath: String? = null,
     val artifactPaths: List<String> = emptyList(),
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val nativeReplay: AgentNativeReplay? = null
 )
 
 @Serializable

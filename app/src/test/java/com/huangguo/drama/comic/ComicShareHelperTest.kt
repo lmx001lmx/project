@@ -1,12 +1,50 @@
 package com.huangguo.drama.comic
 
+import android.content.Intent
+import androidx.core.content.FileProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+class ComicShareIntentTest {
+    @Suppress("DEPRECATION")
+    @Test
+    fun grantsOnlyCachedCopiesOfCurrentExportsFromOneChapter() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = ComicBookStore(context.filesDir)
+        fun prepare(id: String): File {
+            val raw = writeComicTestPng(store.panelImageFile("proj", id, "p"))
+            val page = writeComicTestPng(File(store.exportsDir("proj", id), "$id.png"))
+            val panel = ComicPanel("p", 0, visualPrompt = "night", imagePath = raw.path, status = ComicPanelStatus.READY)
+            store.saveChapter(ComicChapter(id, "proj", 1, "book", panels = listOf(panel), exportedVersion = 0,
+                exportedStripPaths = listOf(page.path)))
+            return page
+        }
+        val first = prepare("one")
+        val other = prepare("two")
+        assertTrue(ComicShareHelper.buildShareIntent(context, listOf(first, other)).isFailure)
+        assertTrue(runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", first) }.isFailure)
+        val chooser = ComicShareHelper.buildShareIntent(context, listOf(first)).getOrThrow()
+        val send = checkNotNull(chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+        assertEquals(Intent.ACTION_SEND, send.action)
+        assertTrue(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        val uri = checkNotNull(send.clipData).getItemAt(0).uri
+        assertEquals("comic_share", uri.pathSegments.first())
+        assertEquals(uri, send.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
+        val copy = File(context.cacheDir, uri.pathSegments.joinToString("/"))
+        assertTrue(copy.readBytes().contentEquals(first.readBytes()))
+        store.renameChapter("proj", "one", "changed")
+        assertTrue(ComicShareHelper.buildShareIntent(context, listOf(first)).isFailure)
+    }
+}
 
 class ComicShareHelperTest {
 
@@ -151,11 +189,25 @@ class ComicShareHelperTest {
     }
 
     @Test
-    fun isSafeExportFile_returnsTrueForValidNonEmptyFile() {
+    fun onlyCurrentAllowlistedOutputsMayBeShared() {
         val validFile = tempFolder.newFile("valid_comic.cbz")
         validFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x01))
 
-        assertTrue("有效非空普通文件应返回 true", ComicShareHelper.isSafeExportFile(validFile))
+        assertFalse(ComicShareHelper.isSafeExportFile(validFile))
+        val store = ComicBookStore(tempFolder.root)
+        val raw = writeComicTestPng(store.panelImageFile("proj", "ch", "p"))
+        val page = writeComicTestPng(File(store.exportsDir("proj", "ch"), "strip.png"))
+        val panel = ComicPanel("p", 0, visualPrompt = "night", imagePath = raw.path, status = ComicPanelStatus.READY)
+        val chapter = ComicChapter("ch", "proj", 1, "book", panels = listOf(panel))
+        val cbz = ComicExporter.exportImagesToCbz(chapter, listOf(page), File(page.parent, "chapter.cbz"))
+        store.saveChapter(chapter.copy(exportedStripPaths = listOf(page.path), exportedVersion = 0, exportedCbzPath = cbz.path))
+        assertTrue(ComicShareHelper.isSafeExportFile(page))
+        assertTrue(ComicShareHelper.isSafeExportFile(cbz))
+        assertFalse(ComicShareHelper.isSafeExportFile(raw))
+        assertFalse(ComicShareHelper.isSafeExportFile(File(checkNotNull(page.parentFile).parent, "chapter.json")))
+        store.renameChapter("proj", "ch", "updated")
+        assertFalse(ComicShareHelper.isSafeExportFile(page))
+        assertFalse(ComicShareHelper.isSafeExportFile(cbz))
     }
 
     // endregion

@@ -25,7 +25,6 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.URI
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -42,11 +41,20 @@ internal class AgentConfigBackup(
 ) {
     fun validate() {
         registry.requireValidBindings()
+        registry.requireConsistentConnections()
         require(secrets.none { (alias, value) -> alias.isBlank() || value.isBlank() || alias in clearedKeyAliases }) {
             "Agent 密钥备份与清除记录冲突"
         }
         require(approvalPolicy == approvalPolicy.sanitized()) { "Agent 审批预算无效" }
     }
+}
+
+private fun AgentModelRegistryState.requireConsistentConnections(previous: AgentModelRegistryState? = null) {
+    val owners = (previous?.profiles.orEmpty() + profiles).filter { it.apiKeyAlias.isNotBlank() }
+        .groupBy { it.apiKeyAlias.trim() }
+    require(owners.values.all { group ->
+        group.all { it.sameConnection(group.first().providerKind, group.first().baseUrl) }
+    }) { "连接已变化，请使用独立密钥别名" }
 }
 
 @Serializable
@@ -201,9 +209,8 @@ class AgentModelSlotStore(
             withContext(Dispatchers.IO) {
                 val current = readPersistedStoreBlocking()
                 state.requireValidBindings()
-                val updated = current.copy(registry = state)
-                writePersistedStoreAtomically(updated)
-                _registryState.value = state
+                state.requireConsistentConnections(current.registry)
+                persistProfilesLocked(current, state)
             }
         }
     }
@@ -229,6 +236,10 @@ class AgentModelSlotStore(
                 val current = readPersistedStoreBlocking()
                 val mutableProfiles = current.registry.profiles.toMutableList()
                 val idx = mutableProfiles.indexOfFirst { it.id == profile.id }
+                val cleanAlias = profile.apiKeyAlias.trim()
+                require(cleanAlias.isEmpty() || mutableProfiles.none {
+                    it.apiKeyAlias.trim() == cleanAlias && !it.sameConnection(profile.providerKind, profile.baseUrl)
+                }) { "连接已变化，请使用独立密钥别名" }
                 if (idx >= 0) {
                     mutableProfiles[idx] = profile
                 } else {
@@ -236,62 +247,49 @@ class AgentModelSlotStore(
                 }
                 val updatedRegistry = current.registry.copy(profiles = mutableProfiles)
                 updatedRegistry.requireValidBindings()
-                val cleanAlias = profile.apiKeyAlias.trim()
-                val shouldTouchSecret = apiKey != null && cleanAlias.isNotEmpty()
-                val updatedCleared = current.clearedKeyAliases.toMutableSet().apply {
-                    if (shouldTouchSecret) {
-                        if (apiKey.isNullOrBlank()) {
-                            add(cleanAlias)
-                        } else {
-                            remove(cleanAlias)
-                        }
-                    }
-                }
-
-                val previousSecrets: Map<String, String>? = if (shouldTouchSecret) {
-                    ensureSecretsNotCorrupted()
-                    val loaded = cachedSecrets ?: loadSecretsIntoCacheBlocking()
-                    ensureSecretsNotCorrupted()
-                    loaded.toMap()
-                } else {
-                    null
-                }
-
-                var updatedSecretsSnapshot: Map<String, String>? = null
-                if (shouldTouchSecret && previousSecrets != null) {
-                    val nextSecrets = previousSecrets.toMutableMap()
-                    if (apiKey.isNullOrBlank()) {
-                        nextSecrets.remove(cleanAlias)
-                    } else {
-                        nextSecrets[cleanAlias] = apiKey.trim()
-                    }
-                    writeSecretsFileOnlyLocked(nextSecrets)
-                    updatedSecretsSnapshot = nextSecrets.toMap()
-                }
-
-                try {
-                    writePersistedStoreAtomically(
-                        current.copy(
-                            registry = updatedRegistry,
-                            clearedKeyAliases = updatedCleared
-                        )
-                    )
-                } catch (err: Throwable) {
-                    if (shouldTouchSecret && previousSecrets != null) {
-                        runCatching { writeSecretsFileOnlyLocked(previousSecrets) }
-                    }
-                    throw err
-                }
-
-                if (updatedSecretsSnapshot != null) {
-                    cachedSecrets = updatedSecretsSnapshot
-                    _configuredKeyAliasesState.value = extractConfiguredAliases(updatedSecretsSnapshot)
-                }
-                syncClearedAliasesInMemory(updatedCleared)
-                _registryState.value = updatedRegistry
+                persistProfilesLocked(current, updatedRegistry, cleanAlias, apiKey)
                 updatedRegistry
             }
         }
+    }
+
+    private fun persistProfilesLocked(
+        current: PersistedAgentModelStore,
+        registry: AgentModelRegistryState,
+        alias: String = "",
+        apiKey: String? = null
+    ) {
+        val retained = registry.profiles.mapTo(hashSetOf()) { it.apiKeyAlias.trim() }
+        val retired = current.registry.profiles.map { it.apiKeyAlias.trim() }.filter { it.isNotEmpty() && it !in retained }
+        val cleared = current.clearedKeyAliases.toMutableSet().apply { addAll(retired) }
+        val edit = apiKey != null && alias.isNotBlank()
+        val previous = if (edit || retired.isNotEmpty()) {
+            ensureSecretsNotCorrupted()
+            (cachedSecrets ?: loadSecretsIntoCacheBlocking()).also { ensureSecretsNotCorrupted() }
+        } else null
+        val next = previous?.toMutableMap()?.apply {
+            keys.removeAll(retired.toSet())
+            if (edit) {
+                if (apiKey.isNullOrBlank()) {
+                    remove(alias)
+                    cleared.add(alias)
+                } else {
+                    put(alias, apiKey.trim())
+                    cleared.remove(alias)
+                }
+            }
+        }
+        if (next != null) writeSecretsFileOnlyLocked(next)
+        try {
+            writePersistedStoreAtomically(current.copy(registry = registry, clearedKeyAliases = cleared))
+        } catch (err: Throwable) {
+            if (previous != null) runCatching { writeSecretsFileOnlyLocked(previous) }
+            throw err
+        }
+        if (next != null) cachedSecrets = next.toMap()
+        syncClearedAliasesInMemory(cleared)
+        _registryState.value = registry
+        _configuredKeyAliasesState.value = extractConfiguredAliases(cachedSecrets.orEmpty())
     }
 
     suspend fun deleteProfile(profileId: String): AgentModelRegistryState {
@@ -387,6 +385,9 @@ class AgentModelSlotStore(
     fun getApiKey(apiKeyAlias: String): String {
         val cleanAlias = apiKeyAlias.trim()
         if (cleanAlias.isEmpty()) return ""
+        // Legacy registries may contain one alias bound to several different endpoints.
+        val owners = _registryState.value.profiles.filter { it.apiKeyAlias.trim() == cleanAlias }
+        if (owners.any { !it.sameConnection(owners.first().providerKind, owners.first().baseUrl) }) return ""
         val map = cachedSecrets ?: loadSecretsIntoCacheBlocking()
         return map[cleanAlias].orEmpty()
     }
@@ -401,9 +402,7 @@ class AgentModelSlotStore(
         profile: AgentModelProfile,
         configuredAliases: Set<String> = configuredKeyAliasesState.value
     ): Boolean {
-        if (!profile.requiresApiKey) return true
-        val cleanAlias = profile.apiKeyAlias.trim()
-        return cleanAlias.isNotEmpty() && cleanAlias in configuredAliases
+        return profile.credentialsReady(configuredAliases)
     }
 
     suspend fun saveApiKey(apiKeyAlias: String, apiKey: String) {
@@ -899,30 +898,7 @@ class AgentModelSlotStore(
         }
     }
 
-    private fun normalizeBaseUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
-        val normalized = runCatching {
-            val uri = URI(trimmed)
-            val scheme = uri.scheme?.lowercase(Locale.ROOT)
-            val host = uri.host?.lowercase(Locale.ROOT)
-            if (scheme.isNullOrBlank() || host.isNullOrBlank()) {
-                trimmed.trimEnd('/').lowercase(Locale.ROOT)
-            } else {
-                val portPart = when {
-                    uri.port <= 0 -> ""
-                    scheme == "https" && uri.port == 443 -> ""
-                    scheme == "http" && uri.port == 80 -> ""
-                    else -> ":${uri.port}"
-                }
-                val pathPart = (uri.rawPath ?: "").trimEnd('/')
-                "$scheme://$host$portPart$pathPart"
-            }
-        }.getOrElse {
-            trimmed.trimEnd('/').lowercase(Locale.ROOT)
-        }
-        return normalized.trimEnd('/')
-    }
+    private fun normalizeBaseUrl(raw: String) = AgentProviderCatalog.normalizeConnectionUrl(raw)
 
     private fun buildDefaultVisionProfile(legacyLlmBaseUrl: String, legacyModel: String): AgentModelProfile {
         val cleanBase = legacyLlmBaseUrl.trim()

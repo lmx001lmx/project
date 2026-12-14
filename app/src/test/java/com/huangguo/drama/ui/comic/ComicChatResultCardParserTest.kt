@@ -1,5 +1,9 @@
 package com.huangguo.drama.ui.comic
 
+import com.huangguo.drama.comic.ComicChapter
+import com.huangguo.drama.comic.ComicPage
+import com.huangguo.drama.comic.ComicPanel
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +12,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicChatResultCardParserTest {
+
+    @Test
+    fun pagePreviewTargetsFirstPanelOnPageAndRtlNavigationHonorsZoomAndBounds() {
+        val model = requireNotNull(parseComicCardSummaryFromToolPayload("export_comic_chapter",
+            """{"chapter_id":"book","exported_page_paths":["/page1.png","/page2.png"]}"""))
+        val chapter = ComicChapter("book", "project", 1, "book",
+            panels = List(6) { ComicPanel("p$it", it, pageIndex = it / 3, visualPrompt = "panel") },
+            pages = listOf(ComicPage(0, panelIds = listOf("p0", "p1", "p2")),
+                ComicPage(1, panelIds = listOf("p3", "p4", "p5"))))
+        val page = model.thumbnails.last()
+        assertEquals("page", page.kind)
+        assertEquals(3, page.resolvePanelIndex(chapter))
+        assertNull(page.resolvePanelIndex(chapter.copy(pages = chapter.pages.take(1))))
+        assertEquals(1, comicPageTarget(0, 2, rightToLeft = true, leftButton = true, scale = 1.05f))
+        assertEquals(0, comicPageTarget(1, 2, rightToLeft = false, leftButton = true, scale = 1f))
+        assertNull(comicPageTarget(1, 2, rightToLeft = true, leftButton = true, scale = 1f))
+        assertNull(comicPageTarget(1, 2, rightToLeft = true, leftButton = false, scale = 1.06f))
+        assertNull(comicPageTarget(0, 0, rightToLeft = false, leftButton = false, scale = 1f))
+    }
 
     @Test
     fun `parses adapt_comic_chapter payload with enum normalization`() {
@@ -139,6 +162,9 @@ class ComicChatResultCardParserTest {
               "art_style": "BW_MANGA_TONE",
               "panel_count": 5,
               "ready_panel_count": 5,
+              "project_id": "project-a",
+              "panel_id": "panel-four",
+              "panel_index": 4,
               "image_path": "/storage/comic/panel_4_v2.png"
             }
         """.trimIndent()
@@ -152,6 +178,15 @@ class ComicChatResultCardParserTest {
         assertEquals("ch_004", model!!.chapterId)
         assertEquals("黑白网点日漫", model.artStyleLabel)
         assertEquals(listOf("/storage/comic/panel_4_v2.png"), model.previewImagePaths)
+        val target = model.thumbnails.single()
+        assertEquals(3, target.panelIndex)
+        val live = ComicChapter(model.chapterId, "project-a", 4, "雪夜突围",
+            panels = listOf(ComicPanel("panel-four", 1, visualPrompt = "雪")))
+        assertEquals(1, target.resolvePanelIndex(live))
+        assertNull(target.resolvePanelIndex(live.copy(panels = emptyList())))
+        assertTrue(model.isAvailable(listOf(live.toSummary())))
+        assertFalse(model.isAvailable(listOf(live.copy(projectId = "project-b").toSummary())))
+        assertFalse(model.isAvailable(emptyList()))
     }
 
     @Test

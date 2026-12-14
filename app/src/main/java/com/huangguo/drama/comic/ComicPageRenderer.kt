@@ -12,7 +12,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.pdf.PdfDocument
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.io.OutputStream
+import java.util.zip.DeflaterOutputStream
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -37,6 +44,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+private const val MAX_BITMAP_PIXELS = 8_388_608
+private const val MAX_BITMAP_SIDE = 8192
+private data class ComicRenderContext(val job: Job?, val rightToLeft: Boolean)
+private val renderContext = ThreadLocal<ComicRenderContext>()
+internal suspend fun <T> withComicCancellation(rightToLeft: Boolean = false, work: suspend () -> T): T {
+    val context = ComicRenderContext(currentCoroutineContext()[Job], rightToLeft)
+    return withContext(renderContext.asContextElement(context)) { work() }
+}
+private fun checkRenderActive() = renderContext.get()?.job?.ensureActive() ?: Unit
 
 /**
  * 纯 Kotlin 漫画分格与气泡几何排版引擎（零 Android Framework 依赖，可直接运行于 JVM 单元测试）。
@@ -210,7 +227,7 @@ object ComicLayoutEngine {
             }
             var idx = 0
             while (idx < paragraph.length) {
-                val end = (idx + limit).coerceAtMost(paragraph.length)
+                val end = paragraph.offsetByCodePoints(idx, min(limit, paragraph.codePointCount(idx, paragraph.length)))
                 columns += paragraph.substring(idx, end)
                 idx = end
             }
@@ -323,10 +340,10 @@ object ComicLayoutEngine {
 
         val chunks = mutableListOf<IntRange>()
         var chunkStart = 0
-        var chunkHeight = panelHeights[0].coerceAtLeast(1)
+        var chunkHeight = panelHeights[0].coerceIn(1, maxChunkHeightPx).toLong()
 
         for (i in 1 until panelHeights.size) {
-            val h = panelHeights[i].coerceAtLeast(1)
+            val h = panelHeights[i].coerceIn(1, maxChunkHeightPx).toLong()
             if (chunkHeight + safeGutter + h <= maxChunkHeightPx) {
                 chunkHeight += safeGutter + h
             } else {
@@ -649,7 +666,14 @@ class ComicPageRenderer {
     ): Bitmap {
         val safeWidth = targetWidth.coerceIn(240, 4096)
         val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
-        val safeHeight = (safeWidth / aspect).roundToInt().coerceIn(240, 4096)
+        val safeHeight = (safeWidth / aspect).roundToInt().coerceIn(240, min(4096, MAX_BITMAP_PIXELS / safeWidth))
+        return renderSlot(panel, safeWidth, safeHeight, monochrome, artStyle, verticalText)
+    }
+
+    private fun renderSlot(panel: ComicPanel, safeWidth: Int, safeHeight: Int, monochrome: Boolean,
+                           artStyle: ComicArtStyle?, verticalText: Boolean): Bitmap {
+        checkRenderActive()
+        require(safeWidth.toLong() * safeHeight <= MAX_BITMAP_PIXELS)
         val effectiveMonochrome = monochrome || (artStyle?.isMonochrome == true)
 
         val output = Bitmap.createBitmap(safeWidth, safeHeight, Bitmap.Config.ARGB_8888)
@@ -671,6 +695,10 @@ class ComicPageRenderer {
                 if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
             }
         } else {
+            if (panel.status == ComicPanelStatus.READY) {
+                output.recycle()
+                throw IOException("漫画分格无法解码：${panel.id}")
+            }
             drawWarmPaperPlaceholder(canvas, fullRect, panel, effectiveMonochrome)
         }
 
@@ -698,6 +726,7 @@ class ComicPageRenderer {
                 panelHeight = safeHeight.toFloat()
             )
             for (i in panel.bubbles.indices) {
+                checkRenderActive()
                 val bubble = panel.bubbles[i]
                 val rect = bubbleRects[i]
                 drawVectorBubble(
@@ -770,7 +799,7 @@ class ComicPageRenderer {
         maxStripHeightPx: Int = 8192,
         compressionFormat: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
         compressionQuality: Int = 100,
-        verticalText: Boolean = false
+        verticalText: Boolean = chapter.rightToLeft
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
@@ -783,13 +812,14 @@ class ComicPageRenderer {
         val headerHeightPx = (safeWidth * 0.28f).roundToInt().coerceIn(220, 360)
         val bottomPaddingPx = if (authorWatermark.isNotBlank()) 64 else 48
 
+        require(maxStripHeightPx > 0) { "条漫高度必须为正数" }
+        val safeMaxStripH = min(maxStripHeightPx, min(MAX_BITMAP_SIDE, MAX_BITMAP_PIXELS / safeWidth))
+        val maxContentHeight = safeMaxStripH - headerHeightPx - bottomPaddingPx - gutterPx
+        require(maxContentHeight >= 120) { "条漫限高不足以容纳标题与分格" }
         val panelHeights = orderedPanels.map { panel ->
             val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
-            (panelTargetW / aspect).roundToInt().coerceIn(240, 4096)
+            (panelTargetW / aspect).roundToInt().coerceIn(120, min(4096, maxContentHeight))
         }
-
-        val safeMaxStripH = maxStripHeightPx.coerceIn(600, 16384)
-        val maxContentHeight = (safeMaxStripH - headerHeightPx - bottomPaddingPx - gutterPx).coerceAtLeast(320)
         val chunks = ComicLayoutEngine.sliceStripChunks(
             panelHeights = panelHeights,
             gutterPx = gutterPx,
@@ -801,7 +831,8 @@ class ComicPageRenderer {
         val ext = fileExtensionFor(compressionFormat)
 
         if (includeCoverPage) {
-            val coverHeight = (safeWidth * 1.42f).roundToInt().coerceIn(960, 4096)
+            checkRenderActive()
+            val coverHeight = min(safeMaxStripH, (safeWidth * 1.42f).roundToInt().coerceIn(960, 4096))
             val coverFile = File(outputDir, "page_000_cover.$ext")
             renderCoverPage(
                 chapter = chapter,
@@ -817,11 +848,13 @@ class ComicPageRenderer {
         }
 
         for (chunkIdx in chunks.indices) {
+            checkRenderActive()
             val range = chunks[chunkIdx]
             val panelsInChunkHeight = range.sumOf { panelHeights[it] } +
                 (range.last - range.first).coerceAtLeast(0) * gutterPx
             val topSectionH = if (chunkIdx == 0) headerHeightPx + gutterPx else gutterPx
-            val totalHeight = (topSectionH + panelsInChunkHeight + bottomPaddingPx).coerceAtLeast(480)
+            val totalHeight = topSectionH + panelsInChunkHeight + bottomPaddingPx
+            check(totalHeight in 1..safeMaxStripH)
 
             val stripBitmap = Bitmap.createBitmap(safeWidth, totalHeight, Bitmap.Config.ARGB_8888)
             try {
@@ -837,15 +870,11 @@ class ComicPageRenderer {
 
                 for (panelIdx in range) {
                     val panel = orderedPanels[panelIdx]
-                    val panelBitmap = renderPanelWithBubbles(
-                        panel = panel,
-                        targetWidth = panelTargetW,
-                        monochrome = monochrome,
-                        artStyle = chapter.artStyle,
-                        verticalText = verticalText
-                    )
+                    val height = panelHeights[panelIdx]
+                    val width = min(panelTargetW, (height * panel.aspect.aspectRatio).roundToInt())
+                    val panelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText)
                     try {
-                        canvas.drawBitmap(panelBitmap, sideMargin.toFloat(), cursorY.toFloat(), null)
+                        canvas.drawBitmap(panelBitmap, (safeWidth - width) / 2f, cursorY.toFloat(), null)
                         cursorY += panelBitmap.height + gutterPx
                     } finally {
                         if (!panelBitmap.isRecycled) panelBitmap.recycle()
@@ -882,8 +911,8 @@ class ComicPageRenderer {
         outputDir: File,
         pageWidth: Int = 1440,
         pageHeight: Int = 2048,
-        rightToLeft: Boolean = false,
-        verticalText: Boolean = false,
+        rightToLeft: Boolean = chapter.rightToLeft,
+        verticalText: Boolean = rightToLeft,
         includeCoverPage: Boolean = false,
         authorWatermark: String = "",
         maxStripHeightPx: Int = 8192,
@@ -895,31 +924,14 @@ class ComicPageRenderer {
         if (orderedPanels.isEmpty()) return emptyList()
 
         val safePageW = pageWidth.coerceIn(720, 4096)
-        val safePageH = pageHeight.coerceIn(960, 4096)
+        val safePageH = pageHeight.coerceIn(960, min(4096, MAX_BITMAP_PIXELS / safePageW))
         val monochrome = chapter.artStyle.isMonochrome
         val ext = fileExtensionFor(compressionFormat)
         val panelsById = orderedPanels.associateBy { it.id }
 
-        val pageSpecs: List<Pair<ComicPageLayoutTemplate, List<ComicPanel>>> =
-            if (chapter.pages.isNotEmpty()) {
-                chapter.pages
-                    .sortedBy { it.pageIndex }
-                    .mapNotNull { page ->
-                        val matched = page.panelIds.mapNotNull { panelsById[it] }
-                        if (matched.isEmpty()) null else (page.layoutTemplate to matched)
-                    }
-            } else {
-                orderedPanels.chunked(4).map { group ->
-                    val template = when (group.size) {
-                        1, 2 -> ComicPageLayoutTemplate.STRIP_VERTICAL
-                        3 -> ComicPageLayoutTemplate.HERO_TOP_3
-                        else -> ComicPageLayoutTemplate.CLASSIC_4_UNEVEN
-                    }
-                    template to group
-                }
-            }
-
-        if (pageSpecs.isEmpty()) return emptyList()
+        val pageSpecs = chapter.checkedPages().map { page ->
+            page.layoutTemplate to page.panelIds.map { panelsById.getValue(it) }
+        }
 
         val outerMargin = (safePageW * 0.032f).coerceIn(28f, 64f)
         val gutter = (safePageW * 0.016f).coerceIn(14f, 32f)
@@ -941,6 +953,7 @@ class ComicPageRenderer {
 
         val outputFiles = mutableListOf<File>()
         if (includeCoverPage) {
+            checkRenderActive()
             val coverFile = File(outputDir, "page_000_cover.$ext")
             renderCoverPage(
                 chapter = chapter,
@@ -956,6 +969,7 @@ class ComicPageRenderer {
         }
 
         for (pageIdx in pageSpecs.indices) {
+            checkRenderActive()
             val (template, panels) = pageSpecs[pageIdx]
             val rects = ComicLayoutEngine.computePagePanelRects(
                 template = template,
@@ -971,24 +985,18 @@ class ComicPageRenderer {
                 val canvas = Canvas(pageBitmap)
                 canvas.drawColor(Color.WHITE)
 
-                val drawCount = min(panels.size, rects.size)
-                for (slot in 0 until drawCount) {
+                require(panels.size <= rects.size) { "漫画模板容量不足" }
+                for (slot in panels.indices) {
+                    checkRenderActive()
                     val panel = panels[slot]
                     val slotRect = rects[slot]
                     val destRect = RectF(slotRect.left, slotRect.top, slotRect.right, slotRect.bottom)
-                    val targetW = slotRect.width.roundToInt().coerceIn(320, safePageW)
-
-                    val panelBitmap = renderPanelWithBubbles(
-                        panel = panel,
-                        targetWidth = targetW,
-                        monochrome = monochrome,
-                        artStyle = chapter.artStyle,
-                        verticalText = verticalText
-                    )
+                    val panelBitmap = renderSlot(panel, slotRect.width.roundToInt(), slotRect.height.roundToInt(),
+                        monochrome, chapter.artStyle, verticalText)
                     try {
                         canvas.save()
                         canvas.clipRect(destRect)
-                        drawCenterCropBitmap(canvas, panelBitmap, destRect, bmpPaint)
+                        canvas.drawBitmap(panelBitmap, null, destRect, bmpPaint)
                         canvas.restore()
                         canvas.drawRect(destRect, borderPaint)
                     } finally {
@@ -1523,17 +1531,20 @@ class ComicPageRenderer {
             .obtain(text, 0, text.length, outlinePaint, maxW)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
-            .setMaxLines(3)
             .build()
         val fillLayout = StaticLayout.Builder
             .obtain(text, 0, text.length, fillPaint, maxW)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(false)
-            .setMaxLines(3)
             .build()
 
         canvas.save()
+        canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
         canvas.translate(rect.centerX, rect.centerY)
+        val w = maxW + outlinePaint.strokeWidth * 2f + textSize * 0.5f
+        val h = fillLayout.height + outlinePaint.strokeWidth * 2f + textSize * 0.5f
+        val fit = min(1f, min(rect.width / (w + h * 0.2f), rect.height / (h + w * 0.2f)))
+        canvas.scale(fit, fit)
         canvas.rotate(-11f)
         canvas.translate(-maxW * 0.5f, -fillLayout.height * 0.5f)
         outlineLayout.draw(canvas)
@@ -1587,8 +1598,6 @@ class ComicPageRenderer {
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setLineSpacing(0f, 1.15f)
                 .setIncludePad(false)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .setMaxLines(8)
                 .build()
             layout = built
             if (built.height <= innerH || currentSize <= 14f) break
@@ -1596,11 +1605,14 @@ class ComicPageRenderer {
         }
 
         val finalLayout = layout ?: return
-        val drawLeft = rect.left + (rect.width - innerW) * 0.5f
-        val drawTop = rect.top + (rect.height - finalLayout.height) * 0.5f
-
         canvas.save()
-        canvas.translate(drawLeft, drawTop)
+        canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
+        val widest = (0 until finalLayout.lineCount).maxOfOrNull { finalLayout.getLineWidth(it) } ?: 0f
+        val fit = min(1f, min((rect.width - 2 * insetX).coerceAtLeast(1f) / max(widest, innerW.toFloat()),
+            (rect.height - 2 * insetY).coerceAtLeast(1f) / max(1, finalLayout.height)))
+        canvas.translate(rect.centerX, rect.centerY)
+        canvas.scale(fit, fit)
+        canvas.translate(-innerW * 0.5f, -finalLayout.height * 0.5f)
         finalLayout.draw(canvas)
         canvas.restore()
     }
@@ -1644,24 +1656,29 @@ class ComicPageRenderer {
         val fm = paint.fontMetrics
         val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
 
-        val maxColsFit = max(1, ((innerW - currentSize) / colStepX).toInt() + 1)
-        val visibleCols = columns.take(maxColsFit)
+        val visibleCols = columns.map { it.codePoints().toArray() }
+        val glyphWidth = visibleCols.maxOf { col -> col.maxOfOrNull { paint.measureText(String(Character.toChars(it))) } ?: 0f }
+        colStepX = max(colStepX, glyphWidth)
+        charStepY = max(charStepY, fm.bottom - fm.top)
         val blockWidth = (visibleCols.size - 1) * colStepX + currentSize
         val rightmostColCenterX = rect.centerX + blockWidth * 0.5f - currentSize * 0.5f
 
-        val maxCharsInVisible = visibleCols.maxOfOrNull { it.length } ?: 1
-        val blockHeight = (maxCharsInVisible * charStepY).coerceAtMost(innerH)
+        val maxCharsInVisible = visibleCols.maxOfOrNull { it.size } ?: 1
+        val blockHeight = maxCharsInVisible * charStepY
         val topCenterY = rect.top + (rect.height - blockHeight) * 0.5f + charStepY * 0.5f
 
         canvas.save()
         canvas.clipRect(rect.left + insetX * 0.5f, rect.top + insetY * 0.5f, rect.right - insetX * 0.5f, rect.bottom - insetY * 0.5f)
+        val fit = min(1f, min((rect.width - insetX * 2).coerceAtLeast(1f) / (visibleCols.size * colStepX),
+            (rect.height - insetY * 2).coerceAtLeast(1f) / max(1f, blockHeight)))
+        canvas.scale(fit, fit, rect.centerX, rect.centerY)
         for (colIdx in visibleCols.indices) {
             val colText = visibleCols[colIdx]
             val colX = rightmostColCenterX - colIdx * colStepX
             for (rowIdx in colText.indices) {
-                val ch = colText[rowIdx]
+                val glyph = String(Character.toChars(colText[rowIdx]))
+                val ch = glyph.first()
                 val charCenterY = topCenterY + rowIdx * charStepY
-                val glyph = ch.toString()
                 when {
                     ch in VERTICAL_ROTATE_CHARS -> {
                         canvas.save()
@@ -2115,100 +2132,136 @@ class ComicPageRenderer {
  */
 object ComicExporter {
 
-    /**
-     * 使用 Android 原生 [PdfDocument] 将漫画图片列表打包为多页 PDF 文档。
-     */
-    fun exportImagesToPdf(imageFiles: List<File>, outputPdf: File): File {
-        val validFiles = imageFiles.filter { it.exists() && it.isFile && it.length() > 0L }
-        require(validFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
-
-        val pageDims = validFiles.map { imgFile ->
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(imgFile.absolutePath, bounds)
-            val rawW = if (bounds.outWidth > 0) bounds.outWidth else 1080
-            val rawH = if (bounds.outHeight > 0) bounds.outHeight else 1440
-            val maxSide = 1440f
-            val scale = min(1f, maxSide / max(rawW, rawH).toFloat())
-            Pair(
-                (rawW * scale).roundToInt().coerceAtLeast(100),
-                (rawH * scale).roundToInt().coerceAtLeast(100)
-            )
-        }
-
-        val nativeOk = runCatching {
-            val document = PdfDocument()
-            try {
-                val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                for (index in validFiles.indices) {
-                    val imgFile = validFiles[index]
-                    val (pageW, pageH) = pageDims[index]
-                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
-                    val page = document.startPage(pageInfo)
-                    var bmp: Bitmap? = null
-                    try {
-                        bmp = decodeBitmapSafely(imgFile, pageW, pageH)
-                        val canvas = page.canvas
-                        canvas.drawColor(Color.WHITE)
-                        if (bmp != null) {
-                            val dest = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
-                            canvas.drawBitmap(bmp, null, dest, bitmapPaint)
-                        }
-                    } finally {
-                        try {
-                            document.finishPage(page)
-                        } finally {
-                            bmp?.let { if (!it.isRecycled) it.recycle() }
-                        }
-                    }
-                }
-
-                writeFileAtomically(outputPdf) { out ->
-                    document.writeTo(out)
-                }
-                outputPdf.exists() && outputPdf.length() > 16L
-            } finally {
-                runCatching { document.close() }
+    internal fun imageExtension(file: File): String? {
+        if (!file.isFile || file.length() !in 24L..(96L * 1024 * 1024)) return null
+        val header = ByteArray(24)
+        java.io.RandomAccessFile(file, "r").use { input ->
+            input.readFully(header)
+            val tail = ByteArray(12)
+            input.seek(input.length() - tail.size)
+            input.readFully(tail)
+            return when {
+                header.copyOf(8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)) &&
+                    String(header, 12, 4, Charsets.US_ASCII) == "IHDR" &&
+                    String(tail, 4, 4, Charsets.US_ASCII) == "IEND" -> "png"
+                header[0] == (-1).toByte() && header[1] == (-40).toByte() && header[2] == (-1).toByte() &&
+                    tail[10] == (-1).toByte() && tail[11] == (-39).toByte() -> "jpg"
+                String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                    String(header, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
+                else -> null
             }
-        }.getOrDefault(false)
-
-        if (!nativeOk) {
-            writeFallbackComicPdfAtomically(pageDims, outputPdf)
         }
+    }
+
+    internal fun isDecodableImage(file: File): Boolean = try {
+        withPixels(file, 512) { _, _, _ -> true }
+    } catch (_: IOException) { false }
+
+    // ImageIO is only present on desktop JVMs. Keep java.desktop out of Android's class references.
+    private fun <T> withPixels(file: File, size: Int, use: (Int, Int, (Int, IntArray) -> Unit) -> T): T {
+        checkRenderActive()
+        if (imageExtension(file) == null) throw IOException("图片缺失或格式错误：${file.name}")
+        val bitmap = decodeBitmapSafely(file, size, size)
+        if (bitmap != null) {
+            try {
+                val w = bitmap.width
+                return use(w, bitmap.height) { y, pixels -> bitmap.getPixels(pixels, 0, w, 0, y, w, 1) }
+            } finally { bitmap.recycle() }
+        }
+        try {
+            val imageIO = Class.forName("javax.imageio.ImageIO")
+            val stream = Class.forName("javax.imageio.stream.FileImageInputStream")
+                .getConstructor(File::class.java).newInstance(file) as java.io.Closeable
+            stream.use { input ->
+                val readers = imageIO.getMethod("getImageReaders", Any::class.java).invoke(null, input) as Iterator<*>
+                if (!readers.hasNext()) throw IOException("没有可用的图片解码器：${file.name}")
+                val reader = readers.next()
+                val type = Class.forName("javax.imageio.ImageReader")
+                val int = Integer.TYPE
+                try {
+                    type.getMethod("setInput", Any::class.java).invoke(reader, input)
+                    val width = type.getMethod("getWidth", int).invoke(reader, 0) as Int
+                    val height = type.getMethod("getHeight", int).invoke(reader, 0) as Int
+                    if (width !in 1..MAX_BITMAP_SIDE || height !in 1..MAX_BITMAP_SIDE ||
+                        width.toLong() * height > MAX_BITMAP_PIXELS) throw IOException("图片尺寸超限：${file.name}")
+                    val image = type.getMethod("read", int).invoke(reader, 0) ?: throw IOException("图片解码失败")
+                    val rgb = image.javaClass.getMethod("getRGB", int, int, int, int, IntArray::class.java, int, int)
+                    return use(width, height) { y, pixels -> rgb.invoke(image, 0, y, width, 1, pixels, 0, width) }
+                } finally { type.getMethod("dispose").invoke(reader) }
+            }
+        } catch (error: ReflectiveOperationException) {
+            throw IOException("图片解码失败：${file.name}", error)
+        }
+    }
+
+    /** PDF 1.4, one lossless RGB XObject per page. Stream rows to avoid holding the whole book in RAM. */
+    fun exportImagesToPdf(imageFiles: List<File>, outputPdf: File): File {
+        require(imageFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
+        writeFallbackComicPdfAtomically(imageFiles, outputPdf)
         return outputPdf
     }
 
-    private fun writeFallbackComicPdfAtomically(
-        pageDims: List<Pair<Int, Int>>,
-        outputPdf: File
-    ) {
-        val objects = mutableListOf<String>()
-        val pageObjectIds = pageDims.indices.map { 3 + it }
-        val kidsRef = pageObjectIds.joinToString(" ") { "$it 0 R" }
-        objects += "<< /Type /Catalog /Pages 2 0 R >>"
-        objects += "<< /Type /Pages /Kids [ $kidsRef ] /Count ${pageDims.size} >>"
-        for ((w, h) in pageDims) {
-            objects += "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 $w $h ] >>"
+    private fun writeFallbackComicPdfAtomically(images: List<File>, output: File) = writeFileAtomically(output) { out ->
+        var position = 0L
+        val offsets = mutableListOf<Long>()
+        val sink = object : OutputStream() {
+            override fun write(b: Int) { out.write(b); position++ }
+            override fun write(bytes: ByteArray, off: Int, len: Int) { out.write(bytes, off, len); position += len }
         }
-
-        val sb = StringBuilder()
-        sb.append("%PDF-1.4\n")
-        val offsets = mutableListOf<Int>()
-        for (idx in objects.indices) {
-            offsets += sb.toString().toByteArray(StandardCharsets.US_ASCII).size
-            sb.append("${idx + 1} 0 obj\n${objects[idx]}\nendobj\n")
+        fun ascii(value: String) = sink.write(value.toByteArray(StandardCharsets.US_ASCII))
+        fun begin() {
+            offsets.add(position)
+            ascii("${offsets.size} 0 obj\n")
         }
-        val xrefOffset = sb.toString().toByteArray(StandardCharsets.US_ASCII).size
-        sb.append("xref\n0 ${objects.size + 1}\n")
-        sb.append("0000000000 65535 f \n")
-        for (offset in offsets) {
-            sb.append(String.format(Locale.ROOT, "%010d 00000 n \n", offset))
+        fun obj(body: String) {
+            begin()
+            ascii("$body\nendobj\n")
         }
-        sb.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n")
-
-        val bytes = sb.toString().toByteArray(StandardCharsets.US_ASCII)
-        writeFileAtomically(outputPdf) { out ->
-            out.write(bytes)
+        ascii("%PDF-1.4\n")
+        val direction = if (renderContext.get()?.rightToLeft == true) " /ViewerPreferences << /Direction /R2L >>" else ""
+        obj("<< /Type /Catalog /Pages 2 0 R$direction >>")
+        val kids = images.indices.joinToString(" ") { "${3 + 4 * it} 0 R" }
+        obj("<< /Type /Pages /Kids [ $kids ] /Count ${images.size} >>")
+        images.forEachIndexed { index, image ->
+            checkRenderActive()
+            withPixels(image, 2048) { w, h, row ->
+                val id = 3 + index * 4
+                obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] " +
+                    "/Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>")
+                val commands = "q\n$w 0 0 $h 0 0 cm\n/Im0 Do\nQ\n"
+                obj("<< /Length ${commands.length} >>\nstream\n${commands}endstream")
+                begin()
+                ascii("<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB " +
+                    "/BitsPerComponent 8 /Filter /FlateDecode /Length ${id + 3} 0 R >>\nstream\n")
+                val start = position
+                val pixels = IntArray(w)
+                val rgb = ByteArray(w * 3)
+                DeflaterOutputStream(sink).use { compressed ->
+                    for (y in 0 until h) {
+                        checkRenderActive()
+                        row(y, pixels)
+                        var offset = 0
+                        for (color in pixels) {
+                            val alpha = color ushr 24
+                            for (shift in 16 downTo 0 step 8) {
+                                val channel = (color ushr shift) and 255
+                                rgb[offset++] = (255 - (255 - channel) * alpha / 255).toByte()
+                            }
+                        }
+                        compressed.write(rgb)
+                    }
+                }
+                val length = position - start
+                if (length <= 0) throw IOException("PDF 图片流为空")
+                ascii("\nendstream\nendobj\n")
+                obj(length.toString())
+            }
         }
+        check(offsets.size == 2 + images.size * 4 && position < 10_000_000_000L)
+        val xref = position
+        ascii("xref\n0 ${offsets.size + 1}\n0000000000 65535 f \n")
+        offsets.forEach { ascii(String.format(Locale.ROOT, "%010d 00000 n \n", it)) }
+        ascii("trailer\n<< /Size ${offsets.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
     }
 
     /**
@@ -2236,11 +2289,11 @@ object ComicExporter {
         chapter: ComicChapter,
         imageFiles: List<File>,
         outputCbz: File,
-        rightToLeft: Boolean = false,
+        rightToLeft: Boolean = chapter.rightToLeft,
         series: String = "",
         writer: String = ""
     ): File {
-        val validFiles = imageFiles.filter { it.exists() && it.isFile && it.length() > 0L }
+        val validFiles = imageFiles
         require(validFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
 
         val comicInfoXml = buildComicInfoXml(
@@ -2252,17 +2305,21 @@ object ComicExporter {
         )
 
         writeFileAtomically(outputCbz) { rawOut ->
-            ZipOutputStream(rawOut).use { zip ->
+            ZipOutputStream(object : java.io.FilterOutputStream(rawOut) {
+                override fun close() = flush()
+                override fun write(bytes: ByteArray, off: Int, len: Int) = rawOut.write(bytes, off, len)
+            }).use { zip ->
                 val buffer = ByteArray(16_384)
                 for (index in validFiles.indices) {
+                    checkRenderActive()
                     val file = validFiles[index]
-                    val ext = file.extension.lowercase()
-                        .takeIf { it in setOf("png", "jpg", "jpeg", "webp") }
-                        ?: "png"
+                    if (!isDecodableImage(file)) throw IOException("漫画缺页或损坏：${file.name}")
+                    val ext = imageExtension(file) ?: throw IOException("图片格式错误：${file.name}")
                     val entryName = String.format(Locale.ROOT, "%03d.%s", index + 1, ext)
                     zip.putNextEntry(ZipEntry(entryName))
                     FileInputStream(file).use { input ->
                         while (true) {
+                            checkRenderActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
                             zip.write(buffer, 0, read)
@@ -2283,7 +2340,7 @@ object ComicExporter {
     fun buildComicInfoXml(
         chapter: ComicChapter,
         pageCount: Int,
-        rightToLeft: Boolean = false,
+        rightToLeft: Boolean = chapter.rightToLeft,
         series: String = "",
         writer: String = ""
     ): String {
@@ -2319,7 +2376,13 @@ object ComicExporter {
 
     private fun escapeXml(input: String): String {
         val sb = StringBuilder(input.length + 16)
-        for (ch in input) {
+        for (code in input.codePoints().toArray()) {
+            if (code in 0x10000..0x10ffff) {
+                sb.appendCodePoint(code)
+                continue
+            }
+            if (code !in 0x20..0xd7ff && code !in 0xe000..0xfffd && code != 9 && code != 10 && code != 13) continue
+            val ch = code.toChar()
             when (ch) {
                 '&' -> sb.append("&amp;")
                 '<' -> sb.append("&lt;")
@@ -2332,38 +2395,57 @@ object ComicExporter {
         return sb.toString()
     }
 
-    internal fun decodeBitmapSafely(file: File, reqWidth: Int, reqHeight: Int): Bitmap? = runCatching {
+    internal fun decodeBitmapSafely(file: File, reqWidth: Int, reqHeight: Int): Bitmap? = try {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        file.inputStream().use { BitmapFactory.decodeStream(it, null, boundsOpts) }
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-            return@runCatching null
+            throw IOException("图片尺寸无效")
         }
         var sampleSize = 1
-        while (boundsOpts.outWidth / (sampleSize * 2) >= reqWidth &&
-            boundsOpts.outHeight / (sampleSize * 2) >= reqHeight
-        ) {
+        val width = boundsOpts.outWidth.toLong()
+        val height = boundsOpts.outHeight.toLong()
+        if (width > 131072 || height > 131072) throw IOException("图片尺寸超限")
+        while (true) {
+            val w = (width + sampleSize - 1) / sampleSize
+            val h = (height + sampleSize - 1) / sampleSize
+            if (w <= MAX_BITMAP_SIDE && h <= MAX_BITMAP_SIDE && w * h <= MAX_BITMAP_PIXELS &&
+                (w / 2 < reqWidth.coerceAtLeast(1) || h / 2 < reqHeight.coerceAtLeast(1))) break
             sampleSize *= 2
         }
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-            ?.takeIf { it.width > 0 && it.height > 0 }
-    }.getOrNull()
+        file.inputStream().use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?.also { bitmap ->
+                if (bitmap.width !in 1..MAX_BITMAP_SIDE || bitmap.height !in 1..MAX_BITMAP_SIDE ||
+                    bitmap.width.toLong() * bitmap.height > MAX_BITMAP_PIXELS) {
+                    bitmap.recycle()
+                    throw IOException("图片解码尺寸超限")
+                }
+            }
+    } catch (error: Exception) {
+        error.rethrowComicStop()
+        null
+    }
 
     internal fun writeFileAtomically(outputFile: File, writer: (BufferedOutputStream) -> Unit) {
         val parent = outputFile.parentFile ?: File(".")
         if (!parent.exists()) {
             parent.mkdirs()
         }
-        val tmpFile = File(parent, ".${outputFile.name}.${System.nanoTime()}.tmp")
+        val tmpFile = File.createTempFile(".comic-", ".tmp", parent)
         var succeeded = false
         try {
-            BufferedOutputStream(FileOutputStream(tmpFile), 16_384).use { out ->
-                writer(out)
-                out.flush()
+            FileOutputStream(tmpFile).use { file ->
+                BufferedOutputStream(file, 16_384).use { out ->
+                    writer(out)
+                    out.flush()
+                    file.fd.sync()
+                }
             }
+            checkRenderActive()
+            if (tmpFile.length() == 0L) throw IOException("漫画导出为空")
             try {
                 Files.move(
                     tmpFile.toPath(),
@@ -2372,11 +2454,7 @@ object ComicExporter {
                     StandardCopyOption.ATOMIC_MOVE
                 )
             } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmpFile.toPath(),
-                    outputFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
+                if (!tmpFile.renameTo(outputFile)) throw IOException("无法替换漫画文件")
             }
             succeeded = true
         } finally {

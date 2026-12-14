@@ -92,9 +92,22 @@ data class ToolExecutionContext(
     val attachedNovelTitle: String? = null,
     val onConsumePortraitApproval: () -> Unit = {},
     val onConsumeBudgetApproval: () -> Unit = {},
+    val approvedComicScope: String? = null,
+    val onConsumeComicApproval: () -> Unit = {},
+    val onCancelledComicCost: suspend (Double) -> Unit = {},
+    val claimComicTarget: (String) -> Boolean = { true },
+    val claimComicOperation: (String) -> Boolean = { true },
+    val isCurrentProject: () -> Boolean = { true },
     val onStatusUpdate: (String) -> Unit = {}
 ) {
     private val budgetConsumed = AtomicBoolean()
+    private val comicConsumed = AtomicBoolean()
+
+    internal fun consumeComicApproval(scope: String): Boolean {
+        if (scope != approvedComicScope || !comicConsumed.compareAndSet(false, true)) return false
+        onConsumeComicApproval()
+        return true
+    }
 
     internal fun consumeBudgetApproval(scopeId: String, tool: String, estimatedCostCny: Double): Boolean {
         val approvedAmount = approvedBudgetEstimatedCostCny ?: return false
@@ -204,7 +217,8 @@ class RepositoryNovelToolExecutor(
                         comicToolExecutor.execute(
                             toolName = toolName,
                             argumentsJson = argsJson,
-                            context = context.copy(projectId = resolveProjectId(args, context))
+                            context = context,
+                            budgetOwner = this@RepositoryNovelToolExecutor
                         )
                     } else if (skillAndCheckTools != null && skillAndCheckTools.handlesTool(toolName)) {
                         skillAndCheckTools.executeTool(
@@ -1276,7 +1290,7 @@ class RepositoryNovelToolExecutor(
         }
     }
 
-    private suspend fun runBudgeted(
+    internal suspend fun runBudgeted(
         projectId: String,
         targetScopeId: String,
         toolName: String,
@@ -1331,6 +1345,7 @@ class RepositoryNovelToolExecutor(
         val completed = try {
             withContext(operationCosts + requestBudget) { operation() }
         } catch (ce: CancellationException) {
+            if (toolName in NovelAgentComicTools.PAID_TOOLS) context.onCancelledComicCost(operationCosts.amountCny())
             throw ce
         } catch (err: Exception) {
             if (paused == null && operationCosts.amountCny() == 0.0) throw err

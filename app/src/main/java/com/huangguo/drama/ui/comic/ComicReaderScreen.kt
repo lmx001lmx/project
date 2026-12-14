@@ -85,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -125,6 +126,7 @@ import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicPanelStatus
+import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
@@ -133,6 +135,14 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+private const val ZOOM_THRESHOLD = 1.05f
+
+internal fun comicPageTarget(index: Int, count: Int, rightToLeft: Boolean, leftButton: Boolean, scale: Float): Int? {
+    if (scale > ZOOM_THRESHOLD || index !in 0 until count) return null
+    val step = if (leftButton == rightToLeft) 1 else -1
+    return (index + step).takeIf { it in 0 until count }
+}
 
 /**
  * 「小说生成漫画」暖纸书卷沉浸阅读器：
@@ -149,7 +159,8 @@ fun ComicReaderScreen(
     onBack: () -> Unit,
     onSelectChapter: (String) -> Unit = {},
     onToggleFormat: (ComicFormat) -> Unit = {},
-    onUpdatePanelBubbles: (panelId: String, bubbles: List<ComicSpeechBubble>) -> Unit = { _, _ -> },
+    onSavePanel: suspend (ComicPanel, ComicPanel) -> Result<Unit>,
+    onReadingProgress: (String, Int) -> Unit = { _, _ -> },
     onRegeneratePanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingPanels: () -> Unit = {},
     onExportStrips: () -> Unit = {},
@@ -166,33 +177,33 @@ fun ComicReaderScreen(
     onConvertToMotionComic: () -> Unit = {},
     onCancelBusy: () -> Unit = {},
     onChangePageLayout: (pageIndex: Int, template: ComicPageLayoutTemplate) -> Unit = { _, _ -> },
-    onUpdatePanelMetadata: (
-        panelId: String,
-        cameraAngle: String,
-        characterNames: List<String>,
-        aspect: ComicPanelAspect
-    ) -> Unit = { _, _, _, _ -> },
     onMovePanelUp: (panelId: String) -> Unit = {},
     onMovePanelDown: (panelId: String) -> Unit = {},
     onDeletePanel: (panelId: String) -> Unit = {},
-    onReplacePanelImage: (panelId: String) -> Unit = {},
+    onReplacePanelImage: ((panelId: String) -> Unit)? = null,
     onSharePanel: (panelId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var editingPanelId by remember(chapter.id) { mutableStateOf<String?>(null) }
-    var viewingPanelId by remember(chapter.id) { mutableStateOf<String?>(null) }
-    var isImmersive by remember(chapter.id) { mutableStateOf(false) }
-    var activePageIndex by remember(chapter.id) { mutableIntStateOf(0) }
+    var editingPanelId by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf<String?>(null) }
+    var viewingPanelId by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf<String?>(null) }
+    var isImmersive by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
+    var activePageIndex by remember(chapter.projectId, chapter.id, chapter.format) { mutableIntStateOf(chapter.lastReadPageIndex) }
+    val restoredPanelIndex = remember(chapter.projectId, chapter.id, chapter.format, initialPanelIndex) {
+        initialPanelIndex ?: chapter.panels.firstOrNull { it.pageIndex == chapter.lastReadPageIndex }?.panelIndex
+    }
+    LaunchedEffect(chapter.projectId, chapter.id, chapter.format, activePageIndex) {
+        onReadingProgress(chapter.id, activePageIndex)
+    }
     var showExportMenu by remember { mutableStateOf(false) }
-    var showRenameDialog by remember(chapter.id) { mutableStateOf(false) }
-    var showDeleteChapterConfirm by remember(chapter.id) { mutableStateOf(false) }
+    var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
+    var showDeleteChapterConfirm by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf(false) }
 
     val readyCount = remember(chapter.panels) {
-        chapter.panels.count { it.status == ComicPanelStatus.READY && it.imagePath.isNotBlank() }
+        chapter.panels.count { it.status == ComicPanelStatus.READY && it.imagePath.isNotBlank() &&
+            !it.isPlaceholder && it.usedRemote != false && it.qualityStatus != ComicQualityStatus.VISION_ERROR &&
+            it.qualityStatus != ComicQualityStatus.VISION_FAILED }
     }
-    val missingCount = remember(chapter.panels) {
-        chapter.panels.count { it.imagePath.isBlank() || it.status == ComicPanelStatus.FAILED }
-    }
+    val missingCount = chapter.panels.size - readyCount
     val editingPanelIndex = remember(chapter.panels, editingPanelId) {
         editingPanelId?.let { targetId -> chapter.panels.indexOfFirst { it.id == targetId } } ?: -1
     }
@@ -417,7 +428,7 @@ fun ComicReaderScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = "转动态漫",
+                                                text = "转动态漫…",
                                                 color = HuangguoColors.TextPrimary,
                                                 fontSize = 13.5.sp,
                                                 fontWeight = FontWeight.Medium
@@ -592,6 +603,7 @@ fun ComicReaderScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            androidx.compose.runtime.key(chapter.projectId, chapter.id, chapter.format) {
             when (chapter.format) {
                 ComicFormat.WEBTOON_STRIP -> {
                     WebtoonStripReaderView(
@@ -599,7 +611,7 @@ fun ComicReaderScreen(
                         panels = chapter.panels,
                         missingCount = missingCount,
                         isBusy = isBusy,
-                        initialPanelIndex = initialPanelIndex,
+                        initialPanelIndex = restoredPanelIndex,
                         onActivePageChanged = { activePageIndex = it },
                         onToggleImmersive = { isImmersive = !isImmersive },
                         onPanelPreviewClick = { viewingPanelId = it.id },
@@ -618,7 +630,7 @@ fun ComicReaderScreen(
                         isImmersive = isImmersive,
                         isRightToLeft = isRightToLeft,
                         bookmarkedPages = bookmarkedPages,
-                        initialPanelIndex = initialPanelIndex,
+                        initialPanelIndex = restoredPanelIndex,
                         onActivePageChanged = { activePageIndex = it },
                         onToggleImmersive = { isImmersive = !isImmersive },
                         onToggleBookmark = onToggleBookmark,
@@ -628,6 +640,8 @@ fun ComicReaderScreen(
                         onRenderMissingPanels = onRenderMissingPanels
                     )
                 }
+            }
+
             }
 
             // 沉浸阅读模式下的轻触退出胶囊提示
@@ -676,20 +690,15 @@ fun ComicReaderScreen(
     if (editingPanel != null) {
         ComicPanelEditorDialog(
             panel = editingPanel,
+            chapterVersion = chapter.contentVersion,
             isBusy = isBusy,
             canMoveUp = editingPanelIndex > 0,
             canMoveDown = editingPanelIndex in 0 until chapter.panels.lastIndex,
             onDismiss = { editingPanelId = null },
-            onSaveBubbles = { updatedBubbles ->
-                onUpdatePanelBubbles(editingPanel.id, updatedBubbles)
-                editingPanelId = null
-            },
+            onSave = onSavePanel,
             onRegenerate = { promptOverride ->
                 onRegeneratePanel(editingPanel.id, promptOverride)
                 editingPanelId = null
-            },
-            onUpdatePanelMetadata = { cameraAngle, characterNames, aspect ->
-                onUpdatePanelMetadata(editingPanel.id, cameraAngle, characterNames, aspect)
             },
             onMoveUp = { onMovePanelUp(editingPanel.id) },
             onMoveDown = { onMovePanelDown(editingPanel.id) },
@@ -698,7 +707,7 @@ fun ComicReaderScreen(
                 editingPanelId = null
                 onDeletePanel(targetId)
             },
-            onReplacePanelImage = { onReplacePanelImage(editingPanel.id) },
+            onReplacePanelImage = onReplacePanelImage?.let { replace -> { replace(editingPanel.id) } },
             onSharePanel = { onSharePanel(editingPanel.id) }
         )
     }
@@ -743,6 +752,7 @@ fun ComicReaderScreen(
                         showDeleteChapterConfirm = false
                         onDeleteChapter(chapter.id)
                     },
+                    enabled = !isBusy,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HuangguoColors.CrimsonHot,
@@ -890,8 +900,9 @@ private fun WebtoonStripReaderView(
         return
     }
 
-    val listState = rememberLazyListState()
     val bannerOffset = if (missingCount > 0) 1 else 0
+    val firstIndex = panels.indexOfFirst { it.panelIndex == initialPanelIndex }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset)
 
     // 支持从聊天缩略图直达指定分格
     LaunchedEffect(chapterId, initialPanelIndex, panels.size, bannerOffset) {
@@ -1435,7 +1446,6 @@ private fun MangaPageReaderView(
         pageCount = { effectivePages.size }
     )
     val coroutineScope = rememberCoroutineScope()
-    var isCurrentPageZoomed by remember(chapterId) { mutableStateOf(false) }
 
     LaunchedEffect(chapterId, initialPanelIndex, effectivePages.size) {
         if (initialPanelIndex != null) {
@@ -1448,11 +1458,11 @@ private fun MangaPageReaderView(
 
     val safePageIdx = pagerState.currentPage.coerceIn(0, effectivePages.lastIndex)
     val currentPage = effectivePages[safePageIdx]
+    val activeZoom = remember(currentPage.pageIndex, currentPage.renderedPagePath) { mutableFloatStateOf(1f) }
     val isBookmarked = currentPage.pageIndex in bookmarkedPages
     val pageProgress = (safePageIdx + 1).toFloat() / effectivePages.size.toFloat()
 
     LaunchedEffect(currentPage.pageIndex) {
-        isCurrentPageZoomed = false
         onActivePageChanged(currentPage.pageIndex)
     }
 
@@ -1502,7 +1512,7 @@ private fun MangaPageReaderView(
         HorizontalPager(
             state = pagerState,
             reverseLayout = isRightToLeft,
-            userScrollEnabled = !isCurrentPageZoomed,
+            userScrollEnabled = activeZoom.floatValue <= ZOOM_THRESHOLD,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -1516,11 +1526,7 @@ private fun MangaPageReaderView(
                 displayPageNumber = pagePos + 1,
                 pagePanels = pagePanels,
                 isBusy = isBusy,
-                onZoomStateChanged = { zoomed ->
-                    if (pagePos == pagerState.currentPage) {
-                        isCurrentPageZoomed = zoomed
-                    }
-                },
+                zoom = if (pagePos == safePageIdx) activeZoom else remember(pagePos) { mutableFloatStateOf(1f) },
                 onToggleImmersive = onToggleImmersive,
                 onPanelPreviewClick = onPanelPreviewClick,
                 onPanelEditClick = onPanelEditClick,
@@ -1545,12 +1551,10 @@ private fun MangaPageReaderView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val hasPrev = safePageIdx > 0
-                    val hasNext = safePageIdx < effectivePages.lastIndex
-
                     val leftIsNext = isRightToLeft
-                    val leftEnabled = if (leftIsNext) hasNext else hasPrev
-                    val rightEnabled = if (leftIsNext) hasPrev else hasNext
+                    fun target(left: Boolean) = comicPageTarget(safePageIdx, effectivePages.size, isRightToLeft, left, activeZoom.floatValue)
+                    val leftEnabled = target(true) != null
+                    val rightEnabled = target(false) != null
 
                     // 左侧翻页按钮（LTR：上一页；RTL：下一页）
                     Row(
@@ -1558,8 +1562,7 @@ private fun MangaPageReaderView(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (leftEnabled) HuangguoColors.SandContainer else HuangguoColors.InsetSurface)
                             .clickable(enabled = leftEnabled) {
-                                val target = if (leftIsNext) safePageIdx + 1 else safePageIdx - 1
-                                coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                                target(true)?.let { page -> coroutineScope.launch { pagerState.animateScrollToPage(page) } }
                             }
                             .padding(horizontal = 11.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1646,8 +1649,7 @@ private fun MangaPageReaderView(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (rightEnabled) HuangguoColors.SandContainer else HuangguoColors.InsetSurface)
                             .clickable(enabled = rightEnabled) {
-                                val target = if (leftIsNext) safePageIdx - 1 else safePageIdx + 1
-                                coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                                target(false)?.let { page -> coroutineScope.launch { pagerState.animateScrollToPage(page) } }
                             }
                             .padding(horizontal = 11.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1678,7 +1680,7 @@ private fun MangaSinglePageContent(
     displayPageNumber: Int,
     pagePanels: List<ComicPanel>,
     isBusy: Boolean,
-    onZoomStateChanged: (Boolean) -> Unit,
+    zoom: MutableFloatState,
     onToggleImmersive: () -> Unit,
     onPanelPreviewClick: (ComicPanel) -> Unit,
     onPanelEditClick: (ComicPanel) -> Unit,
@@ -1686,18 +1688,14 @@ private fun MangaSinglePageContent(
 ) {
     val context = LocalContext.current
     val renderedPagePath = page.renderedPagePath
-    var zoomScale by remember(page.pageIndex, renderedPagePath) { mutableFloatStateOf(1f) }
-    var panOffset by remember(page.pageIndex, renderedPagePath) { mutableStateOf(Offset.Zero) }
+    var zoomScale by zoom
+    var panOffset by remember(page.pageIndex, renderedPagePath, zoom) { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-
-    LaunchedEffect(zoomScale) {
-        onZoomStateChanged(zoomScale > 1.02f)
-    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState(), enabled = zoomScale <= 1.02f)
+            .verticalScroll(rememberScrollState(), enabled = zoomScale <= ZOOM_THRESHOLD)
             .pointerInput(page.pageIndex) {
                 detectTapGestures(onTap = { onToggleImmersive() })
             }
@@ -1713,11 +1711,11 @@ private fun MangaSinglePageContent(
                     .background(HuangguoColors.SurfaceCard)
                     .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
                     .onSizeChanged { viewportSize = it }
-                    .pointerInput(page.pageIndex) {
+                    .pointerInput(page.pageIndex, renderedPagePath, zoom) {
                         detectTapGestures(
                             onTap = { onToggleImmersive() },
                             onDoubleTap = {
-                                if (zoomScale > 1.05f) {
+                                if (zoomScale > ZOOM_THRESHOLD) {
                                     zoomScale = 1f
                                     panOffset = Offset.Zero
                                 } else {
@@ -1726,7 +1724,7 @@ private fun MangaSinglePageContent(
                             }
                         )
                     }
-                    .pointerInput(page.pageIndex) {
+                    .pointerInput(page.pageIndex, renderedPagePath, zoom) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             do {
@@ -1734,10 +1732,10 @@ private fun MangaSinglePageContent(
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 val isPinching = event.changes.size >= 2 && abs(zoomChange - 1f) > 0.005f
-                                if (isPinching || zoomScale > 1.02f) {
+                                if (isPinching || zoomScale > ZOOM_THRESHOLD) {
                                     val nextScale = (zoomScale * zoomChange).coerceIn(1f, 3f)
                                     zoomScale = nextScale
-                                    if (nextScale <= 1.01f) {
+                                    if (nextScale <= ZOOM_THRESHOLD) {
                                         panOffset = Offset.Zero
                                     } else {
                                         val maxX = (viewportSize.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
@@ -1774,7 +1772,7 @@ private fun MangaSinglePageContent(
                         )
                 )
 
-                if (zoomScale > 1.05f) {
+                if (zoomScale > ZOOM_THRESHOLD) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -2040,7 +2038,7 @@ private fun ComicPanelLightboxDialog(
                     .pointerInput(panel.id) {
                         detectTapGestures(
                             onDoubleTap = {
-                                if (zoomScale > 1.05f) {
+                                if (zoomScale > ZOOM_THRESHOLD) {
                                     zoomScale = 1f
                                     panOffset = Offset.Zero
                                 } else {
@@ -2053,7 +2051,7 @@ private fun ComicPanelLightboxDialog(
                         detectTransformGestures { _, pan, zoom, _ ->
                             val nextScale = (zoomScale * zoom).coerceIn(1f, 3f)
                             zoomScale = nextScale
-                            if (nextScale <= 1.01f) {
+                            if (nextScale <= ZOOM_THRESHOLD) {
                                 panOffset = Offset.Zero
                             } else {
                                 val maxX = (canvasSize.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
@@ -2140,7 +2138,7 @@ private fun ComicPanelLightboxDialog(
                     )
                 }
 
-                if (zoomScale > 1.05f) {
+                if (zoomScale > ZOOM_THRESHOLD) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -2262,41 +2260,41 @@ private fun matchesTailPreset(bubble: ComicSpeechBubble, preset: BubbleTailPrese
 @Composable
 fun ComicPanelEditorDialog(
     panel: ComicPanel,
+    chapterVersion: Long,
     isBusy: Boolean = false,
     onDismiss: () -> Unit,
-    onSaveBubbles: (List<ComicSpeechBubble>) -> Unit,
+    onSave: suspend (ComicPanel, ComicPanel) -> Result<Unit>,
     onRegenerate: (promptOverride: String?) -> Unit,
     canMoveUp: Boolean = true,
     canMoveDown: Boolean = true,
-    onUpdatePanelMetadata: (
-        cameraAngle: String,
-        characterNames: List<String>,
-        aspect: ComicPanelAspect
-    ) -> Unit = { _, _, _ -> },
     onMoveUp: () -> Unit = {},
     onMoveDown: () -> Unit = {},
     onDeletePanel: () -> Unit = {},
-    onReplacePanelImage: () -> Unit = {},
+    onReplacePanelImage: (() -> Unit)? = null,
     onSharePanel: () -> Unit = {}
 ) {
-    val editableBubbles = remember(panel.id, panel.bubbles) {
+    val expected = remember(panel.id) { panel }
+    val scope = rememberCoroutineScope()
+    var saving by remember(panel.id) { mutableStateOf(false) }
+    var saveFailed by remember(panel.id) { mutableStateOf(false) }
+    val editableBubbles = remember(panel.id) {
         mutableStateListOf<ComicSpeechBubble>().apply { addAll(panel.bubbles) }
     }
     var showPromptSection by remember(panel.id) { mutableStateOf(false) }
     var showMetadataSection by remember(panel.id) { mutableStateOf(false) }
-    var showDeletePanelConfirm by remember(panel.id) { mutableStateOf(false) }
+    var showDeletePanelConfirm by remember(panel, chapterVersion) { mutableStateOf(false) }
 
     var promptDraft by remember(panel.id, panel.visualPrompt) { mutableStateOf(panel.visualPrompt) }
-    var cameraAngleDraft by remember(panel.id, panel.cameraAngle) { mutableStateOf(panel.cameraAngle) }
-    var charactersDraft by remember(panel.id, panel.characterNames) {
+    var cameraAngleDraft by remember(panel.id) { mutableStateOf(panel.cameraAngle) }
+    var charactersDraft by remember(panel.id) {
         mutableStateOf(panel.characterNames.joinToString(", "))
     }
-    var aspectDraft by remember(panel.id, panel.aspect) { mutableStateOf(panel.aspect) }
+    var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
 
     val allAnchors = remember { ComicBubbleAnchor.entries.toList() }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -2325,12 +2323,16 @@ fun ComicPanelEditorDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "修改气泡与元数据不重新生图，0 费用即时生效",
+                            text = when {
+                                saveFailed -> "保存失败，分格可能已变化。修改已保留，请核对后重试。"
+                                isBusy -> "漫画任务进行中，完成后可保存修改"
+                                else -> "修改气泡与元数据不重新生图，0 费用即时生效"
+                            },
                             color = HuangguoColors.TextMuted,
                             fontSize = 12.sp
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = { if (!saving) onDismiss() }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",
@@ -2352,15 +2354,15 @@ fun ComicPanelEditorDialog(
                 ) {
                     PanelActionChip(
                         label = "上移",
-                        enabled = canMoveUp && !isBusy,
+                        enabled = canMoveUp && !isBusy && !saving,
                         onClick = onMoveUp
                     )
                     PanelActionChip(
                         label = "下移",
-                        enabled = canMoveDown && !isBusy,
+                        enabled = canMoveDown && !isBusy && !saving,
                         onClick = onMoveDown
                     )
-                    PanelActionChip(
+                    if (onReplacePanelImage != null) PanelActionChip(
                         label = "从相册换图",
                         enabled = !isBusy,
                         onClick = onReplacePanelImage
@@ -2372,7 +2374,7 @@ fun ComicPanelEditorDialog(
                     )
                     PanelActionChip(
                         label = "删格",
-                        enabled = !isBusy,
+                        enabled = !isBusy && !saving,
                         isDestructive = true,
                         onClick = { showDeletePanelConfirm = true }
                     )
@@ -2658,7 +2660,7 @@ fun ComicPanelEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = { if (!saving) onDismiss() }) {
                         Text(
                             text = "取消",
                             color = HuangguoColors.TextSecondary,
@@ -2667,19 +2669,23 @@ fun ComicPanelEditorDialog(
                     }
                     Button(
                         onClick = {
+                            if (saving || isBusy) return@Button
                             val parsedCharacters = charactersDraft
                                 .split(",", "，")
                                 .map { it.trim() }
                                 .filter { it.isNotEmpty() }
                             val trimmedCamera = cameraAngleDraft.trim()
-                            val metadataChanged = trimmedCamera != panel.cameraAngle ||
-                                parsedCharacters != panel.characterNames ||
-                                aspectDraft != panel.aspect
-                            if (metadataChanged) {
-                                onUpdatePanelMetadata(trimmedCamera, parsedCharacters, aspectDraft)
+                            val draft = expected.copy(cameraAngle = trimmedCamera, characterNames = parsedCharacters,
+                                aspect = aspectDraft, bubbles = editableBubbles.filter { it.text.isNotBlank() })
+                            saving = true
+                            scope.launch {
+                                try {
+                                    saveFailed = onSave(expected, draft).isFailure
+                                    if (!saveFailed) onDismiss()
+                                } finally { saving = false }
                             }
-                            onSaveBubbles(editableBubbles.filter { it.text.isNotBlank() })
                         },
+                        enabled = !isBusy && !saving,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -2726,6 +2732,7 @@ fun ComicPanelEditorDialog(
                         showDeletePanelConfirm = false
                         onDeletePanel()
                     },
+                    enabled = !isBusy && !saving,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HuangguoColors.CrimsonHot,

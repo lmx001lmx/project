@@ -5,6 +5,12 @@ import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.ShotTake
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+data class ComicMotionConflict(val episode: Episode, val shots: List<StoryboardShot>, val takes: List<ShotTake>)
 
 /**
  * 纯 Kotlin 转换桥接器：将漫画章节 [ComicChapter] 映射为现有动态漫/视频管线的
@@ -22,27 +28,51 @@ object ComicMotionBridge {
      * - 分镜格按 [ComicPanel.panelIndex] 升序排列。
      * - `visualPrompt` 保留镜头景别/角度并附加动态漫推镜描述。
      * - 非旁白/非拟声词气泡拼接为 `dialogue`；旁白气泡拼接为 `narration`；拟声词气泡映射为 `sfxCue`。
-     * - 已就绪分镜的 [ComicPanel.imagePath] 映射至 [StoryboardShot.keyframeLocalPath]，可直接用于 I2V 动态化。
+     * - 指定 [targetKeyframesDir] 时复制已就绪的原图。只生成预览模型时不绑定漫画源文件。
      * - 时长依据气泡文本字数估算并钳位到 `3..8` 秒。
      */
     fun buildMotionEpisodeAndShots(
         chapter: ComicChapter,
         projectId: String,
         episodeNumber: Int,
-        defaultShotDurationSec: Int = 4
+        defaultShotDurationSec: Int = 4,
+        targetKeyframesDir: File? = null,
+        checkActive: () -> Unit = {}
     ): Pair<Episode, List<StoryboardShot>> {
+        require(projectId.isNotBlank() && projectId == chapter.projectId && chapter.id.isNotBlank())
         val sortedPanels = chapter.panels.sortedBy { it.panelIndex }
+        require(sortedPanels.distinctBy { it.id }.size == sortedPanels.size)
         val episodeId = "motion_${chapter.id}"
         val resolvedTitle = chapter.title.trim().ifEmpty { "第${episodeNumber}集 动态漫" }
 
-        val shots = sortedPanels.mapIndexed { orderIndex, panel ->
-            panelToShot(
-                panel = panel,
-                orderIndex = orderIndex,
-                episodeId = episodeId,
-                projectId = projectId,
-                defaultShotDurationSec = defaultShotDurationSec
-            )
+        val copies = mutableListOf<File>()
+        val shots = try {
+            sortedPanels.mapIndexed { orderIndex, panel ->
+                checkActive()
+                val keyframe = if (targetKeyframesDir == null || panel.status != ComicPanelStatus.READY) "" else {
+                    if (!panel.isUsable()) throw IOException("漫画分格无法转换：${panel.id}")
+                    val source = File(panel.imagePath)
+                    val target = File(targetKeyframesDir, "motion_${UUID.randomUUID()}.png")
+                    copies += target
+                    ComicExporter.writeFileAtomically(target) { output ->
+                        source.inputStream().use { input ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                checkActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                    if (!ComicExporter.isDecodableImage(target)) throw IOException("关键帧复制失败")
+                    target.absolutePath
+                }
+                panelToShot(panel, orderIndex, episodeId, projectId, defaultShotDurationSec, keyframe)
+            }
+        } catch (error: Throwable) {
+            copies.forEach { it.delete() }
+            throw error
         }
 
         val synopsisLead = shots.firstNotNullOfOrNull { shot ->
@@ -68,7 +98,7 @@ object ComicMotionBridge {
             projectId = projectId,
             episodeNumber = episodeNumber,
             title = resolvedTitle,
-            synopsis = synopsis,
+            synopsis = "$synopsis\n[sourceComicChapterId=${chapter.id}]",
             bgmStyle = "动态漫燃向",
             burnSubtitles = true
         )
@@ -136,21 +166,14 @@ object ComicMotionBridge {
         orderIndex: Int,
         episodeId: String,
         projectId: String,
-        defaultShotDurationSec: Int
+        defaultShotDurationSec: Int,
+        readyKeyframePath: String
     ): StoryboardShot {
-        val readyKeyframePath = if (
-            panel.status == ComicPanelStatus.READY && panel.imagePath.isNotBlank()
-        ) {
-            panel.imagePath.trim()
-        } else {
-            ""
-        }
-
         return StoryboardShot(
             id = "${episodeId}_${panel.id}",
             episodeId = episodeId,
             projectId = projectId,
-            shotIndex = orderIndex,
+            shotIndex = orderIndex + 1,
             scale = inferShotScale(panel.cameraAngle),
             cameraMovement = CameraMovement.PUSH_IN,
             visualPrompt = buildMotionVisualPrompt(panel),

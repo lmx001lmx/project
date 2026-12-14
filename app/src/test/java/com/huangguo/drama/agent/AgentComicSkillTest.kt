@@ -78,6 +78,9 @@ class AgentComicSkillTest {
             assertTrue("技能正文缺少工具引用: $toolName", body.contains(toolName))
         }
 
+        assertEquals(allTenComicTools.toSet(), NovelAgentComicTools.TOOL_NAMES)
+        assertTrue(body.contains("chapter_id") && body.contains("等待用户审批") && body.contains("默认新建版本"))
+
         // Closed-loop quality inspection & targeted regeneration
         assertTrue(
             "正文应记录质检闭环与 suggested_prompt_fix",

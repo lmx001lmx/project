@@ -69,14 +69,16 @@ data class AgentLlmMessage(
     val content: String? = null,
     val toolCalls: List<AgentLlmToolCall> = emptyList(),
     val toolCallId: String? = null,
-    val name: String? = null
+    val name: String? = null,
+    val nativeReplay: AgentNativeReplay? = null
 )
 
 data class AgentLlmTurnResult(
     val content: String,
     val reasoningContent: String = "",
     val toolCalls: List<AgentLlmToolCall> = emptyList(),
-    val finishReason: String = ""
+    val finishReason: String = "",
+    val nativeReplay: AgentNativeReplay? = null
 )
 
 data class VisionInspectionResult(
@@ -154,12 +156,7 @@ class NovelAgentClient(
         val payload = buildChatPayload(profile, messages, tools)
         val headers = buildAuthHeaders(profile.providerKind, apiKey)
 
-        val responseText = executePostWithRetry(
-            endpoint = endpoint,
-            headers = headers,
-            bodyJson = payload.toString(),
-            timeoutSec = profile.timeoutSec
-        )
+        val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec)
         return try {
             parseTurnResult(profile.providerKind, responseText)
         } catch (error: IOException) {
@@ -256,12 +253,7 @@ class NovelAgentClient(
         )
         val headers = buildAuthHeaders(profile.providerKind, apiKey)
 
-        val responseText = executePostWithRetry(
-            endpoint = endpoint,
-            headers = headers,
-            bodyJson = payload.toString(),
-            timeoutSec = profile.timeoutSec
-        )
+        val responseText = executePostWithRetry(endpoint, headers, payload.toString(), profile.timeoutSec)
         val turn = parseTurnResult(profile.providerKind, responseText)
         return parseVisionInspectionResult(turn.content)
     }
@@ -314,7 +306,7 @@ class NovelAgentClient(
         AgentThinkingEffort.LOW -> "low"
         AgentThinkingEffort.MEDIUM -> "medium"
         AgentThinkingEffort.HIGH -> "high"
-        AgentThinkingEffort.MAX -> if (AgentProviderCatalog.isOfficialOpenAiHost(profile.baseUrl)) "high" else "max"
+        AgentThinkingEffort.MAX -> "high"
     }
 
     private fun buildOpenAiChatPayload(
@@ -323,17 +315,17 @@ class NovelAgentClient(
         tools: List<AgentToolSpec>
     ): JsonObject = buildJsonObject {
         put("model", profile.modelName.trim())
-        put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-        if (profile.thinkingEnabled) {
+        if (!profile.usesReasoningChatProtocol) put("temperature", profile.temperature.coerceIn(0.0, 2.0))
+        if (profile.usesReasoningChatProtocol && profile.thinkingEnabled) {
             put("reasoning_effort", resolveOpenAiReasoningEffort(profile))
         }
         if (profile.maxTokens > 0) {
-            val effectiveMaxTokens = if (profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX) {
+            val effectiveMaxTokens = if (profile.usesReasoningChatProtocol && profile.thinkingEnabled && profile.thinkingEffort == AgentThinkingEffort.MAX) {
                 maxOf(profile.maxTokens, 16384)
             } else {
                 profile.maxTokens
             }
-            put("max_tokens", effectiveMaxTokens)
+            put(if (profile.usesReasoningChatProtocol) "max_completion_tokens" else "max_tokens", effectiveMaxTokens)
         }
         put(
             "messages",
@@ -367,6 +359,7 @@ class NovelAgentClient(
             .joinToString("\n\n")
 
         val mergedMessages = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+        val nativeToolIds = mutableMapOf<String, String>()
 
         fun appendBlocks(targetRole: String, blocks: List<JsonObject>) {
             if (blocks.isEmpty()) return
@@ -385,12 +378,22 @@ class NovelAgentClient(
                     val toolUseId = msg.toolCallId?.trim().orEmpty().ifBlank { "tool_call_unknown" }
                     val block = buildJsonObject {
                         put("type", "tool_result")
-                        put("tool_use_id", toolUseId)
+                        put("tool_use_id", nativeToolIds[toolUseId] ?: toolUseId)
                         put("content", msg.content.orEmpty())
                     }
                     appendBlocks("user", listOf(block))
                 }
                 "assistant" -> {
+                    msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.ANTHROPIC }?.let { replay ->
+                        val calls = replay.blocks.filter {
+                            it["type"].asStringOrNull() == "tool_use" && !it["name"].asStringOrNull().isNullOrBlank()
+                        }
+                        msg.toolCalls.zip(calls).forEach { (call, native) ->
+                            native["id"].asStringOrNull()?.let { nativeToolIds[call.id] = it }
+                        }
+                        appendBlocks("assistant", replay.blocks)
+                        return@forEach
+                    }
                     val blocks = mutableListOf<JsonObject>()
                     val text = msg.content.orEmpty()
                     if (text.isNotBlank()) {
@@ -485,6 +488,7 @@ class NovelAgentClient(
             .mapNotNull { it.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
             .joinToString("\n\n")
 
+        val nativeCallIds = mutableMapOf<String, String>()
         val toolCallIdToName = HashMap<String, String>()
         val mergedContents = mutableListOf<Pair<String, MutableList<JsonObject>>>()
 
@@ -510,6 +514,7 @@ class NovelAgentClient(
                         put(
                             "functionResponse",
                             buildJsonObject {
+                                nativeCallIds[msg.toolCallId]?.let { put("id", it) }
                                 put("name", fnName)
                                 put("response", responseObj)
                             }
@@ -518,6 +523,15 @@ class NovelAgentClient(
                     appendParts("user", listOf(part))
                 }
                 "assistant" -> {
+                    msg.nativeReplay?.takeIf { it.provider == AgentProviderKind.GEMINI }?.let { replay ->
+                        val calls = replay.blocks.mapNotNull { it["functionCall"] as? JsonObject }
+                        msg.toolCalls.zip(calls).forEach { (call, native) ->
+                            toolCallIdToName[call.id] = call.name
+                            native["id"].asStringOrNull()?.let { nativeCallIds[call.id] = it }
+                        }
+                        appendParts("model", replay.blocks)
+                        return@forEach
+                    }
                     val parts = mutableListOf<JsonObject>()
                     val text = msg.content.orEmpty()
                     if (text.isNotEmpty()) {
@@ -620,7 +634,9 @@ class NovelAgentClient(
                 "generationConfig",
                 buildJsonObject {
                     put("temperature", profile.temperature.coerceIn(0.0, 2.0))
-                    if (profile.maxTokens > 0) {
+                    if (profile.thinkingEnabled) {
+                        put("maxOutputTokens", maxOf(profile.maxTokens, profile.thinkingEffort.budgetTokens + 2048))
+                    } else if (profile.maxTokens > 0) {
                         put("maxOutputTokens", profile.maxTokens)
                     }
                     if (profile.thinkingEnabled) {
@@ -745,8 +761,8 @@ class NovelAgentClient(
                 val imageUrlForPayload = encodedLocalImage?.toDataUrl() ?: remoteImageUrl.orEmpty()
                 buildJsonObject {
                     put("model", profile.modelName.trim())
-                    put("temperature", 0.1)
-                    put("max_tokens", visionMaxTokens)
+                    if (!profile.usesReasoningChatProtocol) put("temperature", 0.1)
+                    put(if (profile.usesReasoningChatProtocol) "max_completion_tokens" else "max_tokens", visionMaxTokens)
                     put(
                         "messages",
                         buildJsonArray {
@@ -1094,6 +1110,7 @@ class NovelAgentClient(
                 content = textParts.joinToString("\n"),
                 reasoningContent = thinkingParts.joinToString("\n"),
                 toolCalls = toolCalls,
+                nativeReplay = AgentNativeReplay(AgentProviderKind.ANTHROPIC, contentBlocks.filterIsInstance<JsonObject>()),
                 finishReason = finishReason
             )
         } catch (ce: CancellationException) {
@@ -1167,6 +1184,7 @@ class NovelAgentClient(
                 content = textParts.joinToString("\n"),
                 reasoningContent = thoughtParts.joinToString("\n"),
                 toolCalls = toolCalls,
+                nativeReplay = AgentNativeReplay(AgentProviderKind.GEMINI, parts.filterIsInstance<JsonObject>()),
                 finishReason = finishReason
             )
         } catch (ce: CancellationException) {
@@ -1516,12 +1534,13 @@ class NovelAgentClient(
 
     internal fun parseModelsListResponse(providerKind: AgentProviderKind, rawBody: String): List<String> {
         val root = runCatching { json.parseToJsonElement(rawBody).asJsonObjectOrNull() }.getOrNull() ?: return emptyList()
+        if (root["error"] != null) return emptyList()
         val rawIds = when (providerKind) {
             AgentProviderKind.GEMINI -> root["models"]?.asJsonArrayOrNull().orEmpty().mapNotNull { item ->
-                item.asJsonObjectOrNull()?.get("name")?.asStringOrNull()?.removePrefix("models/")?.trim()
+                (item.asJsonObjectOrNull()?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content?.removePrefix("models/")?.trim()
             }
             else -> root["data"]?.asJsonArrayOrNull().orEmpty().mapNotNull { item ->
-                item.asJsonObjectOrNull()?.get("id")?.asStringOrNull()?.trim()
+                (item.asJsonObjectOrNull()?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
             }
         }
         return rawIds
@@ -1544,6 +1563,9 @@ class NovelAgentClient(
                 message = "本地免费演练引擎就绪（免 API Key）"
             )
         }
+        if (providerKind !in setOf(AgentProviderKind.OPENAI_COMPATIBLE, AgentProviderKind.ANTHROPIC, AgentProviderKind.GEMINI)) {
+            return AgentProviderProbeResult(false, message = "此供应商不支持模型列表探测，请手动填写模型 ID")
+        }
         val cleanUrl = baseUrl.trim()
         if (cleanUrl.isBlank()) {
             return AgentProviderProbeResult(ok = false, message = "请先填写 Base URL")
@@ -1555,6 +1577,7 @@ class NovelAgentClient(
         return withContext(Dispatchers.IO) {
             try {
                 val client = httpClient.newBuilder()
+                    .followRedirects(false)
                     .callTimeout(20L, TimeUnit.SECONDS)
                     .readTimeout(20L, TimeUnit.SECONDS)
                     .build()
@@ -1567,7 +1590,10 @@ class NovelAgentClient(
                     RawHttpResponse(
                         code = res.code,
                         isSuccessful = res.isSuccessful,
-                        body = res.body?.string().orEmpty().take(2 * 1024 * 1024),
+                        body = res.body?.source()?.let { source ->
+                            if (source.request(2L * 1024 * 1024 + 1)) throw IOException("模型列表响应超过 2 MiB")
+                            source.readUtf8()
+                        }.orEmpty(),
                         retryAfterHeader = res.header("Retry-After")
                     )
                 }
@@ -1575,13 +1601,13 @@ class NovelAgentClient(
                 if (response.isSuccessful) {
                     val models = parseModelsListResponse(providerKind, response.body)
                     AgentProviderProbeResult(
-                        ok = true,
+                        ok = models.isNotEmpty(),
                         latencyMs = latency,
                         models = models,
                         message = if (models.isNotEmpty()) {
                             "连接成功（${latency}ms），拉取到 ${models.size} 个可用模型"
                         } else {
-                            "连接成功（${latency}ms），接口未返回模型列表，可手动填写模型 ID"
+                            "已连接，但响应中没有有效模型列表，请检查协议及接口地址"
                         }
                     )
                 } else {

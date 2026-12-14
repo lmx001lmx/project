@@ -235,21 +235,56 @@ class ComicLayoutMathAndCbzTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun pdfPageObjectsReferenceTheOriginalPixelsAndFailurePreservesBothDocuments() {
+        val pages = listOf(37, 179).map { writeComicTestPng(tempFolder.newFile("$it.png"), it) }
+        val pdf = ComicExporter.exportImagesToPdf(pages, tempFolder.newFile("comic.pdf"))
+        val cbz = ComicExporter.exportImagesToCbz(pages, tempFolder.newFile("comic.cbz"))
+        val bytes = pdf.readBytes()
+        val text = bytes.toString(Charsets.ISO_8859_1)
+        val xref = text.substringAfterLast("startxref\n").substringBefore('\n').toInt()
+        val lines = text.substring(xref).lines()
+        assertEquals("xref", lines.first())
+        fun offset(id: Int) = lines[id + 2].take(10).toInt().also { assertTrue(text.startsWith("$id 0 obj", it)) }
+        for ((index, page) in pages.withIndex()) {
+            val id = 3 + 4 * index
+            val resources = text.substring(offset(id), offset(id + 1))
+            assertTrue(resources.contains("/Im0 ${id + 2} 0 R"))
+            assertTrue(resources.contains("/Contents ${id + 1} 0 R"))
+            assertTrue(text.substring(offset(id + 1), offset(id + 2)).contains("/Im0 Do"))
+            val start = text.indexOf("stream\n", offset(id + 2)) + 7
+            val length = text.substring(offset(id + 3)).lines()[1].toInt()
+            val pixels = java.util.zip.InflaterInputStream(bytes.inputStream(start, length)).use { it.readBytes() }
+            val source = javax.imageio.ImageIO.read(page)
+            assertEquals(source.width * source.height * 3, pixels.size)
+            var pos = 0
+            for (y in 0 until source.height) for (x in 0 until source.width) {
+                val color = source.getRGB(x, y)
+                for (shift in 16 downTo 0 step 8) assertEquals((color ushr shift).toByte(), pixels[pos++])
+            }
+        }
+        val priorZip = cbz.readBytes()
+        val broken = listOf(pages.first(), tempFolder.newFile("missing.png"), pages.last())
+        assertTrue(runCatching { ComicExporter.exportImagesToPdf(broken, pdf) }.isFailure)
+        assertTrue(runCatching { ComicExporter.exportImagesToCbz(broken, cbz) }.isFailure)
+        assertArrayEquals(bytes, pdf.readBytes())
+        assertArrayEquals(priorZip, cbz.readBytes())
+    }
+
+    @Test
     fun exportImagesToCbz_writesValidZipWithNumberedPagesAndComicInfoXml() {
         val workDir = tempFolder.newFolder("cbz_test")
-        val img1Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
-        val img2Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02)
-        val img3Bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x03)
-
-        val img1 = File(workDir, "page_a.png").apply { writeBytes(img1Bytes) }
-        val img2 = File(workDir, "page_b.png").apply { writeBytes(img2Bytes) }
-        val img3 = File(workDir, "page_c.png").apply { writeBytes(img3Bytes) }
+        val img1 = writeComicTestPng(File(workDir, "page_a.png"), 1)
+        val img2 = writeComicTestPng(File(workDir, "page_b.jpg"), 2)
+        val img3 = writeComicTestPng(File(workDir, "page_c.png"), 3)
+        val img1Bytes = img1.readBytes()
+        val img2Bytes = img2.readBytes()
+        val img3Bytes = img3.readBytes()
 
         val chapter = ComicChapter(
             id = "ch-007",
             projectId = "proj-001",
             chapterNumber = 7,
-            title = "风雪夜归 & <古刹惊雷>",
+            title = "风雪夜归\u0001 & <古刹惊雷>",
             format = ComicFormat.MANGA_PAGE,
             artStyle = ComicArtStyle.entries.first(),
             panels = emptyList(),

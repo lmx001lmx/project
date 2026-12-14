@@ -23,7 +23,7 @@ class AgentSkillStoreTest {
     private fun newRootDir(): File = File(tempFolder.root, "skills_${System.nanoTime()}")
 
     @Test
-    fun init_createsAllFourBuiltInSkillsOnDiskWithYamlFrontmatter() {
+    fun init_createsAllFiveBuiltInSkillsOnDiskWithYamlFrontmatter() {
         val root = newRootDir()
         val store = AgentSkillStore(root)
 

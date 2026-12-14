@@ -97,7 +97,7 @@ object AgentProviderCatalog {
                 "openai/gpt-5",
                 "deepseek/deepseek-chat-v3"
             ),
-            defaultThinkingEnabled = true,
+            defaultThinkingEnabled = false,
             defaultThinkingEffort = AgentThinkingEffort.MEDIUM,
             hint = "一个 Key 接入多家模型，可复用连接添加多个槽位模型"
         ),
@@ -163,8 +163,29 @@ object AgentProviderCatalog {
         )
     )
 
-    fun normalizeConnectionUrl(rawUrl: String): String =
-        rawUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+    private val reasoningChatModel = Regex("(?:gpt-5|o1|o3|o4-mini)(?:[.-].*)?")
+
+    fun isReasoningChatModel(model: String): Boolean {
+        val name = model.trim().lowercase(Locale.ROOT).removePrefix("openai/")
+        return reasoningChatModel.matches(name) && "-chat" !in name && !name.startsWith("o1-preview") && !name.startsWith("o1-mini")
+    }
+
+    fun normalizeConnectionUrl(rawUrl: String): String {
+        val url = rawUrl.trim()
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return url
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return url
+        if (uri.rawUserInfo != null) return url
+        val port = when (uri.port) {
+            -1 -> ""
+            443 -> if (scheme == "https") "" else ":443"
+            80 -> if (scheme == "http") "" else ":80"
+            else -> ":${uri.port}"
+        }
+        // Tenant paths and query values may be case-sensitive.
+        return "$scheme://$host$port${uri.rawPath.orEmpty().trimEnd('/')}" +
+            (uri.rawQuery?.let { "?$it" } ?: "") + (uri.rawFragment?.let { "#$it" } ?: "")
+    }
 
     fun isOfficialOpenAiHost(baseUrl: String): Boolean {
         val host = runCatching { URI(baseUrl.trim()).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
@@ -184,7 +205,7 @@ object AgentProviderCatalog {
         }
         return grouped.map { (key, list) ->
             val first = list.first()
-            val requiresKey = list.any { it.requiresApiKey }
+            val requiresKey = list.any { it.requiresApiKey && !it.allowsKeylessVoice }
             val alias = first.apiKeyAlias.trim()
             val hasKey = !requiresKey || (alias.isNotEmpty() && alias in configuredKeyAliases)
             AgentProviderConnectionGroup(
@@ -220,7 +241,7 @@ object AgentProviderCatalog {
         preset: AgentProviderPreset,
         existingAlias: String? = null
     ): AgentModelProfile {
-        val suffix = System.currentTimeMillis().toString(36)
+        val suffix = java.util.UUID.randomUUID().toString()
         val alias = existingAlias?.trim()?.takeIf { it.isNotEmpty() }
             ?: if (preset.providerKind == AgentProviderKind.LOCAL_BUILTIN) "" else "key_${preset.id}_$suffix"
         return AgentModelProfile(
@@ -236,7 +257,7 @@ object AgentProviderCatalog {
     }
 
     fun buildSiblingProfileForConnection(group: AgentProviderConnectionGroup): AgentModelProfile {
-        val suffix = System.currentTimeMillis().toString(36)
+        val suffix = java.util.UUID.randomUUID().toString()
         val baseProfile = group.profiles.firstOrNull()
         return AgentModelProfile(
             id = "profile_${group.providerKind.name.lowercase(Locale.ROOT)}_$suffix",
@@ -250,8 +271,7 @@ object AgentProviderCatalog {
             timeoutSec = baseProfile?.timeoutSec ?: 120,
             temperature = baseProfile?.temperature ?: 0.2,
             maxTokens = baseProfile?.maxTokens ?: 8192,
-            thinkingEnabled = baseProfile?.thinkingEnabled ?: false,
-            thinkingEffort = baseProfile?.thinkingEffort ?: AgentThinkingEffort.MEDIUM
+            voiceProvider = baseProfile?.voiceProvider
         )
     }
 }

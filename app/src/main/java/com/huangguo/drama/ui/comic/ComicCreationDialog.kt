@@ -69,7 +69,7 @@ data class ComicCreationRequest(
     val targetPanelCount: Int? = null,
     val rightToLeft: Boolean = false,
     val enableQualityGate: Boolean = false,
-    val selectedCharacterNames: List<String> = emptyList()
+    val selectedCharacterNames: List<String>? = null
 )
 
 private enum class ComicSourceMode(val label: String) {
@@ -104,14 +104,14 @@ fun ComicCreationDialog(
     onConfirmRequest: ((ComicCreationRequest) -> Unit)? = null
 ) {
     val chapterOptions = remember(availableChapterNumbers) {
-        availableChapterNumbers.distinct().sorted().ifEmpty { listOf(1) }
+        availableChapterNumbers.distinct().sorted()
     }
     val characterOptions = remember(availableCharacterNames) {
         availableCharacterNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
-    var sourceMode by remember { mutableStateOf(ComicSourceMode.EXISTING_CHAPTERS) }
-    var selectedChapters by remember(chapterOptions) { mutableStateOf(setOf(chapterOptions.first())) }
+    var sourceMode by remember(chapterOptions.isEmpty()) { mutableStateOf(if (chapterOptions.isEmpty()) ComicSourceMode.CUSTOM_STORY else ComicSourceMode.EXISTING_CHAPTERS) }
+    var selectedChapters by remember(chapterOptions) { mutableStateOf(chapterOptions.take(1).toSet()) }
     var customTitle by remember { mutableStateOf("") }
     var customText by remember { mutableStateOf("") }
     var selectedFormat by remember { mutableStateOf(ComicFormat.WEBTOON_STRIP) }
@@ -124,13 +124,14 @@ fun ComicCreationDialog(
     val sortedSelectedChapters = remember(selectedChapters) { selectedChapters.sorted() }
     val isConfirmEnabled = when (sourceMode) {
         ComicSourceMode.EXISTING_CHAPTERS -> sortedSelectedChapters.isNotEmpty()
-        ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty()
+        ComicSourceMode.CUSTOM_STORY -> customText.trim().isNotEmpty() && onConfirmRequest != null
     }
 
     val confirmButtonText = when {
         sourceMode == ComicSourceMode.CUSTOM_STORY -> "确认生成自定义剧情漫画"
         sortedSelectedChapters.size > 1 -> "批量生成 ${sortedSelectedChapters.size} 章漫画"
-        else -> "确认生成第 ${sortedSelectedChapters.firstOrNull() ?: chapterOptions.first()} 章漫画"
+        sortedSelectedChapters.isEmpty() -> "请选择章节"
+        else -> "确认生成第 ${sortedSelectedChapters.first()} 章漫画"
     }
 
     Dialog(
@@ -223,7 +224,7 @@ fun ComicCreationDialog(
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            ComicSourceMode.entries.forEach { mode ->
+                            ComicSourceMode.entries.filter { it != ComicSourceMode.EXISTING_CHAPTERS || chapterOptions.isNotEmpty() }.forEach { mode ->
                                 val active = sourceMode == mode
                                 Box(
                                     modifier = Modifier
@@ -664,7 +665,7 @@ fun ComicCreationDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "出图后自动检测人物崩脸、构图畸变与乱码并重绘",
+                                    text = "配置视觉模型后检查人物、构图和乱码，按建议返修一次。未配置时仅检查本地图片。",
                                     color = HuangguoColors.TextMuted,
                                     fontSize = 11.5.sp,
                                     lineHeight = 15.5.sp
@@ -705,7 +706,7 @@ fun ComicCreationDialog(
                     Button(
                         onClick = {
                             val chaptersForRequest = if (sourceMode == ComicSourceMode.EXISTING_CHAPTERS) {
-                                sortedSelectedChapters.ifEmpty { listOf(chapterOptions.first()) }
+                                sortedSelectedChapters
                             } else {
                                 emptyList()
                             }
@@ -723,10 +724,7 @@ fun ComicCreationDialog(
                             if (onConfirmRequest != null) {
                                 onConfirmRequest(request)
                             } else {
-                                val fallbackChapter = request.chapterNumbers.firstOrNull()
-                                    ?: sortedSelectedChapters.firstOrNull()
-                                    ?: chapterOptions.first()
-                                onConfirm(fallbackChapter, request.format, request.artStyle)
+                                request.chapterNumbers.firstOrNull()?.let { onConfirm(it, request.format, request.artStyle) }
                             }
                         },
                         enabled = isConfirmEnabled,
