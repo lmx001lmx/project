@@ -254,7 +254,7 @@ class ComicLayoutMathAndCbzTest {
             val start = text.indexOf("stream\n", offset(id + 2)) + 7
             val length = text.substring(offset(id + 3)).lines()[1].toInt()
             val pixels = java.util.zip.InflaterInputStream(bytes.inputStream(start, length)).use { it.readBytes() }
-            val source = javax.imageio.ImageIO.read(page)
+            val source = readComicTestImage(page)
             assertEquals(source.width * source.height * 3, pixels.size)
             var pos = 0
             for (y in 0 until source.height) for (x in 0 until source.width) {

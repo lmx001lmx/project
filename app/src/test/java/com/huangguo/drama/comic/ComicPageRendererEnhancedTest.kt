@@ -320,11 +320,11 @@ class ComicPageRendererEnhancedTest {
         assertTrue(defaultMaxFiles.all { it.exists() && it.length() > 0L && it.extension == "png" })
         smallMaxFiles.forEach {
             assertEquals("jpg", ComicExporter.imageExtension(it))
-            assertTrue(javax.imageio.ImageIO.read(it).height <= 1800)
+            assertTrue(readComicTestImage(it).height <= 1800)
         }
         val limited = renderer.renderWebtoonStrips(chapter.copy(panels = listOf(panels.first().copy(
             aspect = ComicPanelAspect.TALL_9_16))), tempFolder.newFolder("limited"), stripWidth = 800, maxStripHeightPx = 640)
-        assertTrue(javax.imageio.ImageIO.read(limited.single()).height <= 640)
+        assertTrue(readComicTestImage(limited.single()).height <= 640)
     }
 
     // -------------------------------------------------------------------------
@@ -399,7 +399,7 @@ class ComicPageRendererEnhancedTest {
             options = ComicRenderOptions(includeCoverPage = true, authorWatermark = "Studio"))
         assertEquals(listOf(result.exportedCoverPath, result.pages.single().renderedPagePath), result.renderedImagePaths())
         assertTrue(ComicShareHelper.isSafeExportFile(File(result.exportedCbzPath)))
-        val image = javax.imageio.ImageIO.read(File(result.pages.single().renderedPagePath))
+        val image = readComicTestImage(File(result.pages.single().renderedPagePath))
         val slots = ComicLayoutEngine.computePagePanelRects(ComicPageLayoutTemplate.HERO_TOP_3,
             1440f, 2048f * 0.975f, 1440f * 0.032f, 1440f * 0.016f, rightToLeft = true)
         fun isLight(x: Float, y: Float) = (image.getRGB(x.toInt(), y.toInt()) and 0xff) > 200

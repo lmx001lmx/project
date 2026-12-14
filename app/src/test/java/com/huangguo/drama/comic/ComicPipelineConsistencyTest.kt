@@ -26,13 +26,58 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
+internal class ComicTestImage(
+    val width: Int,
+    val height: Int,
+    private val pixels: IntArray
+) {
+    fun getRGB(x: Int, y: Int): Int = pixels[y * width + x]
+}
+
+internal fun readComicTestImage(file: File): ComicTestImage {
+    val imageIoCls = Class.forName("javax.imageio.ImageIO")
+    val img = checkNotNull(imageIoCls.getMethod("read", File::class.java).invoke(null, file)) {
+        "ImageIO failed to decode ${file.absolutePath}"
+    }
+    val w = img.javaClass.getMethod("getWidth").invoke(img) as Int
+    val h = img.javaClass.getMethod("getHeight").invoke(img) as Int
+    val getRgb = img.javaClass.getMethod(
+        "getRGB",
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType,
+        IntArray::class.java,
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType
+    )
+    val pixels = IntArray(w * h)
+    getRgb.invoke(img, 0, 0, w, h, pixels, 0, w)
+    return ComicTestImage(w, h, pixels)
+}
+
 internal fun writeComicTestPng(file: File, marker: Int = 1): File {
     file.parentFile?.mkdirs()
-    val image = java.awt.image.BufferedImage(64, 48, java.awt.image.BufferedImage.TYPE_INT_RGB)
-    for (y in 0 until image.height) for (x in 0 until image.width) {
-        image.setRGB(x, y, (marker shl 16) or (x shl 8) or y)
+    val bufImgCls = Class.forName("java.awt.image.BufferedImage")
+    val typeIntRgb = bufImgCls.getField("TYPE_INT_RGB").getInt(null)
+    val image = bufImgCls.getConstructor(
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType
+    ).newInstance(64, 48, typeIntRgb)
+    val setRgb = bufImgCls.getMethod(
+        "setRGB",
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType
+    )
+    for (y in 0 until 48) for (x in 0 until 64) {
+        setRgb.invoke(image, x, y, (marker shl 16) or (x shl 8) or y)
     }
-    check(javax.imageio.ImageIO.write(image, "png", file))
+    val imageIoCls = Class.forName("javax.imageio.ImageIO")
+    val renderedImgCls = Class.forName("java.awt.image.RenderedImage")
+    val writeMethod = imageIoCls.getMethod("write", renderedImgCls, String::class.java, File::class.java)
+    check(writeMethod.invoke(null, image, "png", file) == true)
     return file
 }
 
@@ -715,7 +760,7 @@ class ComicPipelineConsistencyTest {
         }
         jobs.forEachIndexed { index, job ->
             val image = File(job.await().panels.single().imagePath)
-            assertEquals(index + 1, (javax.imageio.ImageIO.read(image).getRGB(0, 0) shr 16) and 255)
+            assertEquals(index + 1, (readComicTestImage(image).getRGB(0, 0) shr 16) and 255)
         }
         assertEquals(2, paths.map { it.parent }.distinct().size)
         assertTrue(paths.none { it.parentFile?.exists() == true })
