@@ -14,6 +14,7 @@ class VideoDownloadServer : ExternalResource() {
     private val server = MockWebServer()
     private val videos = ConcurrentHashMap<String, ByteArray>()
     private val nextId = AtomicInteger()
+    val baseUrl: String get() = server.url("/").toString()
 
     override fun before() {
         server.dispatcher = object : Dispatcher() {

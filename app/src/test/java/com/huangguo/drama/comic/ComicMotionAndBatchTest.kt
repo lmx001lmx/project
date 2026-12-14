@@ -428,6 +428,24 @@ class ComicMotionAndBatchTest {
     }
 
     @Test
+    fun mismatchedChapterResultCannotInvalidatePreviouslyCompletedWork() = runTest {
+        val file = File(temp.root, "ids.json")
+        val inputs = (1..2).map { ComicBatchChapterInput(it, "ch$it", "story") }
+        val error = runCatching {
+            ComicBatchCoordinator(file).runBatchChapters(inputs) { chapter, _ ->
+                if (chapter.chapterNumber == 1) chapter.chapterId else "unrelated"
+            }
+        }.exceptionOrNull()
+        assertTrue(error is ComicResumeConflict)
+        val resumed = mutableListOf<Int>()
+        ComicBatchCoordinator(file).runBatchChapters(inputs) { chapter, _ ->
+            resumed += chapter.chapterNumber
+            chapter.chapterId
+        }
+        assertEquals(listOf(2), resumed)
+    }
+
+    @Test
     fun budgetStopPersistsCompletedAndUnfinishedChapterIdsAcrossRestart() = runTest {
         val manifest = File(temp.root, "batch.json").apply { writeText("{") }
         val inputs = (1..3).map { ComicBatchChapterInput(chapterNumber = it, title = "ch$it", text = "story") }

@@ -237,6 +237,7 @@ class ComicBatchCoordinator(
                         }
                         currentCoroutineContext().ensureActive()
                         require(id.isNotBlank()) { "批次返回空漫画 ID" }
+                        if (manifestFile != null && id != input.chapterId) throw ComicResumeConflict()
                         completed[index] = id
                     } catch (error: Exception) {
                         error.rethrowComicStop()

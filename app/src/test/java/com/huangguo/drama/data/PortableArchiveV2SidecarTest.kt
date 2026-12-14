@@ -443,6 +443,7 @@ class PortableArchiveV2SidecarTest {
         val badManifest = PortableArchiveSidecarManifest(
             archiveVersion = ProjectBackupManager.ARCHIVE_VERSION_V2,
             originalProjectId = "proj_sec_1",
+            entrySha256 = mapOf("project_backup.json" to testJson.encodeToString(validPayload).encodeToByteArray().archiveTestSha256()),
             episodeBgmEntries = mapOf("ep_sec_1" to "sidecar/../../etc/passwd")
         )
         ZipOutputStream(FileOutputStream(maliciousManifestZip)).use { zos ->
@@ -684,6 +685,7 @@ class PortableArchiveV2SidecarTest {
         val badReviewManifest = PortableArchiveSidecarManifest(
             archiveVersion = ProjectBackupManager.ARCHIVE_VERSION_V2,
             originalProjectId = "proj_sec_rt",
+            entrySha256 = mapOf("project_backup.json" to testJson.encodeToString(validPayload).encodeToByteArray().archiveTestSha256()),
             reviewNotesEntry = "sidecar/../../etc/passwd"
         )
         ZipOutputStream(FileOutputStream(badReviewZip)).use { zos ->
@@ -705,6 +707,7 @@ class PortableArchiveV2SidecarTest {
         val badTurnaroundManifest = PortableArchiveSidecarManifest(
             archiveVersion = ProjectBackupManager.ARCHIVE_VERSION_V2,
             originalProjectId = "proj_sec_rt",
+            entrySha256 = mapOf("project_backup.json" to testJson.encodeToString(validPayload).encodeToByteArray().archiveTestSha256()),
             characterTurnaroundEntries = mapOf("char_sec_1" to "sidecar/character_turnarounds/../../../etc/passwd")
         )
         ZipOutputStream(FileOutputStream(badTurnaroundZip)).use { zos ->
@@ -723,3 +726,6 @@ class PortableArchiveV2SidecarTest {
         }
     }
 }
+
+internal fun ByteArray.archiveTestSha256(): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(this).joinToString("") { "%02x".format(it) }

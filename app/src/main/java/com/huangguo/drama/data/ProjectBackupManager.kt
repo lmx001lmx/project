@@ -415,6 +415,7 @@ object ProjectBackupManager {
                 buffered.flush()
                 stream.fd.sync()
             }
+            require(tempFile.length() <= MAX_ZIP_TEXT_ENTRY_BYTES) { "工程备份 JSON 超过可导入的 64 MiB 上限" }
             moveFileAtomically(tempFile, outputFile)
         } catch (e: CancellationException) {
             runCatching { if (tempFile.exists()) tempFile.delete() }

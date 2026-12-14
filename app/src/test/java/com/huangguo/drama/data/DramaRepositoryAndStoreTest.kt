@@ -1208,6 +1208,7 @@ class DramaRepositoryAndStoreTest {
         configStore.saveProviderConfig(
             VideoModelConfig(
                 providerType = VideoProviderType.KLING,
+                baseUrl = videoServer.baseUrl,
                 enabled = true,
                 apiKey = "sk-kling-backup",
                 pollIntervalMs = 10L,

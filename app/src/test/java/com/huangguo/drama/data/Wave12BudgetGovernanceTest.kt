@@ -1189,6 +1189,7 @@ class Wave12BudgetGovernanceTest {
         repository.configStore.saveProviderConfig(
             VideoModelConfig(
                 providerType = VideoProviderType.SEEDANCE,
+                baseUrl = videoServer.baseUrl,
                 apiKey = "seedance_live_key",
                 modelName = "seedance-v1",
                 pollIntervalMs = 10L,
@@ -1304,6 +1305,7 @@ class Wave12BudgetGovernanceTest {
         repository.configStore.saveProviderConfig(
             VideoModelConfig(
                 providerType = VideoProviderType.SEEDANCE,
+                baseUrl = videoServer.baseUrl,
                 apiKey = "seedance_live_key",
                 modelName = "seedance-v1",
                 pollIntervalMs = 10L,

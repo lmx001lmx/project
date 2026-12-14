@@ -157,6 +157,19 @@ class FrameExtractorTimestampTest {
     }
 
     @Test
+    fun shortClipUsesOnlyAvailableFrameAndPreservesAnotherWritersTemporaryFile() = runTest {
+        val clip = tempFolder.newFile("short.mp4").apply { writeBytes(byteArrayOf(1)) }
+        ShadowMediaMetadataRetriever.addMetadata(clip.absolutePath, MediaMetadataRetriever.METADATA_KEY_DURATION, "40")
+        ShadowMediaMetadataRetriever.addFrame(clip.absolutePath, 0L, Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888))
+        val output = File(tempFolder.root, "tail.jpg")
+        val other = tempFolder.newFile("tail.jpg.tmp").apply { writeText("in use") }
+        assertEquals(output, FrameExtractorHelper.extractLastFrame(clip, output))
+        assertTrue(output.length() > 0L)
+        assertEquals("in use", other.readText())
+        assertEquals(setOf(clip, output, other), tempFolder.root.listFiles()!!.toSet())
+    }
+
+    @Test
     fun extractLastFrameRemainsBackwardCompatible() = runTest {
         val missingVideo = File(tempFolder.root, "last_missing.mp4")
         val missingOut = File(tempFolder.root, "last_missing.jpg")

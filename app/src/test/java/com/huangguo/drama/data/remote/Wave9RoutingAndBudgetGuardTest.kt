@@ -143,6 +143,7 @@ class Wave9RoutingAndBudgetGuardTest {
         configStore.saveProviderConfig(
             VideoModelConfig(
                 providerType = VideoProviderType.KLING,
+                baseUrl = videoServer.baseUrl,
                 apiKey = "kling_key",
                 modelName = "kling-v1",
                 defaultResolution = "720p",

@@ -149,9 +149,11 @@ class Wave13CrashRecoveryAndLanPolicyTest {
         return shot
     }
 
-    private suspend fun saveProvider(provider: VideoProviderType): VideoModelConfig = VideoModelConfig(
+    private suspend fun saveProvider(
+        provider: VideoProviderType, baseUrl: String = "https://${provider.id}.example.test"
+    ): VideoModelConfig = VideoModelConfig(
         providerType = provider,
-        baseUrl = "https://${provider.id}.example.test",
+        baseUrl = baseUrl,
         apiKey = "mock-${provider.id}-key",
         maxPollAttempts = 1
     ).also { configStore.saveProviderConfig(it) }
@@ -626,18 +628,19 @@ class Wave13CrashRecoveryAndLanPolicyTest {
 
     private suspend fun assertAcceptedTaskResumes(failedAt: ShotStatus) {
         val shot = seedShot()
-        val primary = saveProvider(VideoProviderType.SEEDANCE)
-        val backup = saveProvider(VideoProviderType.WANX)
-        val task = VideoTaskSubmission(
-            taskId = "accepted-task",
-            pollEndpointHint = "${primary.baseUrl}/tasks/accepted-task"
-        )
         val submitCount = AtomicInteger()
         val backupSubmitCount = AtomicInteger()
         val polledTasks = mutableListOf<Pair<String, String>>()
         MockWebServer().use { downloadServer ->
             downloadServer.start(InetAddress.getByName("127.0.0.1"), 0)
-            val videoUrl = downloadServer.url("/clip.mp4").newBuilder().host("127.0.0.1").build().toString()
+            val origin = downloadServer.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/')
+            val videoUrl = "$origin/clip.mp4"
+            val primary = saveProvider(VideoProviderType.SEEDANCE, origin)
+            val backup = saveProvider(VideoProviderType.WANX)
+            val task = VideoTaskSubmission(
+                taskId = "accepted-task",
+                pollEndpointHint = "${primary.baseUrl}/tasks/accepted-task"
+            )
             if (failedAt == ShotStatus.DOWNLOADING) {
                 downloadServer.enqueue(
                     MockResponse().setBody(Buffer().write(clipBytes))

@@ -555,12 +555,14 @@ class Wave12PortableBackupIntegrityTest {
             episodes = listOf(legacyEp),
             shots = listOf(legacyShot)
         )
+        val legacyBytes = testJson.encodeToString(legacyPayload).encodeToByteArray()
         val legacyManifestJson = """
             {
               "archiveVersion": 2,
               "minSupportedArchiveVersion": 2,
               "exportedAt": 1700000000000,
               "originalProjectId": "${legacyProject.id}",
+              "entrySha256": {"project_backup.json":"${legacyBytes.archiveTestSha256()}"},
               "lockedShotIds": ["${legacyShot.id}"]
             }
         """.trimIndent()
@@ -568,7 +570,7 @@ class Wave12PortableBackupIntegrityTest {
         val legacyZip = File(tempRoot, "legacy_v2_without_new_entries.zip")
         ZipOutputStream(FileOutputStream(legacyZip)).use { zos ->
             zos.putNextEntry(ZipEntry("project_backup.json"))
-            zos.write(testJson.encodeToString(legacyPayload).toByteArray(Charsets.UTF_8))
+            zos.write(legacyBytes)
             zos.closeEntry()
 
             zos.putNextEntry(ZipEntry("sidecar/manifest.json"))

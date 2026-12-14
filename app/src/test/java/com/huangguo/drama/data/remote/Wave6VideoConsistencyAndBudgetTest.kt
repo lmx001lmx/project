@@ -78,6 +78,7 @@ class Wave6VideoConsistencyAndBudgetTest {
         configStore.saveProviderConfig(
             VideoModelConfig(
                 providerType = VideoProviderType.SEEDANCE,
+                baseUrl = videoServer.baseUrl,
                 apiKey = "test_seedance_key",
                 pollIntervalMs = 10L,
                 maxPollAttempts = 1,
