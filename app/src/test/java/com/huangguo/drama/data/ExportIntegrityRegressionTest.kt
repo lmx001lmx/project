@@ -271,6 +271,20 @@ class ExportIntegrityRegressionTest {
     }
 
     @Test
+    fun filmPositionUsesIntroAndLoopedSourceRangesAndExcludesOutro() {
+        val first = FilmShotPlan("s1", 1L, 5000L, 1000L, 4000L,
+            listOf(1000L to 4000L, 1000L to 3000L), 5000L, 3000L)
+        val second = first.copy(id = "s2", startMs = 8000L)
+        val playback = FilmPlayback("ep", 1L, FilmPlan("film.mp4", 100L, 1L, listOf(first, second),
+            "intro.mp4" to 3000L, "outro.mp4" to 2000L))
+        assertNull(playback.locate(2999L))
+        assertEquals(FilmPosition("s1", 3999L, "s2"), playback.locate(5999L))
+        assertEquals(FilmPosition("s1", 1000L, "s2"), playback.locate(6000L))
+        assertEquals(FilmPosition("s2", 1000L, null), playback.locate(8000L))
+        assertNull(playback.locate(13000L))
+    }
+
+    @Test
     fun bothCleanupsKeepSnapshotOnlyTakeAndComposerGapReferences() = runTest {
         seed(shot)
         val gapDir = File(requireNotNull(repo.appContext).cacheDir, COMPOSER_GAPS_DIR_NAME).apply { mkdirs() }
@@ -285,6 +299,14 @@ class ExportIntegrityRegressionTest {
             val take = ShotTake("take", shot.id, project.id, "local_demo", localVideoPath = takeFile.path)
             repo.episodeSnapshotStore.saveSnapshot(project.id, episode.id, "history",
                 listOf(shot.copy(localAudioPath = gap.path)), takes = listOf(take))
+            com.huangguo.drama.media.ActiveMediaWork.acquire(repo.shotsDir).use {
+                com.huangguo.drama.media.ActiveMediaWork.acquire(repo.shotsDir).use {
+                    repo.cleanupCompletedEpisodeTempCache(project.id).getOrThrow()
+                    assertTrue(orphan.exists())
+                }
+                repo.cleanupOrphanedTempFiles().getOrThrow()
+                assertTrue(orphan.exists())
+            }
             repo.cleanupCompletedEpisodeTempCache(project.id).getOrThrow()
             assertFalse(orphan.exists())
             repo.cleanupOrphanedTempFiles().getOrThrow()
@@ -293,6 +315,22 @@ class ExportIntegrityRegressionTest {
         } finally {
             gap.delete()
         }
+    }
+
+    @Test
+    fun publishingSkipsOnlyStaleEmptyOrDraftSubtitlesAndSeparatesSameNamedPackages() {
+        val draft = File(root, "drafts").apply { mkdirs() }
+        val current = File(root, "current.srt").apply { writeText("成片字幕") }
+        val stale = File(root, "old.ass").apply { writeText("旧字幕"); setLastModified(1L) }
+        val empty = File(root, "new.vtt").apply { createNewFile() }
+        val preview = File(draft, "draft.srt").apply { writeText("草稿") }
+        val (keep, skipped) = selectPublishSubtitles(listOf(stale, current, empty, preview), current.lastModified())
+        assertEquals(listOf(current), keep)
+        assertEquals(listOf(stale, empty, preview), skipped)
+        val outputs = listOf("a/b" to "ep", "a_b" to "ep", "a_b" to "ep2").map { (projectId, id) ->
+            File(fcpPackageDirectory(root, projectId, id), "同名_01_fcpxml.zip").canonicalPath
+        }
+        assertEquals(3, outputs.distinct().size)
     }
 
     @Test

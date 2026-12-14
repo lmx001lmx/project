@@ -217,6 +217,29 @@ class NovelAgentSkillAndCheckToolsTest {
     }
 
     @Test
+    fun longSkillPagesPreserveMarkdownWithinSharedTurnBudget() = runTest {
+        val backend = InMemorySkillBackend()
+        val tools = NovelAgentSkillAndCheckTools(skillBackend = backend)
+        val body = "# 技能\n" + "场景🌧\n\"对白\"".repeat(8_000) + "尾声"
+        backend.saveSkill(SkillSaveInput("long", "长技能", "说明", body))
+        val read = StringBuilder()
+        do {
+            val result = tools.executeTool("load_skill", buildJsonObject {
+                put("name", "long")
+                put("offset", read.length)
+            }, "p", pageBudgetChars = 8_000)
+            assertTrue(result.succeeded)
+            assertTrue(result.payloadJson.length < 8_500)
+            val page = json.parseToJsonElement(result.payloadJson).jsonObject
+            val part = page.str("markdown_content")
+            assertTrue(part.isNotEmpty() && !part.last().isHighSurrogate())
+            read.append(part)
+            assertEquals(read.length.takeIf { it < body.length }, page.int("next_offset"))
+        } while (read.length < body.length)
+        assertEquals(body, read.toString())
+    }
+
+    @Test
     fun qualityTools_preflightAndEpisodeInspectionReturnStructuredReports() = runTest {
         var capturedPreflightProjectId = ""
         var capturedInspectArgs: Triple<String, String?, Int?>? = null

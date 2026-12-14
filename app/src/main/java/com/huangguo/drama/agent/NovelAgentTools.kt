@@ -14,6 +14,7 @@ import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.autoBindMissingCharactersFromFidelity
 import com.huangguo.drama.data.isProjectTrashed
+import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.storyBibleCoverage
 import com.huangguo.drama.data.getLastChapterAdaptationFallback
 import com.huangguo.drama.data.batchCostCny
@@ -48,6 +49,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -104,6 +106,7 @@ data class ToolExecutionContext(
     val claimComicTarget: (String) -> Boolean = { true },
     val claimComicOperation: (String) -> Boolean = { true },
     val isCurrentProject: () -> Boolean = { true },
+    val pageBudgetChars: Int = 32_000,
     val onStatusUpdate: (String) -> Unit = {}
 ) {
     private val budgetConsumed = AtomicBoolean()
@@ -190,6 +193,59 @@ internal fun authorizedVisionPath(path: String, assets: Collection<String>): Str
     return file.canonicalPath.takeIf { it == file.absolutePath }
 }
 
+/** Keep both indexes in one status response below the current tool-turn budget. */
+internal fun <T> JsonObjectBuilder.putChapterIndex(
+    entries: List<T>, offset: Int, comics: Boolean = false, budget: Int = 12_000,
+    projectOffset: Int = 0, row: (T) -> JsonObject
+) {
+    require(offset in 0..entries.size) { "清单起点无效，请从头查询项目进度" }
+    val page = mutableListOf<JsonObject>()
+    var remaining = minOf(budget, 12_000)
+    for (index in offset until entries.size) {
+        val item = row(entries[index])
+        val size = item.toString().length + 1
+        if (size > remaining && page.isNotEmpty()) break
+        page += item
+        remaining -= size
+    }
+    put(if (comics) "comic_chapters" else "episodes", JsonArray(page))
+    val next = offset + page.size
+    if (next < entries.size) put(if (comics) "next_comic_offset" else "next_episode_offset", projectOffset + next)
+}
+
+/** Page offsets are UTF-16 indices; never end a page inside a surrogate pair. */
+internal fun JsonObjectBuilder.putTextPage(key: String, source: String, offset: Int, budget: Int) {
+    require(offset in 0..source.length && source.getOrNull(offset)?.isLowSurrogate() != true) {
+        "正文起点无效，请使用上次返回的 next_offset"
+    }
+    // Bound the serialized value too: escaped controls and quotes expand in a JSON tool result.
+    val limit = budget.coerceIn(64, 32_000)
+    var end = offset + minOf(source.length - offset, 24_000, limit - 2)
+    while (true) {
+        if (end < source.length && end > offset && source[end - 1].isHighSurrogate()) end--
+        val text = source.substring(offset, end)
+        if (JsonPrimitive(text).toString().length <= limit) {
+            put(key, text)
+            put("offset", offset)
+            put("has_more", end < source.length)
+            if (end < source.length) put("next_offset", end)
+            return
+        }
+        end = offset + (end - offset) / 2
+    }
+}
+
+internal fun chapterSourcePage(episode: Episode, shotCount: Int, offset: Int, budget: Int = 32_000) = buildJsonObject {
+    put("project_id", episode.projectId)
+    put("episode_id", episode.id)
+    put("chapter_number", episode.episodeNumber)
+    put("title", AgentContextCompactor.safeHeadSlice(episode.title, 512))
+    put("shot_count", shotCount)
+    put("source_chars", episode.sourceNovelText.length)
+    put("source_chars_unit", "utf16_code_units")
+    putTextPage("source_novel_text", episode.sourceNovelText, offset, budget)
+}
+
 /**
  * 基于真实 [DramaRepository] 与 6 槽位 [AgentModelSlotStore] 的核心小说影视化工具执行器。
  */
@@ -254,7 +310,8 @@ class RepositoryNovelToolExecutor(
                         skillAndCheckTools.executeTool(
                             toolName = toolName,
                             arguments = args,
-                            projectId = resolveProjectId(args, context)
+                            projectId = resolveProjectId(args, context),
+                            pageBudgetChars = context.pageBudgetChars
                         ).toAgentToolExecutionResult()
                     } else AgentToolExecutionResult(
                         ok = false,
@@ -311,13 +368,14 @@ class RepositoryNovelToolExecutor(
 
         val project = repository.observeProject(projectId).first()
             ?: return errorResult("未找到项目: $projectId")
-        val episodes = repository.observeEpisodes(projectId).first().sortedBy { it.episodeNumber }
+        val episodes = repository.dao.getEpisodeIndex(projectId)
         val characters = repository.observeCharacters(projectId).first()
         val scenes = repository.observeScenes(projectId).first()
-        val progressMap = repository.getProjectEpisodeProgress(projectId)
         val actualCost = repository.getProjectActualCostCny(projectId)
-        val exports = currentAgentExports(projectId, episodes, repository.observeProjectShots(projectId).first())
+        val exports = episodes.filter { it.exportedAt > 0L && it.exportedVideoPath.endsWith(".mp4", true) &&
+            AgentQualityInspector.validMedia(it.exportedVideoPath) }
         val exportedIds = exports.mapTo(hashSetOf()) { it.id }
+        val comicSummaries = comicToolExecutor?.listChapterSummaries(project.id).orEmpty()
 
         val payload = buildJsonObject {
             put("project_id", project.id)
@@ -329,46 +387,29 @@ class RepositoryNovelToolExecutor(
             put("portraits_ready_count", characters.count { it.referenceImageUrl.isNotBlank() })
             put("scene_count", scenes.size)
             put("episode_count", episodes.size)
-            val comicSummaries = comicToolExecutor?.listChapterSummaries(project.id).orEmpty()
             put("comic_chapter_count", comicSummaries.size)
-            if (comicSummaries.isNotEmpty()) {
-                put(
-                    "comic_chapters",
-                    buildJsonArray {
-                        comicSummaries.forEach { ch ->
-                            add(
-                                buildJsonObject {
-                                    put("chapter_id", ch.id)
-                                    put("chapter_number", ch.chapterNumber)
-                                    put("title", ch.title)
-                                    put("panel_count", ch.panelCount)
-                                    put("ready_panel_count", ch.readyPanelCount)
-                                }
-                            )
-                        }
-                    }
-                )
+            putChapterIndex(comicSummaries, args.int("comic_offset") ?: 0, comics = true, budget = context.pageBudgetChars / 2) { ch ->
+                buildJsonObject {
+                    put("chapter_id", ch.id)
+                    put("chapter_number", ch.chapterNumber)
+                    put("title", AgentContextCompactor.safeHeadSlice(ch.title, 512))
+                    put("panel_count", ch.panelCount)
+                    put("ready_panel_count", ch.readyPanelCount)
+                }
             }
             put("actual_cost_cny", actualCost)
-            put(
-                "episodes",
-                buildJsonArray {
-                    episodes.forEach { ep ->
-                        val row = progressMap[ep.id]
-                        add(
-                            buildJsonObject {
-                                put("episode_id", ep.id)
-                                put("chapter_number", ep.episodeNumber)
-                                put("title", ep.title)
-                                put("source_chars", ep.sourceNovelText.length)
-                                put("total_shots", row?.totalShots ?: 0)
-                                put("completed_shots", row?.completedShots ?: 0)
-                                put("exported_video_path", ep.exportedVideoPath.takeIf { ep.id in exportedIds }.orEmpty())
-                            }
-                        )
-                    }
+            put("source_chars_unit", "unicode_code_points")
+            putChapterIndex(episodes, args.int("episode_offset") ?: 0, budget = context.pageBudgetChars / 2) { ep ->
+                buildJsonObject {
+                    put("episode_id", ep.id)
+                    put("chapter_number", ep.episodeNumber)
+                    put("title", AgentContextCompactor.safeHeadSlice(ep.title, 512))
+                    put("source_chars", ep.sourceCodePoints)
+                    put("total_shots", ep.totalShots)
+                    put("completed_shots", ep.completedShots)
+                    put("exported_video_path", ep.exportedVideoPath.takeIf { ep.id in exportedIds }.orEmpty())
                 }
-            )
+            }
         }
         val exportedCount = exports.size
         return AgentToolExecutionResult(
@@ -395,38 +436,39 @@ class RepositoryNovelToolExecutor(
         // 工具契约：project_id 留空则新建项目。这里不能回退到当前会话绑定的项目，
         // 否则在绑定小说 A 的会话里导入小说 B 会把 B 的章节追加进 A，并继续为 A 付费制作。
         val explicitProjectId = args.str("project_id").trim()
-        val project = if (explicitProjectId.isNotBlank()) {
-            repository.observeProject(explicitProjectId).first()
-                ?: return errorResult("指定的 project_id=$explicitProjectId 不存在；如需新建项目请省略 project_id")
-        } else {
-            createCinemaProject(parsedBook.bookTitle, visualStyle)
+        val providerId = if (explicitProjectId.isBlank()) repository.configStore.activeProviderIdFlow.first() else ""
+        context.onStatusUpdate("正在无损导入《${parsedBook.bookTitle}》共 ${parsedBook.chapters.size} 章原著...")
+        // Project creation, chapter writes and verification must commit together. A failed
+        // verification must not leave an empty project for the next import to duplicate.
+        val (project, importedEpisodes, start) = repository.requireRoomTransaction {
+            val target = if (explicitProjectId.isBlank()) {
+                createCinemaProject(parsedBook.bookTitle, visualStyle, providerId)
+            } else {
+                repository.dao.getProject(explicitProjectId)?.toDomain()
+                    ?: error("指定的 project_id=$explicitProjectId 不存在；如需新建项目请省略 project_id")
+            }
+            val rows = repository.importNovelBook(target.id, parsedBook).getOrThrow()
+            verifyImportedBook(parsedBook, rows)
+            check(rows.all { ep -> repository.dao.matchesImportedChapter(
+                ep.id, target.id, ep.episodeNumber, ep.title, ep.sourceNovelText
+            ) }) { "章节写入校验失败，已回滚本次导入并保留附件" }
+            Triple(target, rows, repository.dao.countEarlierEpisodes(target.id, rows.first().episodeNumber))
         }
-
-        context.onStatusUpdate("正在无损导入《${project.title}》共 ${parsedBook.chapters.size} 章原著...")
-        val importedEpisodes = repository.importNovelBook(project.id, parsedBook).getOrThrow()
-        val stored = repository.observeEpisodes(project.id).first().associateBy { it.id }
-        verifyImportedBook(parsedBook, importedEpisodes.map { stored.getValue(it.id) })
 
         val payload = buildJsonObject {
             put("project_id", project.id)
             put("project_title", project.title)
             put("total_word_count", parsedBook.totalWordCount)
             put("chapter_count", importedEpisodes.size)
-            put(
-                "episodes",
-                buildJsonArray {
-                    importedEpisodes.forEach { ep ->
-                        add(
-                            buildJsonObject {
-                                put("episode_id", ep.id)
-                                put("chapter_number", ep.episodeNumber)
-                                put("title", ep.title)
-                                put("char_count", ep.sourceNovelText.length)
-                            }
-                        )
-                    }
+            // The continuation belongs to get_project_status, including when appending to an existing book.
+            putChapterIndex(importedEpisodes, 0, budget = context.pageBudgetChars, projectOffset = start) { ep ->
+                buildJsonObject {
+                    put("episode_id", ep.id)
+                    put("chapter_number", ep.episodeNumber)
+                    put("title", AgentContextCompactor.safeHeadSlice(ep.title, 512))
+                    put("char_count", ep.sourceNovelText.length)
                 }
-            )
+            }
         }
         return AgentToolExecutionResult(
             ok = true,
@@ -441,18 +483,12 @@ class RepositoryNovelToolExecutor(
     ): AgentToolExecutionResult {
         val episode = resolveEpisode(args, context)
             ?: return errorResult("未找到目标章节，请提供有效的 episode_id 或 chapter_number")
-        val shots = repository.observeEpisodeShots(episode.id).first().sortedBy { it.shotIndex }
-        val payload = buildJsonObject {
-            put("project_id", episode.projectId)
-            put("episode_id", episode.id)
-            put("chapter_number", episode.episodeNumber)
-            put("title", episode.title)
-            put("shot_count", shots.size)
-            put("source_novel_text", episode.sourceNovelText)
-        }
+        val shotCount = repository.dao.episodeShotCount(episode.id)
+        val payload = chapterSourcePage(episode, shotCount, args.int("offset") ?: 0, context.pageBudgetChars)
+        val continuation = payload.int("next_offset")?.let { "，请从 offset=$it 继续读取" }.orEmpty()
         return AgentToolExecutionResult(
             ok = true,
-            summary = "已读取第 ${episode.episodeNumber} 章《${episode.title}》原文（${episode.sourceNovelText.length} 字，当前 ${shots.size} 个分镜）",
+            summary = "已读取第 ${episode.episodeNumber} 章《${episode.title}》原文（全章 ${episode.sourceNovelText.length} 字，当前 $shotCount 个分镜）$continuation",
             payloadJson = payload.toString()
         )
     }
@@ -743,7 +779,7 @@ class RepositoryNovelToolExecutor(
             ).getOrThrow()
             check(shots.isNotEmpty()) { "改编未生成分镜" }
             val fallback = repository.getLastChapterAdaptationFallback(episode.id)
-            val adapted = repository.observeEpisodes(episode.projectId).first().single { it.id == episode.id }
+            val adapted = currentEpisode(episode.projectId, episode.id)
             val checked = repairFidelity(adapted, context)
             if (fallback == null) checked else checked.copy(
                 summary = "$fallback；${checked.summary}",
@@ -757,7 +793,7 @@ class RepositoryNovelToolExecutor(
 
     private suspend fun review(episode: Episode): StoryboardReview {
         val ratio = checkNotNull(repository.observeProject(episode.projectId).first()).aspectRatio
-        val current = repository.observeEpisodes(episode.projectId).first().single { it.id == episode.id }
+        val current = currentEpisode(episode.projectId, episode.id)
         return storyboardReview(current, ratio, repository.observeEpisodeShots(episode.id).first())
     }
 
@@ -1242,8 +1278,7 @@ class RepositoryNovelToolExecutor(
                 json.encodeToString(repository.getProjectStyleControls(projectId)))
             val characters = repository.observeCharacters(projectId).first().sortedBy { it.id }
             val characterIds = characters.mapTo(hashSetOf()) { it.id }
-            val episodes = repository.observeEpisodes(projectId).first().filter { it.id in episodeIds }
-            check(episodes.size == episodeIds.size) { "分镜所属章节已变化" }
+            val episodes = episodeIds.map { currentEpisode(projectId, it) }
             if (approval != null && approval.approvalPolicy.pauseAfterChapterStoryboard) {
                 for (episode in episodes) {
                     val current = storyboardReview(episode, project.aspectRatio, repository.observeEpisodeShots(episode.id).first())
@@ -1297,9 +1332,9 @@ class RepositoryNovelToolExecutor(
             mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_VIDEO &&
             mediaType != NovelAgentSkillAndCheckTools.MEDIA_TYPE_VOICEOVER
         ) return errorResult("不支持的 media_type：$mediaType")
-        val shot = repository.observeProjectShots(projectId).first().firstOrNull { it.id == shotId }
+        val shot = repository.dao.getShot(shotId)?.takeIf { it.projectId == projectId }?.toDomain()
             ?: return errorResult("未找到指定分镜：$shotId")
-        val episode = repository.observeEpisodes(projectId).first().single { it.id == shot.episodeId }
+        val episode = currentEpisode(projectId, shot.episodeId)
         if (prompt.isNotEmpty() && context.approvalPolicy.pauseAfterChapterStoryboard) {
             return errorResult("分镜审批已开启，请先修订分镜并重新审批，不能在渲染时替换提示词")
         }
@@ -1476,13 +1511,13 @@ class RepositoryNovelToolExecutor(
         )
     }
 
-    private suspend fun createCinemaProject(title: String, visualStyle: String) =
+    private suspend fun createCinemaProject(title: String, visualStyle: String, providerId: String) =
         repository.createProject(
             title = title,
             genre = DramaGenre.NOVEL_GENERAL,
             logline = "《$title》原著忠实长篇影视化改编（16:9 电影级真人写实）",
             visualStyle = visualStyle,
-            providerId = repository.configStore.activeProviderIdFlow.first()
+            providerId = providerId
         ).also { created ->
             repository.updateProjectProductionSettings(
                 projectId = created.id,
@@ -1495,16 +1530,21 @@ class RepositoryNovelToolExecutor(
     private fun resolveProjectId(args: JsonObject, context: ToolExecutionContext): String =
         args.str("project_id").trim().ifBlank { context.projectId.trim() }
 
+    private suspend fun currentEpisode(projectId: String, id: String): Episode =
+        checkNotNull(repository.dao.getEpisode(id)?.takeIf { it.projectId == projectId }) { "分镜所属章节已变化" }.toDomain()
+
     private suspend fun resolveEpisode(args: JsonObject, context: ToolExecutionContext): Episode? {
         val explicitId = args.str("episode_id").trim()
         val chapterNum = args.int("chapter_number")
         val projectId = resolveProjectId(args, context)
         if (projectId.isBlank() || (explicitId.isEmpty() && chapterNum == null)) return null
         if (chapterNum != null && chapterNum < 1) return null
-        return repository.observeEpisodes(projectId).first().singleOrNull { episode ->
-            (explicitId.isEmpty() || episode.id == explicitId) &&
-                (chapterNum == null || episode.episodeNumber == chapterNum)
+        val id = explicitId.ifEmpty {
+            repository.dao.episodeIdsAtNumber(projectId, requireNotNull(chapterNum)).singleOrNull() ?: return null
         }
+        return repository.dao.getEpisode(id)?.takeIf { episode ->
+            episode.projectId == projectId && (chapterNum == null || episode.episodeNumber == chapterNum)
+        }?.toDomain()
     }
 
     private fun parseArgsObject(argsJson: String): JsonObject {
@@ -1567,12 +1607,14 @@ class RepositoryNovelToolExecutor(
             AgentToolSpec(
                 name = TOOL_GET_PROJECT_STATUS,
                 displayTitle = "查询项目进度",
-                description = "读取当前项目的章节、角色、场景、分镜进度与成片路径，用于了解全片当前状态。",
+                description = "读取项目进度和成片路径。进度或导入结果含 next_episode_offset 时，传给本工具的 episode_offset 续列章节；漫画同理使用 next_comic_offset。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
                       "properties": {
-                        "project_id": { "type": "string", "description": "项目 ID，留空则使用当前会话绑定的项目" }
+                        "project_id": { "type": "string", "description": "项目 ID，留空则使用当前会话绑定的项目" },
+                        "episode_offset": { "type": "integer", "minimum": 0 },
+                        "comic_offset": { "type": "integer", "minimum": 0 }
                       }
                     }
                 """.trimIndent()
@@ -1596,14 +1638,15 @@ class RepositoryNovelToolExecutor(
             AgentToolSpec(
                 name = TOOL_READ_CHAPTER_SOURCE,
                 displayTitle = "读取章节原文",
-                description = "读取指定章节（按 episode_id 或 chapter_number）的完整原著正文与当前分镜数量。",
+                description = "读取指定章节原文与分镜数量。长章每轮只读一段；has_more 为 true 时用 next_offset 续读同一章，直到读完。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
                       "properties": {
                         "project_id": { "type": "string" },
                         "episode_id": { "type": "string" },
-                        "chapter_number": { "type": "integer", "description": "章节号（从 1 开始）" }
+                        "chapter_number": { "type": "integer", "description": "章节号（从 1 开始）" },
+                        "offset": { "type": "integer", "minimum": 0, "description": "首段省略，后续原样传入上次返回的 next_offset" }
                       }
                     }
                 """.trimIndent()

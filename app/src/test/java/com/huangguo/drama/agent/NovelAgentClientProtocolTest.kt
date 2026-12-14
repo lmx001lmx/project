@@ -123,6 +123,28 @@ class NovelAgentClientProtocolTest {
     }
 
     @Test
+    fun reasoningReplayOnlyReturnsToTheSameToolConnection() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""{"choices":[{"finish_reason":"tool_calls","message":{
+                "reasoning_content":"opaque-test-field","tool_calls":[{"id":"first","type":"function",
+                "function":{"name":"adapt_chapter_storyboard","arguments":"{}"}}]}}]}"""))
+            val client = NovelAgentClient(maxRetries = 0)
+            val profile = AgentModelProfile("director", "test", AgentProviderKind.OPENAI_COMPATIBLE,
+                server.url("/v1").toString(), "deepseek-reasoner", "alias")
+            val turn = client.completeWithTools(profile, "test", sampleConversation.take(2), listOf(sampleToolSpec))
+            val assistant = AgentLlmMessage("assistant", turn.content, turn.toolCalls, nativeReplay = turn.nativeReplay)
+            assertEquals(JsonPrimitive("opaque-test-field"), client.encodeMessage(assistant, profile)["reasoning_content"])
+            for (other in listOf(profile.copy(apiKeyAlias = "other"), profile.copy(baseUrl = server.url("/other").toString()),
+                profile.copy(modelName = "gpt-4o"))) {
+                assertNull(client.encodeMessage(assistant, other)["reasoning_content"])
+            }
+            assertNull(client.encodeMessage(assistant.copy(toolCalls = emptyList()), profile)["reasoning_content"])
+        } finally { server.shutdown() }
+    }
+
+    @Test
     fun openAiCompatible_buildsRequestAndParsesToolCalls() = runBlocking {
         val server = MockWebServer()
         server.start()

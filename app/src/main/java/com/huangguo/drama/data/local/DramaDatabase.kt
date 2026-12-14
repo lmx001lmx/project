@@ -260,6 +260,11 @@ private const val BOUNDED_EPISODE_COLUMNS = "id, projectId, episodeNumber, title
 
 data class EpisodeReadRow(@Embedded val episode: EpisodeEntity, val sourceBytes: Int)
 
+data class EpisodeIndexRow(
+    val id: String, val episodeNumber: Int, val title: String, val sourceCodePoints: Int,
+    val exportedAt: Long, val exportedVideoPath: String, val totalShots: Int, val completedShots: Int
+)
+
 private suspend fun DramaDao.readCompleteEpisode(row: EpisodeReadRow): EpisodeEntity {
     if (row.sourceBytes <= SOURCE_CHUNK_BYTES) return row.episode
     val bytes = ByteArray(row.sourceBytes)
@@ -442,11 +447,41 @@ interface DramaDao {
     )
     suspend fun getEpisodeSummaries(projectId: String): List<EpisodeSummaryRow>
 
+    // Aggregate the shots first: neither the grouping nor the cursor should carry novel text.
+    @Query("""
+        SELECT e.id, e.episodeNumber, e.title, length(e.sourceNovelText) AS sourceCodePoints,
+               e.exportedAt, CASE WHEN p.stale = 1 THEN '' ELSE e.exportedVideoPath END AS exportedVideoPath,
+               COALESCE(p.total, 0) AS totalShots, COALESCE(p.completed, 0) AS completedShots
+        FROM episodes e LEFT JOIN (
+            SELECT s.episodeId, COUNT(*) AS total,
+                   SUM(CASE WHEN s.statusName = 'COMPLETED' AND TRIM(s.localVideoPath) != '' THEN 1 ELSE 0 END) AS completed,
+                   MAX(CASE WHEN s.updatedAt > b.exportedAt OR s.localVideoPath = b.exportedVideoPath
+                       OR s.lipSyncedVideoPath = b.exportedVideoPath THEN 1 ELSE 0 END) AS stale
+            FROM storyboard_shots s JOIN episodes b ON b.id = s.episodeId
+            WHERE s.projectId = :projectId GROUP BY s.episodeId
+        ) p ON p.episodeId = e.id
+        WHERE e.projectId = :projectId ORDER BY e.episodeNumber, e.id
+    """)
+    suspend fun getEpisodeIndex(projectId: String): List<EpisodeIndexRow>
+
     @Query("SELECT $BOUNDED_EPISODE_COLUMNS FROM episodes WHERE projectId = :projectId ORDER BY episodeNumber ASC")
     suspend fun getEpisodeReadRows(projectId: String): List<EpisodeReadRow>
 
     @Query("SELECT $BOUNDED_EPISODE_COLUMNS FROM episodes WHERE id = :episodeId")
     suspend fun getEpisodeReadRow(episodeId: String): EpisodeReadRow?
+
+    @Query("SELECT id FROM episodes WHERE projectId = :projectId AND episodeNumber = :number LIMIT 2")
+    suspend fun episodeIdsAtNumber(projectId: String, number: Int): List<String>
+
+    @Query("SELECT COUNT(*) FROM storyboard_shots WHERE episodeId = :episodeId")
+    suspend fun episodeShotCount(episodeId: String): Int
+
+    @Query("""SELECT EXISTS(SELECT 1 FROM episodes WHERE id = :id AND projectId = :projectId
+        AND episodeNumber = :number AND title = :title AND sourceNovelText = :source)""")
+    suspend fun matchesImportedChapter(id: String, projectId: String, number: Int, title: String, source: String): Boolean
+
+    @Query("SELECT COUNT(*) FROM episodes WHERE projectId = :projectId AND episodeNumber < :number")
+    suspend fun countEarlierEpisodes(projectId: String, number: Int): Int
 
     @Query("SELECT substr(CAST(sourceNovelText AS BLOB), :startByte, $SOURCE_CHUNK_BYTES) FROM episodes WHERE id = :episodeId")
     suspend fun getEpisodeSourceChunk(episodeId: String, startByte: Int): ByteArray

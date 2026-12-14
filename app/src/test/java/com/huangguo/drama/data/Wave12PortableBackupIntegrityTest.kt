@@ -504,6 +504,27 @@ class Wave12PortableBackupIntegrityTest {
     }
 
     @Test
+    fun explicitV2WithoutMatchingManifestFailsWhileV1StillRestores() {
+        val project = DramaProject("legacy", "旧稿", DramaGenre.NOVEL_GENERAL, "简介")
+        fun restore(version: Int, manifest: String? = null): RemappedProjectBackup {
+            val zip = File(tempRoot, "input.zip")
+            ZipOutputStream(FileOutputStream(zip)).use { out ->
+                fun entry(name: String, raw: String) {
+                    out.putNextEntry(ZipEntry(name))
+                    out.write(raw.toByteArray())
+                    out.closeEntry()
+                }
+                entry("project_backup.json", testJson.encodeToString(ProjectBackupPayload(archiveVersion = version, project = project)))
+                if (manifest != null) entry("sidecar/manifest.json", manifest)
+            }
+            return ProjectBackupManager.importPortableProjectArchive(zip, File(tempRoot, "assets"))
+        }
+        assertTrue(runCatching { restore(2) }.isFailure)
+        assertTrue(runCatching { restore(2, """{"originalProjectId":"other","archiveVersion":2}""") }.isFailure)
+        assertEquals(project.title, restore(1).project.title)
+    }
+
+    @Test
     fun `legacy portable zip without new sidecar entries or takes restores cleanly`() {
         val legacyProject = DramaProject(
             id = "proj_legacy_w12",

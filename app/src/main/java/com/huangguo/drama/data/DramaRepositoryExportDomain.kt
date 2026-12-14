@@ -23,6 +23,7 @@ import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.ShotTake
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.DramaCoverPosterGenerator
+import com.huangguo.drama.media.ActiveMediaWork
 import com.huangguo.drama.media.soundEffectParts
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -1897,7 +1898,6 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
         var totalFreed = 0L
         val deletedCanonical = mutableSetOf<String>()
         val nowMs = System.currentTimeMillis()
-        val staleTempThresholdMs = 24L * 60L * 60L * 1000L
 
         listOf(shotsDir, audioDir, keyframesDir).forEach { dir ->
             if (!dir.exists() || !dir.isDirectory) return@forEach
@@ -1907,12 +1907,11 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
                 val isTempFile = file.name.endsWith(".tmp", ignoreCase = true) ||
                     file.name.startsWith(".tmp_", ignoreCase = true)
                 if (!isTempFile) return@forEach
-                if (nowMs - file.lastModified() < staleTempThresholdMs) return@forEach
                 if (file.extension.equals("json", ignoreCase = true)) return@forEach
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length()
-                if (runCatching { file.delete() }.getOrDefault(false)) {
+                if (runCatching { ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
                     totalFreed += size
                     deletedCanonical.add(canonical)
                     deletedRawPaths.add(file.absolutePath)
@@ -1925,13 +1924,12 @@ internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projec
             composerGapsDir.walkTopDown().forEach { file ->
                 currentCoroutineContext().ensureActive()
                 if (!file.isFile) return@forEach
-                val isStaleGapFile = isOrphanedTempFile(file) ||
-                    (nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS)
+                val isStaleGapFile = nowMs - file.lastModified() >= COMPOSER_GAPS_STALE_THRESHOLD_MS
                 if (!isStaleGapFile) return@forEach
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length().coerceAtLeast(0L)
-                if (runCatching { file.delete() }.getOrDefault(false)) {
+                if (runCatching { ActiveMediaWork.deleteStale(file, COMPOSER_GAPS_STALE_THRESHOLD_MS) }.getOrDefault(false)) {
                     totalFreed += size
                     deletedCanonical.add(canonical)
                     deletedRawPaths.add(file.absolutePath)
@@ -2010,7 +2008,7 @@ internal suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long
             val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return
             val size = file.length().coerceAtLeast(0L)
-            if (runCatching { com.huangguo.drama.media.ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
+            if (runCatching { ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
                 deletedCanonical.add(canonical)
                 freedBytes += size
             }
@@ -2040,7 +2038,7 @@ internal suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result<Long
                 val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 if (canonical in protectedCanonicalPaths || canonical in deletedCanonical) return@forEach
                 val size = file.length().coerceAtLeast(0L)
-                if (runCatching { com.huangguo.drama.media.ActiveMediaWork.deleteStale(file) }.getOrDefault(false)) {
+                if (runCatching { ActiveMediaWork.deleteStale(file, COMPOSER_GAPS_STALE_THRESHOLD_MS) }.getOrDefault(false)) {
                     deletedCanonical.add(canonical)
                     freedBytes += size
                 }

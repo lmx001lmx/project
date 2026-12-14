@@ -555,7 +555,9 @@ suspend fun DramaRepository.cleanupOrphanedStorage(
                     (audioDir != null && isWithinDirectory(file, audioDir)))
             ) continue
             val size = file.length().coerceAtLeast(0L)
-            val deleted = runCatching { com.huangguo.drama.media.ActiveMediaWork.deleteStale(file) }.getOrDefault(false)
+            val deleted = runCatching {
+                com.huangguo.drama.media.ActiveMediaWork.deleteStale(file, COMPOSER_GAPS_STALE_THRESHOLD_MS)
+            }.getOrDefault(false)
             if (deleted) {
                 deletedCount++
                 freedBytes += size

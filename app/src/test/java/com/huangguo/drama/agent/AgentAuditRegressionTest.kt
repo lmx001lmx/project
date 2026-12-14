@@ -3,13 +3,17 @@ package com.huangguo.drama.agent
 import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.domain.ParsedNovelChapter
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,6 +67,77 @@ class AgentAuditRegressionTest {
         val current = core.sessionState.first { it.approvalPolicy == edited }
         assertEquals(next.sessionId, current.sessionId)
         assertEquals(null, current.pendingApproval)
+    }
+
+    @Test fun appendedBookContinuesInProjectCoordinatesAndComicIndexHasIndependentCursor() {
+        val chapters = (1..1500).toList()
+        val read = mutableListOf<Int>()
+        var offset = 27
+        while (true) {
+            val page = buildJsonObject {
+                val initial = read.isEmpty()
+                putChapterIndex(if (initial) chapters.drop(27) else chapters, if (initial) 0 else offset,
+                    projectOffset = if (initial) 27 else 0) { buildJsonObject { put("number", it); put("title", "长章".repeat(40)) } }
+                putChapterIndex(chapters, 300, comics = true) { buildJsonObject { put("number", it) } }
+            }
+            assertTrue(page.toString().length < 25_000)
+            assertEquals(301, page.getValue("comic_chapters").jsonArray.first().jsonObject.int("number"))
+            assertTrue(requireNotNull(page.int("next_comic_offset")) > 300)
+            val rows = page.getValue("episodes").jsonArray
+            assertTrue(rows.isNotEmpty())
+            read += rows.map { requireNotNull(it.jsonObject.int("number")) }
+            offset = page.int("next_episode_offset") ?: break
+            assertEquals(27 + read.size, offset)
+        }
+        assertEquals(chapters.drop(27), read)
+    }
+
+    @Test fun longSourcePagesReassembleExactlyAcrossUnicodeAndJsonEscapes() {
+        val source = "雨".repeat(23_999) + "🌧" + "\n\"\\".repeat(20_000) + "尾声"
+        val episode = chapter.copy(sourceNovelText = source)
+        val read = StringBuilder()
+        do {
+            val page = chapterSourcePage(episode, 3, read.length)
+            assertTrue(page.toString().length < CompactionConfig().maxTotalChars)
+            val part = page.str("source_novel_text")
+            assertTrue(part.isNotEmpty() && !part.last().isHighSurrogate())
+            read.append(part)
+            assertEquals(read.length < source.length, page.bool("has_more"))
+            assertEquals(read.length.takeIf { it < source.length }, page.int("next_offset"))
+        } while (read.length < source.length)
+        assertEquals(source, read.toString())
+        assertTrue(runCatching { chapterSourcePage(episode, 3, 24_000) }.isFailure)
+    }
+
+    @Test fun pendingApprovalCannotBeCompactedOrRestoredOverNewEmptySession() = runTest {
+        val store = AgentSessionStore(files.root)
+        val args = """{"custom_text":"${"原文".repeat(26_000)}"}"""
+        val call = AgentToolInvocation("call", NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER, "改编", args, ToolCallStatus.WAITING_APPROVAL)
+        val request = AgentApprovalRequest("pending", ApprovalKind.BUDGET_LIMIT, "预算", "待确认", toolInvocationId = call.id)
+        store.saveSession(AgentSessionState("paused", pendingApproval = request, messages = listOf(
+            AgentChatMessage("msg", AgentMessageRole.ASSISTANT, "", toolInvocations = listOf(call)))))
+        val slots = AgentModelSlotStore(files.root)
+        val fresh = offlineCore(slots)
+        val placeholder = fresh.sessionState.value.sessionId
+        val created = fresh.createNewSession()
+        assertFalse(fresh.restoreLatestSessionIfAvailable(placeholder))
+        assertEquals(created.sessionId, fresh.sessionState.value.sessionId)
+        val restarted = offlineCore(slots)
+        assertTrue(restarted.restoreLatestSessionIfAvailable())
+        assertEquals(request.id, restarted.sessionState.value.pendingApproval?.id)
+        assertFalse(restarted.compactContextNow())
+        assertEquals(args, store.loadSession("paused")!!.messages.single().toolInvocations.single().argumentsJson)
+    }
+
+    @Test fun portraitApprovalChangesWithSamePathReplacementAndOnlyOwnedImagesAreSelectable() {
+        val image = files.newFile("actor.png").apply { writeText("v1") }
+        val actor = CharacterAsset("a", "book", "林晚", "主角", "黑发", "蓝衣", image.canonicalPath)
+        val before = portraitVersion("book", listOf(actor), emptyList())
+        assertEquals(null, authorizedVisionPath(image.canonicalPath, listOf("other.png")))
+        assertEquals(image.canonicalPath, authorizedVisionPath(image.canonicalPath, listOf(actor.referenceImageUrl)))
+        assertNotEquals(before, portraitVersion("book", listOf(actor.copy(wardrobePrompt = "白衣")), emptyList()))
+        image.writeText("v2")
+        assertNotEquals(before, portraitVersion("book", listOf(actor), emptyList()))
     }
 
     @Test fun repeatedCallIsPairedOnceButAnotherToolAndNextTurnSurvive() {

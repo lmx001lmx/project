@@ -559,6 +559,51 @@ class ComicModelsAndStoreTest {
     }
 
     @Test
+    fun stripBookmarksAndDraftFollowSurvivingPanelThroughDeletion() {
+        val store = ComicBookStore(tempFolder.root)
+        val original = sampleChapter("ch", "book", 1, "旧稿", List(4) { ComicPanelStatus.PENDING })
+        val saved = store.saveChapter(original.copy(
+            panels = original.panels.mapIndexed { index, panel -> panel.copy(pageIndex = index) },
+            pages = original.panels.mapIndexed { index, panel -> ComicPage(index, ComicPageLayoutTemplate.STRIP_VERTICAL, listOf(panel.id)) },
+            lastReadPageIndex = 2, bookmarkedPageIndices = listOf(0, 2)))
+        val expected = saved.panels[2]
+        val draft = expected.copy(bubbles = listOf(ComicSpeechBubble("b", text = "原话")))
+        val changed = store.deletePanel("book", "ch", "p1")!!
+        assertEquals(1, changed.lastReadPageIndex)
+        assertEquals(listOf(1), changed.bookmarkedPageIndices)
+        assertNull(store.updateReadingProgress("book", "ch", 2, listOf(2), saved))
+        val moved = changed.panels[1].copy(cameraAngle = "特写")
+        val merged = moved.mergeEditorDraft(expected, draft)
+        assertEquals(moved.copy(bubbles = draft.bubbles), merged)
+        assertThrowsIllegalState {
+            moved.copy(bubbles = listOf(ComicSpeechBubble("other", text = "新稿"))).mergeEditorDraft(expected, draft)
+        }
+    }
+
+    @Test
+    fun repeatedExportsRetainMatchingFormatsUntilContentChanges() {
+        val store = ComicBookStore(tempFolder.root)
+        store.saveChapter(sampleChapter("ch", "book", 1, "作品"))
+        fun export(format: String): ComicChapter {
+            val task = store.beginTask("book", "ch")
+            try {
+                val staging = store.stagingDir(task)
+                val image = writeComicTestPng(File(staging, "strip.png"))
+                fun document(ext: String) = if (format == ext) File(staging, "out.$ext").apply { writeText(ext) } else null
+                return store.commitExport(task, staging, listOf(image), document("pdf"), document("cbz"), optionsKey = "same")
+            } finally { store.finishTask(task) }
+        }
+        val pdf = export("pdf").exportedPdfPath
+        val cbz = export("cbz").exportedCbzPath
+        val images = export("png")
+        assertEquals(pdf, images.exportedPdfPath)
+        assertEquals(cbz, images.exportedCbzPath)
+        assertTrue(File(pdf).isFile && File(cbz).isFile)
+        val edited = store.updatePanelBubbles("book", "ch", "p1", listOf(ComicSpeechBubble("b", text = "修改")))!!
+        assertTrue(edited.exportPaths().isEmpty())
+    }
+
+    @Test
     fun updateReadingProgressSanitizesAndPreservesOptionalBookmarks() {
         val store = ComicBookStore(tempFolder.root)
         val chapter = sampleChapter(

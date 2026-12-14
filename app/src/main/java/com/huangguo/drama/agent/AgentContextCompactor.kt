@@ -675,6 +675,19 @@ object AgentContextCompactor {
     ): List<AgentChatMessage> {
         val current = messages.toMutableList()
 
+        // Signed provider blocks must remain paired with the exact original calls. Shrinking
+        // their argument JSON independently would replay a different request on the next turn.
+        var remaining = estimateChars(current)
+        if (remaining > maxTotalChars) {
+            val history = current.listIterator()
+            while (remaining > maxTotalChars && history.hasNext()) {
+                val turn = history.next()
+                if (turn.nativeReplay == null) continue
+                remaining -= estimateMessageChars(turn)
+                history.remove()
+            }
+        }
+
         // 步骤 3.1：优先清理保留消息的 reasoningContent（内部推理链，不影响工具调用与核心语义）
         for (i in current.indices) {
             if (estimateChars(current) <= maxTotalChars) return current

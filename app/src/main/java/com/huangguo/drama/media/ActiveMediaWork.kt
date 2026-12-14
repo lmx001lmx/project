@@ -20,10 +20,10 @@ internal object ActiveMediaWork {
         }
     }
 
-    fun deleteStale(file: File, now: Long = System.currentTimeMillis()): Boolean = synchronized(users) {
+    fun deleteStale(file: File, minimumAgeMs: Long = 86_400_000L): Boolean = synchronized(users) {
         val path = file.canonicalFile.toPath()
         val modified = file.lastModified()
-        file.isFile && modified > 0L && now - modified >= 86_400_000L &&
+        file.isFile && modified > 0L && System.currentTimeMillis() - modified >= minimumAgeMs &&
             users.keys.none { path.startsWith(it.toPath()) } && file.delete()
     }
 }

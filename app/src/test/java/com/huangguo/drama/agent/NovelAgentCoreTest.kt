@@ -264,6 +264,69 @@ class NovelAgentCoreTest {
     }
 
     @Test
+    fun duplicateImportsReuseOneWriteButKeepBothProtocolResults() = runTest {
+        for (native in listOf(false, true)) {
+            val dir = tempFolder.newFolder()
+            val calls = listOf(
+                AgentLlmToolCall("first", "import_novel_text", """{"novel_text":"原文","title":"雨"}"""),
+                AgentLlmToolCall("second", "import_novel_text", """{"title":"雨", "novel_text":"原文"}""")
+            )
+            val replay = if (!native) null else AgentNativeReplay(AgentProviderKind.GEMINI, calls.map { call ->
+                buildJsonObject { put("functionCall", buildJsonObject { put("name", call.name); put("id", call.id) }) }
+            })
+            val backend = ScriptedLlmBackend(ArrayDeque(listOf(AgentLlmTurnResult("", toolCalls = calls, nativeReplay = replay))))
+            val executor = FakeNovelToolExecutor()
+            val core = NovelAgentCore(setupSlotStoreWithDirectorKey(dir), AgentSessionStore(dir), backend, executor,
+                ioDispatcher = StandardTestDispatcher(testScheduler))
+            core.sendUserMessage("导入小说")
+            assertEquals(1, executor.executedTools.size)
+            val results = backend.recordedMessages.last().filter { it.role == "tool" }
+            assertEquals(calls.map { it.id }, results.map { it.toolCallId })
+            assertEquals(results.first().content, results.last().content)
+            assertEquals("proj_snow_city", core.sessionState.value.projectId)
+        }
+    }
+
+    @Test
+    fun latestSourceAndSkillSurviveLargeSignedHistoryWithoutOrphanedResults() = runTest {
+        val dir = tempFolder.newFolder()
+        val core = NovelAgentCore(setupSlotStoreWithDirectorKey(dir), AgentSessionStore(dir), ScriptedLlmBackend(ArrayDeque()),
+            FakeNovelToolExecutor(), contextCompactor = { messages, title -> AgentContextCompactor.compact(messages, title).messages })
+        val old = List(4) { n ->
+            AgentChatMessage("old$n", AgentMessageRole.ASSISTANT, "", nativeReplay = AgentNativeReplay(AgentProviderKind.GEMINI,
+                listOf(buildJsonObject { put("thoughtSignature", "z".repeat(20_000)) })), toolInvocations = listOf(
+                AgentToolInvocation("id$n", "history", "历史", payloadJson = "{}")))
+        }
+        val tools = listOf("source" to 3_000, "skill" to 5_000).map { (name, size) ->
+            val text = "开头" + "文".repeat(size / 2) + "中间" + "本".repeat(size / 2) + "结尾"
+            AgentToolInvocation(name, name, name, payloadJson = buildJsonObject { put(name, text) }.toString())
+        }
+        val history = old + AgentChatMessage("current", AgentMessageRole.ASSISTANT, "", toolInvocations = tools)
+        val request = core.buildLlmConversation(AgentSessionState("long", messages = history))
+        assertEquals(tools.map { it.payloadJson }, request.takeLast(2).map { it.content })
+        assertEquals(request.flatMap { it.toolCalls }.map { it.id }, request.filter { it.role == "tool" }.map { it.toolCallId })
+        assertTrue(request.count { it.nativeReplay != null } < old.size)
+        assertTrue(request.filter { it.nativeReplay != null }.all { it.toolCalls.size == 1 })
+    }
+
+    @Test
+    fun truncatedDirectorTurnCannotDispatchItsPartialTool() = runTest {
+        val dir = tempFolder.newFolder()
+        val executor = FakeNovelToolExecutor()
+        val call = AgentLlmToolCall("i", "import_novel_text", "{}")
+        val backend = ScriptedLlmBackend(ArrayDeque(listOf(AgentLlmTurnResult("半句", toolCalls = listOf(call), finishReason = "MAX_TOKENS"))))
+        val core = NovelAgentCore(setupSlotStoreWithDirectorKey(dir), AgentSessionStore(dir), backend, executor,
+            ioDispatcher = StandardTestDispatcher(testScheduler))
+        core.sendUserMessage("导入")
+        assertTrue(executor.executedTools.isEmpty())
+        assertEquals(1, backend.recordedMessages.size)
+        assertTrue(core.sessionState.value.messages.last().content.contains("截断"))
+        assertNotNull(AgentLlmTurnResult("", finishReason = "end_turn").incompleteReason())
+        assertNotNull(AgentLlmTurnResult("半句", finishReason = "content_filter").incompleteReason())
+        assertNull(AgentLlmTurnResult("完成", finishReason = "STOP").incompleteReason())
+    }
+
+    @Test
     fun signedComicCallsExecuteOnceAndKeepBothResultsWithoutBindingDefaultProject() = runTest {
         val files = tempFolder.newFolder("signed-comic")
         val tool = NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL

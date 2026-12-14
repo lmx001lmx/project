@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -61,7 +62,21 @@ class LargeProjectDaoProjectionTest {
             sourceNovelText = source, exportedVideoPath = "/finished.mp4", exportedAt = 99L)
         dao.upsertProject(project)
         dao.upsertEpisode(episode)
+        assertEquals(listOf(episode.id), dao.episodeIdsAtNumber(project.id, 2))
+        assertTrue(dao.episodeIdsAtNumber("other", 2).isEmpty())
         assertTrue(checkNotNull(dao.getEpisodeReadRow(episode.id)).episode.sourceNovelText.isEmpty())
+        assertTrue(dao.matchesImportedChapter(episode.id, project.id, 2, episode.title, source))
+        assertFalse(dao.matchesImportedChapter(episode.id, project.id, 2, episode.title, source.dropLast(1) + "尾"))
+        val index = dao.getEpisodeIndex(project.id).single()
+        assertEquals(930_000, index.sourceCodePoints)
+        assertEquals(episode.exportedVideoPath, index.exportedVideoPath)
+        val clip = makeShot("clip", project.id, episode.id, 1, ShotStatus.COMPLETED, "/source.mp4")
+        dao.upsertShot(clip.copy(updatedAt = 100L))
+        assertEquals(index.copy(totalShots = 1, completedShots = 1, exportedVideoPath = ""), dao.getEpisodeIndex(project.id).single())
+        dao.upsertShot(clip.copy(updatedAt = 90L, lipSyncedVideoPath = episode.exportedVideoPath))
+        assertEquals("", dao.getEpisodeIndex(project.id).single().exportedVideoPath)
+        dao.upsertShot(clip.copy(updatedAt = 90L))
+        assertEquals(episode.exportedVideoPath, dao.getEpisodeIndex(project.id).single().exportedVideoPath)
         assertEquals(episode, dao.observeEpisodes(project.id).first().single())
         assertEquals(1, dao.updateProjectVisualStyle(project.id, "新风格", 10L))
         assertEquals(project.copy(visualStyle = "新风格", updatedAt = 10L), dao.getProject(project.id))
@@ -115,6 +130,7 @@ class LargeProjectDaoProjectionTest {
 
         // 1. Verify observeEpisodeShots returns strictly sorted shots by shotIndex ASC
         val ep11Shots = dao.observeEpisodeShots("ep-1-1").first()
+        assertEquals(5, dao.episodeShotCount("ep-1-1"))
         assertEquals(listOf(1, 2, 3, 4, 5), ep11Shots.map { it.shotIndex })
         assertEquals(
             listOf("s-1-1-1", "s-1-1-2", "s-1-1-3", "s-1-1-4", "s-1-1-5"),

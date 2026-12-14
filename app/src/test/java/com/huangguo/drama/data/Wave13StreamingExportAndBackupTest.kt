@@ -465,13 +465,16 @@ class Wave13StreamingExportAndBackupTest {
         }
         val exportTmp = File(exportsDir, ".tmp_abandoned_storyboard.html").apply {
             writeBytes(ByteArray(512) { 4 })
+            assertTrue(setLastModified(now - 86_500_000L))
         }
+        val freshExport = File(exportsDir, ".tmp_writing.mp4").apply { writeText("working") }
 
         val freedBytes = repo.cleanupOrphanedTempFilesImpl().getOrThrow()
 
         assertFalse("Stale composer_gaps WAV #1 should be deleted", staleGapWav1.exists())
         assertFalse("Stale composer_gaps WAV #2 should be deleted", staleGapWav2.exists())
         assertFalse("Orphaned .tmp file in exportsDir should be deleted", exportTmp.exists())
+        assertTrue(freshExport.exists())
         assertTrue("Fresh active composer_gaps WAV should be preserved", freshActiveWav.exists())
         assertEquals(4096L + 2048L + 512L, freedBytes)
     }

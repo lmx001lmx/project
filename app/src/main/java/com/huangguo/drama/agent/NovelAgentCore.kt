@@ -520,14 +520,15 @@ class NovelAgentCore(
                 compactMessagesFallback(current.messages)
             }
 
-            if (compacted.isEmpty() || compacted == current.messages) {
+            val preserved = preserveSignedTurns(current.messages, compacted)
+            if (preserved.isEmpty() || preserved == current.messages) {
                 return@withLock false
             }
 
             updateAndPersist { state ->
                 state.copy(
-                    messages = preserveSignedTurns(current.messages, compacted),
-                    activeStatusText = "已压缩会话上下文（${state.messages.size} → ${compacted.size} 条）",
+                    messages = preserved,
+                    activeStatusText = "已压缩会话上下文（${state.messages.size} → ${preserved.size} 条）",
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
@@ -786,6 +787,19 @@ class NovelAgentCore(
 
                             val normalizedToolCalls = if (resumed != null) turnResult.toolCalls else
                                 deduplicateToolCalls(turnResult.toolCalls, usedToolCallIds, turnResult.nativeReplay != null)
+                            // Leave room for call IDs, signed blocks and the JSON envelope of each result.
+                            val callChars = AgentLlmMessage("assistant", turnResult.content,
+                                toolCalls = normalizedToolCalls, nativeReplay = turnResult.nativeReplay).requestChars()
+                            val systemChars = llmMessages.firstOrNull()?.requestChars() ?: buildSystemPrompt(snapshot).length
+                            val available = CompactionConfig().maxTotalChars - systemChars - callChars - 2_000
+                            val resultHeaders = normalizedToolCalls.sumOf { it.id.length + it.name.length + 4 }
+                            val perResult = (available - resultHeaders) / normalizedToolCalls.size
+                            // Refuse an unrepresentable new turn before any tool can write or spend money.
+                            // Existing approvals still execute the exact invocation saved by older versions.
+                            check(resumed != null || perResult >= 1_088) {
+                                "本轮工具参数或签名超过上下文容量，尚未执行工具。请减少单轮调用或改用原著附件。"
+                            }
+                            val pageBudget = minOf(32_000 / normalizedToolCalls.size, perResult - 1_024).coerceAtLeast(64)
                             val paidInTurn = mutableSetOf<Pair<String, Any>>()
                             val successfulImports = mutableMapOf<List<String>, AgentToolExecutionResult>()
                             val targetsInTurn = mutableSetOf<String>()
@@ -848,6 +862,7 @@ class NovelAgentCore(
                                         context = ToolExecutionContext(
                                             sessionId = currentState.sessionId,
                                             projectId = currentState.projectId,
+                                            pageBudgetChars = pageBudget,
                                             approvalPolicy = modelSlotStore.approvalPolicyState.value,
                                             spentCny = currentState.spentCny,
                                             approvedPortraitProjectId = grant.portraitProject,
@@ -1191,12 +1206,12 @@ class NovelAgentCore(
     private fun preserveSignedTurns(original: List<AgentChatMessage>, compacted: List<AgentChatMessage>): List<AgentChatMessage> {
         // An approval decision follows the paused assistant message in the transcript.
         val end = original.indexOfLast { it.role == AgentMessageRole.ASSISTANT }
-        if (end < 0 || original[end].toolInvocations.isEmpty()) return compacted
+        val signed = original.filter { it.nativeReplay != null }.associateBy { it.id }
+        if (end < 0 || original[end].toolInvocations.isEmpty()) return compacted.map { signed[it.id] ?: it }
         // Keep the most recent tool turn intact, including freshly read source and skill text.
         // Restore older signed calls only as complete turns that still fit the context budget.
         val tail = original.drop(end)
         val ids = tail.mapTo(hashSetOf()) { it.id }
-        val signed = original.filter { it.nativeReplay != null }.associateBy { it.id }
         return compacted.filterNot { it.id in ids }.map { signed[it.id] ?: it } + tail
     }
 
@@ -1266,8 +1281,19 @@ class NovelAgentCore(
             }
         }
 
-        // 上下文预算保护：对倒数 6 条消息之前的历史 tool 输出进行截断，防止 context_length_exceeded
-        val lastTurn = result.indexOfLast { it.role == "assistant" }.takeIf { it > 0 } ?: result.size
+        // Keep fresh reads intact. A saved approval from an older version may contain an
+        // entire manuscript in its arguments; after execution replay a receipt in that case,
+        // never a modified signed call or an orphaned tool response.
+        val latest = result.indexOfLast { it.role == "assistant" }
+        if (latest > 0 && result[latest].toolCalls.isNotEmpty() && result.last().role == "user" &&
+            result.first().requestChars() + result.drop(latest).sumOf { it.requestChars() } > CompactionConfig().maxTotalChars) {
+            val turn = effectiveMessages.last { it.role == AgentMessageRole.ASSISTANT }
+            val receipt = turn.toolInvocations.joinToString("\n") { "${it.toolName}：${it.status} ${it.summary}" }
+            result.subList(latest, latest + 1 + turn.toolInvocations.size).clear()
+            result.add(latest, AgentLlmMessage("assistant", "工具执行记录（请勿重复提交）：\n" +
+                AgentContextCompactor.safeHeadSlice(receipt, MAX_OLD_TOOL_PAYLOAD_CHARS)))
+        }
+        val lastTurn = latest.takeIf { it > 0 && result[it].toolCalls.isNotEmpty() } ?: result.lastIndex.coerceAtLeast(1)
         val recentCutoffIndex = minOf(lastTurn, (result.size - RECENT_FULL_MESSAGES_WINDOW).coerceAtLeast(1))
         for (idx in 1 until recentCutoffIndex) {
             val msg = result[idx]
@@ -1280,7 +1306,7 @@ class NovelAgentCore(
                 }
             }
         }
-        var chars = result.drop(1).sumOf { it.requestChars() }
+        var chars = result.sumOf { it.requestChars() }
         val limit = CompactionConfig().maxTotalChars
         var first = 1
         while (chars > limit && first < lastTurn) {

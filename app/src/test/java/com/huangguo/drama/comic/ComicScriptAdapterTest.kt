@@ -759,6 +759,24 @@ class ComicScriptAdapterTest {
     }
 
     @Test
+    fun repeatedDialogueConsumesOneSpeechRangeAndRtlMirrorsAutomaticAnchors() {
+        val text = "甲说：“等我。”乙也说：“等我。”"
+        val chapter = ComicScriptAdapter.buildFallbackComicChapter("book", "ch", "重逢", text,
+            minPanels = 1, maxPanels = 1, readingDirection = ComicReadingDirection.RTL)
+        val panel = chapter.panels.single()
+        val lines = panel.bubbles.filter { it.type == ComicBubbleType.SPEECH }
+        assertEquals(listOf(ComicBubbleAnchor.TOP_RIGHT, ComicBubbleAnchor.TOP_LEFT), lines.map { it.anchor })
+        assertEquals(listOf("甲", "乙"), lines.map { it.speaker })
+        assertEquals(2, ComicScriptAdapter.evaluateDialogueCoverage(text, chapter).coveredDialogues)
+        val partial = panel.copy(bubbles = listOf(lines.first(), lines.last().copy(type = ComicBubbleType.NARRATION)))
+        val result = ComicScriptAdapter.evaluateDialogueCoverage(text, chapter.copy(panels = listOf(partial)))
+        assertEquals(1, result.coveredDialogues)
+        assertEquals(listOf("等我。"), result.missingSnippets)
+        val split = panel.copy(bubbles = listOf(lines.first().copy(text = "等"), lines.first().copy(id = "second", text = "我。")))
+        assertEquals(1, ComicScriptAdapter.evaluateDialogueCoverage(text, chapter.copy(panels = listOf(split))).coveredDialogues)
+    }
+
+    @Test
     fun evaluateDialogueCoverage_checksChineseAndEnglishDialoguesAndBuildsOutcome() {
         val novelText = """
             沈砚冷声道：“你明知道今晚是个陷阱，为什么还要来？”

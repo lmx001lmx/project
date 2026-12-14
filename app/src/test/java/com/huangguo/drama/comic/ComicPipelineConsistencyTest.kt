@@ -480,6 +480,62 @@ class ComicPipelineConsistencyTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun gateUpgradeInspectsExistingImagesOnceAndStoppedRepairNeverPublishesItsCandidate() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val old = writeValidPng(tempFolder.newFile("existing.png"), 3)
+        val chapter = createChapterWithPanels(store, panels = listOf(ComicPanel("a", 0, visualPrompt = "原稿",
+            status = ComicPanelStatus.READY, imagePath = old.path)))
+        var draws = 0
+        var inspections = 0
+        val pipeline = ComicGenerationPipeline(comicStore = store, panelImageGenerator = { _, _, _, file ->
+            draws++
+            Result.success(writeValidPng(file, 4))
+        })
+        val gate = ComicQualityGate(object : AgentLlmBackend {
+            override suspend fun completeWithTools(profile: AgentModelProfile, apiKey: String,
+                messages: List<AgentLlmMessage>, tools: List<AgentToolSpec>): AgentLlmTurnResult = error("unexpected planning")
+            override suspend fun inspectImageWithVision(profile: AgentModelProfile, apiKey: String,
+                imageFile: File, expectedDescription: String): VisionInspectionResult = when (++inspections) {
+                1 -> VisionInspectionResult(false, 40, "有水印")
+                2 -> throw BudgetExceededException("待核账")
+                else -> throw CancellationException("取消复检")
+            }
+        })
+        suspend fun render(inspectOnly: Boolean) = pipeline.renderChapterPanels(chapter.projectId, chapter.id,
+            qualityGate = gate, qualityLlmProfile = testVisionProfile(), qualityApiKey = "test",
+            inspectExistingOnly = inspectOnly, autoHealFailedPanels = true)
+        val checked = render(true)
+        assertEquals(ComicQualityStatus.VISION_FAILED, checked.panels.single().qualityStatus)
+        assertEquals(checked, render(true))
+        assertEquals(1, inspections)
+        assertEquals(0, draws)
+        assertTrue(runCatching { render(false) }.exceptionOrNull() is BudgetExceededException)
+        assertEquals(checked, store.loadChapter(chapter.projectId, chapter.id))
+        assertTrue(runCatching { render(false) }.exceptionOrNull() is CancellationException)
+        assertEquals(checked, store.loadChapter(chapter.projectId, chapter.id))
+        assertEquals(2, draws)
+        assertTrue(old.isFile)
+        assertFalse(File(tempFolder.root, "agent_comics/.staging").walkTopDown().any { it.isFile })
+    }
+
+    @Test
+    fun deletedPanelNeverReachesTheGeneratorAfterWaitingForPermit() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val chapter = createChapterWithPanels(store, panels = listOf(ComicPanel("a", 0, visualPrompt = "第一格"),
+            ComicPanel("b", 1, visualPrompt = "排队格")))
+        val calls = mutableListOf<String>()
+        val pipeline = ComicGenerationPipeline(comicStore = store, panelImageGenerator = { panel, _, _, file ->
+            calls += panel.id
+            ComicBookStore(tempFolder.root).deletePanel(chapter.projectId, chapter.id, "b")
+            Result.success(writeValidPng(file))
+        })
+        val stopped = runCatching { pipeline.renderChapterPanels(chapter.projectId, chapter.id, maxConcurrency = 1) }
+        assertTrue(stopped.exceptionOrNull() is CancellationException)
+        assertEquals(listOf("a"), calls)
+        assertEquals("a", store.loadChapter(chapter.projectId, chapter.id)!!.panels.single().id)
+    }
+
+    @Test
     fun renderChapterPanels_qualityGateRecordsScoreAndAutoHealsFailedPanelOnce() = runTest {
         val store = ComicBookStore(tempFolder.root)
         createChapterWithPanels(

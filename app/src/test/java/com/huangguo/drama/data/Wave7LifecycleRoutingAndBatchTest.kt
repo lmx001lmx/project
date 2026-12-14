@@ -41,6 +41,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -381,6 +383,46 @@ class Wave7LifecycleRoutingAndBatchTest {
     }
 
     // ==================== 3. ProjectLifecycleStore ====================
+
+    @Test
+    fun `stale trash scan cannot delete restored or newly trashed project`() = runTest {
+        val (repo, root) = buildRepository()
+        val dao = db.dramaDao()
+        val project = DramaProject("book", "原著", DramaGenre.NOVEL_GENERAL, "简介")
+        val episode = Episode("episode", project.id, 1, "第一章", "简介")
+        val media = File(root, "shots/keep.mp4").apply { writeText("film") }
+        val shot = makeShot("shot", project.id, episode.id, 1, localVideoPath = media.path).toEntity()
+        dao.upsertProject(project.toEntity())
+        dao.upsertEpisode(episode.toEntity())
+        dao.upsertShot(shot)
+        val store = repo.projectLifecycleStore(root)
+        store.softDeleteProject(project.id, nowMs = 1L)
+        val candidate = store.expiredTrashRecords(14).single()
+        repo.restoreTrashedProject(root, project.id)
+        assertFalse(repo.purgeTrashedProjectIfUnchanged(root, candidate, 14))
+        store.softDeleteProject(project.id, nowMs = 2L)
+        assertFalse(repo.purgeTrashedProjectIfUnchanged(root, candidate, 14))
+        assertEquals(project.toEntity(), dao.getProject(project.id))
+        assertEquals(shot, dao.getShot(shot.id))
+        assertEquals("film", media.readText())
+    }
+
+    @Test
+    fun `strict budget read replays a pending import only once and refuses corrupted ledger export`() = runTest {
+        val (repo, root) = buildRepository()
+        val project = DramaProject("proj_123456789abc", "原著", DramaGenre.NOVEL_GENERAL, "简介")
+        db.dramaDao().upsertProject(project.toEntity())
+        val entry = ActualCostLedgerEntry("payment", 1L, "shot", "mock", "mock", "model", "SUBMIT", 4, 2.25, projectId = project.id)
+        val journal = File(root, "portable_imports/${"a".repeat(32)}.json")
+        journal.parentFile!!.mkdirs()
+        journal.writeText(Json.encodeToString(PortableImportJournal(project.id, ledger = listOf(Json.encodeToString(entry)))))
+        repeat(2) { assertEquals(listOf(entry), repo.readBudgetEntries()) }
+        repo.recoverPortableImports()
+        assertFalse(journal.exists())
+        assertEquals(listOf(entry), repo.readBudgetEntries())
+        repo.costLedgerFile.appendText("{broken\n")
+        assertTrue(runCatching { repo.collectProjectCostLedgerLines(project.id, emptySet(), emptySet()) }.isFailure)
+    }
 
     @Test
     fun `project lifecycle store supports trash expiration archive pin tags and recovery`() {

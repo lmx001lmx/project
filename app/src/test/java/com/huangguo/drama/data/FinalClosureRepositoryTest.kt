@@ -517,6 +517,7 @@ class FinalClosureRepositoryTest {
         val audio = File(audioDir, "voice_1.wav").apply { writeBytes(ByteArray(400)) }
         val tmp1 = File(shotsDir, "broken_clip.mp4.tmp").apply { writeBytes(ByteArray(50)) }
         val tmp2 = File(exportsDir, ".tmp_999_ep.mp4").apply { writeBytes(ByteArray(70)) }
+        listOf(tmp1, tmp2).forEach { assertTrue(it.setLastModified(System.currentTimeMillis() - 86_500_000L)) }
         val lockFile = File(envRoot, "locked_shots.json").apply { writeText("[\"shot_1\"]") }
 
         val before = repo.inspectStorageUsage()

@@ -399,6 +399,35 @@ class ComicMotionAndBatchTest {
     }
 
     @Test
+    fun alternatingBatchInputsKeepTheirIdsAndAnEditedChapterStopsResume() = runTest {
+        val store = ComicBookStore(temp.root)
+        val legacy = File(temp.root, "batch.json")
+        val a = listOf(ComicBatchChapterInput(1, "开篇", "第一稿"))
+        val b = listOf(a.single().copy(text = "第二稿"))
+        val ids = mutableListOf<String>()
+        suspend fun start(inputs: List<ComicBatchChapterInput>) {
+            val coordinator = ComicBatchCoordinator(comicBatchFile(legacy, inputs), loadChapter = { store.loadChapter("proj", it) })
+            coordinator.runBatchChapters(inputs) { input, _ ->
+                ids += input.chapterId
+                val task = store.beginTask("proj", input.chapterId, create = true,
+                    batch = kotlinx.coroutines.currentCoroutineContext()[ComicBatchGuard])
+                try {
+                    store.commitAdaptation(task, ComicChapter(input.chapterId, "proj", 1, input.title,
+                        panels = listOf(ComicPanel("p", 0, visualPrompt = input.text))))
+                } finally { store.finishTask(task) }
+                throw BudgetExceededException("中断")
+            }
+        }
+        for (inputs in listOf(a, b)) assertTrue(runCatching { start(inputs) }.exceptionOrNull() is BudgetExceededException)
+        assertEquals(2, ids.distinct().size)
+        val original = store.loadChapter("proj", ids.first())!!
+        val edited = store.saveChapter(original.copy(format = ComicFormat.MANGA_PAGE, title = "手改稿"))
+        assertTrue(runCatching { start(a) }.exceptionOrNull() is ComicResumeConflict)
+        assertEquals(2, ids.size)
+        assertEquals(edited, store.loadChapter("proj", ids.first()))
+    }
+
+    @Test
     fun budgetStopPersistsCompletedAndUnfinishedChapterIdsAcrossRestart() = runTest {
         val manifest = File(temp.root, "batch.json")
         val inputs = (1..3).map { ComicBatchChapterInput(chapterNumber = it, title = "ch$it", text = "story") }

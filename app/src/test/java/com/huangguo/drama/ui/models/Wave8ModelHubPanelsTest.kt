@@ -38,6 +38,23 @@ class Wave8ModelHubPanelsTest {
     // ==================== Pure Helper Unit Tests ====================
 
     @Test
+    fun switchingEndpointOrProviderDiscardsThePreviousFormValueAndIgnoresLateEdits() {
+        val first = "https://a.example/v1"
+        val second = "https://b.example/v1"
+        val draft = ConnectionCredential(first, "draft-A", "a")
+        assertEquals("draft-A", draft.forConnection(" $first ", "a"))
+        draft.moveTo(second, "a")
+        draft.edit(first, "late", "a")
+        assertEquals("", draft.forConnection(second, "a"))
+        draft.edit(second, "draft-B", "a")
+        assertEquals("draft-B", draft.forConnection(second, "a"))
+        draft.moveTo(second, "b")
+        assertEquals("", draft.forConnection(second, "b"))
+        draft.moveTo(first, "a")
+        assertEquals("", draft.forConnection(first, "a"))
+    }
+
+    @Test
     fun formatByteSize_formatsAcrossUnits() {
         assertEquals("0 B", formatByteSize(-128L))
         assertEquals("0 B", formatByteSize(0L))

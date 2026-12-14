@@ -5,11 +5,15 @@ import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.data.local.PassphraseConfigCrypto
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
+import com.huangguo.drama.data.remote.HttpAdapterSupport
+import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
 import com.huangguo.drama.domain.model.VideoProviderType
+import com.huangguo.drama.domain.model.VideoModelConfig
 import java.io.File
 import java.util.Base64
 import kotlinx.coroutines.CoroutineStart
@@ -19,6 +23,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -49,6 +56,51 @@ class AgentScopedRoutingBackupTest {
 
     @After fun cleanup() = runBlocking { config.clearAllForTest() }
 
+    @Test fun `unassigned media slots stay local while accepted jobs keep their original route`() = runTest {
+        val slots = AgentModelSlotStore(temp.newFolder(), cipher)
+        val remote = VideoModelConfig(VideoProviderType.KLING, apiKey = "workbench-test", secondaryKey = "test")
+        val image = ImageModelConfig(ImageProviderType.OPENAI_COMPAT, apiKey = "image-test")
+        config.saveProviderConfig(remote)
+        config.setActiveDefaultProvider(remote.providerType.id)
+        config.saveImageConfig(image)
+        slots.bootstrapFromLegacyConfig(config)
+        for (slot in listOf(AgentModelSlot.IMAGE, AgentModelSlot.VIDEO, AgentModelSlot.VOICE)) {
+            slots.assignSlot(slot, "")
+        }
+        slots.withExecutionConfig(config) {
+            assertEquals(ImageModelConfig(), config.getImageConfig())
+            assertEquals(TtsModelConfig(), config.getTtsConfig())
+            assertEquals(VideoProviderType.LOCAL_DEMO, config.getProviderConfig(remote.providerType.id).providerType)
+            assertEquals(listOf(VideoProviderType.LOCAL_DEMO), config.getVideoConfigs().map { it.providerType })
+            assertEquals(remote, config.getResumeProviderConfig(remote.providerType.id))
+        }
+        assertEquals(image, config.getImageConfig())
+        assertEquals(fish, config.getTtsConfig())
+        assertEquals(remote, config.getProviderConfig(remote.providerType.id))
+    }
+
+    @Test fun `screenwriter request uses bound reasoning settings and rejects a changed connection`() = runTest {
+        val slots = AgentModelSlotStore(temp.newFolder(), cipher)
+        val profile = AgentModelProfile("writer", "编剧", AgentProviderKind.OPENAI_COMPATIBLE,
+            "https://example.com/v1", "gpt-5", "writer-key", maxTokens = 12000,
+            thinkingEnabled = true, thinkingEffort = AgentThinkingEffort.HIGH)
+        slots.upsertProfile(profile, "test-writer")
+        slots.assignSlot(AgentModelSlot.SCRIPT, profile.id)
+        val generator = LlmScriptGenerator(HttpAdapterSupport(OkHttpClient.Builder().addInterceptor { error("offline") }.build()))
+        slots.withExecutionConfig(config) {
+            val selected = config.getLlmConfig()
+            val body = Json.parseToJsonElement(generator.scriptRequestBody(selected) {}).jsonObject
+            assertEquals("gpt-5", body.str("model"))
+            assertEquals("high", body.str("reasoning_effort"))
+            assertEquals(12000, body.int("max_completion_tokens"))
+            assertFalse("temperature" in body || "max_tokens" in body)
+            assertTrue(runCatching { generator.scriptRequestBody(original) {} }.isFailure)
+        }
+        val legacy = Json.parseToJsonElement(generator.scriptRequestBody(original, maxTokens = 2048) {}).jsonObject
+        assertEquals(2048, legacy.int("max_tokens"))
+        assertTrue("temperature" in legacy && "reasoning_effort" !in legacy)
+    }
+
     @Test fun `scoped model A survives dispatcher switches and never overwrites workbench B`() = runTest {
         val dir = temp.newFolder()
         val slots = AgentModelSlotStore(dir, cipher)
@@ -61,8 +113,11 @@ class AgentScopedRoutingBackupTest {
         config.setActiveDefaultProvider(VideoProviderType.KLING.id)
         config.saveMaxVideoConcurrency(3)
         slots.saveApprovalPolicy(AgentApprovalPolicy(budgetCapCny = 42.0))
-        val restart = AgentModelSlotStore(dir, cipher)
+        val restart = AgentModelSlotStore(dir, cipher, deferInitialRead = true)
+        assertTrue(restart.registryState.value.profiles.isEmpty())
         restart.bootstrapFromLegacyConfig(config)
+        assertEquals(42.0, restart.approvalPolicyState.value.budgetCapCny, 0.0)
+        assertEquals(slots.configuredKeyAliasesState.value, restart.configuredKeyAliasesState.value)
         val parallelWorkbenchRead = async(start = CoroutineStart.LAZY) { config.getLlmConfig() }
         restart.withExecutionConfig(config) {
             withContext(Dispatchers.IO) {

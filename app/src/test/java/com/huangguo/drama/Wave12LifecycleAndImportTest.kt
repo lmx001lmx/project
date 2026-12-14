@@ -4,8 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import com.huangguo.drama.data.ContinuityCategory
+import com.huangguo.drama.data.ProjectBackupManager
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.ui.workbench.ContinuityCategoryUi
+import com.huangguo.drama.ui.workbench.workbenchImportLimit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -37,6 +39,31 @@ class Wave12LifecycleAndImportTest {
         val mainIntent = Intent(Intent.ACTION_MAIN)
         assertNull(extractExternalImportUri(mainIntent))
         assertNull(extractExternalImportUri(null))
+    }
+
+    @Test
+    fun plainTextShareOffersManualImportOnceAndClearsTheSharedContent() {
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "原著正文")
+            putExtra(Intent.EXTRA_HTML_TEXT, "<p>原著正文</p>")
+        }
+        assertTrue(shouldProcessExternalImportIntent(share, false))
+        assertNull(extractExternalImportUri(share))
+        assertTrue(externalImportHint(share).contains("粘贴"))
+        markExternalImportIntentConsumed(share)
+        assertFalse(shouldProcessExternalImportIntent(share, false))
+        assertFalse(share.hasExtra(Intent.EXTRA_TEXT))
+        assertFalse(share.hasExtra(Intent.EXTRA_HTML_TEXT))
+    }
+
+    @Test
+    fun bothArchiveImportRoutesAdmitLongFilmPackagesUpToTheExportLimit() {
+        val limit = ProjectBackupManager.MAX_PORTABLE_ARCHIVE_BYTES
+        assertTrue(limit > 512L * 1024 * 1024)
+        assertEquals(limit, externalImportLimit("zip"))
+        assertEquals(limit, workbenchImportLimit("zip"))
+        assertTrue(workbenchImportLimit("audio") < limit && externalImportLimit("txt") < limit)
     }
 
     @Test

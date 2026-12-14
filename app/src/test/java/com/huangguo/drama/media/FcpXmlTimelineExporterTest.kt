@@ -337,6 +337,32 @@ class FcpXmlTimelineExporterTest {
     }
 
     @Test
+    fun reviewMarkersUseEpisodeTimeAndMonoEffectKeepsItsRateWithoutDefaultMusic() {
+        val project = sampleProject("project", "审片")
+        val episode = sampleEpisode("chapter", project.id, 1, "初见")
+        val video = tempFolder.newFile("clip.mp4").apply { writeText("video") }
+        val effect = tempFolder.newFile("rain.wav")
+        EpisodeAudioMixPipeline.writePcm16MonoWav(effect, 16_000, ByteArray(32_000))
+        val first = sampleShot("one", episode.id, project.id, 1, localVideoPath = video.path)
+        val second = sampleShot("two", episode.id, project.id, 2, localVideoPath = video.path, sfxCue = effect.path)
+        val notes = listOf(4_500L, 6_000L).map { ms ->
+            ShotReviewNote("note$ms", second.id, episode.id, project.id, comment = "修订$ms", timestampMs = ms)
+        }
+        val xml = tempFolder.newFile("review.fcpxml")
+        FcpXmlTimelineExporter().exportEpisodeFcpXml(project, episode, listOf(first, second), notes, xml,
+            FcpXmlExportOptions(frameRate = 24))
+        val root = parseXml(xml.readText()).documentElement
+        val spine = root.getElementsByTagName("spine").item(0) as Element
+        val clip = directChildElements(spine, "asset-clip").last()
+        assertEquals(setOf("1/2s", "2s"), directChildElements(clip, "marker").map { it.getAttribute("start") }.toSet())
+        val resources = root.getElementsByTagName("resources").item(0) as Element
+        val audio = directChildElements(resources, "asset").single { it.getAttribute("hasVideo") == "0" }
+        assertEquals("16000", audio.getAttribute("audioRate"))
+        assertEquals("1", audio.getAttribute("audioChannels"))
+        assertFalse(xml.readText().contains("audioRole=\"music\""))
+    }
+
+    @Test
     fun effectsRespectSignedOffsetsGainAndMute() {
         val project = sampleProject("mix", "音效")
         val episode = sampleEpisode("ep", project.id, 1, "混音")

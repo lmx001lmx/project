@@ -330,12 +330,13 @@ class NovelAgentSkillAndCheckTools(
     suspend fun executeTool(
         toolName: String,
         arguments: JsonObject,
-        projectId: String
+        projectId: String,
+        pageBudgetChars: Int = 32_000
     ): ExtendedToolResult {
         return try {
             when (toolName) {
                 TOOL_LIST_SKILLS -> handleListSkills(arguments)
-                TOOL_LOAD_SKILL -> handleLoadSkill(arguments)
+                TOOL_LOAD_SKILL -> handleLoadSkill(arguments, pageBudgetChars)
                 TOOL_SAVE_SKILL -> handleSaveSkill(arguments)
                 TOOL_PREFLIGHT_CHECK_PRODUCTION -> handlePreflightCheck(arguments, projectId)
                 TOOL_INSPECT_EPISODE_QUALITY -> handleInspectEpisodeQuality(arguments, projectId)
@@ -394,7 +395,7 @@ class NovelAgentSkillAndCheckTools(
         )
     }
 
-    private suspend fun handleLoadSkill(arguments: JsonObject): ExtendedToolResult {
+    private suspend fun handleLoadSkill(arguments: JsonObject, pageBudgetChars: Int): ExtendedToolResult {
         val backend = skillBackend ?: return errorResult("技能存储后端未配置，无法加载技能")
         val name = arguments.str("name").trim().ifBlank { arguments.str("skill_name").trim() }
         if (name.isEmpty()) {
@@ -410,7 +411,7 @@ class NovelAgentSkillAndCheckTools(
             put("description", skill.description)
             put("enabled", skill.enabled)
             put("built_in", skill.builtIn)
-            put("markdown_content", skill.markdownContent)
+            putTextPage("markdown_content", skill.markdownContent, arguments.int("offset") ?: 0, pageBudgetChars)
             put(
                 "tags",
                 buildJsonArray {
@@ -818,7 +819,7 @@ class NovelAgentSkillAndCheckTools(
             AgentToolSpec(
                 name = TOOL_LOAD_SKILL,
                 displayTitle = "加载工作流技能",
-                description = "按名称加载指定导演技能的完整 Markdown 工作流指引与验收标准。",
+                description = "按名称加载导演技能的 Markdown 工作流与验收标准。has_more 为 true 时用 next_offset 续读。",
                 parametersSchemaJson = """
                     {
                       "type": "object",
@@ -826,7 +827,8 @@ class NovelAgentSkillAndCheckTools(
                         "name": {
                           "type": "string",
                           "description": "技能唯一标识名称"
-                        }
+                        },
+                        "offset": { "type": "integer", "minimum": 0, "description": "首段省略，续读时传入 next_offset" }
                       },
                       "required": ["name"]
                     }

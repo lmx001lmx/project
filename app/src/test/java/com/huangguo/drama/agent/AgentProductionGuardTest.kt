@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.local.CostGovernanceConfig
 import com.huangguo.drama.data.local.DramaDatabase
 import com.huangguo.drama.data.local.SecureConfigStore
@@ -20,6 +21,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoProviderType
 import com.huangguo.drama.media.EpisodeVideoAssembler
 import com.huangguo.drama.media.LocalDramaVideoSynthesizer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -87,6 +89,41 @@ class AgentProductionGuardTest {
             lifecycle.restoreProject(project.id)
         }
         assertTrue(executor.execute("get_project_status", "{}", ctx).ok)
+    }
+
+    @Test fun importVerificationRollsBackNewProjectAndAppendedRowsTogether() = runTest {
+        val dao = db.dramaDao()
+        val project = repo.createProject("已存在", DramaGenre.NOVEL_GENERAL, "简介", "写实", VideoProviderType.LOCAL_DEMO.id)
+        val original = Episode("original", project.id, 1, "第一章", "简介", sourceNovelText = "旧稿").toEntity()
+        dao.upsertEpisode(original)
+        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER corrupt_import AFTER INSERT ON episodes BEGIN
+            UPDATE episodes SET sourceNovelText = '损坏' WHERE id = NEW.id; END""")
+        val ctx = ToolExecutionContext("session", project.id, AgentApprovalPolicy(), 0.0)
+        for (id in listOf("", project.id)) {
+            val result = executor.execute("import_novel_text", """{"project_id":"$id","title":"新稿","novel_text":"雨停了，所有人都回来了。"}""", ctx)
+            assertFalse(result.ok)
+            assertTrue(result.summary, result.summary.contains("校验失败"))
+            assertEquals(listOf(project.id), dao.observeProjects().first().map { it.id })
+            assertEquals(listOf(original), dao.getProjectEpisodes(project.id))
+        }
+    }
+
+    @Test fun cancelledMediaBatchSettlesOnlyCommittedCallsBeforePropagatingCancellation() = runTest {
+        val paid = mutableListOf<Pair<String, Double>>()
+        val ctx = ToolExecutionContext("session", "book", AgentApprovalPolicy(budgetCapCny = 20.0), 0.0,
+            onOperationSettled = { id, amount -> paid.add(id to amount) })
+        var operation = ""
+        val failure = runCatching {
+            executor.runBudgeted("book", "episode", "generate_chapter_videos", "视频", 6.0, ctx) {
+                val costs = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[OperationCosts])
+                operation = costs.id
+                costs.record(1.25)
+                throw kotlinx.coroutines.CancellationException("第二镜取消")
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+        assertTrue(operation.isNotEmpty())
+        assertEquals(listOf(operation to 1.25), paid)
     }
 
     @Test fun pendingReservationCountsTowardsBothHardCapsAndSessionApprovalWithoutBeingConsumed() = runTest {

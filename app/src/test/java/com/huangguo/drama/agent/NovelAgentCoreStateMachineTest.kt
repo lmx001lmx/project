@@ -8,7 +8,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -629,6 +631,117 @@ class NovelAgentCoreStateMachineTest {
 
         // 3. 再次压缩（已 <=3 条无变化）返回 false
         assertFalse(core.compactContextNow())
+    }
+
+    @Test
+    fun oversizedNewTurnStopsBeforeDispatchButOldApprovalExecutesExactArgumentsOnce() = runTest {
+        val dir = tempFolder.newFolder()
+        val slots = setupSlotStore(dir)
+        val store = AgentSessionStore(dir)
+        val args = """{"custom_text":"${"原文".repeat(26_000)}"}"""
+        val tool = NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            AgentLlmTurnResult("", toolCalls = listOf(AgentLlmToolCall("new", tool, args)))
+        }
+        val executor = LambdaToolExecutor { _, _, _ -> AgentToolExecutionResult(true, "已改编第一话", "{}") }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val core = NovelAgentCore(slots, store, llm, executor, ioDispatcher = dispatcher)
+        core.sendUserMessage("改编第一话")
+        assertTrue(executor.executedTools.isEmpty())
+        assertTrue(core.sessionState.value.messages.last().content.contains("尚未执行工具"))
+
+        val saved = AgentToolInvocation("old", tool, "改编", args, ToolCallStatus.WAITING_APPROVAL)
+        val pending = AgentApprovalRequest("confirm", ApprovalKind.BUDGET_LIMIT, "额度", "继续", saved.id)
+        val session = AgentSessionState("legacy", pendingApproval = pending, messages = listOf(
+            AgentChatMessage("turn", AgentMessageRole.ASSISTANT, "", toolInvocations = listOf(saved))))
+        val resumed = LambdaLlmBackend { _, _, _, _ -> AgentLlmTurnResult("收到") }
+        val restarted = NovelAgentCore(slots, store, resumed, executor, ioDispatcher = dispatcher, initialSession = session)
+        restarted.respondToApproval(pending.id, true)
+        assertEquals(args, executor.executedTools.single().second)
+        val request = resumed.recordedMessages.single()
+        assertTrue(request.none { it.role == "tool" || it.toolCalls.isNotEmpty() })
+        assertTrue(request.any { it.content.orEmpty().contains("已改编第一话") })
+        assertEquals(args, restarted.sessionState.value.messages.first().toolInvocations.single().argumentsJson)
+    }
+
+    @Test
+    fun parallelLongReadsFitOneSignedTurnAndEveryResultHasAContinuation() = runTest {
+        val dir = tempFolder.newFolder()
+        val calls = (1..4).map { AgentLlmToolCall("read$it", "read_chapter_source", """{"chapter_number":$it}""") }
+        val replay = AgentNativeReplay(AgentProviderKind.GEMINI, listOf(buildJsonObject {
+            put("thoughtSignature", "s".repeat(18_000))
+        }))
+        val llm = LambdaLlmBackend { _, _, messages, _ ->
+            if (messages.none { it.role == "tool" }) AgentLlmTurnResult("", toolCalls = calls, nativeReplay = replay)
+            else AgentLlmTurnResult("收到")
+        }
+        val executor = LambdaToolExecutor { _, arguments, context ->
+            val number = requireNotNull(Json.parseToJsonElement(arguments).jsonObject.int("chapter_number"))
+            val ep = com.huangguo.drama.domain.model.Episode("ep$number", "p", number, "标题", "",
+                sourceNovelText = "第${number}章" + "原文".repeat(20_000))
+            AgentToolExecutionResult(true, "已读取", chapterSourcePage(ep, 0, 0, context.pageBudgetChars).toString())
+        }
+        val core = NovelAgentCore(setupSlotStore(dir), AgentSessionStore(dir), llm, executor,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            contextCompactor = { messages, title -> AgentContextCompactor.compact(messages, title).messages })
+        core.sendUserMessage("读取四章")
+        assertEquals(2, llm.recordedMessages.size)
+        val request = llm.recordedMessages.last()
+        assertEquals(replay, request.single { it.role == "assistant" }.nativeReplay)
+        val results = request.filter { it.role == "tool" }
+        assertEquals(calls.map { it.id }, results.map { it.toolCallId })
+        results.forEachIndexed { i, result ->
+            val page = Json.parseToJsonElement(requireNotNull(result.content)).jsonObject
+            val text = page.str("source_novel_text")
+            assertTrue(text.startsWith("第${i + 1}章"))
+            assertEquals(text.length, page.int("next_offset"))
+        }
+    }
+
+    @Test
+    fun readingAnotherBookDoesNotRedirectNextToolOrPreview() = runTest {
+        val dir = tempFolder.newFolder()
+        val turns = ArrayDeque(listOf(
+            AgentLlmToolCall("read", "read_chapter_source", """{"project_id":"b","chapter_number":1}"""),
+            AgentLlmToolCall("next", "build_story_bible", "{}")))
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            if (turns.isEmpty()) AgentLlmTurnResult("完成") else AgentLlmTurnResult("", toolCalls = listOf(turns.removeFirst()))
+        }
+        val executor = LambdaToolExecutor { tool, _, _ ->
+            if (tool == "read_chapter_source") AgentToolExecutionResult(true, "乙", """{"project_id":"b","project_title":"乙"}""",
+                previewVideoPath = "b.mp4") else AgentToolExecutionResult(true, "完成", "{}")
+        }
+        val core = NovelAgentCore(setupSlotStore(dir), AgentSessionStore(dir), llm, executor,
+            ioDispatcher = StandardTestDispatcher(testScheduler), initialSession = AgentSessionState("chat", "a", "甲", latestPreviewVideoPath = "a.mp4"))
+        core.sendUserMessage("参考乙的第一章，继续制作甲")
+        assertEquals(listOf("a", "a"), executor.executedTools.map { it.third.projectId })
+        val state = core.sessionState.value
+        assertEquals("a", state.projectId)
+        assertEquals("甲", state.projectTitle)
+        assertEquals("a.mp4", state.latestPreviewVideoPath)
+    }
+
+    @Test
+    fun cancellationOfConsumerDiscardsUnconsumedQueuedInstructions() = runTest {
+        val dir = tempFolder.newFolder()
+        val entered = CompletableDeferred<Unit>()
+        val llm = LambdaLlmBackend { _, _, _, _ ->
+            if (entered.complete(Unit)) kotlinx.coroutines.awaitCancellation()
+            AgentLlmTurnResult("完成")
+        }
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val core = NovelAgentCore(setupSlotStore(dir), AgentSessionStore(dir), llm,
+            LambdaToolExecutor { _, _, _ -> error("unexpected tool") }, ioDispatcher = dispatcher)
+        val consumer = launch(dispatcher) { core.sendUserMessage("A") }
+        entered.await()
+        core.sendUserMessage("B")
+        assertEquals(1, core.queuedMessageCount.value)
+        consumer.cancel()
+        consumer.join()
+        assertEquals(0, core.queuedMessageCount.value)
+        core.sendUserMessage("C")
+        assertEquals(listOf("A", "C"), core.sessionState.value.messages.filter { it.role == AgentMessageRole.USER }.map { it.content })
+        assertEquals(2, llm.recordedMessages.size)
     }
 
     @Test
