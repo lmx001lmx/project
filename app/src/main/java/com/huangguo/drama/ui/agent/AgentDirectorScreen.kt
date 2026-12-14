@@ -185,7 +185,8 @@ fun AgentDirectorScreen(
     registryState: AgentModelRegistryState,
     onSendMessage: (text: String) -> Unit,
     onImportNovelFile: () -> Unit,
-    onRespondApproval: suspend (requestId: String, approved: Boolean, feedback: String) -> Unit,
+    submittingApproval: Boolean,
+    onRespondApproval: (requestId: String, approved: Boolean, feedback: String) -> Unit,
     onPauseRun: () -> Unit,
     onSelectProject: (String) -> Unit,
     onCreateNewNovelChat: () -> Unit,
@@ -237,15 +238,12 @@ fun AgentDirectorScreen(
     onRegenerateComicPanel: (panelId: String, promptOverride: String?) -> Unit = { _, _ -> },
     onRenderMissingComicPanels: () -> Unit = {},
     onExportComic: (chapterId: String?, exportPdf: Boolean, exportCbz: Boolean) -> Unit = { _, _, _ -> },
-    onUpdatePolicyAndRespondApproval: suspend (
+    onUpdatePolicyAndRespondApproval: (
         newPolicy: AgentApprovalPolicy,
         approvalId: String,
         approved: Boolean,
         feedback: String
-    ) -> Unit = { newPolicy, approvalId, approved, feedback ->
-        onUpdateApprovalPolicy(newPolicy)
-        onRespondApproval(approvalId, approved, feedback)
-    }
+    ) -> Unit
 ) {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -271,24 +269,6 @@ fun AgentDirectorScreen(
     val openSettingsHub: () -> Unit = {
         focusManager.clearFocus()
         activeSubPage = AgentSubPage.SETTINGS_HUB
-    }
-
-    // The card may scroll out of composition or disappear while the director resumes work.
-    var submittingApproval by remember(sessionState.sessionId, sessionState.pendingApproval?.id) {
-        mutableStateOf(false)
-    }
-    fun submitApproval(action: suspend () -> Unit) {
-        if (submittingApproval) return
-        submittingApproval = true
-        scope.launch {
-            try {
-                runCatchingCancellable { action() }.onFailure {
-                    Toast.makeText(context, "提交审批失败，请重试", Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                submittingApproval = false
-            }
-        }
     }
 
     val readySlotCount = remember(registryState, configuredKeyAliases) {
@@ -680,12 +660,8 @@ fun AgentDirectorScreen(
                                         approval = pendingApproval,
                                         sessionState = sessionState,
                                         isSubmittingApproval = submittingApproval,
-                                        onRespondApproval = { id, approved, feedback ->
-                                            submitApproval { onRespondApproval(id, approved, feedback) }
-                                        },
-                                        onUpdatePolicyAndRespondApproval = { policy, id, approved, feedback ->
-                                            submitApproval { onUpdatePolicyAndRespondApproval(policy, id, approved, feedback) }
-                                        }
+                                        onRespondApproval = onRespondApproval,
+                                        onUpdatePolicyAndRespondApproval = onUpdatePolicyAndRespondApproval
                                     )
                                 }
                             }

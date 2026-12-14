@@ -131,7 +131,7 @@ private fun ComicChapter.shareFormats(): Map<String, List<String>> {
 }
 
 @Composable
-fun AgentDirectorRouteHost(
+internal fun rememberAgentDirectorRoute(
     repository: DramaRepository,
     agentCore: NovelAgentCore,
     modelSlotStore: AgentModelSlotStore,
@@ -145,7 +145,7 @@ fun AgentDirectorRouteHost(
     onOpenQueue: (() -> Unit)? = null,
     onOpenModelSettings: () -> Unit,
     bottomNavigation: @Composable () -> Unit
-) {
+): @Composable () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessionState by agentCore.sessionState.collectAsState()
@@ -291,12 +291,6 @@ fun AgentDirectorRouteHost(
     }
 
     var payment by remember(pid, sessionId) { mutableStateOf<Pair<AgentApprovalRequest, CompletableDeferred<Boolean>>?>(null) }
-    payment?.let { (request, answer) ->
-        AlertDialog(onDismissRequest = { answer.complete(false) }, title = { Text(request.title) },
-            text = { Text(request.description) },
-            confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text("仅批准本次操作") } },
-            dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("取消") } })
-    }
     suspend fun paidChapter(tool: String, label: String, estimate: Double, expected: ComicChapter? = null,
                             block: suspend () -> ComicChapter): ComicChapter {
         val image = repository.resolveImageConfigForProject(pid)
@@ -330,41 +324,6 @@ fun AgentDirectorRouteHost(
             Toast.makeText(context, "已导入动态漫分镜", Toast.LENGTH_SHORT).show()
         }
     }
-    motionRequest?.let { request ->
-        AlertDialog(onDismissRequest = { motionRequest = null }, title = { Text("转为动态漫 · ${request.chapter.title}") },
-            text = {
-                Column {
-                    Text("新建独立分集可保留已有视频和分镜。")
-                    request.conflict?.let { (ep, shots, takes) ->
-                        Text("覆盖第 ${ep.episodeNumber} 集《${ep.title}》将删除原有 ${shots.size} 个分镜、${takes.size} 条拍摄素材，并使原导出失效。")
-                        TextButton(onClick = { convert(request, true) }) { Text("确认覆盖第 ${ep.episodeNumber} 集") }
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = { convert(request, false) }) { Text("新建独立分集") } },
-            dismissButton = { TextButton(onClick = { motionRequest = null }) { Text("取消") } })
-    }
-    shareChapter?.let { chapter ->
-        AlertDialog(onDismissRequest = { shareChapter = null }, title = { Text("选择分享格式") },
-            text = { Column {
-                chapter.shareFormats().keys.forEach { format ->
-                    TextButton(onClick = {
-                        shareChapter = null
-                        launchComicTask("准备分享") {
-                            val intent = withContext(Dispatchers.IO) {
-                                val live = loadExact(chapter.id)
-                                check(live.createdAtMs == chapter.createdAtMs && live.contentVersion == chapter.contentVersion) { "漫画已修改，请重新导出" }
-                                val files = live.shareFormats().getValue(format).map { File(it) }
-                                check(files.all { ComicShareHelper.isSafeExportFile(it) }) { "漫画成品不完整，请重新导出" }
-                                ComicShareHelper.buildShareIntent(context = context, files = files, chooserTitle = "分享漫画 · $format").getOrThrow()
-                            }
-                            currentCoroutineContext()[ComicCallBudget]?.verify()
-                            context.startActivity(intent)
-                        }
-                    }) { Text(format) }
-                }
-            } }, confirmButton = { TextButton(onClick = { shareChapter = null }) { Text("取消") } })
-    }
-
     LaunchedEffect(resolvedProjectId, sessionId, comicBookStore) {
         reloadComicChapters()
     }
@@ -421,776 +380,838 @@ fun AgentDirectorRouteHost(
         }
     }
 
-    AgentDirectorScreen(
-        sessionState = sessionState,
-        projects = projects,
-        activeProject = activeProject,
-        episodes = episodes.filter { it.projectId == resolvedProjectId },
-        validExports = validExports.filter { it.projectId == resolvedProjectId && it in episodes },
-        verifyExport = { ep ->
-            agentCore.sessionState.value.projectId == ep.projectId && !repository.isProjectTrashed(ep.projectId) &&
-                ep in exportFlow.first()
-        },
-        characters = characters,
-        scenes = scenes,
-        registryState = registryState,
-        configuredKeyAliases = configuredKeyAliases,
-        onSendMessage = { text ->
-            launchAgentAction { agentCore.sendUserMessage(text = text) }
-        },
-        onImportNovelFile = onImportNovelFile,
-        onRespondApproval = { requestId, approved, feedback ->
-            agentCore.respondToApproval(requestId, approved, feedback)
-        },
-        onUpdatePolicyAndRespondApproval = { newPolicy, approvalId, approved, feedback ->
-            agentCore.updatePolicyAndRespondApproval(newPolicy, approvalId, approved, feedback)
-        },
-        onPauseRun = {
-            agentCore.pauseRun()
-        },
-        onSelectProject = { projectId ->
-            val targetTitle = projects.firstOrNull { it.id == projectId }?.title.orEmpty()
-            scope.launch {
-                agentCore.switchProjectSession(projectId = projectId, title = targetTitle)
-            }
-        },
-        historyRevision = historyRevision,
-        searchSessions = agentCore::sessionHistory,
-        onLoadSession = { id -> launchAgentAction { check(agentCore.loadSession(id)) } },
-        onDeleteSessions = { ids ->
-            launchAgentAction {
-                try { agentCore.deleteSessions(ids) } finally { historyRevision++ }
-            }
-        },
-        onNewProjectSession = {
-            activeProject?.let { project -> launchAgentAction { agentCore.createNewSession(project.id, project.title) } }
-        },
-        onCreateNewNovelChat = {
-            scope.launch {
-                agentCore.createNewSession(projectId = "", projectTitle = "")
-            }
-        },
-        onOpenModelSettings = onOpenModelSettings,
-        bottomNavigation = bottomNavigation,
-        onOpenLegacyStudio = {
-            onOpenLegacyStudio(activeProject?.id)
-        },
-        onOpenQueue = onOpenQueue,
-        onPlayVideo = { rawPath ->
-            val trimmed = rawPath.trim()
-            val resolvedUri: Uri? = when {
-                trimmed.startsWith("content://", ignoreCase = true) -> {
-                    runCatching { Uri.parse(trimmed) }.getOrNull()
+    // The card may scroll out of composition or disappear while the director resumes work.
+    var submittingApproval by remember(sessionState.sessionId, sessionState.pendingApproval?.id) {
+        mutableStateOf(false)
+    }
+    fun submitApproval(action: suspend () -> Unit) {
+        if (submittingApproval) return
+        submittingApproval = true
+        scope.launch {
+            try {
+                runCatchingCancellable { action() }.onFailure {
+                    Toast.makeText(context, "提交审批失败，请重试", Toast.LENGTH_LONG).show()
                 }
-                trimmed.startsWith("file://", ignoreCase = true) -> {
-                    val parsedPath = runCatching { Uri.parse(trimmed).path }.getOrNull()
-                        ?: trimmed.removePrefix("file://")
-                    val file = File(parsedPath)
-                    if (file.exists()) {
-                        runCatching {
-                            FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file
-                            )
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                }
-                else -> {
-                    val file = File(trimmed)
-                    if (file.exists()) {
-                        runCatching {
-                            FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file
-                            )
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                }
+            } finally {
+                submittingApproval = false
             }
-            if (resolvedUri == null) {
-                Toast.makeText(context, "成片文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
-            } else {
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(resolvedUri, "video/mp4")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        clipData = ClipData.newRawUri("成片视频", resolvedUri)
+        }
+    }
+
+    return {
+        payment?.let { (request, answer) ->
+            AlertDialog(onDismissRequest = { answer.complete(false) }, title = { Text(request.title) },
+                text = { Text(request.description) },
+                confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text("仅批准本次操作") } },
+                dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("取消") } })
+        }
+        motionRequest?.let { request ->
+            AlertDialog(onDismissRequest = { motionRequest = null }, title = { Text("转为动态漫 · ${request.chapter.title}") },
+                text = {
+                    Column {
+                        Text("新建独立分集可保留已有视频和分镜。")
+                        request.conflict?.let { (ep, shots, takes) ->
+                            Text("覆盖第 ${ep.episodeNumber} 集《${ep.title}》将删除原有 ${shots.size} 个分镜、${takes.size} 条拍摄素材，并使原导出失效。")
+                            TextButton(onClick = { convert(request, true) }) { Text("确认覆盖第 ${ep.episodeNumber} 集") }
+                        }
                     }
-                    val chooserIntent = Intent.createChooser(intent, "播放成片").apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        clipData = ClipData.newRawUri("成片视频", resolvedUri)
+                }, confirmButton = { TextButton(onClick = { convert(request, false) }) { Text("新建独立分集") } },
+                dismissButton = { TextButton(onClick = { motionRequest = null }) { Text("取消") } })
+        }
+        shareChapter?.let { chapter ->
+            AlertDialog(onDismissRequest = { shareChapter = null }, title = { Text("选择分享格式") },
+                text = { Column {
+                    chapter.shareFormats().keys.forEach { format ->
+                        TextButton(onClick = {
+                            shareChapter = null
+                            launchComicTask("准备分享") {
+                                val intent = withContext(Dispatchers.IO) {
+                                    val live = loadExact(chapter.id)
+                                    check(live.createdAtMs == chapter.createdAtMs && live.contentVersion == chapter.contentVersion) { "漫画已修改，请重新导出" }
+                                    val files = live.shareFormats().getValue(format).map { File(it) }
+                                    check(files.all { ComicShareHelper.isSafeExportFile(it) }) { "漫画成品不完整，请重新导出" }
+                                    ComicShareHelper.buildShareIntent(context = context, files = files, chooserTitle = "分享漫画 · $format").getOrThrow()
+                                }
+                                currentCoroutineContext()[ComicCallBudget]?.verify()
+                                context.startActivity(intent)
+                            }
+                        }) { Text(format) }
                     }
-                    context.startActivity(chooserIntent)
-                }.onFailure { err ->
-                    Toast.makeText(context, "无法打开播放器：${err.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        },
-        onExportVideo = { path ->
-            if (isExportingVideo) {
-                Toast.makeText(context, "正在导出相册，请稍候", Toast.LENGTH_SHORT).show()
-            } else {
-                isExportingVideo = true
+                } }, confirmButton = { TextButton(onClick = { shareChapter = null }) { Text("取消") } })
+        }
+
+        AgentDirectorScreen(
+            sessionState = sessionState,
+            projects = projects,
+            activeProject = activeProject,
+            episodes = episodes.filter { it.projectId == resolvedProjectId },
+            validExports = validExports.filter { it.projectId == resolvedProjectId && it in episodes },
+            verifyExport = { ep ->
+                agentCore.sessionState.value.projectId == ep.projectId && !repository.isProjectTrashed(ep.projectId) &&
+                    ep in exportFlow.first()
+            },
+            characters = characters,
+            scenes = scenes,
+            registryState = registryState,
+            configuredKeyAliases = configuredKeyAliases,
+            onSendMessage = { text ->
+                launchAgentAction { agentCore.sendUserMessage(text = text) }
+            },
+            onImportNovelFile = onImportNovelFile,
+            submittingApproval = submittingApproval,
+            onRespondApproval = { requestId, approved, feedback ->
+                submitApproval { agentCore.respondToApproval(requestId, approved, feedback) }
+            },
+            onUpdatePolicyAndRespondApproval = { newPolicy, approvalId, approved, feedback ->
+                submitApproval { agentCore.updatePolicyAndRespondApproval(newPolicy, approvalId, approved, feedback) }
+            },
+            onPauseRun = {
+                agentCore.pauseRun()
+            },
+            onSelectProject = { projectId ->
+                val targetTitle = projects.firstOrNull { it.id == projectId }?.title.orEmpty()
                 scope.launch {
-                    try {
-                        val destination = withVideoExportSource(context, path) { file, name ->
-                            val result = episodeVideoAssembler.saveToPublicMovies(file, name)
-                            check(Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || result.startsWith("content://")) {
-                                "系统相册不可写"
-                            }
-                            result
-                        }
-                        val message = if (destination.startsWith("content://")) {
-                            "已导出至系统相册（Movies/HuangguoDrama）"
-                        } else "已保存至 $destination"
-                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "导出相册失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
-                    } finally {
-                        isExportingVideo = false
+                    agentCore.switchProjectSession(projectId = projectId, title = targetTitle)
+                }
+            },
+            historyRevision = historyRevision,
+            searchSessions = agentCore::sessionHistory,
+            onLoadSession = { id -> launchAgentAction { check(agentCore.loadSession(id)) } },
+            onDeleteSessions = { ids ->
+                launchAgentAction {
+                    try { agentCore.deleteSessions(ids) } finally { historyRevision++ }
+                }
+            },
+            onNewProjectSession = {
+                activeProject?.let { project -> launchAgentAction { agentCore.createNewSession(project.id, project.title) } }
+            },
+            onCreateNewNovelChat = {
+                scope.launch {
+                    agentCore.createNewSession(projectId = "", projectTitle = "")
+                }
+            },
+            onOpenModelSettings = onOpenModelSettings,
+            bottomNavigation = bottomNavigation,
+            onOpenLegacyStudio = {
+                onOpenLegacyStudio(activeProject?.id)
+            },
+            onOpenQueue = onOpenQueue,
+            onPlayVideo = { rawPath ->
+                val trimmed = rawPath.trim()
+                val resolvedUri: Uri? = when {
+                    trimmed.startsWith("content://", ignoreCase = true) -> {
+                        runCatching { Uri.parse(trimmed) }.getOrNull()
                     }
-                }
-            }
-        },
-        onMergeLongFilm = {
-            val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
-            launchAgentAction {
-                agentCore.sendUserMessage(
-                    text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。"
-                )
-            }
-        },
-        onUpdateApprovalPolicy = { policy ->
-            scope.launch {
-                agentCore.updateApprovalPolicy(policy)
-            }
-        },
-        comicChapters = comicChapters,
-        activeComicChapter = activeComicChapter,
-        isComicBusy = isComicBusy,
-        comicStatusMessage = comicStatusMessage,
-        onCreateComicRequest = { request ->
-            val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            launchComicTask("生成漫画", paid = true) { progress ->
-                val custom = request.customText.isNotBlank()
-                val readingDirection = if (request.rightToLeft) ComicReadingDirection.RTL else ComicReadingDirection.LTR
-                val targets = if (custom) {
-                    val last = withContext(Dispatchers.IO) { store.listChapterSummaries(pid).maxOfOrNull { it.chapterNumber } ?: 0 }
-                    listOf(maxOf(last, episodes.filter { it.projectId == pid }.maxOfOrNull { it.episodeNumber } ?: 0) + 1)
-                } else request.chapterNumbers.distinct()
-                require(targets.isNotEmpty()) { "请选择有正文的章节或填写自定义剧情" }
-                val inputs = targets.map { number ->
-                    val episode = if (custom) null else episodes.singleOrNull { it.projectId == pid && it.episodeNumber == number }
-                    val text = request.customText.trim().ifBlank { episode?.sourceNovelText.orEmpty().trim().ifBlank { episode?.synopsis.orEmpty().trim() } }
-                    require(text.isNotBlank()) { "第 $number 章没有正文或摘要，请填写自定义剧情" }
-                    val title = request.customTitle.trim().ifBlank { episode?.title.orEmpty().ifBlank { "第 $number 话" } }
-                    ComicBatchChapterInput(chapterNumber = number, title = title, text = text)
-                }
-                val selected = characters.filter { it.projectId == pid && request.selectedCharacterNames?.contains(it.name.trim()) != false }
-                val sceneSnapshot = scenes.filter { it.projectId == pid }
-                val portraits = selected.associate { it.name to it.referenceImageUrl.trim() }.filterValues { it.isNotBlank() }
-                val references = sceneSnapshot.associate { it.name to it.referenceImageUrl.trim() }.filterValues { it.isNotBlank() }
-                val anchors = selected.associate { it.name to listOf(it.appearancePrompt, it.wardrobePrompt).filter(String::isNotBlank).joinToString("，") }
-                val slot = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)?.takeIf {
-                    !it.first.requiresApiKey || it.second.isNotBlank()
-                } ?: modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
-                val vision = if (request.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
-                val gate = if (request.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
-                val imageConfig = repository.resolveImageConfigForProject(pid)
-                val model = imageConfig.modelName
-                val imageCost = repository.estimateImageCallCostCny(imageConfig)
-                val safePid = pid.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                val optionsKey = UUID.nameUUIDFromBytes(
-                    "${request.artStyle.name}\u0000${request.format.name}\u0000${readingDirection.name}\u0000${request.targetPanelCount ?: 0}\u0000${request.selectedCharacterNames?.sorted()?.joinToString(",").orEmpty()}".toByteArray()
-                ).toString()
-                val manifestFile = if (custom) null else withContext(Dispatchers.IO) {
-                    comicBatchFile(File(context.filesDir, "comic_batches/${safePid}_$optionsKey.json"), inputs)
-                }
-                val coordinator = ComicBatchCoordinator(
-                    manifestFile = manifestFile,
-                    loadChapter = { id -> store.loadChapter(pid, id) },
-                    isChapterComplete = { id ->
-                        store.loadChapter(pid, id)?.let { chapter ->
-                            chapter.artStyle == request.artStyle &&
-                                chapter.format == request.format &&
-                                chapter.readingDirection == readingDirection &&
-                                chapter.panels.isNotEmpty() &&
-                                chapter.panels.all { it.meetsQuality(gate, vision?.first) } &&
-                                chapter.renderedImagePaths().isNotEmpty() &&
-                                chapter.renderedImagePaths().all { ComicExporter.isDecodableImage(File(it)) }
-                        } == true
-                    }
-                )
-                batchCoordinators[pid] = coordinator
-                val batchResult = try {
-                    withContext(Dispatchers.IO) {
-                        coordinator.runBatchChapters(
-                            chapters = inputs,
-                            onStageUpdate = { _, stage -> progress(stage) }
-                        ) { input, reportStage ->
-                            val chapterId = input.chapterId.ifBlank { "comic_ch_${input.chapterNumber}_${UUID.randomUUID()}" }
-                            val existing = store.loadChapter(pid, chapterId)?.also {
-                                if (it.artStyle != request.artStyle || it.format != request.format ||
-                                    it.readingDirection != readingDirection || it.panels.isEmpty()) throw ComicResumeConflict()
-                            }
-                            val adapted = if (existing != null) {
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (!isCurrent()) throw CancellationException()
-                                    activeComicChapter = existing
-                                }
-                                existing
-                            } else {
-                                reportStage("正在编排第 ${input.chapterNumber} 话漫画分镜…")
-                                val scriptCost = if (slot?.first?.requiresApiKey == true && slot.second.isNotBlank()) {
-                                    ComicScriptAdapter.splitLongChapterText(input.text).sumOf { part ->
-                                        val messages = ComicScriptAdapter.buildComicScriptMessages(
-                                            input.title, part, request.artStyle,
-                                            request.format, selected, sceneSnapshot, targetPanelCount = request.targetPanelCount
-                                        )
-                                        estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 256)
-                                    }
-                                } else 0.0
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (!isCurrent()) throw CancellationException()
-                                    paidChapter(
-                                        NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
-                                        "第 ${input.chapterNumber} 话《${input.title}》分镜改编",
-                                        scriptCost
-                                    ) {
-                                        pipeline.adaptChapter(
-                                            pid, chapterId, input.title, input.text,
-                                            request.artStyle, request.format, selected, sceneSnapshot, slot?.first, slot?.second.orEmpty(),
-                                            chapterNumber = input.chapterNumber, targetPanelCount = request.targetPanelCount ?: 0,
-                                            readingDirection = readingDirection
-                                        )
-                                    }.also { activeComicChapter = it }
-                                }
-                            }
-                            fun visionEstimate(panels: List<com.huangguo.drama.comic.ComicPanel>): Double =
-                                if (vision == null) 0.0 else panels.sumOf {
-                                    estimateModelRequestCny(it.visualPrompt.length + it.cameraAngle.length +
-                                        it.sceneName.length + it.characterNames.sumOf { name -> name.length + 1 } + 1024)
-                                }
-                            val unchecked = adapted.panels.filter {
-                                gate != null && it.hasReadableImage() && !gate.accepts(it, vision?.first) &&
-                                    it.qualityStatus != ComicQualityStatus.VISION_FAILED
-                            }
-                            val checked = if (unchecked.isEmpty()) adapted else withContext(Dispatchers.Main.immediate) {
-                                if (!isCurrent()) throw CancellationException()
-                                val label = "第 ${input.chapterNumber} 话补检 ${unchecked.size} 格已有图片"
-                                reportStage(label)
-                                paidChapter(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, label, visionEstimate(unchecked), adapted) {
-                                    pipeline.renderChapterPanels(pid, adapted.id, qualityGate = gate, qualityLlmProfile = vision?.first,
-                                        qualityApiKey = vision?.second.orEmpty(), inspectExistingOnly = true)
-                                }.also { activeComicChapter = it }
-                            }
-                            check(gate == null || checked.panels.none { it.hasReadableImage() && it.qualityStatus == ComicQualityStatus.VISION_ERROR }) {
-                                "视觉审核异常，请核实模型配置并重试补检"
-                            }
-                            val pendingPanels = checked.panels.filter { !it.meetsQuality(gate, vision?.first) }
-                            val rendered = if (pendingPanels.isEmpty()) {
-                                checked
-                            } else {
-                                reportStage("$model · 正在绘制第 ${input.chapterNumber} 话…")
-                                val newPanels = if (gate == null) emptyList() else pendingPanels.filterNot { it.hasReadableImage() }
-                                val ceiling = 2 * imageCost * (pendingPanels.size + newPanels.size) +
-                                    visionEstimate(pendingPanels) + visionEstimate(newPanels)
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (!isCurrent()) throw CancellationException()
-                                    paidChapter(
-                                        NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
-                                        "$model · 第 ${input.chapterNumber} 话《${adapted.title}》待绘制 ${pendingPanels.size} 格（含重试及返修上限）",
-                                        ceiling,
-                                        checked
-                                    ) {
-                                        check(repository.resolveImageConfigForProject(pid) == imageConfig) { "绘图模型已改变" }
-                                        pipeline.renderChapterPanels(
-                                            pid, adapted.id, characterPortraitMap = portraits,
-                                            sceneReferenceMap = references, characterAppearanceAnchors = anchors,
-                                            qualityGate = gate, qualityLlmProfile = vision?.first, qualityApiKey = vision?.second.orEmpty(),
-                                            autoHealFailedPanels = request.enableQualityGate,
-                                            onProgress = { done, total, _ -> reportStage("$model · 第 ${input.chapterNumber} 话绘制分格 ($done/$total)") }
-                                        )
-                                    }.also { activeComicChapter = it }
-                                }
-                            }
-                            val chapterQuality = rendered.panels.map { it.qualityStatus }
-                            val failed = rendered.panels.count { !it.meetsQuality(gate, vision?.first) }
-                            check(failed == 0) { "$failed 格未完成。${qualitySummary(chapterQuality)}" }
-                            reportStage("正在合成第 ${input.chapterNumber} 话页面…")
-                            val composed = pipeline.composeAndExportChapter(pid, rendered.id, exportPdf = false, exportCbz = false)
-                            withContext(Dispatchers.Main.immediate) {
-                                if (!isCurrent()) throw CancellationException()
-                                activeComicChapter = composed
-                            }
-                            composed.id
+                    trimmed.startsWith("file://", ignoreCase = true) -> {
+                        val parsedPath = runCatching { Uri.parse(trimmed).path }.getOrNull()
+                            ?: trimmed.removePrefix("file://")
+                        val file = File(parsedPath)
+                        if (file.exists()) {
+                            runCatching {
+                                FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
                         }
                     }
-                } finally {
-                    batchCoordinators.remove(pid, coordinator)
-                }
-                if (!isCurrent()) throw CancellationException()
-                val completedChapters = withContext(Dispatchers.IO) {
-                    batchResult.completedChapterIds.mapNotNull { cid -> store.loadChapter(pid, cid) }
-                }
-                completedChapters.lastOrNull()?.let { lastChapter ->
-                    if (activeComicChapter?.id != lastChapter.id) {
-                        activeComicChapter = lastChapter
+                    else -> {
+                        val file = File(trimmed)
+                        if (file.exists()) {
+                            runCatching {
+                                FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
                     }
                 }
-                check(batchResult.failedChapterNumbers.isEmpty()) {
-                    "第 ${batchResult.failedChapterNumbers.joinToString("、")} 话未完成，再次提交可断点续作"
+                if (resolvedUri == null) {
+                    Toast.makeText(context, "成片文件不存在或尚未生成", Toast.LENGTH_SHORT).show()
+                } else {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(resolvedUri, "video/mp4")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            clipData = ClipData.newRawUri("成片视频", resolvedUri)
+                        }
+                        val chooserIntent = Intent.createChooser(intent, "播放成片").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            clipData = ClipData.newRawUri("成片视频", resolvedUri)
+                        }
+                        context.startActivity(chooserIntent)
+                    }.onFailure { err ->
+                        Toast.makeText(context, "无法打开播放器：${err.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                manifestFile?.let { runCatching { it.delete() } }
-                val quality = completedChapters.flatMap { ch -> ch.panels.map { it.qualityStatus } }
-                val notices = buildList {
-                    completedChapters.forEach { ch ->
-                        if (ch.truncated) add("第 ${ch.chapterNumber} 话原文截断至 ${ch.processedChars} 字")
-                        ch.fidelityReport?.let { report ->
-                            if (report.missingSnippets.isNotEmpty()) {
-                                add("第 ${ch.chapterNumber} 话 ${report.missingSnippets.size} 条对白待补充")
+            },
+            onExportVideo = { path ->
+                if (isExportingVideo) {
+                    Toast.makeText(context, "正在导出相册，请稍候", Toast.LENGTH_SHORT).show()
+                } else {
+                    isExportingVideo = true
+                    scope.launch {
+                        try {
+                            val destination = withVideoExportSource(context, path) { file, name ->
+                                val result = episodeVideoAssembler.saveToPublicMovies(file, name)
+                                check(Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || result.startsWith("content://")) {
+                                    "系统相册不可写"
+                                }
+                                result
                             }
-                        } ?: add("第 ${ch.chapterNumber} 话对白覆盖率待复核")
+                            val message = if (destination.startsWith("content://")) {
+                                "已导出至系统相册（Movies/HuangguoDrama）"
+                            } else "已保存至 $destination"
+                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "导出相册失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                        } finally {
+                            isExportingVideo = false
+                        }
                     }
                 }
-                val suffix = buildList {
-                    if (request.enableQualityGate && quality.isNotEmpty()) add(qualitySummary(quality))
-                    if (notices.isNotEmpty()) add(notices.joinToString("；"))
-                }.joinToString("；")
-                Toast.makeText(
-                    context,
-                    "漫画生成完成（共 ${targets.size} 话）${if (suffix.isNotEmpty()) "：$suffix" else ""}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        },
-        onSelectComicChapter = { chapterId ->
-            if (tasks[pid] == null) {
-                activeComicChapter = null
-                reloadComicChapters(preferredChapterId = chapterId)
-            }
-        },
-        onSaveComicPanel = { expected, draft ->
-            runCatchingCancellable {
-                val store = checkNotNull(comicBookStore)
-                val current = checkNotNull(activeComicChapter)
-                check(tasks[pid] == null && current.projectId == pid && expected.id == draft.id) { "漫画任务正在运行" }
-                val updated = withContext(Dispatchers.IO) {
-                    ComicCallBudget(repository, pid, ::isCurrent).verify()
-                    checkNotNull(store.updatePanel(pid, current.id, expected.id) { panel ->
-                        panel.mergeEditorDraft(expected, draft)
-                    }) { "分格已删除" }
+            },
+            onMergeLongFilm = {
+                val title = activeProject?.title?.ifBlank { "当前小说" } ?: "当前小说"
+                launchAgentAction {
+                    agentCore.sendUserMessage(
+                        text = "请把《$title》所有已完成章节按顺序分段合并为一部完整的 ${activeProject?.aspectRatio ?: "16:9"} 长片 MP4，并回报输出路径。"
+                    )
                 }
-                check(isCurrent() && activeComicChapter?.id == current.id)
-                activeComicChapter = updated
-                reloadComicChapters(current.id)
-            }
-        },
-        onComicReadingProgress = { chapterId, index ->
-            val chapter = activeComicChapter
-            if (isCurrent() && chapter?.id == chapterId && chapter.lastReadPageIndex != index) {
-                activeComicChapter = chapter.copy(lastReadPageIndex = index)
-                comicScope.launch {
-                    progressLock.withLock {
-                        if (activeComicChapter?.let { it.id == chapterId && it.lastReadPageIndex != index } == true) return@withLock
+            },
+            onUpdateApprovalPolicy = { policy ->
+                scope.launch {
+                    agentCore.updateApprovalPolicy(policy)
+                }
+            },
+            comicChapters = comicChapters,
+            activeComicChapter = activeComicChapter,
+            isComicBusy = isComicBusy,
+            comicStatusMessage = comicStatusMessage,
+            onCreateComicRequest = { request ->
+                val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                launchComicTask("生成漫画", paid = true) { progress ->
+                    val custom = request.customText.isNotBlank()
+                    val readingDirection = if (request.rightToLeft) ComicReadingDirection.RTL else ComicReadingDirection.LTR
+                    val targets = if (custom) {
+                        val last = withContext(Dispatchers.IO) { store.listChapterSummaries(pid).maxOfOrNull { it.chapterNumber } ?: 0 }
+                        listOf(maxOf(last, episodes.filter { it.projectId == pid }.maxOfOrNull { it.episodeNumber } ?: 0) + 1)
+                    } else request.chapterNumbers.distinct()
+                    require(targets.isNotEmpty()) { "请选择有正文的章节或填写自定义剧情" }
+                    val inputs = targets.map { number ->
+                        val episode = if (custom) null else episodes.singleOrNull { it.projectId == pid && it.episodeNumber == number }
+                        val text = request.customText.trim().ifBlank { episode?.sourceNovelText.orEmpty().trim().ifBlank { episode?.synopsis.orEmpty().trim() } }
+                        require(text.isNotBlank()) { "第 $number 章没有正文或摘要，请填写自定义剧情" }
+                        val title = request.customTitle.trim().ifBlank { episode?.title.orEmpty().ifBlank { "第 $number 话" } }
+                        ComicBatchChapterInput(chapterNumber = number, title = title, text = text)
+                    }
+                    val selected = characters.filter { it.projectId == pid && request.selectedCharacterNames?.contains(it.name.trim()) != false }
+                    val sceneSnapshot = scenes.filter { it.projectId == pid }
+                    val portraits = selected.associate { it.name to it.referenceImageUrl.trim() }.filterValues { it.isNotBlank() }
+                    val references = sceneSnapshot.associate { it.name to it.referenceImageUrl.trim() }.filterValues { it.isNotBlank() }
+                    val anchors = selected.associate { it.name to listOf(it.appearancePrompt, it.wardrobePrompt).filter(String::isNotBlank).joinToString("，") }
+                    val slot = modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)?.takeIf {
+                        !it.first.requiresApiKey || it.second.isNotBlank()
+                    } ?: modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.DIRECTOR)
+                    val vision = if (request.enableQualityGate) modelSlotStore.resolveProfileWithApiKey(AgentModelSlot.VISION) else null
+                    val gate = if (request.enableQualityGate) ComicQualityGate(llmBackend = agentClient) else null
+                    val imageConfig = repository.resolveImageConfigForProject(pid)
+                    val model = imageConfig.modelName
+                    val imageCost = repository.estimateImageCallCostCny(imageConfig)
+                    val safePid = pid.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val optionsKey = UUID.nameUUIDFromBytes(
+                        "${request.artStyle.name}\u0000${request.format.name}\u0000${readingDirection.name}\u0000${request.targetPanelCount ?: 0}\u0000${request.selectedCharacterNames?.sorted()?.joinToString(",").orEmpty()}".toByteArray()
+                    ).toString()
+                    val manifestFile = if (custom) null else withContext(Dispatchers.IO) {
+                        comicBatchFile(File(context.filesDir, "comic_batches/${safePid}_$optionsKey.json"), inputs)
+                    }
+                    val coordinator = ComicBatchCoordinator(
+                        manifestFile = manifestFile,
+                        loadChapter = { id -> store.loadChapter(pid, id) },
+                        isChapterComplete = { id ->
+                            store.loadChapter(pid, id)?.let { chapter ->
+                                chapter.artStyle == request.artStyle &&
+                                    chapter.format == request.format &&
+                                    chapter.readingDirection == readingDirection &&
+                                    chapter.panels.isNotEmpty() &&
+                                    chapter.panels.all { it.meetsQuality(gate, vision?.first) } &&
+                                    chapter.renderedImagePaths().isNotEmpty() &&
+                                    chapter.renderedImagePaths().all { ComicExporter.isDecodableImage(File(it)) }
+                            } == true
+                        }
+                    )
+                    batchCoordinators[pid] = coordinator
+                    val batchResult = try {
                         withContext(Dispatchers.IO) {
-                            comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter)
+                            coordinator.runBatchChapters(
+                                chapters = inputs,
+                                onStageUpdate = { _, stage -> progress(stage) }
+                            ) { input, reportStage ->
+                                val chapterId = input.chapterId.ifBlank { "comic_ch_${input.chapterNumber}_${UUID.randomUUID()}" }
+                                val existing = store.loadChapter(pid, chapterId)?.also {
+                                    if (it.artStyle != request.artStyle || it.format != request.format ||
+                                        it.readingDirection != readingDirection || it.panels.isEmpty()) throw ComicResumeConflict()
+                                }
+                                val adapted = if (existing != null) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (!isCurrent()) throw CancellationException()
+                                        activeComicChapter = existing
+                                    }
+                                    existing
+                                } else {
+                                    reportStage("正在编排第 ${input.chapterNumber} 话漫画分镜…")
+                                    val scriptCost = if (slot?.first?.requiresApiKey == true && slot.second.isNotBlank()) {
+                                        ComicScriptAdapter.splitLongChapterText(input.text).sumOf { part ->
+                                            val messages = ComicScriptAdapter.buildComicScriptMessages(
+                                                input.title, part, request.artStyle,
+                                                request.format, selected, sceneSnapshot, targetPanelCount = request.targetPanelCount
+                                            )
+                                            estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 256)
+                                        }
+                                    } else 0.0
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (!isCurrent()) throw CancellationException()
+                                        paidChapter(
+                                            NovelAgentComicTools.TOOL_ADAPT_COMIC_CHAPTER,
+                                            "第 ${input.chapterNumber} 话《${input.title}》分镜改编",
+                                            scriptCost
+                                        ) {
+                                            pipeline.adaptChapter(
+                                                pid, chapterId, input.title, input.text,
+                                                request.artStyle, request.format, selected, sceneSnapshot, slot?.first, slot?.second.orEmpty(),
+                                                chapterNumber = input.chapterNumber, targetPanelCount = request.targetPanelCount ?: 0,
+                                                readingDirection = readingDirection
+                                            )
+                                        }.also { activeComicChapter = it }
+                                    }
+                                }
+                                fun visionEstimate(panels: List<com.huangguo.drama.comic.ComicPanel>): Double =
+                                    if (vision == null) 0.0 else panels.sumOf {
+                                        estimateModelRequestCny(it.visualPrompt.length + it.cameraAngle.length +
+                                            it.sceneName.length + it.characterNames.sumOf { name -> name.length + 1 } + 1024)
+                                    }
+                                val unchecked = adapted.panels.filter {
+                                    gate != null && it.hasReadableImage() && !gate.accepts(it, vision?.first) &&
+                                        it.qualityStatus != ComicQualityStatus.VISION_FAILED
+                                }
+                                val checked = if (unchecked.isEmpty()) adapted else withContext(Dispatchers.Main.immediate) {
+                                    if (!isCurrent()) throw CancellationException()
+                                    val label = "第 ${input.chapterNumber} 话补检 ${unchecked.size} 格已有图片"
+                                    reportStage(label)
+                                    paidChapter(NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY, label, visionEstimate(unchecked), adapted) {
+                                        pipeline.renderChapterPanels(pid, adapted.id, qualityGate = gate, qualityLlmProfile = vision?.first,
+                                            qualityApiKey = vision?.second.orEmpty(), inspectExistingOnly = true)
+                                    }.also { activeComicChapter = it }
+                                }
+                                check(gate == null || checked.panels.none { it.hasReadableImage() && it.qualityStatus == ComicQualityStatus.VISION_ERROR }) {
+                                    "视觉审核异常，请核实模型配置并重试补检"
+                                }
+                                val pendingPanels = checked.panels.filter { !it.meetsQuality(gate, vision?.first) }
+                                val rendered = if (pendingPanels.isEmpty()) {
+                                    checked
+                                } else {
+                                    reportStage("$model · 正在绘制第 ${input.chapterNumber} 话…")
+                                    val newPanels = if (gate == null) emptyList() else pendingPanels.filterNot { it.hasReadableImage() }
+                                    val ceiling = 2 * imageCost * (pendingPanels.size + newPanels.size) +
+                                        visionEstimate(pendingPanels) + visionEstimate(newPanels)
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (!isCurrent()) throw CancellationException()
+                                        paidChapter(
+                                            NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
+                                            "$model · 第 ${input.chapterNumber} 话《${adapted.title}》待绘制 ${pendingPanels.size} 格（含重试及返修上限）",
+                                            ceiling,
+                                            checked
+                                        ) {
+                                            check(repository.resolveImageConfigForProject(pid) == imageConfig) { "绘图模型已改变" }
+                                            pipeline.renderChapterPanels(
+                                                pid, adapted.id, characterPortraitMap = portraits,
+                                                sceneReferenceMap = references, characterAppearanceAnchors = anchors,
+                                                qualityGate = gate, qualityLlmProfile = vision?.first, qualityApiKey = vision?.second.orEmpty(),
+                                                autoHealFailedPanels = request.enableQualityGate,
+                                                onProgress = { done, total, _ -> reportStage("$model · 第 ${input.chapterNumber} 话绘制分格 ($done/$total)") }
+                                            )
+                                        }.also { activeComicChapter = it }
+                                    }
+                                }
+                                val chapterQuality = rendered.panels.map { it.qualityStatus }
+                                val failed = rendered.panels.count { !it.meetsQuality(gate, vision?.first) }
+                                check(failed == 0) { "$failed 格未完成。${qualitySummary(chapterQuality)}" }
+                                reportStage("正在合成第 ${input.chapterNumber} 话页面…")
+                                val composed = pipeline.composeAndExportChapter(pid, rendered.id, exportPdf = false, exportCbz = false)
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (!isCurrent()) throw CancellationException()
+                                    activeComicChapter = composed
+                                }
+                                composed.id
+                            }
+                        }
+                    } finally {
+                        batchCoordinators.remove(pid, coordinator)
+                    }
+                    if (!isCurrent()) throw CancellationException()
+                    val completedChapters = withContext(Dispatchers.IO) {
+                        batchResult.completedChapterIds.mapNotNull { cid -> store.loadChapter(pid, cid) }
+                    }
+                    completedChapters.lastOrNull()?.let { lastChapter ->
+                        if (activeComicChapter?.id != lastChapter.id) {
+                            activeComicChapter = lastChapter
                         }
                     }
-                }
-            }
-        },
-        onMoveComicPanelUp = { panelId ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            if (!isComicBusy) {
-                val ids = current.panels.sortedBy { it.panelIndex }.map { it.id }.toMutableList()
-                val idx = ids.indexOf(panelId)
-                if (idx > 0) {
-                    ids.removeAt(idx)
-                    ids.add(idx - 1, panelId)
-                    launchComicTask("更新漫画") {
-                        val updated = withContext(Dispatchers.IO) {
-                            store.reorderPanels(current.projectId, current.id, ids, current)
-                        }
-                        if (updated != null) activeComicChapter = updated
+                    check(batchResult.failedChapterNumbers.isEmpty()) {
+                        "第 ${batchResult.failedChapterNumbers.joinToString("、")} 话未完成，再次提交可断点续作"
                     }
-                }
-            }
-        },
-        onMoveComicPanelDown = { panelId ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            if (!isComicBusy) {
-                val ids = current.panels.sortedBy { it.panelIndex }.map { it.id }.toMutableList()
-                val idx = ids.indexOf(panelId)
-                if (idx in 0 until ids.lastIndex) {
-                    ids.removeAt(idx)
-                    ids.add(idx + 1, panelId)
-                    launchComicTask("更新漫画") {
-                        val updated = withContext(Dispatchers.IO) {
-                            store.reorderPanels(current.projectId, current.id, ids, current)
+                    manifestFile?.let { runCatching { it.delete() } }
+                    val quality = completedChapters.flatMap { ch -> ch.panels.map { it.qualityStatus } }
+                    val notices = buildList {
+                        completedChapters.forEach { ch ->
+                            if (ch.truncated) add("第 ${ch.chapterNumber} 话原文截断至 ${ch.processedChars} 字")
+                            ch.fidelityReport?.let { report ->
+                                if (report.missingSnippets.isNotEmpty()) {
+                                    add("第 ${ch.chapterNumber} 话 ${report.missingSnippets.size} 条对白待补充")
+                                }
+                            } ?: add("第 ${ch.chapterNumber} 话对白覆盖率待复核")
                         }
-                        if (updated != null) activeComicChapter = updated
                     }
+                    val suffix = buildList {
+                        if (request.enableQualityGate && quality.isNotEmpty()) add(qualitySummary(quality))
+                        if (notices.isNotEmpty()) add(notices.joinToString("；"))
+                    }.joinToString("；")
+                    Toast.makeText(
+                        context,
+                        "漫画生成完成（共 ${targets.size} 话）${if (suffix.isNotEmpty()) "：$suffix" else ""}",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
-            }
-        },
-        onDeleteComicPanel = { current, panelId ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            if (!isComicBusy) {
-                launchComicTask("删除分格") {
+            },
+            onSelectComicChapter = { chapterId ->
+                if (tasks[pid] == null) {
+                    activeComicChapter = null
+                    reloadComicChapters(preferredChapterId = chapterId)
+                }
+            },
+            onSaveComicPanel = { expected, draft ->
+                runCatchingCancellable {
+                    val store = checkNotNull(comicBookStore)
+                    val current = checkNotNull(activeComicChapter)
+                    check(tasks[pid] == null && current.projectId == pid && expected.id == draft.id) { "漫画任务正在运行" }
                     val updated = withContext(Dispatchers.IO) {
-                        store.deletePanel(pid, current.id, panelId, expectedChapter = current)
+                        ComicCallBudget(repository, pid, ::isCurrent).verify()
+                        checkNotNull(store.updatePanel(pid, current.id, expected.id) { panel ->
+                            panel.mergeEditorDraft(expected, draft)
+                        }) { "分格已删除" }
+                    }
+                    check(isCurrent() && activeComicChapter?.id == current.id)
+                    activeComicChapter = updated
+                    reloadComicChapters(current.id)
+                }
+            },
+            onComicReadingProgress = { chapterId, index ->
+                val chapter = activeComicChapter
+                if (isCurrent() && chapter?.id == chapterId && chapter.lastReadPageIndex != index) {
+                    activeComicChapter = chapter.copy(lastReadPageIndex = index)
+                    comicScope.launch {
+                        progressLock.withLock {
+                            if (activeComicChapter?.let { it.id == chapterId && it.lastReadPageIndex != index } == true) return@withLock
+                            withContext(Dispatchers.IO) {
+                                comicBookStore?.updateReadingProgress(pid, chapterId, index, expectedChapter = chapter)
+                            }
+                        }
+                    }
+                }
+            },
+            onMoveComicPanelUp = { panelId ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                if (!isComicBusy) {
+                    val ids = current.panels.sortedBy { it.panelIndex }.map { it.id }.toMutableList()
+                    val idx = ids.indexOf(panelId)
+                    if (idx > 0) {
+                        ids.removeAt(idx)
+                        ids.add(idx - 1, panelId)
+                        launchComicTask("更新漫画") {
+                            val updated = withContext(Dispatchers.IO) {
+                                store.reorderPanels(current.projectId, current.id, ids, current)
+                            }
+                            if (updated != null) activeComicChapter = updated
+                        }
+                    }
+                }
+            },
+            onMoveComicPanelDown = { panelId ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                if (!isComicBusy) {
+                    val ids = current.panels.sortedBy { it.panelIndex }.map { it.id }.toMutableList()
+                    val idx = ids.indexOf(panelId)
+                    if (idx in 0 until ids.lastIndex) {
+                        ids.removeAt(idx)
+                        ids.add(idx + 1, panelId)
+                        launchComicTask("更新漫画") {
+                            val updated = withContext(Dispatchers.IO) {
+                                store.reorderPanels(current.projectId, current.id, ids, current)
+                            }
+                            if (updated != null) activeComicChapter = updated
+                        }
+                    }
+                }
+            },
+            onDeleteComicPanel = { current, panelId ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                if (!isComicBusy) {
+                    launchComicTask("删除分格") {
+                        val updated = withContext(Dispatchers.IO) {
+                            store.deletePanel(pid, current.id, panelId, expectedChapter = current)
+                        }
+                        if (updated != null) {
+                            activeComicChapter = updated
+                            comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
+                            Toast.makeText(context, "已删除该分格", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onChangeComicPageLayout = { pageIndex, template ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                if (!isComicBusy) {
+                    launchComicTask("更新漫画") {
+                        val updated = withContext(Dispatchers.IO) {
+                            store.updatePageLayout(current.projectId, current.id, pageIndex, template, current)
+                        }
+                        if (updated != null) {
+                            activeComicChapter = updated
+                            Toast.makeText(context, "已切换为「${template.label}」", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onToggleComicBookmark = { pageIndex ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                launchComicTask("更新漫画") {
+                    val updatedBookmarks = current.bookmarkedPageIndices.toMutableSet().apply {
+                        if (!add(pageIndex)) remove(pageIndex)
+                    }.sorted()
+                    val updated = withContext(Dispatchers.IO) {
+                        store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks, current)
+                    }
+                    if (updated != null) activeComicChapter = updated
+                }
+            },
+            onRenameComicChapter = { newTitle ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                launchComicTask("更新漫画") {
+                    val updated = withContext(Dispatchers.IO) {
+                        store.renameChapter(current.projectId, current.id, newTitle, current)
                     }
                     if (updated != null) {
                         activeComicChapter = updated
                         comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
-                        Toast.makeText(context, "已删除该分格", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已重命名为《${updated.title}》", Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
-        },
-        onChangeComicPageLayout = { pageIndex, template ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            if (!isComicBusy) {
-                launchComicTask("更新漫画") {
-                    val updated = withContext(Dispatchers.IO) {
-                        store.updatePageLayout(current.projectId, current.id, pageIndex, template, current)
+            },
+            onDeleteComicChapter = { expected ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val chapterId = expected.id
+                launchComicTask("删除漫画") {
+                    val deleted = withContext(Dispatchers.IO) {
+                        val paths = repository.comicDeletionProtectedPaths()
+                        store.deleteChapter(pid, chapterId, paths, expectedChapter = expected)
                     }
-                    if (updated != null) {
+                    if (deleted) {
+                        if (activeComicChapter?.id == chapterId) activeComicChapter = null
+                        reloadComicChapters()
+                        Toast.makeText(context, "已删除该漫画章节", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onCancelComicBusy = {
+                batchCoordinators.remove(pid)?.let { coordinator ->
+                    coordinator.cancelCurrentBatch(coordinator.progress.value.taskId.ifBlank { null })
+                }
+                tasks[pid]?.let { task ->
+                    comicStatusMessage = "正在取消${task.type}…"
+                    comicScope.launch { task.job.cancelAndJoin() }
+                }
+            },
+            onShareComic = { chapterId, _ ->
+                launchComicTask("检查漫画成品") {
+                    val chapter = loadExact(chapterId)
+                    check(chapter.shareFormats().isNotEmpty()) { "请先导出当前版本的 PDF、CBZ 或图片" }
+                    shareChapter = chapter
+                }
+            },
+            onShareComicPanel = { panelId ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                launchComicTask("分享分格") {
+                    val intent = withContext(Dispatchers.IO) {
+                        val chapter = loadExact(current.id)
+                        val panel = chapter.panels.single { it.id == panelId }
+                        check(panel.isUsable()) { "该分格尚未生成可用图片" }
+                        val out = File(store.exportsDir(pid, chapter.id), "share_${panel.id}_${chapter.contentVersion}.png")
+                        val file = ComicPageRenderer().renderSinglePanelWithBubbles(panel = panel, artStyle = chapter.artStyle,
+                            outputFile = out, verticalText = chapter.readingDirection == ComicReadingDirection.RTL)
+                        check(ComicShareHelper.isSafeExportFile(file)) { "分格尚未生成" }
+                        ComicShareHelper.buildShareIntent(context = context, files = listOf(file), chooserTitle = "分享第 ${panel.panelIndex + 1} 格").getOrThrow()
+                    }
+                    currentCoroutineContext()[ComicCallBudget]?.verify()
+                    context.startActivity(intent)
+                }
+            },
+            onConvertComicToMotion = { chapterId ->
+                launchComicTask("读取动态漫目标") {
+                    check(resolvedProjectId.isNotBlank()) { "请先绑定作品工程" }
+                    val chapter = loadExact(chapterId)
+                    val episode = repository.observeEpisodes(pid).first().singleOrNull { it.episodeNumber == chapter.chapterNumber }
+                    val conflict = episode?.let { repository.inspectComicMotionConflict(pid, it.id) }
+                    currentCoroutineContext()[ComicCallBudget]?.verify()
+                    motionRequest = MotionRequest(chapter, conflict)
+                }
+            },
+            onToggleComicFormat = { newFormat ->
+                val store = comicBookStore ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                if (!isComicBusy) {
+                    launchComicTask("切换漫画格式") {
+                        val updated = withContext(Dispatchers.IO) {
+                            val live = loadExact(current.id)
+                            check(live.contentVersion == current.contentVersion && live.createdAtMs == current.createdAtMs)
+                            val pages = ComicScriptAdapter.autoAssignPages(live.panels, newFormat)
+                            val pageByPanel = pages.flatMap { page -> page.panelIds.map { it to page.pageIndex } }.toMap()
+                            val panels = live.panels.map { it.copy(pageIndex = pageByPanel.getValue(it.id)) }
+                            val newPageByOld = live.panels.sortedBy { it.panelIndex }.groupBy { it.pageIndex }
+                                .mapValues { (_, group) -> pageByPanel.getValue(group.first().id) }
+                            val changed = live.copy(format = newFormat, panels = panels, pages = pages,
+                                lastReadPageIndex = newPageByOld[live.lastReadPageIndex] ?: 0,
+                                bookmarkedPageIndices = live.bookmarkedPageIndices.mapNotNull(newPageByOld::get).distinct().sorted(),
+                                updatedAtMs = System.currentTimeMillis())
+                            currentCoroutineContext()[ComicCallBudget]?.verify()
+                            val task = store.beginTask(pid, current.id, job = currentCoroutineContext()[Job])
+                            try {
+                                check(task.initial == live) { "漫画已更新，请重新切换格式" }
+                                store.commitAdaptation(task, changed)
+                            } finally {
+                                store.finishTask(task)
+                            }
+                        }
                         activeComicChapter = updated
-                        Toast.makeText(context, "已切换为「${template.label}」", Toast.LENGTH_SHORT).show()
+                        comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
                     }
                 }
-            }
-        },
-        onToggleComicBookmark = { pageIndex ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            launchComicTask("更新漫画") {
-                val updatedBookmarks = current.bookmarkedPageIndices.toMutableSet().apply {
-                    if (!add(pageIndex)) remove(pageIndex)
-                }.sorted()
-                val updated = withContext(Dispatchers.IO) {
-                    store.updateReadingProgress(current.projectId, current.id, pageIndex, updatedBookmarks, current)
-                }
-                if (updated != null) activeComicChapter = updated
-            }
-        },
-        onRenameComicChapter = { newTitle ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            launchComicTask("更新漫画") {
-                val updated = withContext(Dispatchers.IO) {
-                    store.renameChapter(current.projectId, current.id, newTitle, current)
-                }
-                if (updated != null) {
-                    activeComicChapter = updated
-                    comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
-                    Toast.makeText(context, "已重命名为《${updated.title}》", Toast.LENGTH_SHORT).show()
-                }
-            }
-        },
-        onDeleteComicChapter = { expected ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val chapterId = expected.id
-            launchComicTask("删除漫画") {
-                val deleted = withContext(Dispatchers.IO) {
-                    val paths = repository.comicDeletionProtectedPaths()
-                    store.deleteChapter(pid, chapterId, paths, expectedChapter = expected)
-                }
-                if (deleted) {
-                    if (activeComicChapter?.id == chapterId) activeComicChapter = null
-                    reloadComicChapters()
-                    Toast.makeText(context, "已删除该漫画章节", Toast.LENGTH_SHORT).show()
-                }
-            }
-        },
-        onCancelComicBusy = {
-            batchCoordinators.remove(pid)?.let { coordinator ->
-                coordinator.cancelCurrentBatch(coordinator.progress.value.taskId.ifBlank { null })
-            }
-            tasks[pid]?.let { task ->
-                comicStatusMessage = "正在取消${task.type}…"
-                comicScope.launch { task.job.cancelAndJoin() }
-            }
-        },
-        onShareComic = { chapterId, _ ->
-            launchComicTask("检查漫画成品") {
-                val chapter = loadExact(chapterId)
-                check(chapter.shareFormats().isNotEmpty()) { "请先导出当前版本的 PDF、CBZ 或图片" }
-                shareChapter = chapter
-            }
-        },
-        onShareComicPanel = { panelId ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            launchComicTask("分享分格") {
-                val intent = withContext(Dispatchers.IO) {
-                    val chapter = loadExact(current.id)
-                    val panel = chapter.panels.single { it.id == panelId }
-                    check(panel.isUsable()) { "该分格尚未生成可用图片" }
-                    val out = File(store.exportsDir(pid, chapter.id), "share_${panel.id}_${chapter.contentVersion}.png")
-                    val file = ComicPageRenderer().renderSinglePanelWithBubbles(panel = panel, artStyle = chapter.artStyle,
-                        outputFile = out, verticalText = chapter.readingDirection == ComicReadingDirection.RTL)
-                    check(ComicShareHelper.isSafeExportFile(file)) { "分格尚未生成" }
-                    ComicShareHelper.buildShareIntent(context = context, files = listOf(file), chooserTitle = "分享第 ${panel.panelIndex + 1} 格").getOrThrow()
-                }
-                currentCoroutineContext()[ComicCallBudget]?.verify()
-                context.startActivity(intent)
-            }
-        },
-        onConvertComicToMotion = { chapterId ->
-            launchComicTask("读取动态漫目标") {
-                check(resolvedProjectId.isNotBlank()) { "请先绑定作品工程" }
-                val chapter = loadExact(chapterId)
-                val episode = repository.observeEpisodes(pid).first().singleOrNull { it.episodeNumber == chapter.chapterNumber }
-                val conflict = episode?.let { repository.inspectComicMotionConflict(pid, it.id) }
-                currentCoroutineContext()[ComicCallBudget]?.verify()
-                motionRequest = MotionRequest(chapter, conflict)
-            }
-        },
-        onToggleComicFormat = { newFormat ->
-            val store = comicBookStore ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            if (!isComicBusy) {
-                launchComicTask("切换漫画格式") {
-                    val updated = withContext(Dispatchers.IO) {
-                        val live = loadExact(current.id)
-                        check(live.contentVersion == current.contentVersion && live.createdAtMs == current.createdAtMs)
-                        val pages = ComicScriptAdapter.autoAssignPages(live.panels, newFormat)
-                        val pageByPanel = pages.flatMap { page -> page.panelIds.map { it to page.pageIndex } }.toMap()
-                        val panels = live.panels.map { it.copy(pageIndex = pageByPanel.getValue(it.id)) }
-                        val newPageByOld = live.panels.sortedBy { it.panelIndex }.groupBy { it.pageIndex }
-                            .mapValues { (_, group) -> pageByPanel.getValue(group.first().id) }
-                        val changed = live.copy(format = newFormat, panels = panels, pages = pages,
-                            lastReadPageIndex = newPageByOld[live.lastReadPageIndex] ?: 0,
-                            bookmarkedPageIndices = live.bookmarkedPageIndices.mapNotNull(newPageByOld::get).distinct().sorted(),
-                            updatedAtMs = System.currentTimeMillis())
-                        currentCoroutineContext()[ComicCallBudget]?.verify()
-                        val task = store.beginTask(pid, current.id, job = currentCoroutineContext()[Job])
-                        try {
-                            check(task.initial == live) { "漫画已更新，请重新切换格式" }
-                            store.commitAdaptation(task, changed)
-                        } finally {
-                            store.finishTask(task)
-                        }
+            },
+            onRegenerateComicPanel = { panelId, promptOverride ->
+                val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                launchComicTask("单格重绘", paid = true) { progress ->
+                    val expected = current.panels.single { it.id == panelId }
+                    val config = repository.resolveImageConfigForProject(pid)
+                    val label = "${config.modelName} · 《${current.title}》第 ${expected.panelIndex + 1} 格重绘"
+                    progress(label)
+                    val updated = paidChapter(NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL, label,
+                        2 * repository.estimateImageCallCostCny(config), current) {
+                        pipeline.regenerateSinglePanel(pid, current.id, panelId, promptOverride,
+                            characters.filter { it.projectId == pid }.associate { it.name to it.referenceImageUrl }.filterValues { it.isNotBlank() })
                     }
+                    currentCoroutineContext()[ComicCallBudget]?.verify()
                     activeComicChapter = updated
-                    comicChapters = withContext(Dispatchers.IO) { store.listChapterSummaries(updated.projectId) }
+                    val result = updated.panels.single { it.id == panelId }
+                    check(withContext(Dispatchers.IO) { result.isUsable() } && result.revision > expected.revision &&
+                        result.imagePath.isNotBlank() && result.failureReason.isBlank()) {
+                        result.failureReason.ifBlank { result.errorMessage.ifBlank { "未生成新图片" } }
+                    }
+                    Toast.makeText(context, "该分格已重绘完成", Toast.LENGTH_SHORT).show()
                 }
-            }
-        },
-        onRegenerateComicPanel = { panelId, promptOverride ->
-            val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            launchComicTask("单格重绘", paid = true) { progress ->
-                val expected = current.panels.single { it.id == panelId }
-                val config = repository.resolveImageConfigForProject(pid)
-                val label = "${config.modelName} · 《${current.title}》第 ${expected.panelIndex + 1} 格重绘"
-                progress(label)
-                val updated = paidChapter(NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL, label,
-                    2 * repository.estimateImageCallCostCny(config), current) {
-                    pipeline.regenerateSinglePanel(pid, current.id, panelId, promptOverride,
-                        characters.filter { it.projectId == pid }.associate { it.name to it.referenceImageUrl }.filterValues { it.isNotBlank() })
+            },
+            onRenderMissingComicPanels = {
+                val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
+                val current = activeComicChapter ?: return@AgentDirectorScreen
+                launchComicTask("补绘分格", paid = true) { progress ->
+                    val config = repository.resolveImageConfigForProject(pid)
+                    val missing = withContext(Dispatchers.IO) { current.panels.count { !it.isUsable() } }
+                    val label = "${config.modelName} · 《${current.title}》补绘 $missing 格"
+                    progress(label)
+                    val composed = paidChapter(NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS, label,
+                        2 * repository.estimateImageCallCostCny(config) * missing, current) {
+                        val rendered = pipeline.renderChapterPanels(pid, current.id,
+                            characterPortraitMap = characters.filter { it.projectId == pid }.associate { it.name to it.referenceImageUrl }.filterValues { it.isNotBlank() },
+                            onProgress = { done, total, _ -> progress("$label ($done/$total)…") })
+                        check(rendered.panels.all { it.isUsable() }) { "仍有未完成分格，请检查失败原因" }
+                        pipeline.composeAndExportChapter(pid, rendered.id, exportPdf = false, exportCbz = false)
+                    }
+                    currentCoroutineContext()[ComicCallBudget]?.verify()
+                    activeComicChapter = composed
+                    Toast.makeText(context, "漫画页面合成完成", Toast.LENGTH_SHORT).show()
                 }
-                currentCoroutineContext()[ComicCallBudget]?.verify()
-                activeComicChapter = updated
-                val result = updated.panels.single { it.id == panelId }
-                check(withContext(Dispatchers.IO) { result.isUsable() } && result.revision > expected.revision &&
-                    result.imagePath.isNotBlank() && result.failureReason.isBlank()) {
-                    result.failureReason.ifBlank { result.errorMessage.ifBlank { "未生成新图片" } }
-                }
-                Toast.makeText(context, "该分格已重绘完成", Toast.LENGTH_SHORT).show()
-            }
-        },
-        onRenderMissingComicPanels = {
-            val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
-            val current = activeComicChapter ?: return@AgentDirectorScreen
-            launchComicTask("补绘分格", paid = true) { progress ->
-                val config = repository.resolveImageConfigForProject(pid)
-                val missing = withContext(Dispatchers.IO) { current.panels.count { !it.isUsable() } }
-                val label = "${config.modelName} · 《${current.title}》补绘 $missing 格"
-                progress(label)
-                val composed = paidChapter(NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS, label,
-                    2 * repository.estimateImageCallCostCny(config) * missing, current) {
-                    val rendered = pipeline.renderChapterPanels(pid, current.id,
-                        characterPortraitMap = characters.filter { it.projectId == pid }.associate { it.name to it.referenceImageUrl }.filterValues { it.isNotBlank() },
-                        onProgress = { done, total, _ -> progress("$label ($done/$total)…") })
-                    check(rendered.panels.all { it.isUsable() }) { "仍有未完成分格，请检查失败原因" }
-                    pipeline.composeAndExportChapter(pid, rendered.id, exportPdf = false, exportCbz = false)
-                }
-                currentCoroutineContext()[ComicCallBudget]?.verify()
-                activeComicChapter = composed
-                Toast.makeText(context, "漫画页面合成完成", Toast.LENGTH_SHORT).show()
-            }
-        },
-        onExportComic = { requestedChapterId, exportPdf, exportCbz ->
-            val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
-            launchComicTask("导出漫画") {
-                val target = loadExact(requestedChapterId ?: checkNotNull(activeComicChapter).id)
-                val exported = withContext(Dispatchers.IO) {
-                    pipeline.composeAndExportChapter(pid, target.id, exportPdf = exportPdf, exportCbz = exportCbz)
-                }
-                check(exported.exportedVersion == exported.contentVersion && exported.exportPaths().isNotEmpty()) { "漫画成品无效" }
-                check(!exportPdf || exported.exportedPdfPath.isNotBlank()) { "未生成 PDF" }
-                check(!exportCbz || exported.exportedCbzPath.isNotBlank()) { "未生成 CBZ" }
-                val projectTitle = activeProject?.title?.ifBlank { exported.title } ?: exported.title
-                val deliveryMsg = withContext(Dispatchers.IO) {
-                    when {
-                        exportPdf && exported.exportedPdfPath.isNotBlank() -> {
-                            val pdfFile = File(exported.exportedPdfPath)
-                            val displayName = ComicShareHelper.buildComicExportFileName(
-                                projectTitle = projectTitle,
-                                chapterNumber = exported.chapterNumber,
-                                suffix = "漫画书",
-                                extension = "pdf"
-                            )
-                            val saved = ComicShareHelper.saveDocumentToDownloads(
-                                context = context,
-                                docFile = pdfFile,
-                                displayName = displayName
-                            )
-                            formatComicDocumentDelivery("PDF", pdfFile, saved)
-                        }
-                        exportCbz && exported.exportedCbzPath.isNotBlank() -> {
-                            val cbzFile = File(exported.exportedCbzPath)
-                            val displayName = ComicShareHelper.buildComicExportFileName(
-                                projectTitle = projectTitle,
-                                chapterNumber = exported.chapterNumber,
-                                suffix = "漫画包",
-                                extension = "cbz"
-                            )
-                            val saved = ComicShareHelper.saveDocumentToDownloads(
-                                context = context,
-                                docFile = cbzFile,
-                                displayName = displayName
-                            )
-                            formatComicDocumentDelivery("CBZ 漫画包", cbzFile, saved)
-                        }
-                        else -> {
-                            val imagePaths = exported.renderedImagePaths()
-                            var savedCount = 0
-                            val savedTargets = mutableListOf<String>()
-                            var lastError = ""
-                            imagePaths.forEachIndexed { idx, path ->
-                                currentCoroutineContext().ensureActive()
-                                val imgFile = File(path)
-                                if (ComicShareHelper.isSafeExportFile(imgFile)) {
-                                    val displayName = ComicShareHelper.buildComicExportFileName(
-                                        projectTitle = projectTitle,
-                                        chapterNumber = exported.chapterNumber,
-                                        suffix = String.format(java.util.Locale.ROOT, "P%02d", idx + 1),
-                                        extension = "png"
-                                    )
-                                    val result = ComicShareHelper.saveImageToGallery(context, imgFile, displayName = displayName)
-                                    val target = result.getOrNull()
-                                    if (target != null) {
-                                        savedCount++
-                                        savedTargets += target
-                                    } else {
-                                        lastError = result.exceptionOrNull()?.message.orEmpty()
+            },
+            onExportComic = { requestedChapterId, exportPdf, exportCbz ->
+                val pipeline = comicGenerationPipeline ?: return@AgentDirectorScreen
+                launchComicTask("导出漫画") {
+                    val target = loadExact(requestedChapterId ?: checkNotNull(activeComicChapter).id)
+                    val exported = withContext(Dispatchers.IO) {
+                        pipeline.composeAndExportChapter(pid, target.id, exportPdf = exportPdf, exportCbz = exportCbz)
+                    }
+                    check(exported.exportedVersion == exported.contentVersion && exported.exportPaths().isNotEmpty()) { "漫画成品无效" }
+                    check(!exportPdf || exported.exportedPdfPath.isNotBlank()) { "未生成 PDF" }
+                    check(!exportCbz || exported.exportedCbzPath.isNotBlank()) { "未生成 CBZ" }
+                    val projectTitle = activeProject?.title?.ifBlank { exported.title } ?: exported.title
+                    val deliveryMsg = withContext(Dispatchers.IO) {
+                        when {
+                            exportPdf && exported.exportedPdfPath.isNotBlank() -> {
+                                val pdfFile = File(exported.exportedPdfPath)
+                                val displayName = ComicShareHelper.buildComicExportFileName(
+                                    projectTitle = projectTitle,
+                                    chapterNumber = exported.chapterNumber,
+                                    suffix = "漫画书",
+                                    extension = "pdf"
+                                )
+                                val saved = ComicShareHelper.saveDocumentToDownloads(
+                                    context = context,
+                                    docFile = pdfFile,
+                                    displayName = displayName
+                                )
+                                formatComicDocumentDelivery("PDF", pdfFile, saved)
+                            }
+                            exportCbz && exported.exportedCbzPath.isNotBlank() -> {
+                                val cbzFile = File(exported.exportedCbzPath)
+                                val displayName = ComicShareHelper.buildComicExportFileName(
+                                    projectTitle = projectTitle,
+                                    chapterNumber = exported.chapterNumber,
+                                    suffix = "漫画包",
+                                    extension = "cbz"
+                                )
+                                val saved = ComicShareHelper.saveDocumentToDownloads(
+                                    context = context,
+                                    docFile = cbzFile,
+                                    displayName = displayName
+                                )
+                                formatComicDocumentDelivery("CBZ 漫画包", cbzFile, saved)
+                            }
+                            else -> {
+                                val imagePaths = exported.renderedImagePaths()
+                                var savedCount = 0
+                                val savedTargets = mutableListOf<String>()
+                                var lastError = ""
+                                imagePaths.forEachIndexed { idx, path ->
+                                    currentCoroutineContext().ensureActive()
+                                    val imgFile = File(path)
+                                    if (ComicShareHelper.isSafeExportFile(imgFile)) {
+                                        val displayName = ComicShareHelper.buildComicExportFileName(
+                                            projectTitle = projectTitle,
+                                            chapterNumber = exported.chapterNumber,
+                                            suffix = String.format(java.util.Locale.ROOT, "P%02d", idx + 1),
+                                            extension = "png"
+                                        )
+                                        val result = ComicShareHelper.saveImageToGallery(context, imgFile, displayName = displayName)
+                                        val target = result.getOrNull()
+                                        if (target != null) {
+                                            savedCount++
+                                            savedTargets += target
+                                        } else {
+                                            lastError = result.exceptionOrNull()?.message.orEmpty()
+                                        }
                                     }
                                 }
-                            }
-                            when {
-                                savedCount == imagePaths.size && savedCount > 0 && savedTargets.all { it.startsWith("content://") } ->
-                                    "已保存 $savedCount 张高清漫画图到系统相册 Pictures/HuangguoComic"
-                                savedCount == imagePaths.size && savedCount > 0 -> {
-                                    val dir = File(savedTargets.first()).parent ?: savedTargets.first()
-                                    "已保存 $savedCount 张高清漫画图到 $dir"
+                                when {
+                                    savedCount == imagePaths.size && savedCount > 0 && savedTargets.all { it.startsWith("content://") } ->
+                                        "已保存 $savedCount 张高清漫画图到系统相册 Pictures/HuangguoComic"
+                                    savedCount == imagePaths.size && savedCount > 0 -> {
+                                        val dir = File(savedTargets.first()).parent ?: savedTargets.first()
+                                        "已保存 $savedCount 张高清漫画图到 $dir"
+                                    }
+                                    savedCount > 0 ->
+                                        "应用内已合成 ${imagePaths.size} 张，已保存 $savedCount 张"
+                                    else ->
+                                        "应用内已合成 ${imagePaths.size} 张，未保存到系统相册" +
+                                            if (lastError.isNotBlank()) "（$lastError）" else ""
                                 }
-                                savedCount > 0 ->
-                                    "应用内已合成 ${imagePaths.size} 张，已保存 $savedCount 张"
-                                else ->
-                                    "应用内已合成 ${imagePaths.size} 张，未保存到系统相册" +
-                                        if (lastError.isNotBlank()) "（$lastError）" else ""
                             }
                         }
                     }
+                    currentCoroutineContext()[ComicCallBudget]?.verify()
+                    activeComicChapter = exported
+                    Toast.makeText(context, deliveryMsg, Toast.LENGTH_LONG).show()
                 }
-                currentCoroutineContext()[ComicCallBudget]?.verify()
-                activeComicChapter = exported
-                Toast.makeText(context, deliveryMsg, Toast.LENGTH_LONG).show()
-            }
-        },
-        skills = skillItems,
-        onSaveSkill = { item ->
-            val store = skillStore ?: return@AgentDirectorScreen
-            scope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    store.saveSkill(
-                        name = item.name,
-                        title = item.title,
-                        description = item.description,
-                        body = item.body,
-                        enabled = item.enabled
-                    )
-                }
-                res.onSuccess {
-                    reloadSkills()
-                    Toast.makeText(context, "已保存技能：${item.title.ifBlank { item.name }}", Toast.LENGTH_SHORT).show()
-                }.onFailure { err ->
-                    Toast.makeText(context, "保存技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
-                }
-            }
-        },
-        onToggleSkillEnabled = { name, enabled ->
-            val store = skillStore ?: return@AgentDirectorScreen
-            scope.launch {
-                val res = withContext(Dispatchers.IO) { store.setSkillEnabled(name, enabled) }
-                res.onSuccess { reloadSkills() }
-                    .onFailure { err ->
-                        Toast.makeText(context, "切换技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+            },
+            skills = skillItems,
+            onSaveSkill = { item ->
+                val store = skillStore ?: return@AgentDirectorScreen
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        store.saveSkill(
+                            name = item.name,
+                            title = item.title,
+                            description = item.description,
+                            body = item.body,
+                            enabled = item.enabled
+                        )
                     }
-            }
-        },
-        onDeleteSkill = { name ->
-            val store = skillStore ?: return@AgentDirectorScreen
-            scope.launch {
-                val res = withContext(Dispatchers.IO) { store.deleteSkill(name) }
-                res.onSuccess {
-                    reloadSkills()
-                    Toast.makeText(context, "已删除技能：$name", Toast.LENGTH_SHORT).show()
-                }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_SHORT).show()
+                    res.onSuccess {
+                        reloadSkills()
+                        Toast.makeText(context, "已保存技能：${item.title.ifBlank { item.name }}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "保存技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onToggleSkillEnabled = { name, enabled ->
+                val store = skillStore ?: return@AgentDirectorScreen
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) { store.setSkillEnabled(name, enabled) }
+                    res.onSuccess { reloadSkills() }
+                        .onFailure { err ->
+                            Toast.makeText(context, "切换技能失败：${err.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+                        }
+                }
+            },
+            onDeleteSkill = { name ->
+                val store = skillStore ?: return@AgentDirectorScreen
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) { store.deleteSkill(name) }
+                    res.onSuccess {
+                        reloadSkills()
+                        Toast.makeText(context, "已删除技能：$name", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onResetBuiltInSkill = { name ->
+                val store = skillStore ?: return@AgentDirectorScreen
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) { store.resetBuiltInSkill(name) }
+                    res.onSuccess {
+                        reloadSkills()
+                        Toast.makeText(context, "已恢复默认技能：$name", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "恢复失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onCompactContext = {
+                scope.launch {
+                    val compacted = agentCore.compactContextNow()
+                    Toast.makeText(
+                        context,
+                        if (compacted) "已压缩历史上下文，节省 Token" else "当前上下文较精简，无需压缩",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
-        },
-        onResetBuiltInSkill = { name ->
-            val store = skillStore ?: return@AgentDirectorScreen
-            scope.launch {
-                val res = withContext(Dispatchers.IO) { store.resetBuiltInSkill(name) }
-                res.onSuccess {
-                    reloadSkills()
-                    Toast.makeText(context, "已恢复默认技能：$name", Toast.LENGTH_SHORT).show()
-                }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "恢复失败", Toast.LENGTH_SHORT).show()
-                }
-            }
-        },
-        onCompactContext = {
-            scope.launch {
-                val compacted = agentCore.compactContextNow()
-                Toast.makeText(
-                    context,
-                    if (compacted) "已压缩历史上下文，节省 Token" else "当前上下文较精简，无需压缩",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-    )
+        )
+    }
 }
 
 internal suspend fun <T> withVideoExportSource(

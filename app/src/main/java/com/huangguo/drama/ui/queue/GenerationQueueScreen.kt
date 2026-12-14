@@ -289,7 +289,8 @@ fun GenerationQueueScreen(
     onPauseActiveBatch: (String) -> Unit = {},
     onResumeCheckpoint: (BatchCheckpointUiItem) -> Unit = {},
     onDiscardCheckpoint: (String) -> Unit = {},
-    onRetryTask: ((String) -> Unit)? = null
+    onRetryTask: ((String) -> Unit)? = null,
+    onBackToStudio: (() -> Unit)? = null
 ) {
     var selectedTaskFilter by remember { mutableStateOf(QueueTaskFilter.ALL) }
     var selectedFilter by remember { mutableStateOf(QueueLogFilter.ALL) }
@@ -358,6 +359,9 @@ fun GenerationQueueScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (onBackToStudio != null) {
+                    TextButton(onClick = onBackToStudio) { Text("返回项目") }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "全局生成队列",

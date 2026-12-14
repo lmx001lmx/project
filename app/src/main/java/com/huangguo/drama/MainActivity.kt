@@ -99,7 +99,7 @@ import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.agent.NovelAgentCore
-import com.huangguo.drama.ui.agent.AgentDirectorRouteHost
+import com.huangguo.drama.ui.agent.rememberAgentDirectorRoute
 import com.huangguo.drama.ui.agent.ExternalImportReview
 import com.huangguo.drama.ui.agent.readNovelPreview
 import com.huangguo.drama.data.DramaRepository
@@ -501,7 +501,14 @@ fun HuangguoRootApp(
     }
     val queueTasks = remember(batchWorkInfos, episodeTitleById, projectTitleById, backgroundPolicy, backgroundDeviceState) {
         batchWorkInfos
-            .sortedByDescending { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+            .sortedBy { info ->
+                when (info.state) {
+                    WorkInfo.State.RUNNING -> 0
+                    WorkInfo.State.ENQUEUED -> 1
+                    WorkInfo.State.BLOCKED -> 2
+                    else -> 3
+                }
+            }
             .map {
                 it.toQueueTaskItem(
                     episodeTitleById = episodeTitleById,
@@ -645,41 +652,52 @@ fun HuangguoRootApp(
 
     fun navigateTopTab(route: String) {
         if (route == currentRoute) return
+        // A queue opened over Studio belongs to that project, not to the saved workbench tab.
+        val saveTab = navController.previousBackStackEntry?.destination?.route != "studio/{projectId}"
         if (route == navController.graph.findStartDestination().route) {
-            navController.popBackStack(route, inclusive = false, saveState = true)
+            navController.popBackStack(route, inclusive = false, saveState = saveTab)
             return
         }
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            popUpTo(navController.graph.findStartDestination().id) { saveState = saveTab }
             launchSingleTop = true
             restoreState = true
         }
     }
 
+    val pendingPauses = remember { mutableSetOf<String>() }
     fun pauseBatch(targetKey: String, onCheckpoints: (List<BatchCheckpointUiItem>) -> Unit = {}) {
         val matchedWork = batchWorkInfos.firstOrNull { info ->
-            info.id.toString() == targetKey ||
+            !info.state.isFinished && (info.id.toString() == targetKey ||
                 BackgroundJobSpec.fromTags(info.tags)?.workName == targetKey ||
-                info.tags.contains(targetKey)
+                info.tags.contains(targetKey))
+        } ?: run {
+            backgroundNotice = "任务状态已变化，请刷新队列"
+            return
         }
-        val fallbackSpec = matchedWork?.let { BackgroundJobSpec.fromTags(it.tags) }
+        val fallbackSpec = BackgroundJobSpec.fromTags(matchedWork.tags)
         val resolvedWorkName = fallbackSpec?.workName?.ifBlank { targetKey } ?: targetKey
+        if (!pendingPauses.add(resolvedWorkName)) return
         scope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                val pauseResult = runCatchingCancellable {
-                    BatchGenerationScheduler.pauseWork(
-                        context = context,
-                        workName = resolvedWorkName,
-                        fallbackSpec = fallbackSpec
-                    )
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    val pauseResult = runCatchingCancellable {
+                        BatchGenerationScheduler.pauseWork(
+                            context = context,
+                            workName = resolvedWorkName,
+                            fallbackSpec = fallbackSpec
+                        )
+                    }
+                    pauseResult to runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
                 }
-                pauseResult to runCatchingCancellable { loadWorkerCheckpointUiItems(context) }.getOrNull()
-            }
-            updated.second?.let(onCheckpoints)
-            backgroundNotice = if (updated.first.getOrNull() != null) {
-                "已暂停后台任务并保存断点：$resolvedWorkName"
-            } else {
-                "暂停任务失败：断点未能保存（$resolvedWorkName）"
+                updated.second?.let(onCheckpoints)
+                backgroundNotice = if (updated.first.getOrNull() != null) {
+                    "已暂停后台任务并保存断点：$resolvedWorkName"
+                } else {
+                    "暂停任务失败：断点未能保存（$resolvedWorkName）"
+                }
+            } finally {
+                pendingPauses.remove(resolvedWorkName)
             }
         }
     }
@@ -693,6 +711,33 @@ fun HuangguoRootApp(
             HuangguoBottomBar(tabs, route, activeTasks.size) { navigateTopTab(it.route) }
         }
     }
+
+    // Jobs belong to the app screen. Only the director UI enters and leaves the navigation stack.
+    val directorRoute = if (agentCore != null && agentModelSlotStore != null) {
+        rememberAgentDirectorRoute(
+            repository = repository,
+            agentCore = agentCore,
+            agentClient = agentClient,
+            comicBookStore = comicBookStore,
+            comicGenerationPipeline = comicGenerationPipeline,
+            modelSlotStore = agentModelSlotStore,
+            skillStore = agentSkillStore,
+            projects = lifecycleRecords?.let { records ->
+                projects.filterNot { records[it.id]?.isTrashed == true }
+            }.orEmpty(),
+            onImportNovelFile = {
+                runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
+                    .onFailure { externalImportBanner = "无法打开文件选择器" }
+            },
+            onOpenLegacyStudio = { activeProjectId ->
+                if (activeProjectId.isNullOrBlank()) navigateTopTab(TopTab.WORKBENCH.route)
+                else navController.navigate(buildStudioRoute(activeProjectId)) { launchSingleTop = true }
+            },
+            onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
+            onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
+            bottomNavigation = { MainNavigation(TopTab.DIRECTOR.route) }
+        )
+    } else null
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
@@ -715,32 +760,8 @@ fun HuangguoRootApp(
             modifier = Modifier.fillMaxSize().padding(bottom = bottom)
                 .consumeWindowInsets(androidx.compose.foundation.layout.PaddingValues(bottom = bottom))
         ) {
-            composable(TopTab.DIRECTOR.route) {
-                if (agentCore != null && agentModelSlotStore != null) {
-                    AgentDirectorRouteHost(
-                        repository = repository,
-                        agentCore = agentCore,
-                        agentClient = agentClient,
-                        comicBookStore = comicBookStore,
-                        comicGenerationPipeline = comicGenerationPipeline,
-                        modelSlotStore = agentModelSlotStore,
-                        skillStore = agentSkillStore,
-                        projects = lifecycleRecords?.let { records ->
-                            projects.filterNot { records[it.id]?.isTrashed == true }
-                        }.orEmpty(),
-                        onImportNovelFile = {
-                            runCatchingCancellable { novelPicker.launch(arrayOf("*/*")) }
-                                .onFailure { externalImportBanner = "无法打开文件选择器" }
-                        },
-                        onOpenLegacyStudio = { activeProjectId ->
-                            if (activeProjectId.isNullOrBlank()) navigateTopTab(TopTab.WORKBENCH.route)
-                            else navController.navigate(buildStudioRoute(activeProjectId)) { launchSingleTop = true }
-                        },
-                        onOpenQueue = { navigateTopTab(TopTab.QUEUE.route) },
-                        onOpenModelSettings = { navigateTopTab(TopTab.MODELS.route) },
-                        bottomNavigation = { MainNavigation(TopTab.DIRECTOR.route) }
-                    )
-                }
+            if (directorRoute != null) {
+                composable(TopTab.DIRECTOR.route) { directorRoute() }
             }
             composable(TopTab.WORKBENCH.route) {
                 WorkbenchProjectsScreen(
@@ -919,6 +940,9 @@ fun HuangguoRootApp(
                 }
                 GenerationQueueScreen(
                     activeTasks = queueTasks,
+                    onBackToStudio = if (navController.previousBackStackEntry?.destination?.route == "studio/{projectId}") {
+                        { navController.popBackStack(); Unit }
+                    } else null,
                     taskLogs = taskLogs,
                     projects = projects,
                     onCancelTask = { taskId ->
