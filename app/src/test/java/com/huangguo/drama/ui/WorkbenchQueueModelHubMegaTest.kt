@@ -315,6 +315,7 @@ class WorkbenchQueueModelHubMegaTest {
             .onFirst()
             .performScrollToNode(hasText("API 调用统计看板"))
         composeRule.onNodeWithText("API 调用统计看板").assertIsDisplayed()
+        composeRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("总调用数"))
         composeRule.onNodeWithText("24").assertIsDisplayed()
         composeRule.onNodeWithText("87%").assertIsDisplayed()
         composeRule.onNodeWithText("640 ms").assertIsDisplayed()

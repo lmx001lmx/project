@@ -566,6 +566,7 @@ class NovelAgentClientProtocolTest {
     }
 
     @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     fun oversizedLocalImage_isRejectedSafelyWithoutOomOrHttpCall() = runBlocking {
         val server = MockWebServer()
         server.start()
@@ -577,7 +578,7 @@ class NovelAgentClientProtocolTest {
 
             val client = NovelAgentClient(maxRetries = 0)
 
-            // Direct helper must refuse to read >4MB raw bytes when BitmapFactory is unavailable on JVM
+            // Use Android's decoder: the legacy Robolectric shadow invents a bitmap for zero-filled files.
             try {
                 client.encodeLocalImageSafely(oversizedFile)
                 fail("Expected IOException for oversized image > 4MB")
@@ -602,6 +603,7 @@ class NovelAgentClientProtocolTest {
             )
 
             assertFalse(result.passed)
+            assertTrue(result.reviewError)
             assertEquals(0, result.score)
             assertEquals(0, server.requestCount)
         } finally {

@@ -64,18 +64,15 @@ object ComicScriptAdapter {
     }.split(Regex("""\n+""")).map { it.trim() }.filter { it.isNotEmpty() }
 
     // 提取引号前的说话人线索，如：沈砚冷声道：“……” / 林晚：“……” / Alex shouted: "..."
+    private const val SPEECH_CUE = "(?:也|又|抬起头|抬头|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|回应|补充|回答|说|道|问|喊|吼|叫)"
     private val explicitSpeaker = Regex(
-        """(?:^|[\s，。！？、；”」』"])([\u4e00-\u9fa5A-Za-z0-9]{1,8}?)(?:(?:也|又|抬头|冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|回应|补充|回答|说|道|问|喊|吼|叫)|\s+(?:shouted|yelled|whispered|asked|said|thought)|(?=[：:]))\s*[：:,，]?\s*$""",
+        """(?:^|[\s，。！？、；”」』"])([\u4e00-\u9fa5A-Za-z0-9]{0,8}?)(?:$SPEECH_CUE|\s+(?:shouted|yelled|whispered|asked|said|thought)|(?=[：:]))\s*[：:,，]?\s*$""",
         RegexOption.IGNORE_CASE
     )
 
+    // “沈砚走上天台，冷声道：”的末句只有动作，不能把“冷声”当作人名。
     private fun namedSpeaker(prefix: String) = explicitSpeaker.find(prefix)?.groupValues?.get(1)
-        ?.takeUnless { it in setOf("他", "她", "它", "我", "你", "他们", "她们") }.orEmpty()
-
-    private val speakerPrefixRegex = Regex(
-        pattern = """([\u4e00-\u9fa5A-Za-z0-9]{1,8})(?:冷声|低声|沉声|轻声|大声|怒声|笑着|冷笑|咬牙|呢喃|暗自|心里|内心)?(?:说道|问道|喊道|怒吼道|咆哮道|喝道|叹道|笑道|低语道|心想|暗想|默念|说|道|问|喊|吼|叫|shouted|yelled|whispered|asked|said|thought)?\s*[：:,，]?\s*$""",
-        option = RegexOption.IGNORE_CASE
-    )
+        ?.takeUnless { it in setOf("他", "她", "它", "我", "你", "他们", "她们", "这", "那", "随后", "忽然", "突然") }.orEmpty()
 
     private val shoutCueRegex = Regex("""(喊|吼|咆哮|尖叫|喝道|怒喝|shout|yell|scream|roar)""", RegexOption.IGNORE_CASE)
     private val thoughtCueRegex = Regex("""(心想|暗想|默念|心道|思索|心里|内心|thought|wondered|muttered internally)""", RegexOption.IGNORE_CASE)
@@ -989,7 +986,8 @@ object ComicScriptAdapter {
         matches.take(MAX_LLM_BUBBLES_PER_PANEL).forEachIndexed { idx, match ->
             val dialogueText = match.groupValues[2].trim().safePrefix(240)
             if (dialogueText.isEmpty()) return@forEachIndexed
-            val prefix = segment.substring(0, match.range.first).takeLast(32)
+            val previousEnd = if (idx == 0) 0 else matches[idx - 1].range.last + 1
+            val prefix = segment.substring(maxOf(previousEnd, match.range.first - 40), match.range.first)
             val speaker = inferSpeaker(prefix, knownCharacters, matchedCharacters)
             val type = when {
                 thoughtCueRegex.containsMatchIn(prefix) -> ComicBubbleType.THOUGHT
@@ -1059,10 +1057,6 @@ object ComicScriptAdapter {
             ?.second
         if (!knownMatch.isNullOrBlank()) return knownMatch
 
-        val regexSpeaker = speakerPrefixRegex.find(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        if (regexSpeaker.isNotEmpty() && regexSpeaker !in setOf("他", "她", "它", "这", "那", "随后", "忽然", "突然")) {
-            return regexSpeaker
-        }
         return matchedCharacters.firstOrNull()?.name.orEmpty()
     }
 

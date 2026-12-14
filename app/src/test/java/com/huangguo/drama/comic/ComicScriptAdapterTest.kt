@@ -280,6 +280,7 @@ class ComicScriptAdapterTest {
         assertTrue(allBubbles.any { it.text.contains("Stop right there!") && it.type == ComicBubbleType.SHOUT })
         assertTrue(allBubbles.any { it.text.contains("果然冲着怀表来的") && it.type == ComicBubbleType.THOUGHT })
         assertTrue(allBubbles.any { it.type == ComicBubbleType.NARRATION })
+        assertEquals(4, ComicScriptAdapter.evaluateDialogueCoverage(novelText, chapter).coveredDialogues)
 
         chapter.panels.forEach { panel ->
             assertFalse("visualPrompt 不应包含对白原句", panel.visualPrompt.contains("Stop right there!"))
@@ -768,6 +769,8 @@ class ComicScriptAdapterTest {
         assertEquals(listOf(ComicBubbleAnchor.TOP_RIGHT, ComicBubbleAnchor.TOP_LEFT), lines.map { it.anchor })
         assertEquals(listOf("甲", "乙"), lines.map { it.speaker })
         assertEquals(2, ComicScriptAdapter.evaluateDialogueCoverage(text, chapter).coveredDialogues)
+        val wrongSpeaker = panel.copy(bubbles = lines.map { it.copy(speaker = "甲") })
+        assertEquals(1, ComicScriptAdapter.evaluateDialogueCoverage(text, chapter.copy(panels = listOf(wrongSpeaker))).coveredDialogues)
         val partial = panel.copy(bubbles = listOf(lines.first(), lines.last().copy(type = ComicBubbleType.NARRATION)))
         val result = ComicScriptAdapter.evaluateDialogueCoverage(text, chapter.copy(panels = listOf(partial)))
         assertEquals(1, result.coveredDialogues)

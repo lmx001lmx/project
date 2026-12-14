@@ -15,10 +15,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import com.huangguo.drama.HuangguoApp
+import com.huangguo.drama.data.FilmPlan
+import com.huangguo.drama.data.FilmPlayback
+import com.huangguo.drama.data.FilmShotPlan
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.VideoAspectRatio
+import com.huangguo.drama.media.EpisodeAudioMixPipeline
 import com.huangguo.drama.ui.theme.HuangguoTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,9 +172,14 @@ class Wave7TimelineAndUiTest {
 
     @Test
     fun previewPlayerHandlesSeekRequestReportsPositionAndPassesTimestampInReviewNote() {
-        val localMp4 = tempFolder.newFile("wave7_preview.mp4").apply {
-            writeBytes(ByteArray(1024) { (it % 127).toByte() })
+        // Give Media3 a real, seekable timeline without depending on a device video codec.
+        val media = tempFolder.newFile("wave7_preview.wav").apply {
+            EpisodeAudioMixPipeline.writeSilenceWav(this, 8_000L)
         }
+        val shot = FilmShotPlan("shot_sync_1", 1L, 5_000L, 0L, 5_000L,
+            listOf(0L to 5_000L), 5_000L, 3_000L)
+        val playback = FilmPlayback("ep_wave7", 1L, FilmPlan(media.absolutePath, media.length(), media.lastModified(),
+            listOf(shot), "intro.mp4" to 3_000L, null))
         var seekReq by mutableStateOf<Pair<Long, Long>?>(null)
         val reportedPositions = mutableListOf<Long>()
         val capturedNotes = mutableListOf<Triple<String, ReviewIssueTag, Long>>()
@@ -178,10 +187,11 @@ class Wave7TimelineAndUiTest {
         composeRule.setContent {
             HuangguoTheme {
                 InlineCinemaPreviewPlayer(
-                    videoPath = localMp4.absolutePath,
+                    videoPath = media.absolutePath,
+                    film = playback,
                     aspectRatio = VideoAspectRatio.LANDSCAPE_16_9.ratio,
                     title = "Wave7 双向同步测试",
-                    currentShotId = "shot_sync_1",
+                    currentShotId = "stale_selection",
                     seekRequest = seekReq,
                     onPositionChanged = { reportedPositions += it },
                     onAddQuickReviewNoteWithTimestamp = { shotId, tag, _, timestampMs ->
@@ -193,8 +203,13 @@ class Wave7TimelineAndUiTest {
 
         composeRule.waitForIdle()
 
+        // 片头没有镜头归属，不能使用之前选中的镜头写入批注。
+        seekReq = 1_000L to 1L
+        composeRule.waitUntil(5_000L) { 1_000L in reportedPositions }
+        composeRule.onNodeWithText("记批注").assertDoesNotExist()
+
         // 外部下发 seekRequest -> 播放器更新当前位置并回调 onPositionChanged
-        seekReq = 3_500L to 1L
+        seekReq = 3_500L to 2L
         composeRule.waitForIdle()
         assertTrue("Expected 3500L in $reportedPositions", 3_500L in reportedPositions)
 
