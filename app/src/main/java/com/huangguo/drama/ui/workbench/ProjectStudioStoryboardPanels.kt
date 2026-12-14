@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.runCatchingCancellable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -621,7 +622,7 @@ internal fun StoryboardAbCompareDialogHost(
                             onSuccess = {
                                 onStatusMessage("已将所选 Take 设为镜 #${targetShot.shotIndex} 定稿")
                                 onLoadShotTakes?.let { loader ->
-                                    onCandidatesUpdated(runCatching { loader(targetShot.id) }.getOrElse { candidates })
+                                    onCandidatesUpdated(runCatchingCancellable { loader(targetShot.id) }.getOrElse { candidates })
                                 }
                             },
                             onFailure = { err ->
@@ -648,7 +649,7 @@ internal fun StoryboardAbCompareDialogHost(
                                 val freed = TakeStorageCleaner.formatMegabytes(report.reclaimedBytes)
                                 onStatusMessage("已清理 ${report.deletedCount} 个废弃 Take，释放 $freed")
                                 onLoadShotTakes?.let { loader ->
-                                    onCandidatesUpdated(runCatching { loader(targetShot.id) }.getOrElse { candidates })
+                                    onCandidatesUpdated(runCatchingCancellable { loader(targetShot.id) }.getOrElse { candidates })
                                 }
                             },
                             onFailure = { err ->

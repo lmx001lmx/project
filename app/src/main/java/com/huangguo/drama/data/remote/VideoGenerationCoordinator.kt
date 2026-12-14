@@ -1520,7 +1520,7 @@ class VideoGenerationCoordinator(
                 )
                 persisted = checkNotNull(dao.updateShotGeneration(current.toEntity(), expected = persisted)) { "分镜已删除或素材已变更" }
                 onPersisted(persisted.toDomain())
-                downloadMp4ToLocal(finalVideoUrl, shot.id) { ownedDownloadedFile = it }
+                downloadMp4ToLocal(finalVideoUrl, shot.id, config.baseUrl) { ownedDownloadedFile = it }
             }
 
             val qualityReport = withContext(Dispatchers.IO) {
@@ -1621,13 +1621,13 @@ class VideoGenerationCoordinator(
         }
     }
 
-    private suspend fun downloadMp4ToLocal(url: String, shotId: String, onCreated: (File) -> Unit): File = withContext(Dispatchers.IO) {
+    private suspend fun downloadMp4ToLocal(url: String, shotId: String, providerBase: String, onCreated: (File) -> Unit): File = withContext(Dispatchers.IO) {
         val parsedUrl = url.trim().toHttpUrlOrNull()
             ?: throw AdapterException(200, "视频下载地址无效: $url")
         if (!shotsDir.exists()) shotsDir.mkdirs()
         val safeShotId = shotId.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shot" }
         val req = Request.Builder().url(parsedUrl).get().build()
-        val call = downloadClient.newCall(req)
+        val call = downloadClient.mediaDownloads(providerBase).newCall(req)
         val dest = File.createTempFile("shot_${safeShotId}_", ".mp4", shotsDir)
         // Give the caller ownership before returning across a cancellable dispatcher boundary.
         onCreated(dest)
@@ -1638,9 +1638,7 @@ class VideoGenerationCoordinator(
                 }
                 val body = resp.body ?: throw IllegalStateException("视频响应体为空")
                 FileOutputStream(dest).use { out ->
-                    body.byteStream().use { input ->
-                        input.copyTo(out)
-                    }
+                    body.copyBounded(out, VIDEO_LIMIT)
                 }
             }
             if (!dest.exists() || dest.length() == 0L) {

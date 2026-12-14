@@ -97,9 +97,9 @@ class MiniMaxHailuoAdapter(
         submission: VideoTaskSubmission
     ): VideoTaskStatusResult {
         val root = rootUrl(config.baseUrl)
-        val url = submission.pollEndpointHint.ifBlank {
+        val url = requireSameHostUrl(submission.pollEndpointHint.ifBlank {
             "$root/v1/query/video_generation?task_id=${encodeQueryParam(submission.taskId)}"
-        }
+        }, config.baseUrl.ifBlank { providerType.defaultBaseUrl }, "视频轮询地址")
         val resp = support.get(url, authHeaders(config))
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)

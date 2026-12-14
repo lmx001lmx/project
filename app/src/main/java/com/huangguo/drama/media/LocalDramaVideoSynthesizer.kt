@@ -302,8 +302,7 @@ class LocalDramaVideoSynthesizer {
                 "本地视频合成失败：临时输出文件为空"
             }
             currentCoroutineContext().ensureActive()
-            java.nio.file.Files.move(tempOutputFile.toPath(), outputFile.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            moveFileAtomically(tempOutputFile, outputFile)
             completedSuccessfully = true
         } finally {
             bitmap?.let { bmp ->

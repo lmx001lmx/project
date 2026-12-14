@@ -1811,7 +1811,10 @@ private fun AssembleAndPublishTab(
                     seekRequest = inlineSeekRequest,
                     onPositionChanged = { posMs ->
                         previewPositionMs = posMs
-                        selectedTimelineShotId = film?.locate(posMs)?.shotId.orEmpty()
+                        // Approximate only the editing selection. Reviews and capture require a real film position.
+                        selectedTimelineShotId = film?.locate(posMs)?.shotId
+                            ?: if (film == null) resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
+                            else selectedTimelineShotId
                     },
                     onAddQuickReviewNoteWithTimestamp = onAddQuickReviewNoteWithTimestamp,
                     reviewNotes = reviewNotes,
@@ -1866,7 +1869,8 @@ private fun AssembleAndPublishTab(
                         currentPositionMs = previewPositionMs,
                         onSeekToMs = { posMs ->
                             previewPositionMs = posMs
-                            selectedTimelineShotId = resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
+                            selectedTimelineShotId = film?.locate(posMs)?.shotId
+                                ?: resolveShotIdAtPositionMs(shots, posMs, selectedTimelineShotId)
                             inlineSeekToken += 1L
                             inlineSeekRequest = posMs to inlineSeekToken
                         },

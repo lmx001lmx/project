@@ -120,9 +120,9 @@ class VolcengineSeedanceAdapter(
         config: VideoModelConfig,
         submission: VideoTaskSubmission
     ): VideoTaskStatusResult {
-        val url = submission.pollEndpointHint.ifBlank {
+        val url = requireSameHostUrl(submission.pollEndpointHint.ifBlank {
             "${apiRoot(config.baseUrl)}/contents/generations/tasks/${submission.taskId}"
-        }
+        }, config.baseUrl.ifBlank { providerType.defaultBaseUrl }, "视频轮询地址")
         val resp = support.get(url, authHeaders(config))
         if (!resp.isSuccessful) {
             throw AdapterException(resp.code, support.extractErrorMessage(resp), resp.body, retryAfterMs = resp.retryAfterMs)

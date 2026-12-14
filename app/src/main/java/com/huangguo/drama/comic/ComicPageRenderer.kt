@@ -2137,15 +2137,19 @@ object ComicExporter {
         val header = ByteArray(24)
         java.io.RandomAccessFile(file, "r").use { input ->
             input.readFully(header)
-            val tail = ByteArray(12)
+            // Cameras and exporters can append padding or metadata after the image terminator.
+            val tail = ByteArray(minOf(input.length(), 64L * 1024).toInt())
             input.seek(input.length() - tail.size)
             input.readFully(tail)
+            fun containsEnd(vararg marker: Byte): Boolean = (tail.size - marker.size downTo 0).any { start ->
+                tail[start] == marker[0] && marker.indices.all { tail[start + it] == marker[it] }
+            }
             return when {
                 header.copyOf(8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)) &&
                     String(header, 12, 4, Charsets.US_ASCII) == "IHDR" &&
-                    String(tail, 4, 4, Charsets.US_ASCII) == "IEND" -> "png"
+                    containsEnd(0, 0, 0, 0, 73, 69, 78, 68, -82, 66, 96, -126) -> "png"
                 header[0] == (-1).toByte() && header[1] == (-40).toByte() && header[2] == (-1).toByte() &&
-                    tail[10] == (-1).toByte() && tail[11] == (-39).toByte() -> "jpg"
+                    containsEnd(-1, -39) -> "jpg"
                 String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
                     String(header, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
                 else -> null

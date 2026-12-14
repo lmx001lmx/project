@@ -468,7 +468,7 @@ internal object EpisodeAudioMixPipeline {
                 // 视频轨循环计划可能无法精确落在目标时长（每段不得短于最小裁剪时长），
                 // 这里把音频槽位对齐到视频轨实际可实现的时长，避免多镜累计后音画错位。
                 val alignedShotDurMs = alignShotDurationMs(index, videoDurMs, effectiveShotDurMs)
-                    .coerceAtLeast(effectiveShotDurMs)
+                check(alignedShotDurMs >= effectiveShotDurMs) { "视频循环计划短于配音槽位" }
                 effectiveShotDurationsMs[index] = alignedShotDurMs
                 if (!includeAudioItems) return@forEachIndexed
                 val audioMediaItem = MediaItem.fromUri(Uri.fromFile(effectiveAudioFile))

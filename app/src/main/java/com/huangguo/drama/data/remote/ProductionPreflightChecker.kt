@@ -75,6 +75,7 @@ class ProductionPreflightChecker(
 ) {
     private val probeClient: OkHttpClient = httpClient.newBuilder()
         .lanOnlyCleartext()
+        .sameOriginRedirects()
         .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -971,7 +972,7 @@ class ProductionPreflightChecker(
                 providerName = providerName,
                 status = PreflightStatus.ERROR,
                 latencyMs = latency,
-                detail = detail,
+                detail = SecretRedactor.redactKnown(detail, apiKey),
                 actionHint = hint
             )
         }
@@ -990,7 +991,7 @@ class ProductionPreflightChecker(
             "明文 HTTP 被网络安全策略拦截：${throwable.message.orEmpty()}" to
                 "公网服务请改用 https://；局域网/本机自建服务请使用 localhost、.local 或私网 IP（如 192.168.x.x / 10.x.x.x）"
         is IllegalArgumentException ->
-            "请求地址格式非法：${throwable.message.orEmpty()}" to "请检查 Base URL 是否以 http:// 或 https:// 开头且不含非法字符"
+            "请求地址或鉴权头格式非法" to "请检查 Base URL 是否以 http:// 或 https:// 开头且不含非法字符"
         else ->
             "网络探测失败：${throwable.message ?: throwable.javaClass.simpleName}" to "请检查网络连接、Base URL 与 API Key 配置"
     }
@@ -1113,7 +1114,7 @@ class ProductionPreflightChecker(
         const val STAGE_PROMPT_SAFETY = "提示词过审自检"
 
         private fun defaultPreflightClient(): OkHttpClient = OkHttpClient.Builder()
-            .addInterceptor(LanOnlyCleartextInterceptor())
+            .lanOnlyCleartext()
             .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

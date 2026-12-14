@@ -82,10 +82,27 @@ internal data class CloneAssetsBundle(
  */
 internal suspend fun DramaRepository.cloneRemappedBackupMedia(
     remapped: RemappedProjectBackup,
-    createdFiles: MutableList<File>
+    createdFiles: MutableList<File>,
+    fromJson: Boolean
 ): CloneAssetsBundle = withContext(Dispatchers.IO) {
     val copiedByCanonical = LinkedHashMap<String, String>()
     val copyContext = currentCoroutineContext()
+    // JSON contains references, not grants. Only reuse managed media or an existing source row's media.
+    val managed = (listOf(shotsDir, keyframesDir, audioDir, exportsDir, shotTakesRootDir,
+        File(sidecarRootDir, "lipsync"), characterTurnaroundsDir) + sidecarRootDir.portableAssetDirectories())
+        .map { it.canonicalFile.toPath() }
+    val existingPaths = if (fromJson) requireRoomTransaction {
+        val id = remapped.sourceProjectId
+        buildSet {
+            dao.getEpisodeSummaries(id).forEach { add(it.exportedVideoPath) }
+            dao.getProjectShots(id).forEach { addAll(it.toDomain().localMediaPaths()) }
+            dao.getProjectTakes(id).forEach { add(it.localVideoPath) }
+            dao.getCharacters(id).forEach { addAll(it.toDomain().localMediaPaths()) }
+            dao.getScenes(id).forEach { addAll(it.toDomain().localMediaPaths()) }
+        }
+    } else emptySet<String>()
+    val mediaExtensions = setOf("mp4", "mov", "webm", "mkv", "m4v", "jpg", "jpeg", "png", "webp",
+        "avif", "heic", "gif", "wav", "aac", "m4a", "mp3", "ogg", "opus", "flac")
     fun cloneLocalPath(rawPath: String, targetDir: File, prefix: String): String {
         copyContext.ensureActive()
         val trimmed = rawPath.trim()
@@ -95,11 +112,21 @@ internal suspend fun DramaRepository.cloneRemappedBackupMedia(
             trimmed.startsWith("content://", ignoreCase = true) ||
             trimmed.startsWith("android.resource://", ignoreCase = true)
         ) {
+            if (fromJson && (trimmed.startsWith("content:", true) || trimmed.startsWith("android.resource:", true))) return ""
             return rawPath
         }
-        val srcFile = File(trimmed.removePrefix("file://"))
-        if (!srcFile.exists() || !srcFile.isFile) return rawPath
-        val canonicalKey = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
+        val source = File(trimmed.removePrefix("file://"))
+        if (!source.isAbsolute && prefix == "clone_sfx" && '/' !in trimmed && ':' !in trimmed) return rawPath
+        val srcFile = source.canonicalFile
+        if (fromJson) {
+            if (!srcFile.isFile) return ""
+            require(source.isAbsolute && srcFile.extension.lowercase(Locale.ROOT) in mediaExtensions &&
+                (managed.any { srcFile.toPath().startsWith(it) } || srcFile.path in existingPaths)) {
+                "JSON 备份引用了非工程素材，请改用便携工程包"
+            }
+        }
+        if (!srcFile.isFile) return rawPath
+        val canonicalKey = srcFile.path
         copiedByCanonical[canonicalKey]?.let { return it }
         if (!targetDir.exists()) targetDir.mkdirs()
         val ext = srcFile.extension
@@ -257,14 +284,14 @@ internal suspend fun DramaRepository.importProjectBackupJsonImpl(backupFile: Fil
     val remapped = withContext(Dispatchers.IO) {
         ProjectBackupManager.importProjectBackup(backupFile)
     }
-    insertIndependentProject(remapped)
+    insertIndependentProject(remapped, fromJson = true)
 }
 
-private suspend fun DramaRepository.insertIndependentProject(remapped: RemappedProjectBackup): DramaProject {
+private suspend fun DramaRepository.insertIndependentProject(remapped: RemappedProjectBackup, fromJson: Boolean = false): DramaProject {
     val created = mutableListOf<File>()
     var committed = false
     try {
-        val cloned = cloneRemappedBackupMedia(remapped, created)
+        val cloned = cloneRemappedBackupMedia(remapped, created, fromJson)
         currentCoroutineContext().ensureActive()
         // importPortableRows 是 ABORT + @Transaction。提交结果确定前不响应取消，避免误删已提交的媒体。
         withContext(NonCancellable) {

@@ -215,6 +215,21 @@ class ExportIntegrityRegressionTest {
     }
 
     @Test
+    fun jsonCannotCopyAnUnrelatedFileEvenWithAMediaExtensionOrTraversal() = runTest {
+        val source = File(root, "allowed.mp4").apply { writeText("original") }
+        val other = File(root, "unrelated.mp4").apply { writeText("private") }
+        seed(shot.copy(localVideoPath = source.path, status = ShotStatus.COMPLETED))
+        val backup = File(repo.exportProjectBackupJson(project.id).getOrThrow().filePath)
+        val json = backup.readText()
+        for (path in listOf(other.path, "${root.path}/shots/../unrelated.mp4")) {
+            backup.writeText(json.replace(source.path, path))
+            assertTrue(repo.importProjectBackupJson(backup).isFailure)
+            assertTrue(File(root, "shots").listFiles().orEmpty().isEmpty())
+        }
+        assertEquals("private", other.readText())
+    }
+
+    @Test
     fun cloneAndJsonDetachRemoteWorkWithoutMutatingSourceOrLosingCompletedFiles() = runTest {
         val active = pending.mapIndexed { i, status -> shot.copy(id = "task$i", shotIndex = i + 2,
             status = status, progressPercent = 63, remoteTaskId = "task", remotePollEndpoint = "poll", remoteVideoUrl = "url") }

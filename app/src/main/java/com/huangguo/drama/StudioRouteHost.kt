@@ -249,6 +249,13 @@ internal fun StudioRouteContent(
             }.getOrNull()
         }
     }
+    LaunchedEffect(projectId, shots) {
+        if (projectId.isNotBlank()) {
+            lockedShotIds = runCatchingCancellable {
+                withContext(Dispatchers.IO) { repository.getLockedShotIds() }
+            }.getOrDefault(lockedShotIds)
+        }
+    }
     LaunchedEffect(projectId, project, eps, shots, chars, scenes, wave8ProjectRouting, videoConfigs,
         studioImageConfig, studioTtsConfig, studioLipSyncConfig, studioLlmConfig, autoLipSync, lockedShotIds) {
         if (projectId.isNotBlank()) {
@@ -259,9 +266,6 @@ internal fun StudioRouteContent(
             longFormReadinessItems = runCatchingCancellable {
                 withContext(Dispatchers.IO) { repository.checkProjectLongFormReadiness(projectId) }
             }.getOrElse { emptyList() }
-            lockedShotIds = runCatchingCancellable {
-                withContext(Dispatchers.IO) { repository.getLockedShotIds() }
-            }.getOrElse { emptySet() }
             availableDiskSpaceBytes = runCatchingCancellable {
                 withContext(Dispatchers.IO) { repository.checkAvailableDiskSpaceBytes() }
             }.getOrDefault(-1L)

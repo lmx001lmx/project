@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.runCatchingCancellable
 import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
 import com.huangguo.drama.data.remote.AutoProductionProgress
@@ -699,31 +700,31 @@ fun ProjectStudioScreen(
     LaunchedEffect(selectedEpisodeId, wave2Actions.onLoadEpisodeReviewNotes) {
         val loader = wave2Actions.onLoadEpisodeReviewNotes
         if (selectedEpisodeId.isNotBlank() && loader != null) {
-            episodeState.episodeReviewNotes = runCatching { loader(selectedEpisodeId) }.getOrElse { emptyList() }
+            episodeState.episodeReviewNotes = runCatchingCancellable { loader(selectedEpisodeId) }.getOrElse { emptyList() }
         }
     }
     LaunchedEffect(selectedEpisodeId, wave2Actions.onLoadEpisodeSnapshots) {
         val loader = wave2Actions.onLoadEpisodeSnapshots
         if (selectedEpisodeId.isNotBlank() && loader != null) {
-            episodeState.episodeSnapshots = runCatching { loader(selectedEpisodeId) }.getOrElse { emptyList() }
+            episodeState.episodeSnapshots = runCatchingCancellable { loader(selectedEpisodeId) }.getOrElse { emptyList() }
         }
     }
     LaunchedEffect(project.id, characters.size, wave2Actions.onLoadTurnaroundCharacterIds) {
         val loader = wave2Actions.onLoadTurnaroundCharacterIds
         if (loader != null) {
-            session.turnaroundCharacterIds = runCatching { loader(project.id) }.getOrElse { emptySet() }
+            session.turnaroundCharacterIds = runCatchingCancellable { loader(project.id) }.getOrElse { emptySet() }
         }
     }
     LaunchedEffect(project.id, wave2Actions.onLoadStyleControls) {
         val loader = wave2Actions.onLoadStyleControls
         if (loader != null) {
-            session.styleControls = runCatching { loader(project.id) }.getOrElse { ProjectStyleControls() }
+            session.styleControls = runCatchingCancellable { loader(project.id) }.getOrElse { ProjectStyleControls() }
         }
     }
     LaunchedEffect(project.id, characters.size, wave2Actions.onLoadCharacterVoiceSpeeds) {
         val loader = wave2Actions.onLoadCharacterVoiceSpeeds
         if (loader != null) {
-            session.characterVoiceSpeeds = runCatching { loader() }.getOrElse { emptyMap() }
+            session.characterVoiceSpeeds = runCatchingCancellable { loader() }.getOrElse { emptyMap() }
         }
     }
 

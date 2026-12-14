@@ -37,7 +37,6 @@ import com.huangguo.drama.domain.model.VideoAspectRatio
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -1069,7 +1068,7 @@ class EpisodeMediaComposer(private val context: Context) {
             timeoutMs = (totalVideoDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
             withContext(Dispatchers.Main) {
                 withTimeoutOrNull(timeoutMs) {
-                    suspendCancellableCoroutine<File> { cont ->
+                    awaitTransformer { cont, onStop ->
                         val handler = Handler(Looper.getMainLooper())
                         val progressHolder = ProgressHolder()
                         val settled = AtomicBoolean(false)
@@ -1132,26 +1131,19 @@ class EpisodeMediaComposer(private val context: Context) {
                             .build()
 
                         transformerHandoff.set(true)
-                        cont.invokeOnCancellation {
-                            if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
+                        onStop(Runnable {
+                            if (!settled.compareAndSet(false, true)) return@Runnable
                             handler.removeCallbacks(progressPoller)
-                            val cancelAction = Runnable {
-                                runCatching { transformer.removeListener(listener) }
-                                val cancelledCleanly = runCatching { transformer.cancel() }.isSuccess
-                                cleanupResources(
-                                    deleteWorkingOutput = true,
-                                    recycleBitmaps = cancelledCleanly,
-                                    runOverlayCleanups = cancelledCleanly
-                                )
-                            }
-                            if (Looper.myLooper() == Looper.getMainLooper()) {
-                                cancelAction.run()
-                            } else {
-                                handler.post(cancelAction)
-                            }
-                        }
+                            runCatching { transformer.removeListener(listener) }
+                            val cancelledCleanly = runCatching { transformer.cancel() }.isSuccess
+                            cleanupResources(
+                                deleteWorkingOutput = true,
+                                recycleBitmaps = cancelledCleanly,
+                                runOverlayCleanups = cancelledCleanly
+                            )
+                        })
 
-                        if (!cont.isActive || settled.get()) return@suspendCancellableCoroutine
+                        if (!cont.isActive || settled.get()) return@awaitTransformer
                         try {
                             transformer.start(composition, workingOutputFile.absolutePath)
                             handler.postDelayed(progressPoller, 200L)
@@ -1684,7 +1676,7 @@ class EpisodeMediaComposer(private val context: Context) {
                     val timeoutMs = (srcDurationMs * 6L).coerceIn(MIN_EXPORT_TIMEOUT_MS, MAX_EXPORT_TIMEOUT_MS)
                     val reframedWorking = withContext(Dispatchers.Main) {
                         withTimeoutOrNull(timeoutMs) {
-                            suspendCancellableCoroutine<File> { cont ->
+                            awaitTransformer { cont, onStop ->
                                 val handler = Handler(Looper.getMainLooper())
                                 val progressHolder = ProgressHolder()
                                 val settled = AtomicBoolean(false)
@@ -1742,25 +1734,18 @@ class EpisodeMediaComposer(private val context: Context) {
                                     .build()
 
                                 transformerHandoff.set(true)
-                                cont.invokeOnCancellation {
-                                    if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
+                                onStop(Runnable {
+                                    if (!settled.compareAndSet(false, true)) return@Runnable
                                     handler.removeCallbacks(progressPoller)
-                                    val cancelAction = Runnable {
-                                        runCatching { transformer.removeListener(listener) }
-                                        val cancelledCleanly = runCatching { transformer.cancel() }.isSuccess
-                                        cleanupWorking()
-                                        if (cancelledCleanly) {
-                                            recyclePillarboxBitmap()
-                                        }
+                                    runCatching { transformer.removeListener(listener) }
+                                    val cancelledCleanly = runCatching { transformer.cancel() }.isSuccess
+                                    cleanupWorking()
+                                    if (cancelledCleanly) {
+                                        recyclePillarboxBitmap()
                                     }
-                                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                                        cancelAction.run()
-                                    } else {
-                                        handler.post(cancelAction)
-                                    }
-                                }
+                                })
 
-                                if (!cont.isActive || settled.get()) return@suspendCancellableCoroutine
+                                if (!cont.isActive || settled.get()) return@awaitTransformer
                                 try {
                                     transformer.start(composition, workingOutputFile.absolutePath)
                                     handler.postDelayed(progressPoller, 250L)

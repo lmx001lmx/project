@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.runCatchingCancellable
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -646,7 +647,7 @@ internal fun ProjectStudioScriptTabHost(
                         applier(project.id, templateId).fold(
                             onSuccess = { msg ->
                                 wave2Actions.onLoadStyleControls?.let { loader ->
-                                    session.styleControls = runCatching { loader(project.id) }.getOrDefault(session.styleControls)
+                                    session.styleControls = runCatchingCancellable { loader(project.id) }.getOrDefault(session.styleControls)
                                 }
                                 session.statusBanner = msg.ifBlank { "已套用风格模板「$templateName」" }
                             },

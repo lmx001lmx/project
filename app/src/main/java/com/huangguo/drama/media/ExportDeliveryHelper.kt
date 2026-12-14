@@ -158,13 +158,7 @@ object ExportDeliveryHelper {
                         check(written > 0L) { "写入外部下载目录失败，字节数为 0" }
                     }
                 }
-                if (destFile.exists()) {
-                    destFile.delete()
-                }
-                if (!tmpFile.renameTo(destFile)) {
-                    tmpFile.copyTo(destFile, overwrite = true)
-                    runCatching { tmpFile.delete() }
-                }
+                moveFileAtomically(tmpFile, destFile)
                 destFile.absolutePath
             } finally {
                 if (tmpFile.exists()) {
@@ -243,13 +237,7 @@ object ExportDeliveryHelper {
             }
 
             check(tmpZip.exists() && tmpZip.length() > 0L) { "ZIP 打包输出为空" }
-            if (outputZip.exists()) {
-                outputZip.delete()
-            }
-            if (!tmpZip.renameTo(outputZip)) {
-                tmpZip.copyTo(outputZip, overwrite = true)
-                runCatching { tmpZip.delete() }
-            }
+            moveFileAtomically(tmpZip, outputZip)
             check(outputZip.exists() && outputZip.length() > 0L) {
                 "ZIP 输出文件不可用: ${outputZip.absolutePath}"
             }

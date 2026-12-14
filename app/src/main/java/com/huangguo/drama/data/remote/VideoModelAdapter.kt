@@ -100,7 +100,7 @@ internal inline fun <T> withRedactedErrors(vararg credentials: String, block: ()
     // Do not attach the original exception. Its cause, suppressed exceptions or body can contain the key.
     throw when (e) {
         is BudgetExceededException -> BudgetExceededException(message)
-        is AdapterException -> AdapterException(e.httpCode, message, SecretRedactor.redactKnown(e.rawBody, *credentials), e.retryAfterMs)
+        is AdapterException -> AdapterException(e.httpCode, message, SecretRedactor.redactKnown(e.rawBody, *credentials), e.retryAfterMs, e.resultFileLookup)
         is IllegalArgumentException -> IllegalArgumentException(message)
         is IOException -> if (message == e.message && e.cause == null && e.suppressed.isEmpty()) e else IOException(message)
         else -> IllegalStateException(message)
@@ -160,7 +160,7 @@ internal fun requireSameHostUrl(
     return trimmed
 }
 
-private fun hasSameOrigin(first: HttpUrl, second: HttpUrl): Boolean =
+internal fun hasSameOrigin(first: HttpUrl, second: HttpUrl): Boolean =
     first.scheme == second.scheme && first.host == second.host && first.port == second.port
 
 interface VideoModelAdapter {
@@ -210,6 +210,8 @@ internal suspend fun <T> Call.readCancellable(read: (Response) -> T): T {
 }
 
 internal fun OkHttpClient.forModelSubmissions(): OkHttpClient = newBuilder()
+    .lanOnlyCleartext()
+    .sameOriginRedirects()
     .retryOnConnectionFailure(false)
     .addNetworkInterceptor { chain ->
         val response = chain.proceed(chain.request())
@@ -300,13 +302,13 @@ class HttpAdapterSupport(
         url: String,
         bodyJson: String,
         headers: Map<String, String> = emptyMap(),
-        sameOriginOnly: Boolean = false
+        sameOriginOnly: Boolean = true
     ): HttpCallResult = executeCall(url, headers, bodyJson, sameOriginOnly)
 
     suspend fun get(
         url: String,
         headers: Map<String, String> = emptyMap(),
-        sameOriginOnly: Boolean = false
+        sameOriginOnly: Boolean = true
     ): HttpCallResult = executeCall(url, headers, null, sameOriginOnly)
 
     internal suspend fun <T> executeCancellable(
@@ -349,7 +351,7 @@ class HttpAdapterSupport(
                     if (key.isNotBlank()) builder.header(key.trim(), value.trim())
                 }
                 executeCancellable(builder.build()) { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                    val raw = resp.body?.boundedText().orEmpty()
                     val body = if (resp.isSuccessful) raw else SecretRedactor.redactKnown(raw, *credentials)
                     HttpCallResult(
                         code = resp.code,
@@ -395,7 +397,7 @@ class HttpAdapterSupport(
     suspend fun probeEndpoint(
         url: String,
         headers: Map<String, String>,
-        sameOriginOnly: Boolean = false
+        sameOriginOnly: Boolean = true
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val credentials = SecretRedactor.credentials(headers)
@@ -408,7 +410,7 @@ class HttpAdapterSupport(
             }
             executeCancellable(builder.build()) { resp ->
                 val latency = System.currentTimeMillis() - start
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body?.boundedText().orEmpty()
                 // 200..299 or 400/404/405/422 indicates reachable endpoint + valid auth if not 401/403
                 val authOk = resp.code != 401 && resp.code != 403
                 val reachable = resp.isSuccessful || (authOk && resp.code in listOf(400, 404, 405, 422))
@@ -476,11 +478,14 @@ class HttpAdapterSupport(
 
 class AdapterException(
     val httpCode: Int,
-    override val message: String,
-    val rawBody: String = "",
+    message: String,
+    rawBody: String = "",
     val retryAfterMs: Long? = null,
     val resultFileLookup: Boolean = false
-) : Exception(message)
+) : Exception(SecretRedactor.redact(message)) {
+    override val message: String = SecretRedactor.redact(message)
+    val rawBody: String = SecretRedactor.redact(rawBody).take(4096)
+}
 
 class VideoModelAdapterRegistry(
     adapters: List<VideoModelAdapter>

@@ -1079,6 +1079,8 @@ class BatchGenerationWorker(
             }
         }
 
+        // sdkInt is injected for the API matrix tests. Production uses SDK_INT.
+        @android.annotation.SuppressLint("InlinedApi")
         internal fun resolveForegroundServiceType(
             mode: String?,
             sdkInt: Int = Build.VERSION.SDK_INT

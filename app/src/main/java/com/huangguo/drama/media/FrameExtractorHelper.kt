@@ -25,7 +25,7 @@ object FrameExtractorHelper {
 
             val retriever = MediaMetadataRetriever()
             var frameBitmap: Bitmap? = null
-            val tmpFile = File(outputImageFile.parentFile ?: File("."), "${outputImageFile.name}.tmp")
+            val tmpFile = File(outputImageFile.parentFile ?: File("."), ".frame_${java.util.UUID.randomUUID()}.tmp")
             var succeeded = false
             try {
                 currentCoroutineContext().ensureActive()
@@ -44,6 +44,7 @@ object FrameExtractorHelper {
                 val candidateTimesUs = LAST_FRAME_BACKOFF_OFFSETS_MS
                     .map { offsetMs -> durationMs - offsetMs }
                     .filter { it > 0L }
+                    .ifEmpty { listOf(0L) }
                     .distinct()
                     .map { ms -> ms.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L }
 
@@ -137,7 +138,7 @@ object FrameExtractorHelper {
 
         val retriever = MediaMetadataRetriever()
         var frameBitmap: Bitmap? = null
-        val tmpFile = File(outputFile.parentFile ?: File("."), "${outputFile.name}.tmp")
+        val tmpFile = File(outputFile.parentFile ?: File("."), ".frame_${java.util.UUID.randomUUID()}.tmp")
         var succeeded = false
 
         return try {

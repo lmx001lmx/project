@@ -474,23 +474,17 @@ fun InlineCinemaPreviewPlaylist(
         }
         runCatching { player?.addListener(listener) }
         onDispose {
-            runCatching {
-                player?.removeListener(listener)
-                player?.stop()
-                player?.clearMediaItems()
-                player?.release()
-            }
-            java.util.concurrent.ForkJoinPool.commonPool().execute { delayedVoiceDir.deleteRecursively() }
+            runCatching { player?.removeListener(listener) }
+            runCatching { player?.release() }
+            Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+                runCatching { delayedVoiceDir.deleteRecursively() }
+            })
         }
     }
 
     DisposableEffect(bgmPlayer) {
         onDispose {
-            runCatching {
-                bgmPlayer?.stop()
-                bgmPlayer?.clearMediaItems()
-                bgmPlayer?.release()
-            }
+            runCatching { bgmPlayer?.release() }
         }
     }
 
@@ -765,7 +759,7 @@ fun InlineCinemaPreviewPlaylist(
                 icon = if (isPlaying) HuangguoIcons.Pause else HuangguoIcons.PlayCircle,
                 isActive = isPlaying,
                 onClick = {
-                    if (isPlaying) player?.pause() else player?.play()
+                    runCatching { if (isPlaying) player?.pause() else player?.play() }.onFailure { playerFallback = true }
                 }
             )
             MinimalControlChip(
@@ -791,7 +785,7 @@ fun InlineCinemaPreviewPlaylist(
                     seekLoopingPlayer(bgmPlayer, 0L)
                     lastReportedGlobalPosMs = 0L
                     onPositionChanged(0L)
-                    player?.play()
+                    runCatching { player?.play() }.onFailure { playerFallback = true }
                 }
             )
             MinimalControlChip(
@@ -977,7 +971,7 @@ fun InlineCinemaPreviewPlaylist(
                             label = if (isPlaying) "暂停" else "播放",
                             icon = if (isPlaying) HuangguoIcons.Pause else HuangguoIcons.PlayCircle,
                             isActive = isPlaying,
-                            onClick = { if (isPlaying) player.pause() else player.play() }
+                            onClick = { runCatching { if (isPlaying) player.pause() else player.play() }.onFailure { playerFallback = true } }
                         )
                         MinimalControlChip(
                             label = "-1帧",
@@ -1443,12 +1437,8 @@ private fun ActiveCinemaPreviewStage(
         }
         runCatching { exoPlayer?.addListener(listener) }
         onDispose {
-            runCatching {
-                exoPlayer?.removeListener(listener)
-                exoPlayer?.stop()
-                exoPlayer?.clearMediaItems()
-                exoPlayer?.release()
-            }
+            runCatching { exoPlayer?.removeListener(listener) }
+            runCatching { exoPlayer?.release() }
         }
     }
 
@@ -1682,7 +1672,7 @@ private fun ActiveCinemaPreviewStage(
                             } else {
                                 exoPlayer?.pause()
                             }
-                        }
+                        }.onFailure { isPlaying = false; playerFallback = true }
                     }
                 )
                 MinimalControlChip(
@@ -1936,7 +1926,7 @@ private fun ActiveCinemaPreviewStage(
                                 isPlaying = nextPlaying
                                 runCatching {
                                     if (nextPlaying) exoPlayer.play() else exoPlayer.pause()
-                                }
+                                }.onFailure { isPlaying = false; playerFallback = true }
                             }
                         )
                         MinimalControlChip(

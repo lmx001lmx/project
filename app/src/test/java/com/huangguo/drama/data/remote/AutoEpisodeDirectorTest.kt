@@ -18,6 +18,22 @@ import java.nio.file.Files
 class AutoEpisodeDirectorTest {
 
     @Test
+    fun mentioningBudgetInAnOrdinaryFailureDoesNotStopLaterShots() = runTest {
+        val seen = mutableListOf<String>()
+        val summary = AutoEpisodeDirector().produceEpisodeEndToEnd(
+            shots = listOf(createShot("first", 1), createShot("second", 2)).map {
+                it.copy(dialogue = "", firstFrameUrl = "https://example.test/image.png")
+            },
+            generateAudio = { error("unexpected audio") }, generateKeyframe = { error("unexpected image") },
+            extractPrevTailFrame = { Result.failure(IllegalStateException("no previous video")) },
+            generateVideo = { id, _ -> seen.add(id); Result.failure(IllegalArgumentException("预算报表字段无效")) },
+            assembleEpisode = { error("unexpected delivery") }
+        )
+        assertEquals(setOf("first", "second"), seen.toSet())
+        assertNull(summary.budgetPauseReason)
+    }
+
+    @Test
     fun newlyAdaptedShotsAreRepricedBeforeAnyMediaGeneration() = runTest {
         var shots = emptyList<StoryboardShot>()
         val events = mutableListOf<String>()

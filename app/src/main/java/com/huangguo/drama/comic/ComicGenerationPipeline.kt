@@ -1,5 +1,6 @@
 package com.huangguo.drama.comic
 
+import com.huangguo.drama.media.moveFileAtomically
 import android.graphics.Bitmap
 import com.huangguo.drama.agent.AgentLlmBackend
 import com.huangguo.drama.agent.AgentModelProfile
@@ -901,7 +902,7 @@ class ComicGenerationPipeline(
                     negativePrompt = artStyle.negativePrompt
                 )
                 check(generated.usedRemote && generated.localFile == temp) { "本地占位图不可作为漫画成品" }
-                java.nio.file.Files.move(temp.toPath(), outputFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                moveFileAtomically(temp, outputFile)
                 Result.success(outputFile)
             } catch (t: Exception) {
                 t.rethrowComicStop()

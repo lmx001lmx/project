@@ -133,7 +133,8 @@ object BackgroundDeviceProbe {
         } else {
             -1
         }
-        val low = intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false) ||
+        val low = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+            intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false)) ||
             (percent in 0 until 15)
         return Triple(charging, percent, low)
     }

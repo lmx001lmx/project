@@ -4,7 +4,9 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.TtsModelConfig
 import com.huangguo.drama.domain.model.TtsProviderType
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -268,6 +270,23 @@ class Wave10MultiSpeakerAndTtsCacheTest {
     // =========================================================================
     // 3. CloudTtsService SHA-256 Cache Hit & Copy Isolation
     // =========================================================================
+
+    @Test
+    fun cancelledOwnerDoesNotCancelOrResubmitForAnotherCaller() = runTest {
+        val service = CloudTtsService(httpClient, tempFolder.newFolder("cancel-owner"))
+        val config = TtsModelConfig(providerType = TtsProviderType.OPENAI_COMPAT_TTS,
+            baseUrl = server.url("/v1").toString(), apiKey = "test", modelName = "tts-1")
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        val owner = async(start = CoroutineStart.UNDISPATCHED) {
+            service.synthesizeDialogue(config, "共享任务", "alloy", "first")
+        }
+        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { service.synthesizeDialogue(config, "共享任务", "alloy", "second") }.exceptionOrNull()
+        }
+        owner.cancelAndJoin()
+        assertTrue(waiter.await() is java.io.IOException)
+        assertTrue(server.requestCount <= 1)
+    }
 
     @Test
     fun concurrentSynthesisSharesOnePostButGivesEachCallerItsOwnCopy() = runTest {

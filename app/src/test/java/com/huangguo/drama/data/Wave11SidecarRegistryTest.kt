@@ -261,9 +261,19 @@ class Wave11SidecarRegistryTest {
         assertTrue("No leftover .tmp files should remain", leftoverTmpFiles.isEmpty())
 
         // Restore with remapped project ID (e.g., importing archive as a new project)
-        val remappedRestore = ProjectSidecarRegistry.restorePortableBackupEntries(dstRemappedDir, dstProjectId, collected)
+        val remappedRestore = ProjectSidecarRegistry.restorePortableBackupEntries(
+            dstRemappedDir, dstProjectId, collected, srcProjectId, mapOf("ep_bak_1" to "ep_copy")
+        )
         assertFalse(remappedRestore.hasErrors)
         assertEquals(5, remappedRestore.restoredCount)
+        val snapshot = File(dstRemappedDir, "episode_snapshots/snapshot_ep_copy.json")
+        assertTrue(snapshot.readText().contains(dstProjectId))
+        val existing = snapshot.readBytes()
+        val conflict = ProjectSidecarRegistry.restorePortableBackupEntries(
+            dstRemappedDir, "another", collected, srcProjectId, mapOf("ep_bak_1" to "ep_copy")
+        )
+        assertTrue(conflict.hasErrors)
+        assertArrayEquals(existing, snapshot.readBytes())
 
         val remappedVariantFile = ProjectSidecarRegistry.resolveProjectSidecarFile(
             dstRemappedDir,

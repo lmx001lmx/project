@@ -73,11 +73,30 @@ private fun batchFingerprint(chapters: List<ComicBatchChapterInput>) = UUID.name
     chapters.joinToString("\u0000") { "${it.chapterNumber}:${it.chapterId}:${it.title.length}:${it.title}:${it.text}" }.toByteArray()
 ).toString()
 
+private val checkpointJson = Json { ignoreUnknownKeys = true }
+
+private fun readCheckpoint(file: File): ComicBatchManifest? {
+    if (!file.isFile) return null
+    // Never treat transient read failures as an empty batch. Keep damaged input for recovery.
+    val raw = file.readText()
+    return try {
+        checkpointJson.decodeFromString(ComicBatchManifest.serializer(), raw).also { data ->
+            require(data.chapterIds.none { it.isBlank() } && data.chapterIds.distinct().size == data.chapterIds.size)
+            require(data.completed.all { (index, id) -> data.chapterIds.getOrNull(index) == id })
+        }
+    } catch (_: IllegalArgumentException) {
+        check(file.renameTo(File(file.parentFile, "${file.name}.${UUID.randomUUID()}.corrupt"))) {
+            "无法隔离损坏的漫画批次断点"
+        }
+        null
+    }
+}
+
 internal fun comicBatchFile(legacy: File, chapters: List<ComicBatchChapterInput>): File {
     val fingerprint = batchFingerprint(chapters)
     val file = File(legacy.parentFile, "${legacy.nameWithoutExtension}_$fingerprint.json")
     if (!file.exists() && legacy.isFile &&
-        Json.decodeFromString(ComicBatchManifest.serializer(), legacy.readText()).fingerprint == fingerprint) {
+        readCheckpoint(legacy)?.fingerprint == fingerprint) {
         check(legacy.renameTo(file)) { "无法迁移漫画批次断点" }
     }
     return file
@@ -171,9 +190,7 @@ class ComicBatchCoordinator(
                 previous?.join()
                 job.ensureActive()
                 val fingerprint = batchFingerprint(chapters)
-                val prior = manifestFile?.takeIf { it.isFile }?.let {
-                    Json.decodeFromString(ComicBatchManifest.serializer(), it.readText())
-                }?.takeIf { it.fingerprint == fingerprint && it.chapterIds.size == chapters.size }
+                val prior = manifestFile?.let(::readCheckpoint)?.takeIf { it.fingerprint == fingerprint && it.chapterIds.size == chapters.size }
                 var manifest = prior ?: ComicBatchManifest(fingerprint, chapters.map {
                     it.chapterId.ifBlank { "comic_${UUID.randomUUID()}" }
                 })

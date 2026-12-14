@@ -1,5 +1,7 @@
 package com.huangguo.drama.data.local
 
+import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -99,9 +101,41 @@ class Wave7SecurityAndWorkerTest {
     }
 
     @Test
+    fun migrationOnlyEncryptsRecognizedLegacyJsonAndImportRollsBackOnLateFailure() = runTest {
+        val cipher = object : SecretCipher {
+            var failImage = false
+            override fun encrypt(plainText: String): String {
+                check(!failImage || "reject-image" !in plainText)
+                return "sealed:$plainText"
+            }
+            override fun decrypt(cipherText: String) = cipherText.removePrefix("sealed:")
+        }
+        val key = stringPreferencesKey("llm_model_config_encrypted")
+        val budget = stringPreferencesKey("cost_governance_config_encrypted")
+        val raw = """{"modelName":"legacy"}"""
+        val upgraded = LegacyConfigMigration(cipher).migrate(preferencesOf(key to raw, budget to "{}"))
+        assertEquals("sealed:$raw", upgraded[key])
+        assertEquals("{}", upgraded[budget])
+        val store = SecureConfigStore(context, cipher)
+        store.clearAllForTest()
+        try {
+            store.saveLlmConfig(LlmModelConfig(modelName = "before"))
+            cipher.failImage = true
+            val result = store.importConfigJson(
+                """{"llmConfig":{"modelName":"changed"},"imageConfig":{"modelName":"reject-image"}}"""
+            )
+            assertTrue(result.isFailure)
+            assertEquals("before", store.getLlmConfig().modelName)
+        } finally {
+            store.clearAllForTest()
+        }
+    }
+
+    @Test
     fun `paid gate distinguishes absent or disabled policy from corruption and key reset`() = runTest {
         val cipher = object : SecretCipher {
             var overrideText: String? = null
+            override fun resetKeyAlias(): Boolean = error("The agent vault still uses this key")
             override fun encrypt(plainText: String) = plainText
             override fun decrypt(cipherText: String) = overrideText ?: cipherText
         }
@@ -257,7 +291,7 @@ class Wave7SecurityAndWorkerTest {
         assertEquals(DecryptStatus.CORRUPTED_DATA, strictCipher.decryptWithStatus("enc_v1:short").status)
         assertEquals(DecryptStatus.UNSUPPORTED_VERSION, strictCipher.decryptWithStatus("enc_v9:abc").status)
         assertEquals(DecryptStatus.PLAINTEXT_DISALLOWED, strictCipher.decryptWithStatus("b64_v1:aGVsbG8=").status)
-        assertEquals(DecryptStatus.LEGACY_PLAINTEXT, strictCipher.decryptWithStatus("legacy-raw").status)
+        assertEquals(DecryptStatus.PLAINTEXT_DISALLOWED, strictCipher.decryptWithStatus("legacy-raw").status)
     }
 
     @Test

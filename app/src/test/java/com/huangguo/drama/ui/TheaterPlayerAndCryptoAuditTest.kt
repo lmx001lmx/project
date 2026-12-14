@@ -95,13 +95,13 @@ class TheaterPlayerAndCryptoAuditTest {
     }
 
     @Test
-    fun keystoreCryptoPreservesLegacyPlaintextCompatibility() {
+    fun strictKeystoreRejectsUnprefixedPlaintext() {
         val cipher = AndroidKeystoreCipher(allowPlaintextFallback = false)
         val legacyKey = "sk-legacy-unencrypted-key-123"
         val legacyJson = """{"provider":"seedance","apiKey":"sk-old"}"""
 
-        assertEquals(legacyKey, cipher.decrypt(legacyKey))
-        assertEquals(legacyJson, cipher.decrypt(legacyJson))
+        assertEquals("", cipher.decrypt(legacyKey))
+        assertEquals("", cipher.decrypt(legacyJson))
     }
 
     // endregion

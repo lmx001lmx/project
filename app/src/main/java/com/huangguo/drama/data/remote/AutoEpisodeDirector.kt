@@ -625,7 +625,7 @@ class AutoEpisodeDirector(
         val text = message.orEmpty()
         if (text.isBlank()) return false
         val lower = text.lowercase(Locale.ROOT)
-        return text.contains("预算") ||
+        return listOf("已触达预算", "预算已达上限", "预算熔断", "超出项目预算", "超出预算", "因预算暂停").any(text::contains) ||
             lower.contains("budget_guard") ||
             lower.contains("budget exceeded") ||
             lower.contains("budgetexceeded")

@@ -206,11 +206,12 @@ fun ComicReaderScreen(
     var showRenameDialog by remember(chapter.projectId, chapter.id, chapter.format) { mutableStateOf(false) }
     var showDeleteChapterConfirm by remember(chapter.projectId, chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf(false) }
 
-    var readyCount by remember(chapter.panels) { mutableIntStateOf(0) }
-    LaunchedEffect(chapter.panels) {
-        readyCount = withContext(Dispatchers.IO) { chapter.panels.count { it.isUsable() } }
+    var measuredReady by remember(chapter.projectId, chapter.id) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(chapter.projectId, chapter.id, chapter.panels) {
+        measuredReady = withContext(Dispatchers.IO) { chapter.panels.count { it.isUsable() } }
     }
-    val missingCount = chapter.panels.size - readyCount
+    val readyCount = measuredReady?.coerceAtMost(chapter.panels.size)
+    val missingCount = chapter.panels.size - (readyCount ?: chapter.panels.size)
     val editingPanelIndex = remember(chapter.panels, editingPanelId) {
         editingPanelId?.let { targetId -> chapter.panels.indexOfFirst { it.id == targetId } } ?: -1
     }
@@ -300,7 +301,7 @@ fun ComicReaderScreen(
                                     )
                                 }
                                 Text(
-                                    text = "$readyCount/${chapter.panels.size} 格就绪",
+                                    text = if (readyCount == null) "检查分格中" else "$readyCount/${chapter.panels.size} 格就绪",
                                     color = HuangguoColors.TextMuted,
                                     fontSize = 11.sp,
                                     maxLines = 1
@@ -912,7 +913,7 @@ private fun WebtoonStripReaderView(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (firstIndex < 0) 0 else firstIndex + bannerOffset)
 
     // 支持从聊天缩略图直达指定分格
-    LaunchedEffect(chapterId, initialPanelIndex, panels.size, bannerOffset) {
+    LaunchedEffect(chapterId, initialPanelIndex, panels.isEmpty()) {
         if (initialPanelIndex != null && panels.isNotEmpty()) {
             val matchedIdx = panels.indexOfFirst { it.panelIndex == initialPanelIndex }
                 .takeIf { it >= 0 }

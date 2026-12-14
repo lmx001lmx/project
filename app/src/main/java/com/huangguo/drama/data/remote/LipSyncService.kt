@@ -220,7 +220,7 @@ class LipSyncService(
             "output.video.url"
         )
         if (immediateVideoUrl.isNotBlank()) {
-            return downloadVideo(immediateVideoUrl, shotId)
+            return downloadVideo(immediateVideoUrl, shotId, root)
         }
 
         val requestId = JsonPathExtractor.firstNonBlank(
@@ -287,7 +287,7 @@ class LipSyncService(
                         "output.video.url"
                     )
                     if (inlineVideoUrl.isNotBlank()) {
-                        return downloadVideo(inlineVideoUrl, shotId)
+                        return downloadVideo(inlineVideoUrl, shotId, root)
                     }
                     val rawResponseUrl = JsonPathExtractor.extractString(pollResp.parsedJson, "response_url")
                         .ifBlank { submitResponseUrl }
@@ -334,7 +334,7 @@ class LipSyncService(
                     if (resultVideoUrl.isBlank()) {
                         throw AdapterException(resultResp.code, "fal.ai LatentSync 结果响应缺少 video.url", redactSensitiveText(resultResp.body))
                     }
-                    return downloadVideo(resultVideoUrl, shotId)
+                    return downloadVideo(resultVideoUrl, shotId, root)
                 }
 
                 "FAILED", "ERROR", "CANCELED", "CANCELLED" -> {
@@ -462,7 +462,7 @@ class LipSyncService(
                     if (resultUrl.isBlank()) {
                         throw AdapterException(pollResp.code, "可灵对口型成功但缺少输出视频 URL", pollResp.body)
                     }
-                    return downloadVideo(resultUrl, shotId)
+                    return downloadVideo(resultUrl, shotId, root)
                 }
 
                 "failed", "error", "canceled", "cancelled" -> {
@@ -531,7 +531,7 @@ class LipSyncService(
             "output.video_url"
         )
         if (immediateUrl.isNotBlank()) {
-            return downloadVideo(immediateUrl, shotId)
+            return downloadVideo(immediateUrl, shotId, root)
         }
 
         val taskId = JsonPathExtractor.firstNonBlank(
@@ -597,7 +597,7 @@ class LipSyncService(
                     if (resultUrl.isBlank()) {
                         throw AdapterException(pollResp.code, "MuseTalk 任务完成但缺少 video_url", pollResp.body)
                     }
-                    return downloadVideo(resultUrl, shotId)
+                    return downloadVideo(resultUrl, shotId, root)
                 }
 
                 else -> {
@@ -638,7 +638,7 @@ class LipSyncService(
         }
     }
 
-    private suspend fun downloadVideo(videoUrl: String, shotId: String): File = withContext(Dispatchers.IO) {
+    private suspend fun downloadVideo(videoUrl: String, shotId: String, providerBase: String): File = withContext(Dispatchers.IO) {
         val parsedUrl = requireRemoteVideoUrl(videoUrl)
         if (!outputDir.exists()) {
             outputDir.mkdirs()
@@ -649,9 +649,9 @@ class LipSyncService(
         val request = Request.Builder().url(parsedUrl).get().build()
         val tmpFile = File.createTempFile("lipsync_", ".tmp", outputDir)
         try {
-            support.executeCancellable(request) { response ->
+            support.executeCancellable(request, support.httpClient.mediaDownloads(providerBase)) { response ->
                 if (!response.isSuccessful) {
-                    val errBody = response.body?.string().orEmpty()
+                    val errBody = response.body?.boundedText().orEmpty()
                     throw AdapterException(
                         httpCode = response.code,
                         message = "对口型视频下载失败 HTTP ${response.code}",
@@ -661,9 +661,7 @@ class LipSyncService(
                 val body = response.body
                     ?: throw AdapterException(response.code, "对口型视频下载响应体为空")
                 FileOutputStream(tmpFile).use { fos ->
-                    body.byteStream().use { input ->
-                        input.copyTo(fos)
-                    }
+                    body.copyBounded(fos, VIDEO_LIMIT)
                 }
             }
             if (!tmpFile.exists() || tmpFile.length() == 0L) {

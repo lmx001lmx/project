@@ -1,5 +1,8 @@
 package com.huangguo.drama.data.local
 
+import com.huangguo.drama.data.EpisodeSnapshot
+import com.huangguo.drama.data.EpisodeSnapshotStore
+import kotlinx.serialization.encodeToString
 import com.huangguo.drama.data.ContinuityStateStore
 import com.huangguo.drama.data.ProjectLifecycleStore
 import com.huangguo.drama.data.ProjectModelRoutingStore
@@ -444,22 +447,29 @@ object ProjectSidecarRegistry {
                 errors += "Refused to delete file outside baseDir: ${file.path}"
                 continue
             }
-            val size = file.length().coerceAtLeast(0L)
-            val deleted = runCatching { file.delete() }.getOrElse { err ->
-                errors += "Failed to delete ${file.name}: ${err.message}"
-                false
-            }
-            if (deleted) {
-                deletedCount++
-                freedBytes += size
-                deletedPaths += toRelativePosixPath(canonicalBase, canonicalTarget)
-                // Clean up any leftover sibling .tmp file if present
-                val tmpSibling = File(file.parentFile, "${file.name}.tmp")
-                if (tmpSibling.exists() && tmpSibling.isFile) {
-                    runCatching { tmpSibling.delete() }
+            withCanonicalPathLock(file) {
+                if (file.parentFile?.name == "episode_snapshots" && file.isFile &&
+                    extractEpisodeSnapshotProjectIds(file) != setOf(cleanProjectId)) {
+                    errors += "Snapshot owner changed: ${file.name}"
+                    return@withCanonicalPathLock
                 }
-            } else if (file.exists()) {
-                errors += "Unable to delete sidecar file: ${file.name}"
+                val size = file.length().coerceAtLeast(0L)
+                val deleted = runCatching { file.delete() }.getOrElse { err ->
+                    errors += "Failed to delete ${file.name}: ${err.message}"
+                    false
+                }
+                if (deleted) {
+                    deletedCount++
+                    freedBytes += size
+                    deletedPaths += toRelativePosixPath(canonicalBase, canonicalTarget)
+                    // Clean up any leftover sibling .tmp file if present
+                    val tmpSibling = File(file.parentFile, "${file.name}.tmp")
+                    if (tmpSibling.exists() && tmpSibling.isFile) {
+                        runCatching { tmpSibling.delete() }
+                    }
+                } else if (file.exists()) {
+                    errors += "Unable to delete sidecar file: ${file.name}"
+                }
             }
         }
 
@@ -584,7 +594,9 @@ object ProjectSidecarRegistry {
     fun restorePortableBackupEntries(
         baseDir: File,
         projectId: String,
-        entries: Map<String, ByteArray>
+        entries: Map<String, ByteArray>,
+        sourceProjectId: String = projectId,
+        episodeIdMap: Map<String, String> = emptyMap()
     ): SidecarRestoreReport {
         val cleanProjectId = projectId.trim()
         if (cleanProjectId.isEmpty()) {
@@ -637,13 +649,34 @@ object ProjectSidecarRegistry {
                 continue
             }
 
+            var content = bytes
             val targetFile = when (descriptor.storageLayout) {
                 SidecarStorageLayout.PER_PROJECT_FILE -> {
                     resolveProjectSidecarFile(baseDir, descriptor.id, cleanProjectId)
                 }
 
                 SidecarStorageLayout.PER_EPISODE_FILE -> {
-                    File(File(baseDir, descriptor.subdirectory), fileName)
+                    try {
+                        val snapshots = auditJson.decodeFromString<List<EpisodeSnapshot>>(bytes.decodeToString())
+                        val old = snapshots.first().episodeId
+                        val id = episodeIdMap[old] ?: old.takeIf { sourceProjectId == cleanProjectId && episodeIdMap.isEmpty() }
+                        require(!id.isNullOrBlank() && old.isNotBlank() && sourceProjectId.isNotBlank())
+                        fun name(value: String) = "snapshot_${EpisodeSnapshotStore.toSafeEpisodeId(value)}.json"
+                        require(fileName == name(old) && snapshots.all { snapshot ->
+                            snapshot.projectId == sourceProjectId && snapshot.episodeId == old && snapshot.hasValidTakes() &&
+                                snapshot.shots.all { it.projectId == sourceProjectId && it.episodeId == old }
+                        })
+                        if (old != id || cleanProjectId != sourceProjectId) {
+                            content = prettySidecarJson.encodeToString(snapshots.map { snapshot ->
+                                snapshot.copy(projectId = cleanProjectId, episodeId = id,
+                                    shots = snapshot.shots.map { it.copy(projectId = cleanProjectId, episodeId = id) },
+                                    takes = snapshot.takes?.map { it.copy(projectId = cleanProjectId) })
+                            }).encodeToByteArray()
+                        }
+                        File(File(baseDir, descriptor.subdirectory), name(id))
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
 
                 else -> null
@@ -661,9 +694,14 @@ object ProjectSidecarRegistry {
             }
 
             try {
-                writeBytesAtomically(targetFile, bytes)
+                withCanonicalPathLock(targetFile) {
+                    if (descriptor.storageLayout == SidecarStorageLayout.PER_EPISODE_FILE) {
+                        require(Files.notExists(targetFile.toPath())) { "分集快照已存在，拒绝覆盖" }
+                    }
+                    writeBytesAtomically(targetFile, content)
+                }
                 restoredCount++
-                restoredBytes += bytes.size.toLong()
+                restoredBytes += content.size.toLong()
                 restoredPaths += toRelativePosixPath(canonicalBase, canonicalTarget)
             } catch (e: Exception) {
                 errors += "Failed to restore $rawPath: ${e.message}"

@@ -30,7 +30,6 @@ import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -214,7 +213,7 @@ class EpisodeVideoAssembler(private val context: Context) {
 
         try {
         val mergedFile = withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine<File> { cont ->
+            awaitTransformer { cont, onStop ->
                 val handler = Handler(Looper.getMainLooper())
                 val progressHolder = ProgressHolder()
                 val settled = AtomicBoolean(false)
@@ -269,22 +268,15 @@ class EpisodeVideoAssembler(private val context: Context) {
                     .addListener(listener)
                     .build()
 
-                cont.invokeOnCancellation {
-                    if (!settled.compareAndSet(false, true)) return@invokeOnCancellation
+                onStop(Runnable {
+                    if (!settled.compareAndSet(false, true)) return@Runnable
                     handler.removeCallbacks(progressPoller)
-                    val cancelAction = Runnable {
-                        runCatching { transformer.removeListener(listener) }
-                        runCatching { transformer.cancel() }
-                        cleanupWorkingOutput()
-                    }
-                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                        cancelAction.run()
-                    } else {
-                        handler.post(cancelAction)
-                    }
-                }
+                    runCatching { transformer.removeListener(listener) }
+                    runCatching { transformer.cancel() }
+                    cleanupWorkingOutput()
+                })
 
-                if (!cont.isActive || settled.get()) return@suspendCancellableCoroutine
+                if (!cont.isActive || settled.get()) return@awaitTransformer
                 try {
                     transformer.start(composition, workingOutputFile.absolutePath)
                     handler.postDelayed(progressPoller, 200L)

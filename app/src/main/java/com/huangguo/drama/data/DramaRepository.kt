@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.lanOnlyCleartext
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicMotionBridge
@@ -291,7 +292,7 @@ class DramaRepository(
     internal val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
     private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
-            .addInterceptor(LanOnlyCleartextInterceptor())
+            .lanOnlyCleartext()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

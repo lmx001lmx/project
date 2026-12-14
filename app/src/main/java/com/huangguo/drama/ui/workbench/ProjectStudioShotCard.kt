@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.workbench
 
+import com.huangguo.drama.runCatchingCancellable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1190,7 +1191,7 @@ private fun ShotAdvancedActionsAndDrawersSection(
     LaunchedEffect(isTakesExpanded, shot.id, shot.status, shot.localVideoPath, takes, shotHasBusyAction) {
         if (isTakesExpanded) {
             takeRecords = withContext(Dispatchers.IO) {
-                runCatching { onListShotTakes(shot.id) }.getOrElse { emptyList() }
+                runCatchingCancellable { onListShotTakes(shot.id) }.getOrElse { emptyList() }
             }
         }
     }

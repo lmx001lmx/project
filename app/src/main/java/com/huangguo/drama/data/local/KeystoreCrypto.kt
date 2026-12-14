@@ -147,6 +147,9 @@ class AndroidKeystoreCipher(
                 errorMessage = "不支持的密文版本前缀"
             )
 
+            !allowPlaintextFallback -> DecryptResult(
+                DecryptStatus.PLAINTEXT_DISALLOWED, errorMessage = "检测到未加密的旧配置，请从加密备份恢复或重新配置"
+            )
             else -> DecryptResult(DecryptStatus.LEGACY_PLAINTEXT, plainText = cipherText)
         }
     }

@@ -1,6 +1,7 @@
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package com.huangguo.drama.data
 
+import com.huangguo.drama.media.moveFileAtomically
 import com.huangguo.drama.comic.COMIC_MEDIA_PREFIX
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.packComicChapters
@@ -225,7 +226,8 @@ data class RemappedProjectBackup(
     val shots: List<StoryboardShot>,
     val takes: List<ShotTake>,
     val archiveVersion: Int = ProjectBackupManager.ARCHIVE_VERSION_V1,
-    val sidecar: SidecarRestorePayload = SidecarRestorePayload(archiveVersion = archiveVersion)
+    val sidecar: SidecarRestorePayload = SidecarRestorePayload(archiveVersion = archiveVersion),
+    internal val sourceProjectId: String = project.id
 )
 
 typealias ImportedProjectBundle = RemappedProjectBackup
@@ -405,19 +407,15 @@ object ProjectBackupManager {
         )
 
         payload.requireValidOwnership()
-        val tempFile = File(outputFile.parentFile ?: File("."), "${outputFile.name}.tmp")
+        val tempFile = File.createTempFile(".backup_", ".tmp", outputFile.absoluteFile.parentFile)
         try {
-            BufferedOutputStream(FileOutputStream(tempFile)).use { bos ->
-                backupJson.encodeToStream(payload, bos)
-                bos.flush()
+            FileOutputStream(tempFile).use { stream ->
+                val buffered = BufferedOutputStream(stream)
+                backupJson.encodeToStream(payload, buffered)
+                buffered.flush()
+                stream.fd.sync()
             }
-            if (outputFile.exists()) {
-                outputFile.delete()
-            }
-            if (!tempFile.renameTo(outputFile)) {
-                tempFile.copyTo(outputFile, overwrite = true)
-                tempFile.delete()
-            }
+            moveFileAtomically(tempFile, outputFile)
         } catch (e: CancellationException) {
             runCatching { if (tempFile.exists()) tempFile.delete() }
             throw e
@@ -1118,7 +1116,14 @@ object ProjectBackupManager {
                                 emptyErrorMessage = null,
                                 corruptErrorPrefix = "工程包 sidecar 清单格式损坏"
                             )
-                            parsedSidecarManifest = manifest
+                            val hashes = linkedMapOf<String, String>()
+                            for ((path, hash) in manifest.entrySha256) {
+                                val name = path.trim().replace('\\', '/')
+                                require(hashes.put(name, hash.trim().lowercase(Locale.US)) == null) {
+                                    "工程包完整性校验失败：清单条目重复"
+                                }
+                            }
+                            parsedSidecarManifest = manifest.copy(entrySha256 = hashes)
                         }
                         normalizedName == ARCHIVE_SIDECAR_GLOSSARY_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_COST_LEDGER_ENTRY ||
@@ -1200,8 +1205,9 @@ object ProjectBackupManager {
                 throw IllegalArgumentException("不支持的工程包 archiveVersion: $effectiveArchiveVersion")
             }
 
-            if (parsedPayload.archiveVersion == ARCHIVE_VERSION_V2) {
+            if (effectiveArchiveVersion == ARCHIVE_VERSION_V2) {
                 require(parsedSidecarManifest?.archiveVersion == ARCHIVE_VERSION_V2 &&
+                    parsedSidecarManifest.entrySha256.isNotEmpty() &&
                     parsedSidecarManifest.originalProjectId == parsedPayload.project.id && parsedPayload.project.id.isNotBlank()) {
                     "V2 工程包缺少有效的附属清单，或清单与工程不匹配"
                 }
@@ -1689,7 +1695,7 @@ object ProjectBackupManager {
 
         val payload = try {
             FileInputStream(backupFile).use { fis ->
-                val tracking = BoundedInputStream(fis, Long.MAX_VALUE, backupFile.name)
+                val tracking = BoundedInputStream(fis, MAX_ZIP_TEXT_ENTRY_BYTES, backupFile.name)
                 val bis = BufferedInputStream(tracking)
                 try {
                     backupJson.decodeFromStream<ProjectBackupPayload>(bis)
@@ -1827,6 +1833,7 @@ object ProjectBackupManager {
             shots = remappedShots,
             takes = remappedTakes,
             archiveVersion = payload.archiveVersion,
+            sourceProjectId = oldProjectId,
             sidecar = SidecarRestorePayload(archiveVersion = payload.archiveVersion)
         )
         return IdentifierRemapResult(

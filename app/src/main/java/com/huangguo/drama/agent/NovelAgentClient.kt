@@ -1,5 +1,7 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.data.remote.boundedText
+import com.huangguo.drama.data.remote.mediaDownloads
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.huangguo.drama.data.remote.ModelSubmission
@@ -228,7 +230,7 @@ class NovelAgentClient(
             if (profile.providerKind == AgentProviderKind.GEMINI) {
                 remoteUrl = null
                 encodedLocalImage = try {
-                    downloadVisionImage(cleanPath)
+                    downloadVisionImage(cleanPath, profile.baseUrl)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
@@ -852,7 +854,7 @@ class NovelAgentClient(
                 submission?.begin(call.request())
                 val response = call.awaitResponse { res ->
                     if (res.request.method != "POST") throw IOException("模型请求被重定向为非提交请求，已停止重试")
-                    RawHttpResponse(res.code, res.isSuccessful, res.body?.string().orEmpty(), res.header("Retry-After"))
+                    RawHttpResponse(res.code, res.isSuccessful, res.body?.boundedText().orEmpty(), res.header("Retry-After"))
                 }
                 submission?.received(response.code)
                 if (response.isSuccessful) {
@@ -893,9 +895,9 @@ class NovelAgentClient(
     }
 
     // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.
-    private suspend fun downloadVisionImage(url: String): EncodedVisionImage {
+    private suspend fun downloadVisionImage(url: String, providerBase: String): EncodedVisionImage {
         val request = Request.Builder().url(url).get().build()
-        return httpClient.newCall(request).awaitResponse { response ->
+        return httpClient.mediaDownloads(providerBase).newCall(request).awaitResponse { response ->
             val body = response.body ?: throw IOException("图片为空")
             if (!response.isSuccessful || body.contentLength() > VISION_RAW_FALLBACK_MAX_BYTES) {
                 throw IOException("图片下载失败或过大")
@@ -938,7 +940,7 @@ class NovelAgentClient(
                         }
                     }
                 } catch (ce: CancellationException) {
-                    throw ce
+                    cont.cancel(ce)
                 } catch (ioe: IOException) {
                     if (cont.isActive) {
                         cont.resumeWithException(ioe)

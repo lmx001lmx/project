@@ -2005,7 +2005,7 @@ internal suspend fun DramaRepository.extractShotFrameAtMsImpl(
         dao.getEpisodeShots(shot.episodeId).filter { it.shotIndex > shot.shotIndex }.minByOrNull { it.shotIndex }?.toDomain()
     } else null
     val next = nextShot()
-    require(film == null || (next != null && next.id == position?.nextId)) { "下一镜不存在或顺序已改变" }
+    require(film == null || !setAsNextShotFirstFrame || (next != null && next.id == position?.nextId)) { "下一镜不存在或顺序已改变" }
     require(!isShotLocked(shotId) && (next == null || !isShotLocked(next.id))) { "请先解锁要修改的分镜" }
     requireNoVideoWork(shot)
     next?.let { requireNoVideoWork(it) }

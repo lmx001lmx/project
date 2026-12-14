@@ -380,6 +380,25 @@ class Wave13StreamingExportAndBackupTest {
         assertArrayEquals(clipBytes, restoredClip.readBytes())
         assertTrue("Locked shot ID should be remapped", importedZip.sidecar.lockedShotIds.contains(importedZip.shots.first().id))
 
+        val unsigned = File(testRootDir, "unsigned.zip")
+        ZipFile(zipOut).use { zip ->
+            ZipOutputStream(unsigned.outputStream()).use { out ->
+                for (entry in zip.entries()) {
+                    out.putNextEntry(ZipEntry(entry.name))
+                    zip.getInputStream(entry).use { input ->
+                        if (entry.name == ProjectBackupManager.ARCHIVE_SIDECAR_MANIFEST_ENTRY) {
+                            val obj = testJson.parseToJsonElement(input.readBytes().decodeToString()).jsonObject
+                            out.write(kotlinx.serialization.json.JsonObject(obj - "entrySha256").toString().encodeToByteArray())
+                        } else input.copyTo(out)
+                    }
+                    out.closeEntry()
+                }
+            }
+        }
+        assertTrue(runCatching {
+            ProjectBackupManager.importPortableArchiveZip(unsigned, File(testRootDir, "unsigned"))
+        }.exceptionOrNull()?.message.orEmpty().contains("清单"))
+
         // 3. Tamper with project.json inside ZIP -> SHA-256 verification MUST reject it
         val tamperedZip = File(testRootDir, "portable_tampered.zip")
         ZipFile(zipOut).use { zf ->

@@ -429,7 +429,7 @@ class ComicMotionAndBatchTest {
 
     @Test
     fun budgetStopPersistsCompletedAndUnfinishedChapterIdsAcrossRestart() = runTest {
-        val manifest = File(temp.root, "batch.json")
+        val manifest = File(temp.root, "batch.json").apply { writeText("{") }
         val inputs = (1..3).map { ComicBatchChapterInput(chapterNumber = it, title = "ch$it", text = "story") }
         val visited = mutableListOf<String>()
         try {
@@ -441,6 +441,8 @@ class ComicMotionAndBatchTest {
             fail("budget must stop the batch")
         } catch (_: BudgetExceededException) { }
         assertEquals(2, visited.size)
+        assertEquals("{", temp.root.listFiles()!!.single { it.extension == "corrupt" }.readText())
+        manifest.writeText(manifest.readText().replaceFirst("{", """{"future":1,"""))
         val result = ComicBatchCoordinator(manifest).runBatchChapters(inputs) { chapter, _ ->
             visited += chapter.chapterId
             chapter.chapterId

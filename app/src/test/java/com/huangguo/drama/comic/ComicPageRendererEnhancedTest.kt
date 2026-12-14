@@ -332,6 +332,16 @@ class ComicPageRendererEnhancedTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun appendedMetadataIsAllowedButATruncatedPngIsRejected() {
+        val file = writeComicTestPng(tempFolder.newFile("sample.png"))
+        val bytes = file.readBytes()
+        file.appendText("metadata")
+        assertTrue(ComicExporter.isDecodableImage(file))
+        file.writeBytes(bytes.copyOf(bytes.size - 1))
+        assertEquals(null, ComicExporter.imageExtension(file))
+    }
+
+    @Test
     fun renderMangaPages_withCoverPageAndWatermark_createsCoverFirst() {
         val renderer = ComicPageRenderer()
         val panels = (0 until 3).map { idx ->

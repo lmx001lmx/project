@@ -1,5 +1,9 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.media.moveFileAtomically
+import java.io.IOException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.os.Build
@@ -295,7 +299,13 @@ class CloudTtsService(
         if (other != null) {
             // A waiter never dispatches (even if writing the cache failed), and cancellation of
             // the waiter does not cancel the owner. Give each caller its own disposable output.
-            val result = other.await()
+            val result = try {
+                other.await()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                // The owner may already have incurred charges. Never resubmit on its behalf.
+                throw IOException("共享配音任务已取消，请核对生成状态后重试")
+            }
             val copyName = "${safeBaseName}_${java.util.UUID.randomUUID()}"
             return tryReadFromCache(fingerprint, copyName, cleanedText, isRemoteProvider)
                 ?: withContext(Dispatchers.IO) {
@@ -405,13 +415,7 @@ class CloudTtsService(
             val tmpFile = File(cacheDir, ".$fingerprint.$ext.${System.nanoTime()}.tmp")
             try {
                 sourceFile.copyTo(tmpFile, overwrite = true)
-                if (targetFile.exists() && !targetFile.delete()) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
-                } else if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
-                }
+                moveFileAtomically(tmpFile, targetFile)
             } finally {
                 if (tmpFile.exists()) {
                     runCatching { tmpFile.delete() }
@@ -1238,7 +1242,7 @@ class CloudTtsService(
         }
 
         val audioBytes = httpSupport.executeCancellable(request) { response ->
-            val rawBody = response.body?.string().orEmpty()
+            val rawBody = response.body?.boundedText().orEmpty()
             val safeRawBody = redactSensitiveText(rawBody)
             if (!response.isSuccessful) {
                 throw AdapterException(
@@ -1369,7 +1373,7 @@ class CloudTtsService(
                 return@executeCancellable true
             }
             if (!response.isSuccessful) {
-                val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
+                val safeErrBody = redactSensitiveText(response.body?.boundedText().orEmpty())
                 throw AdapterException(
                     httpCode = response.code,
                     message = "CosyVoice TTS 请求失败 HTTP ${response.code}: ${safeErrBody.take(240)}",
@@ -1385,13 +1389,11 @@ class CloudTtsService(
             if (isBinaryAudioHeader) {
                 directFile = writeAudioAtomically(outputBaseName, "mp3") { tmpFile ->
                     FileOutputStream(tmpFile).use { fos ->
-                        body.byteStream().use { input ->
-                            input.copyTo(fos)
-                        }
+                        body.copyBounded(fos, AUDIO_LIMIT)
                     }
                 }
             } else {
-                val rawBytes = body.bytes()
+                val rawBytes = body.boundedBytes()
                 if (rawBytes.isEmpty()) {
                     throw AdapterException(response.code, "CosyVoice TTS 返回音频数据为空")
                 }
@@ -1444,6 +1446,7 @@ class CloudTtsService(
         }
 
         return directFile ?: downloadAudioAtomically(
+            providerBase = endpoint,
             url = downloadUrl ?: throw AdapterException(200, "CosyVoice TTS 未返回有效音频"),
             outputBaseName = outputBaseName,
             extension = "mp3"
@@ -1499,7 +1502,7 @@ class CloudTtsService(
 
         return httpSupport.executeCancellable(request) { response ->
             if (!response.isSuccessful) {
-                val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
+                val safeErrBody = redactSensitiveText(response.body?.boundedText().orEmpty())
                 throw AdapterException(
                     httpCode = response.code,
                     message = "TTS 请求失败 HTTP ${response.code}: ${safeErrBody.take(240)}",
@@ -1510,7 +1513,7 @@ class CloudTtsService(
                 ?: throw AdapterException(response.code, "TTS 响应体为空")
             val contentType = response.header("Content-Type").orEmpty()
             if (contentType.contains("json", ignoreCase = true)) {
-                val safeErrBody = redactSensitiveText(body.string())
+                val safeErrBody = redactSensitiveText(body.boundedText())
                 throw AdapterException(
                     httpCode = response.code,
                     message = "TTS 返回 JSON 错误而非音频流: ${safeErrBody.take(240)}",
@@ -1519,15 +1522,14 @@ class CloudTtsService(
             }
             writeAudioAtomically(outputBaseName, extension) { tmpFile ->
                 FileOutputStream(tmpFile).use { fos ->
-                    body.byteStream().use { input ->
-                        input.copyTo(fos)
-                    }
+                    body.copyBounded(fos, AUDIO_LIMIT)
                 }
             }
         }
     }
 
     private suspend fun downloadAudioAtomically(
+        providerBase: String,
         url: String,
         outputBaseName: String,
         extension: String
@@ -1535,9 +1537,9 @@ class CloudTtsService(
         val downloadRequest = buildRequestSafely(url, "TTS 音频下载") {
             get()
         }
-        return httpSupport.executeCancellable(downloadRequest) { response ->
+        return httpSupport.executeCancellable(downloadRequest, httpSupport.httpClient.mediaDownloads(providerBase)) { response ->
             if (!response.isSuccessful) {
-                val safeErrBody = redactSensitiveText(response.body?.string().orEmpty())
+                val safeErrBody = redactSensitiveText(response.body?.boundedText().orEmpty())
                 throw AdapterException(
                     httpCode = response.code,
                     message = "TTS 音频下载失败 HTTP ${response.code}: ${safeErrBody.take(240)}",
@@ -1548,9 +1550,7 @@ class CloudTtsService(
                 ?: throw AdapterException(response.code, "TTS 下载响应体为空")
             writeAudioAtomically(outputBaseName, extension) { tmpFile ->
                 FileOutputStream(tmpFile).use { fos ->
-                    body.byteStream().use { input ->
-                        input.copyTo(fos)
-                    }
+                    body.copyBounded(fos, AUDIO_LIMIT)
                 }
             }
         }
@@ -1571,13 +1571,7 @@ class CloudTtsService(
             if (!tmpFile.exists() || tmpFile.length() == 0L) {
                 throw AdapterException(200, "TTS 返回音频数据为空")
             }
-            if (outFile.exists() && !outFile.delete()) {
-                tmpFile.copyTo(outFile, overwrite = true)
-                tmpFile.delete()
-            } else if (!tmpFile.renameTo(outFile)) {
-                tmpFile.copyTo(outFile, overwrite = true)
-                tmpFile.delete()
-            }
+            moveFileAtomically(tmpFile, outFile)
             return outFile
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }

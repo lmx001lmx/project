@@ -1,5 +1,6 @@
 package com.huangguo.drama.comic
 
+import com.huangguo.drama.media.moveFileAtomically
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
@@ -111,7 +112,7 @@ class ComicBookStore(
             require(source.canonicalFile.parentFile == stagingDir(task).canonicalFile)
             val target = panelImageFile(live.projectId, live.id, panel.id, revision)
             val destination = if (target.exists()) File(target.parentFile, "${target.nameWithoutExtension}_${task.id}.png") else target
-            Files.move(source.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            publishNewMedia(source, destination)
             published.add(destination)
             return destination.absolutePath
         }
@@ -146,6 +147,34 @@ class ComicBookStore(
         }
     }
 
+    // Called under the store lock. Never replace a published revision during rollback.
+    private fun publishNewMedia(source: File, destination: File) {
+        check(Files.notExists(destination.toPath())) { "目标漫画素材已存在" }
+        try {
+            moveFileAtomically(source, destination)
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Cross-volume rename. Finish a private copy on the destination volume first.
+        }
+        val stage = File(destination.parentFile, ".copy_${UUID.randomUUID()}")
+        try {
+            for (item in source.walkTopDown().onFail { _, error -> throw error }) {
+                check(!Files.isSymbolicLink(item.toPath())) { "不支持链接素材" }
+                val copy = if (item == source) stage else File(stage, item.relativeTo(source).path)
+                if (item.isDirectory) {
+                    check(copy.mkdir()) { "无法创建素材目录" }
+                } else {
+                    item.copyTo(copy)
+                    check(item.length() == copy.length()) { "漫画素材复制不完整" }
+                }
+            }
+            moveFileAtomically(stage, destination)
+            source.deleteRecursively()
+        } finally {
+            stage.deleteRecursively()
+        }
+    }
+
     internal fun commitEmpty(task: Task) = lock.withLock {
         val live = current(task)
         check(live.panels.isEmpty())
@@ -170,7 +199,7 @@ class ComicBookStore(
                 job?.ensureActive()
                 check(file.isFile && file.length() > 0L) { "合集导出失败：${file.name}" }
                 val destination = safeChild(directory, file.name)
-                Files.move(file.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                publishNewMedia(file, destination)
                 published += destination
             }
             job?.ensureActive()
@@ -204,7 +233,7 @@ class ComicBookStore(
             exportedPdfPath = pdf?.let(::path) ?: retained(live.exportedPdfPath),
             exportedCbzPath = cbz?.let(::path) ?: retained(live.exportedCbzPath), exportOptionsKey = optionsKey,
             exportedVersion = live.contentVersion, updatedAtMs = nextUpdatedAtMs(live.updatedAtMs))
-        Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        publishNewMedia(staging, destination)
         val saved = try {
             checkOwner(task)
             writeChapterLocked(task.file, exported, publishing = true, task = task)
@@ -289,7 +318,7 @@ class ComicBookStore(
             writeFileAtomically(File(stagedDir, CHAPTER_FILE_NAME), json.encodeToString(ComicChapter.serializer(), restored), null)
         }
         ensureDirectory(comicsRootDir)
-        Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        publishNewMedia(staging, destination)
         Unit
     }
 

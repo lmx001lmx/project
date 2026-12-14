@@ -1,5 +1,7 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.media.moveFileAtomically
+import com.huangguo.drama.lanOnlyCleartext
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -466,7 +468,7 @@ class ImageGenerationService(
         var resp = try {
             support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = true), headers)
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+            throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
         }
         if (comicStaging && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             throw AdapterException(resp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸")
@@ -475,14 +477,14 @@ class ImageGenerationService(
             resp = try {
                 support.postJson(endpoint, buildOpenAiImgBody(includeRefs = true, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+                throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful && remoteRefUrls.isNotEmpty() && resp.code in listOf(400, 422)) {
             resp = try {
                 support.postJson(endpoint, buildOpenAiImgBody(includeRefs = false, includeMultiRefArray = false), headers)
             } catch (e: IllegalArgumentException) {
-                throw AdapterException(0, "OpenAI 兼容文生图接口地址无效: ${e.message ?: endpoint}")
+                throw AdapterException(0, "OpenAI 兼容文生图接口地址或鉴权头无效")
             }
         }
         if (!resp.isSuccessful) {
@@ -498,7 +500,7 @@ class ImageGenerationService(
 
         val imageUrl = JsonPathExtractor.extractString(respJson, "data[0].url").trim()
         if (imageUrl.isNotBlank()) {
-            downloadImageToFile(imageUrl, outputFile)
+            downloadImageToFile(imageUrl, outputFile, config.baseUrl)
             return GeneratedKeyframeResult(
                 localFile = outputFile,
                 remoteUrl = imageUrl,
@@ -518,10 +520,10 @@ class ImageGenerationService(
             }
             withContext(Dispatchers.IO) {
                 outputFile.parentFile?.mkdirs()
-                val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
+                val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
                 try {
                     tmpFile.writeBytes(decodedBytes)
-                    replaceFileAtomically(tmpFile, outputFile)
+                    moveFileAtomically(tmpFile, outputFile)
                 } catch (ce: CancellationException) {
                     runCatching { if (tmpFile.exists()) tmpFile.delete() }
                     throw ce
@@ -659,7 +661,7 @@ class ImageGenerationService(
                             redactSensitiveText(pollResp.body)
                         )
                     }
-                    downloadImageToFile(imageUrl, outputFile)
+                    downloadImageToFile(imageUrl, outputFile, config.baseUrl)
                     return GeneratedKeyframeResult(
                         localFile = outputFile,
                         remoteUrl = imageUrl,
@@ -716,7 +718,7 @@ class ImageGenerationService(
         }
     }
 
-    private suspend fun downloadImageToFile(url: String, outputFile: File) = withContext(Dispatchers.IO) {
+    private suspend fun downloadImageToFile(url: String, outputFile: File, providerBase: String) = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
         if (!isValidPublicHttpUrl(trimmedUrl)) {
             throw AdapterException(0, "关键帧图片下载地址非法: ${trimmedUrl.take(240)}")
@@ -724,48 +726,28 @@ class ImageGenerationService(
         val request = try {
             Request.Builder().url(trimmedUrl).get().build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "关键帧图片下载地址格式无效: ${e.message ?: trimmedUrl}")
+            throw AdapterException(0, "关键帧图片下载地址格式无效")
         }
         outputFile.parentFile?.mkdirs()
-        val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
+        val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
         try {
-            support.executeCancellable(request) { resp ->
+            support.executeCancellable(request, support.httpClient.mediaDownloads(providerBase)) { resp ->
                 if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string().orEmpty()
+                    val errBody = resp.body?.boundedText().orEmpty()
                     throw AdapterException(resp.code, "下载关键帧图片失败 HTTP ${resp.code}", errBody)
                 }
-                val bytes = resp.body?.bytes()
-                    ?: throw AdapterException(resp.code, "下载关键帧图片返回空响应体")
-                if (bytes.isEmpty()) {
+                val body = resp.body ?: throw AdapterException(resp.code, "关键帧图片下载响应为空")
+                if (tmpFile.outputStream().use { body.copyBounded(it, IMAGE_LIMIT) } == 0L) {
                     throw AdapterException(resp.code, "下载关键帧图片字节流为空")
                 }
-                tmpFile.writeBytes(bytes)
             }
-            replaceFileAtomically(tmpFile, outputFile)
+            moveFileAtomically(tmpFile, outputFile)
         } catch (ce: CancellationException) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
             throw ce
         } catch (t: Throwable) {
             runCatching { if (tmpFile.exists()) tmpFile.delete() }
             throw t
-        }
-    }
-
-    private fun replaceFileAtomically(tmpFile: File, targetFile: File) {
-        if (targetFile.exists() && !targetFile.delete()) {
-            try {
-                tmpFile.copyTo(targetFile, overwrite = true)
-            } finally {
-                runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            }
-            return
-        }
-        if (!tmpFile.renameTo(targetFile)) {
-            try {
-                tmpFile.copyTo(targetFile, overwrite = true)
-            } finally {
-                runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            }
         }
     }
 
@@ -916,13 +898,13 @@ class ImageGenerationService(
             canvas.restore()
 
             outputFile.parentFile?.mkdirs()
-            val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
+            val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
             try {
                 FileOutputStream(tmpFile).use { fos ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
                     fos.flush()
                 }
-                replaceFileAtomically(tmpFile, outputFile)
+                moveFileAtomically(tmpFile, outputFile)
             } catch (ce: CancellationException) {
                 runCatching { if (tmpFile.exists()) tmpFile.delete() }
                 throw ce
@@ -1130,13 +1112,13 @@ class ImageGenerationService(
             canvas.restore()
 
             outputFile.parentFile?.mkdirs()
-            val tmpFile = File(outputFile.parentFile ?: keyframesDir, "${outputFile.name}.tmp")
+            val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
             try {
                 FileOutputStream(tmpFile).use { fos ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
                     fos.flush()
                 }
-                replaceFileAtomically(tmpFile, outputFile)
+                moveFileAtomically(tmpFile, outputFile)
             } catch (ce: CancellationException) {
                 runCatching { if (tmpFile.exists()) tmpFile.delete() }
                 throw ce
@@ -1288,11 +1270,11 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: uploadUrl)}")
+            throw AdapterException(0, "音频托管上传地址无效（或鉴权头非法）")
         }
 
         try {
-            executeUploadCall(request) { resp, raw ->
+            executeUploadCall(request, config.apiKey) { resp, raw ->
                 if (!resp.isSuccessful) {
                     throw AdapterException(
                         resp.code,
@@ -1389,7 +1371,7 @@ class ImageHostUploader(
             throw AdapterException(0, "图床上传地址无效: ${redactSensitiveText(e.message ?: uploadUrl)}")
         }
 
-        return executeUploadCall(request) { resp, raw ->
+        return executeUploadCall(request, config.apiKey) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -1440,10 +1422,10 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: uploadUrl)}")
+            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）")
         }
 
-        return executeUploadCall(request) { resp, raw ->
+        return executeUploadCall(request, config.apiKey) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -1487,10 +1469,10 @@ class ImageHostUploader(
             }
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）: ${redactSensitiveText(e.message ?: uploadUrl)}")
+            throw AdapterException(0, "图床上传地址无效（或鉴权头非法）")
         }
 
-        return executeUploadCall(request) { resp, raw ->
+        return executeUploadCall(request, config.apiKey) { resp, raw ->
             if (!resp.isSuccessful) {
                 throw AdapterException(
                     resp.code,
@@ -1529,13 +1511,17 @@ class ImageHostUploader(
         }
     }
 
+    private val uploadClient = httpClient.newBuilder().lanOnlyCleartext().sameOriginRedirects().build()
+
     private suspend fun executeUploadCall(
         request: Request,
+        apiKey: String,
         onResponse: (okhttp3.Response, String) -> String
     ): String {
-        return httpClient.newCall(request).readCancellable { resp ->
-            val raw = resp.body?.string().orEmpty()
-            onResponse(resp, raw)
+        return withRedactedErrors(apiKey) {
+            uploadClient.newCall(request).readCancellable { resp ->
+                onResponse(resp, resp.body?.boundedText().orEmpty())
+            }
         }
     }
 

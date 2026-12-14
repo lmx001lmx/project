@@ -78,7 +78,6 @@ import kotlinx.coroutines.sync.withLock
 import com.huangguo.drama.data.purgeTrashedProjectIfUnchanged
 import com.huangguo.drama.data.local.AudioHostConfig
 import com.huangguo.drama.data.local.CostGovernanceConfig
-import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.ui.models.Wave8EncryptedBackupUiState
 import com.huangguo.drama.ui.models.Wave8StorageAndDiagnosticsUiState
 import com.huangguo.drama.ui.workbench.discardWorkerCheckpoint
@@ -237,7 +236,7 @@ class MainActivity : ComponentActivity() {
         } else {
             true
         }
-        if (shouldRequestNotificationPermission(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shouldRequestNotificationPermission(
                 sdkInt = Build.VERSION.SDK_INT,
                 isAlreadyGranted = granted,
                 alreadyRequestedInSession = notificationPermissionRequestedInSession
@@ -1063,9 +1062,7 @@ fun HuangguoRootApp(
                 var modelCallStats by remember { mutableStateOf<ModelCallStats?>(null) }
                 var ledgerSummary by remember { mutableStateOf<ActualCostLedgerSummary?>(null) }
                 var maxVideoConcurrency by remember { mutableIntStateOf(2) }
-                val wave8ConfigStore = remember(context, agentModelSlotStore) {
-                    SecureConfigStore(context).apply { agentModelSlotStore?.let { bindAgentSlots(it) } }
-                }
+                val wave8ConfigStore = repository.configStore
                 val audioHostConfig by repository.audioHostConfigFlow.collectAsState(initial = AudioHostConfig())
                 val costGovernanceConfig by repository.costGovernanceConfigFlow.collectAsState(initial = CostGovernanceConfig())
                 var encryptedBackupState by remember { mutableStateOf(Wave8EncryptedBackupUiState()) }
