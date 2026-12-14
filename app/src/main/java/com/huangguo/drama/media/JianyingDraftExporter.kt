@@ -47,7 +47,7 @@ class JianyingDraftExporter {
             val label = "第${episode.episodeNumber}章第${shot.shotIndex}镜"
             require(resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath) != null) { "${label}视频缺失" }
             if (shot.localAudioPath.isNotBlank()) requireDeliveryMedia("${label}配音", File(shot.localAudioPath))
-            if (File(shot.sfxCue).isAbsolute) requireDeliveryMedia("${label}音效", File(shot.sfxCue))
+            requireDeliveryEffects("${label}音效", shot.sfxCue)
         }
     }
 
@@ -148,6 +148,7 @@ class JianyingDraftExporter {
             val segmentStartUs = timelineCursorUs
 
             val sourceVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
+            require(sourceVideo != null || episode.exportedVideoPath.isBlank()) { "第${shot.shotIndex}镜视频缺失" }
             if (sourceVideo != null) {
                 val videoExt = sanitizeExtension(sourceVideo.extension, fallback = "mp4")
                 val videoFileName = "shot_${index + 1}_$uniqueShotKey.$videoExt"
@@ -309,7 +310,7 @@ class JianyingDraftExporter {
         }
 
         appendBoundary(boundaries.outro, "outro")
-        if (timelineCursorUs > 0L && bgmFile != null && bgmFile.exists() && bgmFile.isFile && bgmFile.canRead() && bgmFile.length() > 0L) {
+        if (timelineCursorUs > 0L && bgmFile != null) {
             val bgmExt = sanitizeExtension(bgmFile.extension, fallback = "wav")
             val bgmFileName = "bgm_track.$bgmExt"
             val destBgm = File(mediaDir, bgmFileName)
@@ -584,6 +585,7 @@ class JianyingDraftExporter {
                     val segmentStartUs = timelineCursorUs
 
                     val sourceVideo = resolveExistingFile(shot.lipSyncedVideoPath, shot.localVideoPath)
+                    require(sourceVideo != null || episode.exportedVideoPath.isBlank()) { "第${episode.episodeNumber}章第${shot.shotIndex}镜视频缺失" }
                     if (sourceVideo != null) {
                         val videoExt = sanitizeExtension(sourceVideo.extension, fallback = "mp4")
                         val videoFileName = "ch${chapterIdx + 1}_shot_${shotIdx + 1}_$uniqueShotKey.$videoExt"
@@ -759,7 +761,7 @@ class JianyingDraftExporter {
                 appendBoundary(boundaries?.outro, "outro")
                 val chapterDurationUs = (timelineCursorUs - chapterStartUs).coerceAtLeast(0L)
                 val chapterBgmFile = bgmFilesByEpisodeId[episode.id]
-                if (chapterDurationUs > 0L && chapterBgmFile != null && chapterBgmFile.exists() && chapterBgmFile.isFile && chapterBgmFile.canRead() && chapterBgmFile.length() > 0L) {
+                if (chapterDurationUs > 0L && chapterBgmFile != null) {
                     val bgmExt = sanitizeExtension(chapterBgmFile.extension, fallback = "wav")
                     val bgmFileName = "ch${chapterIdx + 1}_bgm_$chapterToken.$bgmExt"
                     val destBgm = File(mediaDir, bgmFileName)
@@ -1294,9 +1296,9 @@ class JianyingDraftExporter {
     }
 
     private fun copyFileSafely(source: File, dest: File): Boolean {
+        requireDeliveryMedia("剪映素材", source)
         val sameFile = runCatching { source.canonicalFile == dest.canonicalFile }.getOrDefault(false)
         if (sameFile) return true
-        requireDeliveryMedia("剪映素材", source)
         copyMediaFileAtomically(source, dest) {}
         check(dest.length() == source.length() && dest.length() > 0L) { "剪映素材复制不完整：${source.name}" }
         return true

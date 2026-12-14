@@ -94,6 +94,35 @@ class TimelineAudioExportRegressionTest {
         assertTrue(source.readBytes().contentEquals(copied.readBytes()))
     }
 
+    @Test fun mergedExportChecksEachLocalEffectAndKeepsLastGoodPackagesOnFailure() {
+        val episode = first.copy(exportedVideoPath = "film.mp4")
+        val effect = temp.newFile("custom.wav")
+        EpisodeAudioMixPipeline.writePcm16MonoWav(effect, 16_000, ByteArray(8_000))
+        val merged = shot(episode).copy(sfxCue = "${effect.absolutePath} + slap")
+        val xmlZip = File(temp.root, "complete.zip")
+        fun fcp(shot: StoryboardShot, music: File? = null) = FcpXmlTimelineExporter { false }.exportFcpXmlPackageZip(
+            project.toEntity(), episode.toEntity(), listOf(shot.toEntity()), outputZipFile = xmlZip, bgmFile = music
+        )
+        fun draft(shot: StoryboardShot) = JianyingDraftExporter().exportDraftZip(project, episode, listOf(shot), temp.root)
+        fcp(merged)
+        val draftZip = draft(merged)
+        val originalXml = xmlZip.readBytes()
+        val originalDraft = draftZip.readBytes()
+        val missing = File(temp.root, "missing.wav")
+        assertTrue(runCatching { fcp(merged, missing) }.isFailure)
+        val missingVoice = merged.copy(localAudioPath = missing.path)
+        assertTrue(runCatching { fcp(missingVoice) }.isFailure)
+        assertTrue(runCatching { draft(missingVoice) }.isFailure)
+        assertTrue(effect.delete())
+        for (cue in listOf(merged.sfxCue, "slap + ${effect.absolutePath}")) {
+            val broken = merged.copy(sfxCue = cue)
+            assertTrue(runCatching { fcp(broken) }.isFailure)
+            assertTrue(runCatching { draft(broken) }.isFailure)
+        }
+        assertTrue(originalXml.contentEquals(xmlZip.readBytes()))
+        assertTrue(originalDraft.contentEquals(draftZip.readBytes()))
+    }
+
     @Test fun fcpxmlPackagesOneSimultaneousMixForMergedEffects() {
         val merged = shot(first).copy(sfxCue = "slap + whoosh")
         val result = FcpXmlTimelineExporter { false }.exportFcpXmlPackageZip(

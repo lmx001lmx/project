@@ -558,7 +558,6 @@ class FcpXmlTimelineExporter(
                 if (packageRelativeMedia) {
                     val label = "第${episode.episodeNumber}章第${shot.shotIndex}镜"
                     require(existingVideo != null) { "${label}视频缺失：${shot.localVideoPath}" }
-                    if (shot.localAudioPath.isNotBlank()) requireDeliveryMedia("${label}配音", File(shot.localAudioPath))
                 }
                 val videoAsset = if (existingVideo != null) {
                     val canonicalKey = "video:${resolveCanonicalKey(existingVideo)}"
@@ -651,6 +650,9 @@ class FcpXmlTimelineExporter(
                 // 对白音轨 (lane="1", audioRole="dialogue")
                 if (shot.localAudioPath.isNotBlank()) {
                     val voiceFile = resolveExistingFile(shot.localAudioPath)
+                    if (packageRelativeMedia) require(voiceFile != null) {
+                        "第${episode.episodeNumber}章第${shot.shotIndex}镜配音缺失：${shot.localAudioPath}"
+                    }
                     if (voiceFile != null) {
                         val voiceDurationMs = if (shot.audioDurationMs > 0L) {
                             shot.audioDurationMs
@@ -694,8 +696,9 @@ class FcpXmlTimelineExporter(
                 // SFX 音效轨 (lane="3", audioRole="effects")
                 val mix = options.sfxMixSpecs[shot.id] ?: ShotSfxMixSpec()
                 if (options.includeBgmAndSfxTracks && mix.sfxGain > 0f) {
+                    if (packageRelativeMedia) requireDeliveryEffects("第${episode.episodeNumber}章第${shot.shotIndex}镜音效", shot.sfxCue)
                     val sfxFileAndLabel = resolveOrSynthesizeSfx(shot, companionMediaDir)
-                    if (packageRelativeMedia && shot.sfxCue.isNotBlank() && !shot.sfxCue.equals("none", true)) {
+                    if (packageRelativeMedia && soundEffectParts(shot.sfxCue).any { !it.equals("none", true) }) {
                         require(sfxFileAndLabel != null) { "第${episode.episodeNumber}章第${shot.shotIndex}镜音效缺失：${shot.sfxCue}" }
                     }
                     if (sfxFileAndLabel != null) {
@@ -741,6 +744,7 @@ class FcpXmlTimelineExporter(
             if (options.includeBgmAndSfxTracks && chapterDurationFrames > 0L && chapterFirstClipIndex < spineClips.size) {
                 val chapterDurationMs = ((chapterDurationFrames * 1000L) / fps.toLong()).coerceAtLeast(1000L)
                 val explicitBgm = bgmFilesByEpisodeId[episode.id]
+                if (packageRelativeMedia && explicitBgm != null) requireDeliveryMedia("第${episode.episodeNumber}章配乐", explicitBgm)
                 val resolvedBgm = explicitBgm?.takeIf(::isReadableNonEmptyFile)?.let { it to it.name }
                 if (resolvedBgm != null) {
                     val (bgmFile, bgmLabel) = resolvedBgm

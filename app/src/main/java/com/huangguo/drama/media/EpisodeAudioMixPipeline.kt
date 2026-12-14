@@ -38,7 +38,8 @@ internal fun renderMergedEffects(raw: String, output: File, checkCancelled: () -
             val cue = SfxCueType.fromId(part)
             val wav = File(temp, "part_$index.wav")
             if (cue != SfxCueType.NONE) BuiltInSfxSynthesizer.generateSfxWav(cue, wav)
-            else File(part).takeIf { it.isAbsolute && it.isFile && it.canRead() && it.length() > 0L }?.let {
+            else File(part).takeIf { it.isAbsolute }?.let {
+                // Never render a partial mix if a referenced file disappears after preflight.
                 EpisodeAudioMixPipeline.ensurePcm16MonoWav(it, wav, checkCancelled)
             }
         }.sortedByDescending { GainAndFadeAudioProcessor.readWavDurationMs(it) }

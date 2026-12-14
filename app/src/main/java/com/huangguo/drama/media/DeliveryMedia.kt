@@ -8,6 +8,14 @@ internal fun requireDeliveryMedia(label: String, vararg files: File) {
     require(missing.isEmpty()) { "$label 缺失、为空或无法读取：${missing.joinToString { it.name }}" }
 }
 
+/** A merged cue can contain both preset IDs and local paths, in either order. */
+internal fun requireDeliveryEffects(label: String, cue: String) {
+    for (part in soundEffectParts(cue)) {
+        val file = File(part)
+        if (file.isAbsolute) requireDeliveryMedia(label, file)
+    }
+}
+
 /** Check the central directory against the materials referenced by the project before publication. */
 internal fun publishMediaZip(staged: File, target: File, references: Map<String, File>, documents: Set<String>) {
     ZipFile(staged).use { zip ->
